@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use ludion_core::codes::code;
 use ludion_core::collections::{StableMap, StableSet};
+use ludion_core::console;
 use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::ids::EntityId;
 use ludion_core::rng::{DeterministicRng, WorldSeed};
@@ -2432,7 +2433,7 @@ impl Engine {
             _ => return,
         };
         for diagnostic in reported {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
         }
     }
@@ -3347,7 +3348,7 @@ impl Engine {
             Diagnostic::new(ludion_core::codes::code::PROFILE_SAVE_FAILED, message).with_help(help);
         // Both sinks, once per failed save — a save is an explicit game request, so there is no
         // per-frame flood to latch against (the `drain_diagnostics` pair).
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         self.session.profile_save_error = Some(diagnostic);
     }
@@ -3861,7 +3862,7 @@ impl Engine {
     /// the last run-save error.
     fn report_run_save(&mut self, code: DiagnosticCode, message: String, help: &str) {
         let diagnostic = Diagnostic::new(code, message).with_help(help);
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         self.session.run_save_error = Some(diagnostic);
     }
@@ -4778,7 +4779,7 @@ impl Engine {
     fn playback_note(&mut self, message: String, help: &str) -> Diagnostic {
         let diagnostic =
             Diagnostic::new(code::REPLAY_PLAYBACK_FAILED, message).with_help(help.to_string());
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         diagnostic
     }
@@ -4823,7 +4824,7 @@ impl Engine {
     fn run_recording_failed(&mut self, message: String, help: &str) {
         let diagnostic =
             Diagnostic::new(code::RUN_RECORDING_FAILED, message).with_help(help.to_string());
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         if let Some(state) = self.run_recording.as_mut() {
             state.error = Some(diagnostic);
@@ -5090,7 +5091,7 @@ impl Engine {
         let line = outcome.as_ref().map(ToString::to_string);
         if line != self.session.last_transition_report {
             if let (Some(line), Some(diagnostic)) = (&line, &outcome) {
-                eprintln!("{line}");
+                console::error_line(line);
                 self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
             }
             self.session.last_transition_report = line;
@@ -5578,7 +5579,7 @@ impl Engine {
             return;
         };
         let diagnostic = Diagnostic::new(code::INPUT_BINDINGS_SAVE_FAILED, message).with_help(help);
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         self.input_bindings_save_error = Some(diagnostic);
     }
@@ -5861,7 +5862,7 @@ impl Engine {
             return;
         };
         let diagnostic = Diagnostic::new(code::SETTINGS_SAVE_FAILED, message).with_help(help);
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
     }
 

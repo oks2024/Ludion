@@ -65,6 +65,7 @@ use ludion_core::audio::{
     AudioCategory, AudioEvent, AudioMessage, Bus, LoopId, MUSIC_STEMS_MAX, MixLayer,
     PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN, ReverbParams, VoiceFilter, VoiceSpatial,
 };
+use ludion_core::console;
 // The mixdown the sink applies. It lives in the shared core because the game authors it on the
 // engine builder and this crate consumes it; re-exported so a host names one type, not two.
 pub use ludion_core::audio::{CategoryGains, VoiceCaps};
@@ -1689,7 +1690,7 @@ impl Router {
 fn serve<O: Output>(events: &Receiver<AudioMessage>, playback: &mut Playback<O>) {
     loop {
         for report in playback.reports.drain(..) {
-            eprintln!("{report}");
+            console::error_line(&report);
         }
         let message = match events.recv_timeout(playback.wait(Instant::now())) {
             Ok(message) => Some(message),
@@ -1775,7 +1776,7 @@ fn resolve(
     let buffer = match load_wav(ludion_assets::AssetRoot::content(content_root), sound) {
         Ok(pcm) => Some(Arc::new(to_device_buffer(&pcm, out_rate, out_channels))),
         Err(diagnostic) => {
-            eprintln!("{}", skipped(diagnostic, sound));
+            console::error_line(skipped(diagnostic, sound));
             None
         }
     };

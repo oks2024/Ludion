@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_render_graph::{FrameSinks, Gpu, PresentOutcome, PresentTarget, StreamReadback};
@@ -651,7 +652,7 @@ impl PresentTrace {
         let latency = self
             .frame_latency
             .map_or_else(|| "?".to_string(), |latency| latency.to_string());
-        eprintln!(
+        console::error_line(format_args!(
             "present-trace: {:.1} presents/s, {} distinct frames, {} repeats, {} frame-index gaps, \
              {} rebased ticks, {} blended presents, {} skipped presents, \
              acquire+present p50 {:.2} ms p99 {:.2} ms, \
@@ -668,8 +669,8 @@ impl PresentTrace {
             input,
             latency,
             self.latched,
-            latch,
-        );
+            latch
+        ));
         self.presents = 0;
         self.distinct = 0;
         self.repeats = 0;

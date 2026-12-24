@@ -23,6 +23,7 @@ use lewton::inside_ogg::OggStreamReader;
 use lewton::samples::InterleavedSamples;
 use ludion_core::audio::MUSIC_STEMS_MAX;
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 
 use super::{Envelope, STAMP_RECHECK, Stamped, VoiceCommand};
@@ -553,7 +554,7 @@ impl MusicFeed {
         {
             return false;
         }
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
         self.failed.insert(
             name.to_string(),
             Stamped::read(&self.content_root.join(name)),
@@ -623,7 +624,7 @@ impl MusicFeed {
         for diagnostic in &opened.mismatched {
             let text = diagnostic.to_string();
             if !shown.contains(&text) {
-                eprintln!("{text}");
+                console::error_line(&text);
                 shown.push(text);
             }
         }

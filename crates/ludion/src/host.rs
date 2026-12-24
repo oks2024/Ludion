@@ -26,6 +26,7 @@ use std::time::Duration;
 
 #[cfg(all(feature = "wire", not(feature = "window")))]
 use ludion_core::codes::code;
+use ludion_core::console;
 #[cfg(all(feature = "wire", not(feature = "window")))]
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::Engine;
@@ -99,7 +100,7 @@ pub fn host_scene(engine: Engine, addr: &str, opts: HostOptions) -> ExitCode {
     // falling back to headless would host something nobody asked for.
     #[cfg(not(feature = "window"))]
     if opts.window {
-        eprintln!("{}", window_feature_off());
+        console::error_line(window_feature_off());
         return ExitCode::FAILURE;
     }
 
@@ -124,7 +125,7 @@ pub fn host_scene(engine: Engine, addr: &str, opts: HostOptions) -> ExitCode {
     match Embedded::start_from(source, None, options) {
         Ok(embedded) => host_until_stopped(embedded, crossbeam_channel::never()),
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(diagnostic);
             ExitCode::FAILURE
         }
     }
@@ -162,7 +163,7 @@ pub(crate) fn host_until(
         recv(render_fault) -> fault => fault.ok(),
     };
     if let Some(diagnostic) = &fault {
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
     }
     let code = embedded.stop();
     if fault.is_some() {
@@ -193,27 +194,33 @@ pub(crate) fn stdin_closed() -> crossbeam_channel::Receiver<()> {
 /// one (`:0`). The rest is the human block [`HostOptions`] selects.
 #[cfg(feature = "wire")]
 pub(crate) fn announce(server: &Server, opts: &HostOptions<'_>) {
-    println!("listening on {}", server.url());
+    console::output_line(format_args!("listening on {}", server.url()));
     let _ = std::io::stdout().flush();
 
-    println!("engine version: {}", ludion_engine::ENGINE_VERSION);
+    console::output_line(format_args!(
+        "engine version: {}",
+        ludion_engine::ENGINE_VERSION
+    ));
     if opts.print_schema_hash {
-        println!("schema hash: {}", ludion_protocol::schema::schema_hash());
+        console::output_line(format_args!(
+            "schema hash: {}",
+            ludion_protocol::schema::schema_hash()
+        ));
     }
-    println!("scene: {}", opts.scene.display());
-    println!(
+    console::output_line(format_args!("scene: {}", opts.scene.display()));
+    console::output_line(format_args!(
         "recording: {}",
         match opts.record_path {
             Some(path) => format!("armed -> {}", path.display()),
             None => "off".to_string(),
         }
-    );
+    ));
     if opts.window {
-        println!("close the window or press Ctrl-C to stop");
+        console::output_line("close the window or press Ctrl-C to stop");
     } else if opts.window_flag && cfg!(feature = "window") {
-        println!("headless — pass --window to open a window; press Ctrl-C to stop");
+        console::output_line("headless — pass --window to open a window; press Ctrl-C to stop");
     } else {
-        println!("press Ctrl-C to stop");
+        console::output_line("press Ctrl-C to stop");
     }
     let _ = std::io::stdout().flush();
 }
@@ -229,12 +236,9 @@ pub(crate) fn watch_project(server: &Server, root: &Path) -> Option<ludion_serve
     match server.watch_assets(root, ASSET_WATCH_DEBOUNCE) {
         Ok(watch) => Some(watch),
         Err(diagnostic) => {
-            eprintln!(
-                "{}",
-                diagnostic.append_help(
-                    "asset hot-reload is disabled for this run; `asset.reload` still works"
-                )
-            );
+            console::error_line(diagnostic.append_help(
+                "asset hot-reload is disabled for this run; `asset.reload` still works",
+            ));
             None
         }
     }
@@ -256,8 +260,8 @@ pub(crate) fn window_feature_off() -> Diagnostic {
 
 /// Installs the process's one Ctrl-C handler. `ctrlc` allows one handler per process, so every shell
 /// — each facade host and `ludion dev` — installs exactly one, through here. The first press
-/// `try_send`s a stop request to every target; a second exits the process at once (status 130), so a
-/// host that will not stop never needs a kill from outside.
+/// `try_send`s a stop request to every target; a second exits the process (status 130) after at
+/// most [`SECOND_PRESS_MESSAGE_WAIT`], so a host that will not stop never needs a kill from outside.
 ///
 /// # Panics
 ///
@@ -266,7 +270,13 @@ pub fn ctrl_c_fan_out(targets: Vec<crossbeam_channel::Sender<()>>) {
     let pressed = AtomicBool::new(false);
     ctrlc::set_handler(move || {
         if second_press(&pressed) {
-            eprintln!("Ctrl-C again: exiting without waiting for the host to stop");
+            // From a thread of its own: stderr may be a full pipe nobody reads.
+            let (said, printed) = crossbeam_channel::bounded::<()>(1);
+            std::thread::spawn(move || {
+                console::error_line("Ctrl-C again: exiting without waiting for the host to stop");
+                let _ = said.send(());
+            });
+            let _ = printed.recv_timeout(SECOND_PRESS_MESSAGE_WAIT);
             std::process::exit(130);
         }
         for target in &targets {
@@ -275,6 +285,9 @@ pub fn ctrl_c_fan_out(targets: Vec<crossbeam_channel::Sender<()>>) {
     })
     .expect("installing the Ctrl-C handler");
 }
+
+/// How long a second Ctrl-C waits for its message before exiting without it.
+const SECOND_PRESS_MESSAGE_WAIT: Duration = Duration::from_millis(100);
 
 /// The stop channel every facade shell waits on: a capacity-1 receiver [`ctrl_c_fan_out`] signals.
 pub(crate) fn ctrl_c_stop() -> crossbeam_channel::Receiver<()> {

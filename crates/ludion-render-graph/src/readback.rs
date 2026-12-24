@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 
 use crate::execute::{Gpu, PassRecorder, PhysicalCache, RenderedImage, SubPassLedger};
@@ -364,10 +365,10 @@ impl SubmitTrace {
                 if slots > 0 { "," } else { "" }
             );
         }
-        eprintln!(
+        console::error_line(format_args!(
             "[ludion-submit-trace] reason={reason} frames={} stalls={} occupancy_on_entry=[{occupancy}]{segments}",
-            self.frames, self.stalls,
-        );
+            self.frames, self.stalls
+        ));
     }
 }
 

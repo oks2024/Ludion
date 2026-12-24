@@ -59,6 +59,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::letterbox::HostRect;
 use ludion_engine::EngineBuilder;
@@ -238,7 +239,7 @@ unsafe fn start_with(
             }))
         }
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             std::ptr::null_mut()
         }
     }
@@ -388,10 +389,7 @@ pub unsafe extern "C" fn ludion_pad_button(
         return false;
     };
     let Some(&button) = BUTTONS.get(button as usize) else {
-        eprintln!(
-            "{}",
-            invalid(format!("pad button {button} is out of range"))
-        );
+        console::error_line(invalid(format!("pad button {button} is out of range")));
         return false;
     };
     engine.inject(if down {
@@ -413,7 +411,7 @@ pub unsafe extern "C" fn ludion_pad_axis(handle: *mut LudionEmbed, axis: u32, va
         return false;
     };
     let Some(&axis) = AXES.get(axis as usize) else {
-        eprintln!("{}", invalid(format!("pad axis {axis} is out of range")));
+        console::error_line(invalid(format!("pad axis {axis} is out of range")));
         return false;
     };
     engine.inject(InputEvent::GamepadAxis { axis, value });
@@ -479,7 +477,7 @@ fn transition_queued(result: Result<(), Diagnostic>) -> bool {
     match result {
         Ok(()) => true,
         Err(diag) if diag.code == code::PROTOCOL_SIM_STALLED => {
-            eprintln!("{diag}");
+            console::error_line(&diag);
             true
         }
         Err(_) => false,
@@ -503,7 +501,7 @@ pub unsafe extern "C" fn ludion_ended(handle: *mut LudionEmbed) -> bool {
         return true;
     }
     if let Ok(fault) = embed.engine.render_fault().try_recv() {
-        eprintln!("{fault}");
+        console::error_line(&fault);
         embed.faulted.store(true, Ordering::Relaxed);
         return true;
     }
@@ -537,7 +535,7 @@ pub unsafe extern "C" fn ludion_touch(
         LUDION_TOUCH_ENDED => TouchPhase::Ended,
         LUDION_TOUCH_CANCELLED => TouchPhase::Cancelled,
         other => {
-            eprintln!("{}", invalid(format!("touch phase {other} is unknown")));
+            console::error_line(invalid(format!("touch phase {other} is unknown")));
             return LUDION_TOUCH_REFUSED;
         }
     };

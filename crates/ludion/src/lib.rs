@@ -143,6 +143,7 @@ use std::process::ExitCode;
 #[cfg(feature = "wire")]
 use clap::Parser;
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::{EngineBuilder, ProbeSource, TextureSource};
 
@@ -550,7 +551,7 @@ pub fn run(builder: EngineBuilder) -> ExitCode {
     // headless in its place.
     #[cfg(not(feature = "window"))]
     if args.window {
-        eprintln!("{}", host::window_feature_off());
+        console::error_line(host::window_feature_off());
         return ExitCode::FAILURE;
     }
 
@@ -603,7 +604,7 @@ pub fn run(builder: EngineBuilder) -> ExitCode {
             host::host_until_stopped(embedded, supervisor)
         }
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(diagnostic);
             ExitCode::FAILURE
         }
     }
@@ -657,7 +658,7 @@ pub(crate) fn run_short_circuit(
     // The worker count is resolved before anything else runs, so it covers every mode below
     // uniformly: `--threads`, else `LUDION_THREADS`, else the machine's capped available parallelism.
     if let Err(invalid) = ludion_core::par::set_startup_threads(args.threads) {
-        eprintln!("{}", invalid.diagnostic());
+        console::error_line(invalid.diagnostic());
         return Ok(ExitCode::FAILURE);
     }
 
@@ -666,7 +667,7 @@ pub(crate) fn run_short_circuit(
     let quality = match ludion_engine::resolve_startup_quality(args.quality.as_deref(), None) {
         Ok(quality) => quality,
         Err(invalid) => {
-            eprintln!("{invalid}");
+            console::error_line(invalid);
             return Ok(ExitCode::FAILURE);
         }
     };
@@ -679,7 +680,7 @@ pub(crate) fn run_short_circuit(
     {
         Ok(render_size) => render_size,
         Err(invalid) => {
-            eprintln!("{invalid}");
+            console::error_line(invalid);
             return Ok(ExitCode::FAILURE);
         }
     };
@@ -687,7 +688,7 @@ pub(crate) fn run_short_circuit(
     // The builder's default scene must agree with the manifest the export and the editor read, even
     // when `--scene` names another.
     if let Err(mismatch) = host::check_default_scene(builder.default_scene_hint(), &roots.content) {
-        eprintln!("{mismatch}");
+        console::error_line(mismatch);
         return Ok(ExitCode::FAILURE);
     }
 
@@ -732,10 +733,9 @@ pub(crate) fn run_short_circuit(
     // Resolve the scene: the explicit `--scene`, else the builder's default-scene hint (read before
     // the builder is consumed), else a clear error.
     let Some(scene) = scene_or_default else {
-        eprintln!(
-            "{}",
+        console::error_line(
             Diagnostic::new(code::NO_DEFAULT_SCENE, "no scene to host")
-                .with_help("pass `--scene <FILE>` or set `EngineBuilder::default_scene`")
+                .with_help("pass `--scene <FILE>` or set `EngineBuilder::default_scene`"),
         );
         return Ok(ExitCode::FAILURE);
     };
@@ -885,7 +885,7 @@ fn launch_headless(
     let embedded = match embed::Embedded::start(builder, roots, None, options) {
         Ok(embedded) => embedded,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -893,12 +893,13 @@ fn launch_headless(
     // With the listener, the boot thread prints its own header once the port is bound.
     #[cfg(not(feature = "wire"))]
     {
-        use std::io::Write;
-        println!("engine version: {}", ludion_engine::ENGINE_VERSION);
-        println!("scene: {}", embedded.scene().display());
-        println!("listener: off");
-        println!("press Ctrl-C to stop");
-        let _ = std::io::stdout().flush();
+        console::output_line(format_args!(
+            "engine version: {}",
+            ludion_engine::ENGINE_VERSION
+        ));
+        console::output_line(format_args!("scene: {}", embedded.scene().display()));
+        console::output_line("listener: off");
+        console::output_line("press Ctrl-C to stop");
     }
 
     host::host_until_stopped(embedded, crossbeam_channel::never())
@@ -945,7 +946,7 @@ pub(crate) fn prepare_game_engine(
     let mut engine = match engine {
         Ok(engine) => engine,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(diagnostic);
             return Err(ExitCode::FAILURE);
         }
     };
@@ -973,7 +974,7 @@ pub(crate) fn prepare_game_engine(
     // Quality's render scale and the extent meet here; a pair no render could honor refuses the
     // start rather than failing on the first frame.
     if let Err(diagnostic) = engine.check_render_extent() {
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
         return Err(ExitCode::FAILURE);
     }
 
@@ -1010,21 +1011,20 @@ fn boot_from_snapshot(
             _ => unreachable!("engine.restore answers with Restored"),
         }
     });
-    println!("{}", boot_restore_line(&outcome));
-    let _ = std::io::Write::flush(&mut std::io::stdout());
+    console::output_line(boot_restore_line(&outcome));
     let file_name = resolved
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     if let Err(diagnostic) = outcome {
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
         engine.execute(ludion_protocol::Command::SceneLoad(
             ludion_protocol::command::SceneLoadParams { path: file_name },
         ))?;
     } else if let Some(file) = dev_session
         && let Err(diagnostic) = engine.adopt_scene_session(file)
     {
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
     }
     Ok(engine)
 }
@@ -1110,7 +1110,7 @@ fn read_replay(path: &Path) -> Result<Vec<u8>, Diagnostic> {
     if let Ok(reader) = ludion_protocol::replay::ReplayReader::new(&bytes)
         && let Some(warning) = reader.torn_tail()
     {
-        eprintln!("{warning}");
+        console::error_line(&warning);
     }
     Ok(bytes)
 }
@@ -1146,7 +1146,7 @@ fn run_replay_frames(
     let bytes = match read_replay(replay_path) {
         Ok(bytes) => bytes,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1160,7 +1160,7 @@ fn run_replay_frames(
             ),
         )
         .with_help("check the frames output location is writable");
-        eprintln!("{diagnostic}");
+        console::error_line(&diagnostic);
         return ExitCode::FAILURE;
     }
 
@@ -1189,7 +1189,9 @@ fn run_replay_frames(
             })?;
             count += 1;
             if count.is_multiple_of(300) {
-                eprintln!("  … rendered {count} frames (through frame {frame})");
+                console::error_line(format_args!(
+                    "  … rendered {count} frames (through frame {frame})"
+                ));
             }
             Ok(())
         };
@@ -1197,6 +1199,7 @@ fn run_replay_frames(
     match ludion_engine::replay_render_frames(builder, &bytes, &project_root, request, write_frame)
     {
         Ok(outcome) => {
+            // allow-print: the render summary is the command's result
             println!(
                 "rendered {} frame(s) → {}{}",
                 outcome.rendered,
@@ -1209,7 +1212,7 @@ fn run_replay_frames(
             ExitCode::SUCCESS
         }
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             ExitCode::FAILURE
         }
     }
@@ -1230,7 +1233,7 @@ fn run_profile_replay(
     let bytes = match read_replay(replay_path) {
         Ok(bytes) => bytes,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1246,11 +1249,12 @@ fn run_profile_replay(
     ) {
         Ok(report) => report,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
 
+    // allow-print: the profile report is the command's result
     print!("{}", profile_report_json(&report));
     let _ = std::io::stdout().flush();
 
@@ -1283,7 +1287,7 @@ fn run_replay_verify(
     let bytes = match read_replay(replay_path) {
         Ok(bytes) => bytes,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1293,12 +1297,13 @@ fn run_replay_verify(
     let report = match ludion_engine::verify_replay_keyframes(builder, &bytes, &project_root) {
         Ok(report) => report,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
 
     if report.is_clean() {
+        // allow-print: the verdict is the command's result
         println!("{} — {report}", replay_path.display());
         let _ = std::io::stdout().flush();
         return ExitCode::SUCCESS;
@@ -1306,7 +1311,7 @@ fn run_replay_verify(
     match report.into_result() {
         Ok(()) => ExitCode::SUCCESS,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             ExitCode::FAILURE
         }
     }
@@ -1349,7 +1354,10 @@ fn report_diagnostics(source: &Path, diagnostics: &[Diagnostic]) -> ExitCode {
 #[cfg(feature = "wire")]
 fn fail_on_errors(source: &Path, diagnostics: &[Diagnostic]) -> Option<ExitCode> {
     let rendered = ludion_core::diagnostics::render_report(source, diagnostics);
-    eprint!("{}", rendered.text);
+    // The report ends in a newline of its own, which `error_line` writes back.
+    if let Some(report) = rendered.text.strip_suffix('\n') {
+        console::error_line(report);
+    }
     (rendered.errors > 0).then_some(ExitCode::FAILURE)
 }
 
@@ -1450,6 +1458,7 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
         .iter()
         .map(|entity| entity.components.len())
         .sum();
+    // allow-print: the verdict is the command's result
     println!(
         "{}: OK ({entities} entit{}, {components} component{})",
         scene.display(),
@@ -1540,6 +1549,7 @@ fn render_scene_out(
     })?;
     // `ludion render`'s summary line, minus the resample clause no flag here can produce: there is
     // no `--scale`, so the render extent is always the output extent.
+    // allow-print: the render summary is the command's result
     println!(
         "{}: rendered {}x{}{}{} on {}",
         out.display(),
@@ -1557,7 +1567,7 @@ fn render_scene_out(
     );
     let _ = std::io::stdout().flush();
     if let Some(load) = &outcome.load {
-        eprintln!("{}", load_summary(load));
+        console::error_line(load_summary(load));
     }
     Ok(())
 }
@@ -1629,7 +1639,7 @@ fn run_profile(
     let mut engine = match builder.observe_load().load_scene_file(scene) {
         Ok(engine) => engine,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1655,6 +1665,7 @@ fn run_profile(
         Err(diagnostics) => return report_diagnostics(scene, &diagnostics),
     };
 
+    // allow-print: the profile report is the command's result
     print!("{}", profile_report_json(&report));
     let _ = std::io::stdout().flush();
 
@@ -1677,7 +1688,7 @@ fn run_trace(
     let script = match script.map(ludion_engine::load_input_script).transpose() {
         Ok(script) => script.unwrap_or_default(),
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1689,7 +1700,7 @@ fn run_trace(
     let records = match ludion_engine::trace_with(builder, scene, &script, frames, channels) {
         Ok(records) => records,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1702,7 +1713,7 @@ fn run_trace(
                 format!("could not write the trace to stdout: {error}"),
             )
             .with_help("check what stdout is piped or redirected to: a closed pipe or a full disk");
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             ExitCode::FAILURE
         }
     }
@@ -1753,7 +1764,7 @@ pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &
     let budget = match ludion_engine::load_budget(budget_path) {
         Ok(budget) => budget,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
@@ -1766,44 +1777,44 @@ pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &
         .as_ref()
         .map(|quality| quality.preset.as_str());
     if measured.map_or(budget.quality.is_some(), |preset| preset != expected) {
-        eprintln!("{}", quality_refusal(measured, expected, budget_path));
+        console::error_line(quality_refusal(measured, expected, budget_path));
         return ExitCode::FAILURE;
     }
     if let Some(quality) = &report.quality
         && quality.anti_aliasing != ludion_engine::AntiAliasing::Off.name()
     {
-        eprintln!(
-            "{}",
-            anti_aliasing_refusal(&quality.anti_aliasing, budget_path)
-        );
+        console::error_line(anti_aliasing_refusal(&quality.anti_aliasing, budget_path));
         return ExitCode::FAILURE;
     }
     if budget.passes.contains_key("cloud_march")
         && report.quality.as_ref().is_some_and(|q| !q.cloud_slab)
     {
-        eprintln!("{}", flat_clouds_refusal(budget_path));
+        console::error_line(flat_clouds_refusal(budget_path));
         return ExitCode::FAILURE;
     }
     if let (Some(calibrated), Some(measured)) = (budget.threads, report.sim.threads)
         && measured != calibrated
     {
-        eprintln!("{}", threads_refusal(measured, calibrated, budget_path));
+        console::error_line(threads_refusal(measured, calibrated, budget_path));
         return ExitCode::FAILURE;
     }
     let over = ludion_engine::check_budget(report, &budget);
     if over.is_empty() {
-        eprintln!("{}: all timings within budget", budget_path.display());
+        console::error_line(format_args!(
+            "{}: all timings within budget",
+            budget_path.display()
+        ));
         return ExitCode::SUCCESS;
     }
     for diagnostic in &over {
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
     }
-    eprintln!(
+    console::error_line(format_args!(
         "{}: {} timing{} over budget",
         budget_path.display(),
         over.len(),
         if over.len() == 1 { "" } else { "s" }
-    );
+    ));
     ExitCode::FAILURE
 }
 
@@ -1895,12 +1906,14 @@ fn run_bake_probes(
     });
     match baked {
         Ok(report) => {
+            // allow-print: the bake report is the command's result
             println!("{}", report.to_json(scene, true, &[]));
             ExitCode::SUCCESS
         }
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             let empty = ludion_engine::ProbeBakeReport::default();
+            // allow-print: the bake report is the command's result
             println!("{}", empty.to_json(scene, false, &[diagnostic]));
             ExitCode::FAILURE
         }
@@ -1914,25 +1927,32 @@ fn run_explain(builder: &EngineBuilder, code: &str) -> ExitCode {
     use ludion_core::{codes, game_codes};
 
     if let Err(invalid) = builder.register_diagnostic_codes() {
-        eprintln!("{invalid}");
+        console::error_line(&invalid);
         return ExitCode::FAILURE;
     }
     let code = code.trim().to_ascii_uppercase();
     if code.is_empty() {
         for entry in codes::CODES.iter().chain(game_codes::all()) {
+            // allow-print: the explanation is the command's result
             println!("{} [{}]: {}", entry.code, entry.severity, entry.title);
         }
         return ExitCode::SUCCESS;
     }
     if let Some(entry) = codes::explain(&code) {
+        // allow-print: the explanation is the command's result
         println!("{} [{}]: {}", entry.code, entry.severity, entry.title);
+        // allow-print: the explanation is the command's result
         println!();
+        // allow-print: the explanation is the command's result
         println!("{}", entry.explanation);
         return ExitCode::SUCCESS;
     }
     if let Some(note) = codes::retired(&code) {
+        // allow-print: the explanation is the command's result
         println!("{code} [retired]: no longer raised");
+        // allow-print: the explanation is the command's result
         println!();
+        // allow-print: the explanation is the command's result
         println!("This code was retired — {note}. Retired codes are never reused.");
         return ExitCode::SUCCESS;
     }
@@ -1949,13 +1969,12 @@ fn run_explain(builder: &EngineBuilder, code: &str) -> ExitCode {
             registered.join(", ")
         )
     };
-    eprintln!(
-        "{}",
+    console::error_line(
         Diagnostic::new(
             code::UNKNOWN_DIAGNOSTIC_CODE,
             format!("unknown diagnostic code: {code}"),
         )
-        .with_help(help)
+        .with_help(help),
     );
     ExitCode::FAILURE
 }
@@ -1988,14 +2007,14 @@ fn run_check_docs(builder: EngineBuilder, scene: &Path) -> ExitCode {
     let engine = match builder.load_scene_file(scene) {
         Ok(engine) => engine,
         Err(diagnostic) => {
-            eprintln!("{diagnostic}");
+            console::error_line(&diagnostic);
             return ExitCode::FAILURE;
         }
     };
 
     let warnings = engine.doc_validation_warnings();
     for warning in warnings {
-        eprintln!("{warning}");
+        console::error_line(warning);
     }
 
     let root = engine.project_root();
@@ -2009,11 +2028,10 @@ fn run_check_docs(builder: EngineBuilder, scene: &Path) -> ExitCode {
         .collect();
     if !unregistered.is_empty() {
         match engine.doc_skip_summary() {
-            Some(summary) => eprintln!("{summary}"),
+            Some(summary) => console::error_line(summary),
             None => {
                 let unvalidated: usize = unregistered.iter().map(|(_, count)| count).sum();
-                eprintln!(
-                    "{}",
+                console::error_line(
                     Diagnostic::new(
                         code::DOC_KIND_NOT_REGISTERED,
                         format!(
@@ -2030,19 +2048,21 @@ fn run_check_docs(builder: EngineBuilder, scene: &Path) -> ExitCode {
                         ),
                     )
                     .with_help(
-                        "register each kind on the game's builder with doc_kind::<T>(\"<kind>\")"
-                    )
+                        "register each kind on the game's builder with doc_kind::<T>(\"<kind>\")",
+                    ),
                 );
             }
         }
         return ExitCode::FAILURE;
     }
     if doc_count == 0 {
+        // allow-print: the summary is the command's result
         println!(
             "check-docs: {}: no game data-docs found — nothing to validate",
             root.display()
         );
     } else {
+        // allow-print: the summary is the command's result
         println!(
             "check-docs: {}: {doc_count} data-doc{} across {} kind{} validated{}",
             root.display(),
@@ -2106,21 +2126,21 @@ fn report_profile_migration(engine: &ludion_engine::Engine) {
     for entry in &migration.entries {
         match entry {
             ProfileMigrationEntry::FieldsDefaulted { fields } => {
-                eprintln!(
+                console::error_line(format_args!(
                     "profile: filled {} new field(s) from defaults: {}",
                     fields.len(),
                     fields.join(", ")
-                );
+                ));
             }
             ProfileMigrationEntry::FieldsDropped { fields } => {
-                eprintln!(
+                console::error_line(format_args!(
                     "profile: dropped {} unknown field(s): {}",
                     fields.len(),
                     fields.join(", ")
-                );
+                ));
             }
             ProfileMigrationEntry::Reset { backup, reason } => {
-                eprintln!("{}", profile_reset_diagnostic(backup, reason));
+                console::error_line(profile_reset_diagnostic(backup, reason));
             }
         }
     }
@@ -2148,7 +2168,7 @@ fn report_boot_warnings(engine: &ludion_engine::Engine) {
         // The wiring site is a `file:line`; normalize Windows backslashes so it reads the same
         // on every platform.
         warning.path = warning.path.map(|path| path.replace('\\', "/"));
-        eprintln!("{warning}");
+        console::error_line(warning);
     }
 }
 

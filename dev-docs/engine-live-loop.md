@@ -89,7 +89,7 @@ server). The two lanes' capacities and what happens to a message next are
 - **Diagnostics are drained in `drain_frame_boundary`**, after the system-panic drain and before
   `drain_scene_switch`: each report becomes one `Event::Log` built by `LogEvent::from_diagnostic` (the
   severity's level, `message` the `Display` rendering, the whole diagnostic in `LogEvent.diagnostic`)
-  **and** one `eprintln!` of the same `Display`, so a host with no client still sees it.
+  **and** one `console::error_line` of the same `Display`, so a host with no client still sees it.
 - **A diagnostic is never hashed, never serialized** — outside the component registry, so it reaches
   neither `WorldHash` nor a snapshot; reporting cannot move a replay.
 - **The latch travels, the queue does not:** `carry_diagnostics` takes it before the driver swap and

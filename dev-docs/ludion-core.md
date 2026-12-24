@@ -13,6 +13,7 @@ description: Foundational types: Diagnostic/L-codes, deterministic collections, 
 - `crates/ludion-core/src/letterbox.rs` — `letterbox()`/`Viewport`, aspect-preserving placement of a fixed-size frame in a surface; shared by `ludion-window`'s presenter/cursor mapping and `ludion-render-graph`'s present target.
 - `crates/ludion-core/src/diagnostics.rs` — `DiagnosticCode` (5-byte inline `L####`) and `Diagnostic` (builder-style, rustc-style `Display`, serde).
 - `crates/ludion-core/src/codes.rs` — `mod code` (the `DiagnosticCode` constants), `CodeEntry`, the `CODES` table, `explain()` / `explain_code()`.
+- `crates/ludion-core/src/console.rs` — `error_line`/`output_line`: a print that ignores a failed write; runtime crates use these, never the std macros (`ci/scripts/diagnostic-prints.mjs`).
 - `crates/ludion-core/src/suggest.rs` — `nearest()`, the shared nearest-match helper behind every "nearest match is \`...\`" help text.
 - `crates/ludion-core/src/collections.rs` — `StableMap<K, V>` / `StableSet<T>`, BTree-backed newtypes with sorted-order iteration.
 - `crates/ludion-core/src/rng.rs` — `DeterministicRng`, hand-rolled PCG32 (PCG-XSH-RR 64/32), two-`u64` serializable state.

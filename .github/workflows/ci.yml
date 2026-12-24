@@ -70,7 +70,8 @@ jobs:
         run: node scripts/ecs-budget.mjs
 
       # No hand-written `error:` / `warning:` print outside the two usage helpers: a runtime failure
-      # is a coded `Diagnostic` printed through `Display`. Mirrors scripts/check.mjs
+      # is a coded `Diagnostic` printed through `Display`. And no bare `print!`/`eprintln!`/`dbg!`
+      # in a runtime crate's `src/`: those panic on a failed write. Mirrors scripts/check.mjs
       # `diagnostic-prints`.
       - name: diagnostic prints
         run: node ci/scripts/diagnostic-prints.mjs

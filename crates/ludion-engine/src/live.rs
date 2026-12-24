@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::panic_payload_text;
@@ -1248,7 +1249,7 @@ impl TickTrace {
         } else {
             0.0
         };
-        eprintln!(
+        console::error_line(format_args!(
             "[ludion-tick-trace] reason={reason} ticks={} intended_period_ms={:.3} \
              mean_period_ms={mean_period_ms:.3} lateness_p50_ms={:.3} lateness_p95_ms={:.3} \
              lateness_max_ms={:.3}",
@@ -1256,8 +1257,8 @@ impl TickTrace {
             self.intended_period_ms,
             self.lateness_percentile_ms(0.50, total),
             self.lateness_percentile_ms(0.95, total),
-            self.lateness_max_ms,
-        );
+            self.lateness_max_ms
+        ));
     }
 }
 

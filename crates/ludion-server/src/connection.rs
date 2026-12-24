@@ -56,6 +56,7 @@ use crossbeam_channel::{RecvTimeoutError, Sender, TryRecvError};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::Dispatched;
 use ludion_engine::live::{CommandResult, ReplyReceiver, StampedCommand};
@@ -243,10 +244,10 @@ async fn accept_loop_with<L: Accept>(
                     failures += 1;
                     if reported != Some(error.kind()) {
                         reported = Some(error.kind());
-                        eprintln!("{}", accept_failed(&error));
+                        console::error_line(accept_failed(&error));
                     }
                     if failures >= policy.failure_limit {
-                        eprintln!("{}", accept_abandoned(&error, failures));
+                        console::error_line(accept_abandoned(&error, failures));
                         // The one stop seam: the same `engine.shutdown` a wire client sends, through
                         // the same queue, so whoever waits on `Server::wire_shutdown` runs the
                         // ordinary graceful teardown. The reply is discarded — nobody asked.
@@ -1150,7 +1151,7 @@ async fn read_text(
                 let diagnostic = message_too_large(format!(
                     "a client sent a message of {size} bytes, over the {max_size}-byte wire limit"
                 ));
-                eprintln!("{diagnostic}");
+                console::error_line(&diagnostic);
                 return None;
             }
             Some(Err(_)) => return None,
@@ -1297,7 +1298,7 @@ fn check_origin(
         return Ok(response);
     }
     let diagnostic = origin_refused(origin.flatten());
-    eprintln!("{diagnostic}");
+    console::error_line(&diagnostic);
     let mut refusal = ErrorResponse::new(Some(diagnostic.to_string()));
     *refusal.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
     Err(refusal)

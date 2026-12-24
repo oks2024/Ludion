@@ -396,7 +396,8 @@ const ecsBudgetStep = { name: 'ecs-budget', cmd: 'node', args: ['scripts/ecs-bud
 // the tests that put a device on the card, and `ludion.h` vs `ffi.rs`. Mirrors ci.yml's `lists in step`.
 const listsInStepStep = { name: 'lists-in-step', cmd: 'node', args: ['scripts/lists-in-step.mjs'], log: 'lists-in-step.log' };
 // No hand-written `error:` / `warning:` print outside the two usage helpers: a runtime failure is a coded
-// `Diagnostic` printed through `Display`. Mirrors ci.yml's `diagnostic prints`.
+// `Diagnostic` printed through `Display`. And no bare `print!`/`eprintln!`/`dbg!` in a runtime crate's
+// `src/`: those panic on a failed write. Mirrors ci.yml's `diagnostic prints`.
 const diagnosticPrintsStep = { name: 'diagnostic-prints', cmd: 'node', args: ['ci/scripts/diagnostic-prints.mjs'], log: 'diagnostic-prints.log' };
 // No direct `fs::write` / `fs::copy` / `File::create` in non-test code of the five writer crates: files go through
 // `ludion_core::atomic`. Mirrors ci.yml's `atomic writes`.

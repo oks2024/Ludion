@@ -37,6 +37,7 @@ pub mod bless;
 pub mod codes;
 pub mod collections;
 pub mod color;
+pub mod console;
 pub mod cursor;
 pub mod diagnostics;
 pub mod game_codes;

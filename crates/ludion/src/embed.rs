@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::letterbox::HostRect;
 use ludion_engine::CursorGrab;
@@ -795,7 +796,7 @@ impl Embedded {
             Stopper::Sim(signal) => match join_sim(self.boot, SIM_STOP_GRACE, &signal) {
                 Ok(joined) => joined,
                 Err(stuck) => {
-                    eprintln!("{stuck}");
+                    console::error_line(stuck);
                     return ExitCode::FAILURE;
                 }
             },
@@ -807,10 +808,7 @@ impl Embedded {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(payload) => {
-                eprintln!(
-                    "{}",
-                    ludion_engine::live::sim_thread_panicked(payload.as_ref())
-                );
+                console::error_line(ludion_engine::live::sim_thread_panicked(payload.as_ref()));
                 ExitCode::FAILURE
             }
         }
@@ -827,7 +825,7 @@ impl Embedded {
             #[cfg(feature = "wire")]
             Stopper::Listener(_) => Activity::Stopping,
         };
-        eprintln!("{}", sim_thread_stuck(activity, waited));
+        console::error_line(sim_thread_stuck(activity, waited));
         ExitCode::FAILURE
     }
 
@@ -1170,7 +1168,7 @@ fn host_listener(
 }
 
 fn fail(message: impl std::fmt::Display) -> bool {
-    eprintln!("{message}");
+    console::error_line(message);
     false
 }
 

@@ -185,7 +185,7 @@ const ITEM_HEADER =
 
 // The `#[cfg(test)]`-style items of a file: byte ranges that are test code, and the out-of-line
 // modules (`mod NAME;`) that make another file test-only, with their `#[path]` if any.
-function testItems(original) {
+export function testItems(original) {
   const stripped = strip(original);
   const ranges = [];
   const modules = [];
@@ -243,18 +243,41 @@ export function findWrites(text) {
   return hits;
 }
 
-// Files the test-only `mod NAME;` declarations in `text` (read from `file`) point at.
-function testOnlyFiles(file, text) {
+// Files the `mod NAME;` declarations `modules` of `file` point at.
+function moduleFiles(file, modules) {
   const dir = path.dirname(file);
   const base = path.basename(file);
   const stem = base.replace(/\.rs$/, '');
   const home = ['lib.rs', 'main.rs', 'mod.rs'].includes(base) ? dir : path.join(dir, stem);
   const found = [];
-  for (const { name, pathAttr } of testItems(text).modules) {
+  for (const { name, pathAttr } of modules) {
     const candidates = pathAttr
       ? [path.resolve(dir, pathAttr)]
       : [path.join(home, `${name}.rs`), path.join(home, name, 'mod.rs')];
     found.push(...candidates.filter(existsSync));
+  }
+  return found;
+}
+
+// Every `mod NAME;` in `text`, with its `#[path]` if any.
+function declaredModules(text) {
+  const stripped = strip(text);
+  const decl = /(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g;
+  return [...text.matchAll(decl)]
+    .filter((m) => stripped[m.index] !== ' ')
+    .map((m) => ({ pathAttr: m[1] ?? null, name: m[2] }));
+}
+
+// The resolved paths of the files among `texts` (path to source) that are test code: those a
+// test-only `mod NAME;` declares, and every module those declare in turn.
+export function testOnlyFiles(texts) {
+  const found = new Set();
+  const queue = [...texts].flatMap(([file, text]) => moduleFiles(file, testItems(text).modules));
+  while (queue.length) {
+    const file = path.resolve(queue.pop());
+    if (found.has(file)) continue;
+    found.add(file);
+    queue.push(...moduleFiles(file, declaredModules(readFileSync(file, 'utf8'))));
   }
   return found;
 }
@@ -303,8 +326,7 @@ export function runGate({ root = REPO_ROOT, roots = ROOTS, scriptRoots = SCRIPT_
   const errors = [];
   const files = roots.map((r) => path.join(root, r)).filter(existsSync).flatMap(rustFiles);
   const texts = new Map(files.map((f) => [f, readFileSync(f, 'utf8').replace(/\r\n/g, '\n')]));
-  const exempt = new Set();
-  for (const [file, text] of texts) for (const f of testOnlyFiles(file, text)) exempt.add(path.resolve(f));
+  const exempt = testOnlyFiles(texts);
   const used = new Set();
   let scanned = 0;
   for (const [file, text] of texts) {

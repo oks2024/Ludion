@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use ludion_core::codes::code;
+use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::live::SIM_STOP_GRACE;
 use ludion_engine::{CursorGrab, CursorMode};
@@ -129,10 +130,9 @@ pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowR
     let event_loop = match EventLoop::<HostEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(e) => {
-            eprintln!(
-                "{}",
-                unavailable(format!("could not create the OS event loop: {e}"))
-            );
+            console::error_line(unavailable(format!(
+                "could not create the OS event loop: {e}"
+            )));
             return ExitCode::FAILURE;
         }
     };
@@ -154,7 +154,7 @@ pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowR
         match chrome::resolve_startup_fullscreen(options.fullscreen, fullscreen_default) {
             Ok(fullscreen) => fullscreen,
             Err(diagnostic) => {
-                eprintln!("{diagnostic}");
+                console::error_line(diagnostic);
                 return ExitCode::FAILURE;
             }
         };
@@ -235,14 +235,13 @@ pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowR
         None => ExitCode::SUCCESS,
     };
     if let Err(e) = loop_result {
-        eprintln!(
-            "{}",
-            unavailable(format!("the window event loop exited with an error: {e}"))
-        );
+        console::error_line(unavailable(format!(
+            "the window event loop exited with an error: {e}"
+        )));
         return ExitCode::FAILURE;
     }
     if let Some(diagnostic) = fatal {
-        eprintln!("{diagnostic}");
+        console::error_line(diagnostic);
         return ExitCode::FAILURE;
     }
     stopped

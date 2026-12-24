@@ -18,7 +18,7 @@ import { runGate as mapGate } from '../../scripts/map-drift.mjs';
 import { runGate as voxelGate } from '../../scripts/voxel-drift.mjs';
 import { findScriptWrites, findWrites, runGate as atomicGate } from './atomic-writes.mjs';
 import { writeFileAtomic } from '../../scripts/atomic-write.mjs';
-import { findPrefixedPrints, findUncodedFailurePrints, scanFiles } from './diagnostic-prints.mjs';
+import { findPrefixedPrints, findUncodedFailurePrints, runBarePrintGate, scanFiles } from './diagnostic-prints.mjs';
 import { findScheduleText, scanFiles as scheduleFiles, unallowedHits, ALLOWLIST as SCHEDULE_ALLOWLIST } from './schedule-comments.mjs';
 import { BEGIN as CG_BEGIN, END as CG_END, checkCrateGraph, renderEdges, spliceEdges } from '../../scripts/crate-graph-edges.mjs';
 import { checkDocCitations } from '../../scripts/doc-citations.mjs';
@@ -556,6 +556,81 @@ test('diagnostic-prints flags a codeless failure print and nothing else', () => 
   assert.equal(hits('eprintln!("{diagnostic}");'), 0);
   assert.equal(hits('let m = format!("could not x");'), 0);
   assert.equal(hits('println!("failed {stem}");'), 0);
+});
+
+test('diagnostic-prints refuses a bare print in the source of any crate that is not a tool', () => {
+  const root = scratchTree({
+    'crates/ludion-engine/src/lib.rs': [
+      '//! println!("in a doc comment");',
+      'fn a() { eprintln!("planted"); }',
+      'fn b() -> &\'static str { "println!(x)" }',
+      '#[cfg(test)]',
+      'mod tests { fn t() { println!("in a test"); } }',
+      '#[cfg(test)]',
+      'mod plain;',
+      '#[cfg(all(test, feature = "x"))]',
+      '#[path = "elsewhere.rs"]',
+      'mod moved;',
+      '',
+    ].join('\n'),
+    'crates/ludion-engine/src/plain.rs': 'mod nested;\nfn t() { eprintln!("test file"); }\n',
+    'crates/ludion-engine/src/plain/nested.rs': 'fn t() { eprintln!("its child"); }\n',
+    'crates/ludion-engine/src/elsewhere.rs': 'fn t() { dbg!(1); }\n',
+    'crates/ludion-new/src/deep/mod.rs': 'fn n() {\n    std::print!("new crate");\n    dbg!(2);\n}\n',
+    'crates/ludion-tool/src/main.rs': 'fn main() { println!("a tool"); }\n',
+  });
+  try {
+    const { errors } = runBarePrintGate({ root, toolCrates: { 'ludion-tool': 'never in a game host' } });
+    assert.deepEqual(errors.map((e) => e.split(': ')[0]).sort(), [
+      'crates/ludion-engine/src/lib.rs:2',
+      'crates/ludion-new/src/deep/mod.rs:2',
+      'crates/ludion-new/src/deep/mod.rs:3',
+    ]);
+    assert.match(errors[0], /ludion_core::console::error_line.*output_line.*panics/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('diagnostic-prints allows one marked line, and refuses a mark with no reason or no print', () => {
+  const run = (text) => {
+    const root = scratchTree({ 'crates/c/src/lib.rs': text });
+    try {
+      return runBarePrintGate({ root, toolCrates: {} }).errors;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  assert.deepEqual(run('fn a() { println!("r"); } // allow-print: a result\n'), []);
+  assert.deepEqual(run('// allow-print: a result\nprintln!(\n    "r"\n);\n'), []);
+  for (const mark of ['// allow-print', '// allow-print:', '// allow-print:   ']) {
+    const errors = run(`${mark}\nprintln!("r");\n`);
+    assert.equal(errors.length, 1, errors.join('\n'));
+    assert.match(errors[0], /^crates\/c\/src\/lib\.rs:1: .*reason/);
+  }
+  assert.match(run('// allow-print: nothing here\nfn a() {}\n')[0], /^crates\/c\/src\/lib\.rs:1: .*covers no print/);
+  // A trailing mark covers its own line only; a mark above covers one line.
+  assert.match(run('println!("a"); // allow-print: a\nprintln!("b");\n')[0], /lib\.rs:2: /);
+  assert.match(run('// allow-print: a\nprintln!("a");\nprintln!("b");\n')[0], /lib\.rs:3: /);
+  // A mark quoted in a string is not a mark.
+  assert.match(run('println!("// allow-print: no");\n')[0], /lib\.rs:1: /);
+});
+
+test('diagnostic-prints bare-print lane fails when it sees no files', () => {
+  const root = scratchTree({ 'crates/c/readme.txt': 'x\n' });
+  try {
+    assert.match(runBarePrintGate({ root, toolCrates: {} }).errors.join('\n'), /saw no Rust files/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('diagnostic-prints flags a hand-written prefix passed to the console functions', () => {
+  const hits = (text) => findPrefixedPrints(text).length;
+  assert.equal(hits('console::error_line("error: x");'), 1);
+  assert.equal(hits('console::error_line(format_args!("warning: {m}"));'), 1);
+  assert.equal(hits('console::output_line(\n    "error[L0001]: x",\n);'), 1);
+  assert.equal(hits('console::error_line(diagnostic);'), 0);
 });
 
 test('diagnostic-prints passes on the tree', () => {
