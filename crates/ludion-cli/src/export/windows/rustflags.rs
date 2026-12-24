@@ -601,7 +601,7 @@ mod tests {
             "build.rustflags = ['--cfg', 'outer']\n",
         );
         tree.write("outer/game/.cargo/config.toml", cfg);
-        let file = tree.root.join("outer/.cargo/config.toml");
+        let file = tree.root.join("outer").join(".cargo").join("config.toml");
         for (env, named) in [
             (vec![], file.display().to_string()),
             (

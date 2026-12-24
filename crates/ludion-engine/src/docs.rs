@@ -14,7 +14,7 @@
 //! names `T`, so this module owns the one place `T`'s fields are known — deserialization.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, Severity};
@@ -710,6 +710,20 @@ pub(crate) fn doc_key(root: &Path, abs: &Path) -> Option<String> {
     Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
+/// [`doc_key`] of a reload path, absolute or relative to `root`.
+pub(crate) fn reload_doc_key(root: &Path, incoming: &str) -> Option<String> {
+    // Normalizing a verbatim or UNC path turns its prefix into one that no longer names the file.
+    let keep_spelling = matches!(
+        Path::new(incoming).components().next(),
+        Some(Component::Prefix(prefix)) if !matches!(prefix.kind(), Prefix::Disk(_))
+    );
+    if keep_spelling {
+        doc_key(root, Path::new(incoming))
+    } else {
+        doc_key(root, &root.join(ludion_core::paths::normalize(incoming)))
+    }
+}
+
 /// Walks the content `root` recursively and rebuilds every registered kind's [`DocStore<T>`] from
 /// the docs it finds — the engine's boot/reset doc-load step.
 ///
@@ -1056,5 +1070,18 @@ mod tests {
             ludion_scene::kind_entry(crate::builder::PATTERN_KIND).is_some_and(|k| k.doc_store)
         );
         assert!(!super::is_engine_kind(crate::builder::PATTERN_KIND));
+    }
+
+    #[test]
+    fn a_unc_reload_path_keys_relative_to_a_unc_root() {
+        let root = std::path::Path::new(r"\\server\share\game");
+        // Only where a UNC path is absolute.
+        if !root.is_absolute() {
+            return;
+        }
+        assert_eq!(
+            super::reload_doc_key(root, r"\\server\share\game\levels\a.yaml").as_deref(),
+            Some("levels/a.yaml")
+        );
     }
 }

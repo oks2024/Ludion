@@ -7051,8 +7051,7 @@ impl Engine {
             return Ok(None);
         };
         // The watcher reports absolute paths, and layers are content-relative.
-        let root = self.project_root.as_path();
-        let key = crate::docs::doc_key(root, &root.join(ludion_core::paths::normalize(path)))
+        let key = crate::docs::reload_doc_key(&self.project_root, path)
             .unwrap_or_else(|| ludion_scene::normalize_prefab_path(path));
         if !held.layers.contains(&key) {
             return Ok(None);

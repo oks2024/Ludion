@@ -40,7 +40,7 @@ use ludion_core::atomic::write_atomic;
 use ludion_core::codes::code::{IMPORT_OUTPUT_IO, IMPORT_SYNC_REFUSED};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ownership;
-use ludion_core::paths::{PathRefusal, stem_refusal};
+use ludion_core::paths::{PathRefusal, slash, stem_refusal};
 
 use crate::cook::{
     CookOutcome, CookRequest, CookTree, Walked, check_roots, cook_project, store_dir, walk_links,
@@ -382,7 +382,7 @@ fn owner(to: &Path, previous: Option<&Record>, stem: &str) -> Owner {
     }
     match unread {
         Some(error) => Owner::Unknown(refused(
-            format!("could not read `{}`: {error}", dest.display()),
+            format!("could not read `{}`: {error}", slash(&dest)),
             "check its permissions and that nothing holds it open, then run `ludion sync` again",
         )),
         None => Owner::Foreign,
@@ -932,7 +932,7 @@ fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome)
                 refused(
                     format!(
                         "`{}` exists and the sync did not make it",
-                        table.to.join(stem).display()
+                        slash(&table.to.join(stem))
                     ),
                     "move it elsewhere or rename the source; delete it only if nothing in it was \
                      made by hand",
@@ -1204,14 +1204,14 @@ fn swap_in(staging: &Path, dest: &Path, old: &Path) -> Result<(), Diagnostic> {
                 IMPORT_OUTPUT_IO,
                 format!(
                     "could not rename `{}` ({error}), and could not restore the previous tree from `{}` ({restore})",
-                    staging.display(),
-                    old.display()
+                    slash(staging),
+                    slash(old)
                 ),
             )
             .with_help(format!(
                 "move `{}` back to `{}`, or run `ludion sync` to re-import",
-                old.display(),
-                dest.display()
+                slash(old),
+                slash(dest)
             )));
         }
         return Err(io_failure("rename", staging, &error));

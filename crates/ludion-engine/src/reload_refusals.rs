@@ -131,8 +131,7 @@ impl Engine {
 
     /// The content-relative key of an `asset.reload` path, `None` outside the content root.
     fn reload_key(&self, path: &str) -> Option<String> {
-        let root = self.project_root();
-        crate::docs::doc_key(root, &root.join(ludion_core::paths::normalize(path)))
+        crate::docs::reload_doc_key(self.project_root(), path)
     }
 
     /// Records the outcome of an `asset.reload` of `path`.
@@ -290,6 +289,34 @@ mod tests {
 
         write("format: 1\nkind: weapon\ndamage: 2.0\n");
         watched(&mut engine, "bow.yaml");
+        assert!(reload_refusals(engine.world()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refusal_named_by_an_absolute_path_is_keyed_relative_to_the_root() {
+        let dir =
+            std::env::temp_dir().join(format!("ludion-refusal-absolute-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |text: &str| std::fs::write(dir.join("bow.yaml"), text).unwrap();
+        write("format: 1\nkind: weapon\ndamage: 1.0\n");
+        let mut engine = Engine::builder()
+            .doc_kind::<Weapon>("weapon")
+            .project_root(&dir)
+            .build()
+            .unwrap();
+        let absolute = std::fs::canonicalize(dir.join("bow.yaml")).unwrap();
+        let absolute = absolute.to_str().unwrap();
+
+        write("format: 1\nkind: weapon\ndamage: heavy\n");
+        watched(&mut engine, absolute);
+        let refused = reload_refusals(engine.world());
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].path(), "bow.yaml");
+
+        write("format: 1\nkind: weapon\ndamage: 2.0\n");
+        watched(&mut engine, absolute);
         assert!(reload_refusals(engine.world()).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

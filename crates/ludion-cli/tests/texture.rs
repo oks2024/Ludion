@@ -974,7 +974,7 @@ fn a_folder_without_a_list_is_refused_once_naming_what_is_in_the_way() {
     assert!(!output.status.success(), "{message}");
     assert_eq!(message.matches("L0030").count(), 1, "{message}");
     for part in [
-        text(&art),
+        ludion_core::paths::slash(&art).as_str(),
         "maps.png",
         "steps.png",
         "tiling_base_color.png",
