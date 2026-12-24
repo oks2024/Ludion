@@ -23,6 +23,7 @@ mod film;
 mod gpu_cull;
 mod grain_motion;
 mod lit_additive;
+mod lod_maps;
 mod lut;
 mod medium_scatter;
 mod mesh_medium;

@@ -113,6 +113,7 @@ and strictly decreasing. A level is an ordinary mesh document with no `lods`, an
 `alpha_mode`, `alpha_cutoff`, `double_sided`, `rim`, texture slots and (if skinned) identical `joints`,
 so it draws through the base's pipeline and bone palette. A bad chain is `L1395`, a mismatched level
 `L1396`; the cull pass picks the level per instance and view (`ludion docs culling`).
+A level fills the base's texture slots but may name its own images: one atlas per level is normal.
 
 ## Cutout and double-sided
 

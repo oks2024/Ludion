@@ -3344,7 +3344,8 @@ impl Renderer {
         buffer
     }
 
-    /// Uploads every material map the scene's asset meshes reference through the
+    /// Uploads every material map the scene's asset meshes and their coarser levels
+    /// ([`MeshData::lods`]) reference through the
     /// `(content hash, sRGB, encoding)` cache — [`Renderer::resolve_textures`]'s policy exactly: a main frame evicts what it
     /// does not reference, upload the rest on a miss. Fills the cache rather than returning
     /// anything: what reads it is [`Renderer::material_bind_group`], per *mesh*, not per scene index.
@@ -3358,6 +3359,7 @@ impl Renderer {
                 .mesh_assets
                 .iter()
                 .chain(&scene.prewarm)
+                .flat_map(|m| std::iter::once(&**m).chain(m.lods.iter().map(|lod| &*lod.mesh)))
                 .filter_map(|m| m.textures.as_ref())
                 .flat_map(material_maps);
             let decal = scene.decals.iter().flat_map(|d| decal_maps(&d.maps));
@@ -3460,9 +3462,9 @@ impl Renderer {
     /// per-texture sampler, but a material whose maps disagree about tiling is pathological, and the
     /// base-colour map is the one whose tiling is authored deliberately.
     ///
-    /// A map missing from the cache leaves its slot at the default and its flag bit clear — the frame's
-    /// [`Renderer::resolve_mesh_textures`] has uploaded every referenced map, so this is unreachable,
-    /// and an untextured draw is the right way to be wrong.
+    /// The frame's [`Renderer::resolve_mesh_textures`] has uploaded every referenced map, so a miss
+    /// breaks that contract; release leaves the slot at the default and its flag bit clear, an
+    /// untextured draw being the right way to be wrong.
     fn material_bind_group(
         &self,
         device: &wgpu::Device,
@@ -3493,6 +3495,10 @@ impl Renderer {
                     continue;
                 };
                 let Some(uploaded) = cache.get(&mesh_texture_key(map, srgb, cutoff)) else {
+                    debug_assert!(
+                        false,
+                        "a material map was not uploaded before its bind group"
+                    );
                     continue;
                 };
                 views[slot] = &uploaded.view;

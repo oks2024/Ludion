@@ -186,6 +186,7 @@ const GPU_FILE_EXEMPT = new Map([
   ['crates/ludion-renderer/src/render/tests/clouds.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/clouds_billboards.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/lit_additive.rs', 'skip_or_renderer in render.rs puts the device up'],
+  ['crates/ludion-renderer/src/render/tests/lod_maps.rs', 'renderer_or_skip in render/tests.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/shaft_layer.rs','skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/medium_scatter.rs','skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/skin_bounds.rs','skip_or_renderer in render.rs puts the device up'],
