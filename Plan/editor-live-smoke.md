@@ -290,3 +290,11 @@ Run each on Windows and macOS, once with a clean session (ran, never edited: not
 - [ ] Drag a slider and close the window at once: no question, and the file holds the last value.
 
 Known limits: quitting from the macOS Dock and logging out do not ask; a host write slower than the 3 s flush limit can still land after Discard.
+
+## Full copy of a based scene
+A project whose default scene `main.yaml` has `base:`, served by `ludion dev`, the editor attached, no `main-full.yaml` in the scene folder:
+- [ ] Move an own entity, then touch a source file so the game restarts and restores. The scene still shows unsaved.
+- [ ] Ctrl+S (**Save anyway** if asked about the played world): the question **Save a full copy?** names `main-full.yaml`, Cancel focused. Cancel: no new file, `main.yaml` untouched, the scene still unsaved.
+- [ ] Save again, **Save a full copy**: `main-full.yaml` exists with no `base:`, `main.yaml` is untouched, the banner names the copy, the scene picker label follows it and the unsaved mark is gone.
+- [ ] Move an entity and Save: `main-full.yaml` changes, and nothing is asked about the base.
+- [ ] Load `main.yaml`, repeat the edit and restart, then close the window: **Save**, then **Save a full copy**. The window closes, `main-full-2.yaml` holds the edit, `main.yaml` is untouched.

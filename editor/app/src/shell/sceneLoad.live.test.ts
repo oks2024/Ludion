@@ -82,6 +82,7 @@ describe.skipIf(unavailable !== null)(
             onPlayedConfirmed: (at) => {
               start = nextStart(start, { type: 'confirmed', frame: at });
             },
+            takenPaths: async () => [],
           });
           expect(result.kind).toBe('saved');
           if (result.kind === 'saved') start = nextStart(start, { type: 'saved', frame: result.frame });

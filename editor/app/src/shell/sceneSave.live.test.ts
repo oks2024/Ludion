@@ -1,10 +1,11 @@
 // The played question against a real engine: it comes once for a game that has run, not again while
-// the sim is paused however much is edited, and again once the world has advanced.
+// the sim is paused however much is edited, and again once the world has advanced. And the full copy
+// of a based scene whose base record a restore lost.
 //
-// Starts its own running server (`editor/liveEngine.ts`) over a temporary copy of the gallery and
-// writes only there.
+// Starts its own server (`editor/liveEngine.ts`) over a temporary project folder and writes only
+// there.
 
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -73,6 +74,7 @@ describe.skipIf(unavailable !== null)(
             onPlayedConfirmed: (at) => {
               start = nextStart(start, { type: 'confirmed', frame: at });
             },
+            takenPaths: async () => [],
           });
           expect(result.kind).toBe('saved');
           if (result.kind === 'saved') start = nextStart(start, { type: 'saved', frame: result.frame });
@@ -92,6 +94,111 @@ describe.skipIf(unavailable !== null)(
         await playPast(paused);
         await save();
         expect(asked).toBe(2);
+      } finally {
+        client.close();
+        child.kill();
+      }
+    }, 120_000);
+  },
+);
+
+const BASE = `format: 1
+seed: 7
+entities:
+  - name: eye
+    components:
+      Transform: {}
+      Camera: {}
+  - name: sun
+    components:
+      DirectionalLight: {}
+`;
+
+/** A scene over `base.yaml` with one entity of its own. */
+const based = (own: string): string => `format: 1
+base: base.yaml
+entities:
+  - name: ${own}
+    components:
+      Transform: {}
+`;
+
+describe.skipIf(unavailable !== null)(
+  `a full copy against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
+  () => {
+    const temp = mkdtempSync(join(tmpdir(), 'ludion-copy-'));
+    writeFileSync(join(temp, 'base.yaml'), BASE);
+    writeFileSync(join(temp, 'variant.yaml'), based('crate'));
+    writeFileSync(join(temp, 'other.yaml'), based('gate'));
+    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+
+    it('writes the copy, leaves the scene and its base alone, then saves the copy unasked', async () => {
+      const bytes = () => ['base.yaml', 'variant.yaml'].map((file) => readFileSync(join(temp, file)));
+      const { url, child } = await serve(join(temp, 'variant.yaml'), { paused: true });
+      const client = new ProtocolClient();
+      try {
+        await client.connect(url);
+        const load = (path: string) => client.call({ method: 'scene.load', params: { path } });
+        await load('variant.yaml');
+        const taken = await client.call({ method: 'engine.snapshot' });
+        if (taken.kind !== 'snapshot') throw new Error(`no snapshot: ${taken.kind}`);
+        await load('other.yaml');
+        await client.call({ method: 'engine.restore', params: { snapshot: taken.snapshot } });
+
+        const listed = (await client.call({
+          method: 'query.entities',
+          params: { filter: ['Name'], include: ['Name'] },
+        })) as unknown as { entities: { entity: { index: number; generation: number }; components: { Name: string } }[] };
+        const crate = listed.entities.find((e) => e.components.Name === 'crate')!.entity;
+        const move = (x: number) =>
+          client.call({
+            method: 'component.set',
+            params: { entity: crate, component: 'Transform', value: { translation: [x, 0, 0] } },
+          });
+
+        const before = bytes();
+        const asked: string[] = [];
+        const saver = createSceneSaver();
+        const save = (path: string) =>
+          saver(
+            {
+              path,
+              generator: { kind: 'none' },
+              dirty: true,
+              startFrame: () => null,
+              scene: () => 0,
+              settleCompare: () => Promise.resolve(),
+              load,
+              call: (command, onRequestId) => client.callFull(command, onRequestId),
+              choose: (request) => {
+                asked.push(request.title);
+                return Promise.resolve('copy');
+              },
+              onSaveStarted: () => () => {},
+              onPlayedConfirmed: () => {},
+              takenPaths: async () => readdirSync(temp).filter((file) => file.endsWith('.yaml')),
+            },
+            { playedAccepted: true },
+          );
+
+        await move(3.5);
+        const first = await save('variant.yaml');
+        expect(first).toMatchObject({ kind: 'saved', copyPath: 'variant-full.yaml' });
+        expect(asked).toEqual(['Save a full copy?']);
+        const copy = (): string => readFileSync(join(temp, 'variant-full.yaml'), 'utf8');
+        expect(copy()).not.toContain('base:');
+        for (const name of ['eye', 'sun', 'crate']) expect(copy()).toContain(`name: ${name}`);
+        expect(copy()).not.toContain('name: gate');
+        expect(copy()).toContain('3.5');
+        expect(bytes()).toEqual(before);
+
+        await move(4.5);
+        const second = await save('variant-full.yaml');
+        expect(second).toMatchObject({ kind: 'saved' });
+        expect(second).not.toHaveProperty('copyPath');
+        expect(asked).toHaveLength(1);
+        expect(copy()).toContain('4.5');
+        expect(bytes()).toEqual(before);
       } finally {
         client.close();
         child.kill();

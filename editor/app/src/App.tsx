@@ -47,7 +47,7 @@ import { openFiles, type KeptText } from './editor/systems/openFiles';
 import { listSessions } from './terminal/sessions';
 import { VIEWS } from './shell/views';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { GAME_SLOT, onStageStatus, stageStart, stageStatus, stageStop, type StagePhase, type StageStatus } from './shell/host';
+import { GAME_SLOT, listEditorDir, onStageStatus, stageStart, stageStatus, stageStop, type StagePhase, type StageStatus } from './shell/host';
 import { autoAttachUrl, dropsSession, gameCard, gameOpts, type ConnectionState, type GameAction } from './shell/gameSession';
 import { sceneChangeOutcome } from './shell/sceneChange';
 import { StageSlotCard } from './editor/voxel/StageSlotCard';
@@ -75,6 +75,7 @@ import { loadScene } from './shell/sceneLoad';
 import { createSceneSaver, probePlayed, type SaveOptions, type SaveResult } from './shell/sceneSave';
 import { generatorOf, saveGate, type GeneratorState } from './shell/sceneList';
 import { saveFindings } from './shell/saveResult';
+import { savedCopyNotice } from './shell/fullCopy';
 
 /** The editor's play/edit toggle (Plan/phase-6-editing.md design decision #6). Edit mode pausing the
  *  sim is an editor convention enforced here, not by the engine -- a running world stays editable
@@ -1126,6 +1127,12 @@ export default function App() {
           load: loadMainScene,
           call: (command, onRequestId) => active.callFull(command, onRequestId),
           choose,
+          takenPaths: async () => {
+            if (sceneRoot === '') {
+              throw new Error('no scene folder to list');
+            }
+            return (await listEditorDir(sceneRoot, '.yaml')).map((entry) => entry.relPath);
+          },
           // Registered before the send, so the resulting `scene.changed` is recognized as ours.
           onSaveStarted: (id, path) => {
             sentId = id;
@@ -1141,7 +1148,11 @@ export default function App() {
             startFrameRef.current = nextStart(startFrameRef.current, { type: 'saved', frame: result.frame });
           }
           setSaveConflict(false);
-          setSessionError(saveFindings(result.body));
+          setSessionError(
+            result.copyPath === undefined
+              ? saveFindings(result.body)
+              : savedCopyNotice(saveFindings(result.body), result.copyPath),
+          );
           if (sentId !== null) {
             dispatchWork({ type: 'saved', id: sentId });
           }
@@ -1163,7 +1174,7 @@ export default function App() {
       }
       return result;
     },
-    [saver, savePath, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene],
+    [saver, savePath, sceneRoot, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene],
   );
 
   // The question every way out asks (`shell/leave.ts`), rebuilt each render so that it reads the

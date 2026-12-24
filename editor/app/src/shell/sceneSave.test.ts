@@ -6,6 +6,8 @@ import type { ChoiceRequest } from './choice';
 import { beginCompare, CompareHolds, endCompare } from '../editor/compare';
 import { ProtocolError } from '../protocol/client';
 import { clientChanged } from './clientChange';
+import { sceneChangeOutcome } from './sceneChange';
+import { INITIAL_SESSION, isDirty, reduceSession, type SessionEvent } from './session';
 
 const ACK = { kind: 'ack' } as unknown as ResponseBody;
 
@@ -47,6 +49,7 @@ function rig(
     },
     onSaveStarted: () => () => {},
     onPlayedConfirmed: () => {},
+    takenPaths: () => Promise.resolve(['main.yaml']),
     load: async (path) => {
       sent.push({ method: 'scene.load', params: { path } });
     },
@@ -568,5 +571,237 @@ describe('how often the played question comes', () => {
     world.frameFails = false;
     await save();
     expect(asked()).toBe(2);
+  });
+});
+
+const BASE_LOST = new ProtocolError({ code: 'L3060', message: 'the base record is gone' });
+
+/** `scene.check` on a path with no file. */
+const ABSENT = { kind: 'scene_checked', valid: false, diagnostics: [{ code: 'L1015' }] } as unknown as ResponseBody;
+
+/** An engine that lost the base of `main.yaml`: it refuses that path and takes any other. */
+function baseLost(
+  over: Parameters<typeof rig>[0] & {
+    copyError?: Error;
+    /** The `scene.check` answer, by path and by how often that path was asked. */
+    check?: (path: string, nth: number) => ResponseBody | Error;
+  } = {},
+) {
+  const sent: Command[] = [];
+  const started: string[] = [];
+  const undone: string[] = [];
+  const { copyError, check = () => ABSENT, ...rest } = over;
+  const checked: string[] = [];
+  const made = rig({
+    answer: 'copy',
+    call: (command, onRequestId) => {
+      sent.push(command);
+      onRequestId?.(sent.length);
+      if (command.method === 'scene.check') {
+        const { path } = command.params;
+        checked.push(path);
+        const answer = check(path, checked.filter((other) => other === path).length);
+        return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ body: answer, frame: 40 });
+      }
+      if (command.method === 'scene.save') {
+        const { path } = command.params as { path: string };
+        if (path === 'main.yaml') return Promise.reject(BASE_LOST);
+        if (copyError !== undefined) return Promise.reject(copyError);
+      }
+      return Promise.resolve({ body: ACK, frame: 40 });
+    },
+    onSaveStarted: (_id, path) => {
+      started.push(path);
+      return () => undone.push(path);
+    },
+    ...rest,
+  });
+  const saves = () => sent.filter((c) => c.method === 'scene.save').map((c) => c.params);
+  return { ...made, saves, started, undone, checked };
+}
+
+describe('a save refused because the base is lost', () => {
+  it.each([{}, { force: true }])('asks, and Cancel sends nothing more (%o)', async (options) => {
+    const { deps, asked, saves, undone } = baseLost({ answer: 'cancel' });
+    await expect(createSceneSaver()(deps, options)).resolves.toEqual({ kind: 'cancelled' });
+    expect(asked.map((q) => q.title)).toEqual(['Save a full copy?']);
+    expect(saves()).toHaveLength(1);
+    expect(undone).toEqual(['main.yaml']);
+  });
+
+  it('a question already open sends nothing more', async () => {
+    const { deps, saves } = baseLost({ answer: null });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'cancelled' });
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('copy sends one forced save to a free name and never forces the original', async () => {
+    const { deps, saves, started, undone } = baseLost({
+      takenPaths: () => Promise.resolve(['main.yaml', 'Main-Full.yaml']),
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'saved', copyPath: 'main-full-2.yaml' });
+    expect(saves()).toEqual([{ path: 'main.yaml' }, { path: 'main-full-2.yaml', force: true }]);
+    expect(started).toEqual(['main.yaml', 'main-full-2.yaml']);
+    expect(undone).toEqual(['main.yaml']);
+  });
+
+  it('writes nothing when the world is replaced while asking', async () => {
+    let scene = 0;
+    const { deps, saves } = baseLost({
+      scene: () => scene,
+      choose: () => {
+        scene += 1;
+        return Promise.resolve('copy');
+      },
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'refused', reason: expect.stringContaining('changed') });
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('writes nothing when the world is replaced during the second listing', async () => {
+    let scene = 0;
+    let listed = 0;
+    const { deps, saves } = baseLost({
+      scene: () => scene,
+      takenPaths: () => {
+        listed += 1;
+        if (listed === 2) scene += 1;
+        return Promise.resolve([]);
+      },
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'refused' });
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('writes nothing when the name is taken meanwhile', async () => {
+    let listed = 0;
+    const { deps, saves } = baseLost({
+      takenPaths: () => Promise.resolve(++listed === 1 ? [] : ['main-full.yaml']),
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({
+      kind: 'refused',
+      reason: expect.stringContaining('main-full.yaml'),
+    });
+    expect(saves()).toHaveLength(1);
+  });
+
+  it.each([1, 2])('fails with the engine error when listing %i fails', async (failing) => {
+    let listed = 0;
+    const { deps, asked, saves } = baseLost({
+      takenPaths: () => (++listed === failing ? Promise.reject(new Error('no folder')) : Promise.resolve([])),
+    });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'failed', error: BASE_LOST });
+    expect(asked).toHaveLength(failing - 1);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('a failed copy is failed with its own error and its registration undone', async () => {
+    const copyError = new Error('disk full');
+    const { deps, undone } = baseLost({ copyError });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'failed', error: copyError });
+    expect(undone).toEqual(['main.yaml', 'main-full.yaml']);
+  });
+
+  it('L3058 is still a conflict and asks nothing', async () => {
+    const { deps, asked } = rig({
+      call: (command) =>
+        command.method === 'sim.hash'
+          ? Promise.resolve({ body: ACK, frame: 40 })
+          : Promise.reject(new ProtocolError({ code: 'L3058', message: 'changed on disk' })),
+    });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'conflict' });
+    expect(asked).toEqual([]);
+  });
+
+  it('after a copy the mark clears and the next Save is a plain save of the copy', async () => {
+    let state = reduceSession(INITIAL_SESSION, {
+      type: 'changed',
+      outcome: { resetEditState: true, clearDirty: true, savePath: 'main.yaml', ownSaveId: null },
+    });
+    const dispatch = (event: SessionEvent) => {
+      state = reduceSession(state, event);
+    };
+    dispatch({ type: 'edit' });
+    const { deps, asked, saves } = baseLost();
+    const save = createSceneSaver();
+    let sentId = 0;
+    const run = () =>
+      save({
+        ...deps,
+        path: state.savePath,
+        onSaveStarted: (id, path) => {
+          sentId = id;
+          dispatch({ type: 'sent', id, path });
+          return () => dispatch({ type: 'rejected', id });
+        },
+      });
+    await expect(run()).resolves.toMatchObject({ kind: 'saved' });
+    const own = new Map([...state.sent].map(([id, sent]) => [id, sent.path]));
+    dispatch({
+      type: 'changed',
+      outcome: sceneChangeOutcome({ kind: 'save', path: 'main-full.yaml', request_id: sentId }, own, state.savePath),
+    });
+    dispatch({ type: 'saved', id: sentId });
+    expect(isDirty(state)).toBe(false);
+    expect(state.savePath).toBe('main-full.yaml');
+
+    await expect(run()).resolves.toMatchObject({ kind: 'saved' });
+    expect(saves().at(-1)).toEqual({ path: 'main-full.yaml' });
+    expect(asked).toHaveLength(1);
+  });
+});
+
+const checkedBody = (valid: boolean, ...codes: string[]) =>
+  ({ kind: 'scene_checked', valid, diagnostics: codes.map((code) => ({ code })) }) as unknown as ResponseBody;
+
+describe('the copy never lands on a file the engine sees', () => {
+  it.each([
+    ['a valid scene', checkedBody(true)],
+    ['a broken scene', checkedBody(false, 'L1001')],
+    ['more than one finding', checkedBody(false, 'L1015', 'L1001')],
+  ])('skips a name where the engine has %s', async (_what, present) => {
+    const { deps, asked, saves } = baseLost({ check: (path) => (path === 'main-full.yaml' ? present : ABSENT) });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'saved', copyPath: 'main-full-2.yaml' });
+    expect(asked[0]?.message).toContain('main-full-2.yaml');
+    expect(saves().at(-1)).toEqual({ path: 'main-full-2.yaml', force: true });
+  });
+
+  it('asks the engine again before sending, and refuses a name that is taken by then', async () => {
+    const { deps, saves, checked } = baseLost({ check: (_path, nth) => (nth === 1 ? ABSENT : checkedBody(true)) });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({
+      kind: 'refused',
+      reason: expect.stringContaining('already taken'),
+    });
+    expect(checked).toEqual(['main-full.yaml', 'main-full.yaml']);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('gives up after a bounded number of names, asking nothing', async () => {
+    const { deps, asked, saves, checked } = baseLost({ check: () => checkedBody(true) });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'refused', reason: expect.stringContaining('free name') });
+    expect(checked).toHaveLength(20);
+    expect(asked).toEqual([]);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it.each([1, 2])('a failed check %i writes nothing', async (failing) => {
+    const error = new Error('not connected');
+    const { deps, asked, saves } = baseLost({ check: (_path, nth) => (nth === failing ? error : ABSENT) });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'failed', error });
+    expect(asked).toHaveLength(failing - 1);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it('writes nothing when the world is replaced during the last check', async () => {
+    let scene = 0;
+    const { deps, saves } = baseLost({
+      scene: () => scene,
+      check: (_path, nth) => {
+        if (nth === 2) scene += 1;
+        return ABSENT;
+      },
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'refused', reason: expect.stringContaining('changed') });
+    expect(saves()).toHaveLength(1);
   });
 });

@@ -4,7 +4,8 @@ import type { ChoiceRequest } from './choice';
 import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './leave';
 import { INITIAL_SESSION, reduceSession, type SessionEvent } from './session';
 import { pickScene } from './sceneList';
-import type { SaveResult } from './sceneSave';
+import { createSceneSaver, type SaveResult } from './sceneSave';
+import { ProtocolError } from '../protocol/client';
 import { UnsavedList, type UnsavedEntry } from './unsaved';
 
 const EXITS: readonly Exit[] = ['close', 'switch', 'restart', 'scene', 'disconnect'];
@@ -319,5 +320,58 @@ describe('the window close request', () => {
     const go = event();
     await expect(createCloseHandler({ confirmLeave: boom, ask: boom })(go)).resolves.toBeUndefined();
     expect(go.preventDefault).not.toHaveBeenCalled();
+  });
+});
+
+describe('leaving a scene whose base is lost', () => {
+  it.each([
+    ['copy', true],
+    ['cancel', false],
+  ])('Save, then %s: the way out is taken %s', async (second, leaves) => {
+    const { deps, asked, dispatch } = rig(['save', second]);
+    const saved: unknown[] = [];
+    let id = 0;
+    const saver = createSceneSaver();
+    deps.save.mockImplementation(async (playedAccepted) => {
+      const result = await saver(
+        {
+          path: deps.session().savePath,
+          generator: { kind: 'none' },
+          dirty: true,
+          startFrame: () => 40,
+          scene: deps.scene,
+          settleCompare: async () => {},
+          load: async () => {},
+          call: async (command, onRequestId) => {
+            onRequestId?.(++id);
+            if (command.method === 'scene.save') {
+              saved.push(command.params);
+              if ((command.params as { path: string }).path === 'level.yaml') {
+                throw new ProtocolError({ code: 'L3060', message: 'the base record is gone' });
+              }
+            }
+            const body =
+              command.method === 'scene.check'
+                ? { kind: 'scene_checked', valid: false, diagnostics: [{ code: 'L1015' }] }
+                : { kind: 'ack' };
+            return { body: body as never, frame: 40 };
+          },
+          choose: deps.choose,
+          onSaveStarted: (requestId, path) => {
+            dispatch({ type: 'sent', id: requestId, path });
+            return () => dispatch({ type: 'rejected', id: requestId });
+          },
+          onPlayedConfirmed: () => {},
+          takenPaths: async () => ['level.yaml'],
+        },
+        { playedAccepted },
+      );
+      if (result.kind === 'saved') dispatch({ type: 'saved', id });
+      return result;
+    });
+    dispatch({ type: 'edit' });
+    expect(await createLeave(deps)('close')).toBe(leaves);
+    expect(asked.map((q) => q.title)).toEqual(['Close the editor?', 'Save a full copy?']);
+    expect(saved).toHaveLength(leaves ? 2 : 1);
   });
 });

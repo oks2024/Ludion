@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ResponseBody } from '@ludion/protocol';
-import { isSaveConflict, saveFindings, SCENE_SAVE_CONFLICT_CODE } from './saveResult';
+import { isBaseLost, isSaveConflict, saveFindings, SCENE_SAVE_CONFLICT_CODE } from './saveResult';
 
 const saved = (diagnostics?: unknown[]): ResponseBody =>
   ({ kind: 'scene_saved', path: 'a.yaml', ...(diagnostics ? { diagnostics } : {}) }) as unknown as ResponseBody;
@@ -36,5 +36,13 @@ describe('saveFindings', () => {
     expect(view).toMatchObject({ code: 'L2' });
     expect(view?.message).toContain('bad');
     expect(view?.message).toContain('2');
+  });
+});
+
+describe('isBaseLost', () => {
+  it('is L3060 and nothing else', () => {
+    expect(isBaseLost({ code: 'L3060', message: 'm', help: null })).toBe(true);
+    expect(isBaseLost({ code: 'L3058', message: 'm', help: null })).toBe(false);
+    expect(isBaseLost({ code: null, message: 'm', help: null })).toBe(false);
   });
 });
