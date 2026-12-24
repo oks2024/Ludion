@@ -75,7 +75,7 @@ entity with its `(index, generation)` and components in registration order. Rest
 *observable* world — same live-id set, same components, same continuing RNG — and rebuilds the driver
 while leaving registry, project root, render settings, subscriptions and recording sink untouched
 (`L3008` on a malformed or incompatible document). The same document doubles as the replay keyframe
-format.
+format. A keyframe does not hold the scene path, so a capture after `engine.restore` of one stores none.
 
 A snapshot of a session running rigid-body dynamics also carries one additive `physics` field:
 base64 of the solver state's binary codec, absent when the session has no `PhysicsWorld` resource.

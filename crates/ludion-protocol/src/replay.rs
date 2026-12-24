@@ -269,7 +269,8 @@ pub enum ReplayRecord {
         /// The frame the load was drained and applied at.
         #[schemars(with = "u64")]
         frame: FrameIndex,
-        /// The path the command named, kept for a reader's diagnostics; replay ignores it.
+        /// The path the command named. A replay never reads it: it loads `document` and stores this
+        /// as the current scene path.
         path: String,
         /// The loaded scene's canonical text.
         document: String,

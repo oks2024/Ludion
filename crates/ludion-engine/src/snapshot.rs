@@ -550,10 +550,17 @@ pub(crate) fn capture_stash(engine: &Engine) -> Result<Value, Diagnostic> {
 
 fn session_doc(engine: &Engine) -> Result<SnapshotDoc, Diagnostic> {
     let mut doc = capture_doc(engine, true)?;
-    doc.actions = engine
-        .world()
+    let world = engine.world();
+    doc.actions = world
         .resource::<ludion_sim::actions::Actions>()
-        .map(ludion_sim::actions::Actions::state)
+        .map(|actions| {
+            // A frame 0 layer is restored fresh, so its snapshot needs no latches.
+            world
+                .resource::<InputState>()
+                .filter(|_| engine.frame().as_u64() > 0)
+                .and_then(|input| actions.unresolved_latches(input))
+                .unwrap_or_else(|| actions.state())
+        })
         .unwrap_or_default();
     doc.input_bindings = engine.input_bindings_snapshot_text();
     doc.settings = engine.settings_snapshot_text();
@@ -1422,8 +1429,8 @@ fn restore_decoded(
         RestoreMode::Checkpoint(..) => crate::engine::Preferences::default(),
     };
     let actions = match &mode {
-        RestoreMode::Session(_) => std::mem::take(&mut doc.actions),
-        RestoreMode::Resume | RestoreMode::Checkpoint(..) => ActionState::default(),
+        RestoreMode::Session(_) => Some(std::mem::take(&mut doc.actions)),
+        RestoreMode::Resume | RestoreMode::Checkpoint(..) => None,
     };
     let listed = doc
         .entities

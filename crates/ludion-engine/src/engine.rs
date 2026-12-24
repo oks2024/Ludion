@@ -448,6 +448,9 @@ pub struct Engine {
     input_bindings_at_start: ludion_sim::actions::InputBindingsDoc,
     /// Whether the at-start overrides' apply warnings were already reported to `boot_warnings`.
     input_bindings_reported: bool,
+    /// Overrides naming an action the map does not define, held until a `scene.load` brings a map
+    /// that does.
+    input_overrides_refused: ludion_sim::actions::InputBindingsDoc,
     /// The last failed input bindings write (`L4278`), cleared by a successful one.
     input_bindings_save_error: Option<Diagnostic>,
     /// The anti-aliasing mode the settings file or a request chose, below the host's `--aa` flag.
@@ -700,9 +703,10 @@ pub struct Engine {
     /// [`replay_scene_text`](Engine::replay_scene_text): `Some` on a replay engine (possibly empty),
     /// `None` on a live one, where each disk read is recorded as a `prefab_text` record.
     replay_prefab_text: Option<Arc<crate::prefab::PrefabTextSource>>,
-    /// The rebuild epoch a replay's prefab library resolves its read texts in: each `commit_world`
-    /// under replay takes [`replay_prefab_next_epoch`](Engine::replay_prefab_next_epoch), as the live
-    /// library is emptied by each one. A restart is the exception: it stays in this epoch.
+    /// The rebuild epoch a replay's prefab library resolves its read texts in: a `commit_world` that
+    /// [starts an epoch](Rebuild::starts_prefab_epoch) under replay takes
+    /// [`replay_prefab_next_epoch`](Engine::replay_prefab_next_epoch), as the live library is emptied
+    /// by it.
     replay_prefab_epoch: u32,
     /// The epoch the next world rebuild is in — also the epoch a load resolves its prefab reads in,
     /// before it commits.
@@ -1066,6 +1070,7 @@ impl Engine {
             input_bindings_persistence: false,
             input_bindings_at_start: ludion_sim::actions::InputBindingsDoc::default(),
             input_bindings_reported: false,
+            input_overrides_refused: ludion_sim::actions::InputBindingsDoc::default(),
             input_bindings_save_error: None,
             anti_aliasing_settings: None,
             brightness_settings: 0.0,
@@ -4494,6 +4499,8 @@ impl Engine {
             profile_off_disk: self.profile_off_disk,
             profile_text: self.emit_profile_text(),
             input_bindings: self.input_bindings_at_start.clone(),
+            input_overrides: self.live_input_overrides(),
+            input_overrides_refused: std::mem::take(&mut self.input_overrides_refused),
             settings: self.settings.clone(),
             anti_aliasing_settings: self.anti_aliasing_settings,
             anti_aliasing_game: self.anti_aliasing_game,
@@ -4521,6 +4528,10 @@ impl Engine {
             speed: PlaybackSpeed::X1,
         };
         self.profile_off_disk = true;
+        // The player's rebinds must not ride the header load onto the replayed world.
+        self.driver
+            .world_mut()
+            .remove_resource::<ludion_sim::actions::Actions>();
         // The header scene loads before the header's settings, and the locale is hashed: this
         // machine's language must not reach it.
         self.settings.text.language = None;
@@ -4626,6 +4637,8 @@ impl Engine {
             profile_off_disk,
             profile_text,
             input_bindings,
+            input_overrides,
+            input_overrides_refused,
             settings,
             anti_aliasing_settings,
             anti_aliasing_game,
@@ -4668,6 +4681,10 @@ impl Engine {
         self.replay_prefab_epoch = 0;
         self.replay_prefab_next_epoch = 0;
         self.set_render_size(render_size.0, render_size.1);
+        // Nor do the replayed world's ride the return load.
+        self.driver
+            .world_mut()
+            .remove_resource::<ludion_sim::actions::Actions>();
         match self.load_scene_with_profile(return_text.clone(), &return_to, profile_text.clone()) {
             Ok(_) => {
                 self.set_scene_base(resolved, return_text);
@@ -4685,8 +4702,18 @@ impl Engine {
                     && self.load_scene_with_profile(text, "", profile_text).is_ok()
                 {
                     self.set_current_scene_path(fallback_path);
+                } else {
+                    // The replayed world is still up: it must not be named after any scene.
+                    self.set_current_scene_path(None);
                 }
             }
+        }
+        // After the reload, so the live input map is back. With no scene loaded at all the layer
+        // still needs installing.
+        self.install_input_actions();
+        self.input_overrides_refused = input_overrides_refused;
+        if let Some(overrides) = input_overrides {
+            self.carry_input_overrides(overrides);
         }
         // The return load kept the replayed world's device facts.
         self.set_device_facts(live_input.devices());
@@ -5314,6 +5341,7 @@ impl Engine {
         }
         if !std::mem::replace(&mut self.input_bindings_reported, true) {
             self.boot_warnings.extend(warnings);
+            keep_refused(&mut self.input_overrides_refused, actions, doc);
         }
     }
 
@@ -5399,16 +5427,58 @@ impl Engine {
             .map(|actions| actions.overrides().clone())
     }
 
+    /// Puts the session's overrides onto a rebuilt world's `Actions`, which holds the at-start
+    /// ones. An entry its map no longer takes is reported and dropped, and set aside if the map
+    /// does not define its action. A set-aside entry whose action is back is applied, or reported
+    /// and forgotten if it does not fit beside the entries in force.
+    fn carry_input_overrides(&mut self, overrides: ludion_sim::actions::InputBindingsDoc) {
+        let frame = self.driver.frame();
+        let Some(actions) = self
+            .driver
+            .world_mut()
+            .resource_mut::<ludion_sim::actions::Actions>()
+        else {
+            return;
+        };
+        if *actions.overrides() == overrides && self.input_overrides_refused.actions.is_empty() {
+            return;
+        }
+        let mut warnings = actions.apply_overrides(&overrides);
+        let mut wanted = std::mem::take(&mut self.input_overrides_refused);
+        warnings.extend(apply_returning(actions, &wanted, &overrides));
+        for (name, bindings) in &overrides.actions {
+            wanted.actions.insert(name.clone(), bindings.clone());
+        }
+        keep_refused(&mut self.input_overrides_refused, actions, wanted);
+        // A save would rewrite the file without what was dropped, so it is copied first.
+        if !warnings.is_empty() && !self.profile_off_disk {
+            self.input_bindings_backup.get_or_insert(BackupMode::Copy);
+        }
+        for diagnostic in warnings {
+            let key = format!(
+                "load@{} /input_bindings {}",
+                frame.as_u64(),
+                diagnostic.code.as_str()
+            );
+            crate::diagnostics::report_full(self.driver.world_mut(), key, diagnostic);
+        }
+    }
+
     /// Puts a restored snapshot's overrides and gesture state onto the fresh world's `Actions`:
     /// the overrides first (they may rebuild the map, which filters state), then the gestures. A
     /// gesture state the map cannot continue (`L4271`) is reported and the layer stays fresh.
+    ///
+    /// An idle state is restored too, so the next tick does not latch an input that goes to level
+    /// on it. A frame 0 snapshot, or an older one of a layer that never resolved, is idle as well:
+    /// there the layer stays fresh, so a held input latches instead of pressing.
     fn restore_actions(
         &mut self,
         overrides: Option<ludion_sim::actions::InputBindingsDoc>,
-        state: ludion_sim::actions::ActionState,
+        state: Option<ludion_sim::actions::ActionState>,
         frame: FrameIndex,
     ) {
         let mut reports = Vec::new();
+        let input = self.driver.world().resource::<InputState>().cloned();
         let Some(actions) = self
             .driver
             .world_mut()
@@ -5424,7 +5494,15 @@ impl Engine {
                     .map(|d| ("/input_bindings", d)),
             );
         }
-        if !state.is_idle()
+        let state = state.filter(|state| {
+            let unresolved = state.is_idle()
+                && (frame.as_u64() == 0
+                    || input
+                        .as_ref()
+                        .is_some_and(|input| actions.any_input_at_level(input)));
+            !unresolved
+        });
+        if let Some(state) = state
             && let Err(d) = actions.restore_state(state)
         {
             reports.push(("/actions", d));
@@ -5939,6 +6017,11 @@ impl Engine {
         frame: FrameIndex,
         mut reads: crate::prefab::LoadReads,
     ) -> Result<crate::prefab::PrefabLibrary, Vec<Diagnostic>> {
+        // Before any read resolves: a restart's held outcomes are only as good as the physics they
+        // were validated against.
+        if physics != self.scene_physics {
+            reads.held.drop_validated();
+        }
         let mut diagnostics = Vec::new();
         let mut keys = Vec::new();
         for (index, path) in source.preload.iter().enumerate() {
@@ -5969,6 +6052,23 @@ impl Engine {
         } else {
             Err(diagnostics)
         }
+    }
+
+    /// The library for a checkpoint restore into a scene with `physics`: the epoch the world is
+    /// already in, holding what the current library decided. Instance bindings and placements stay
+    /// behind, because the restored ids can name other entities.
+    pub(crate) fn restored_prefab_library(
+        &self,
+        physics: Option<ScenePhysics>,
+        frame: FrameIndex,
+    ) -> crate::prefab::PrefabLibrary {
+        let mut held = self.held_prefabs();
+        if physics != self.scene_physics {
+            held.drop_validated();
+        }
+        let mut library = self.new_prefab_library(physics, frame, self.replay_prefab_epoch);
+        library.adopt(held);
+        library
     }
 
     /// Installs the replay's recorded prefab texts and rebuilds the library over them, so a replay
@@ -6004,13 +6104,16 @@ impl Engine {
     /// The resolver for a restart: the epoch the world is already in, holding the outcomes the
     /// current library decided, so the rebuilt world files no new read.
     pub(crate) fn restart_reads(&self) -> crate::prefab::LoadReads {
-        let held = self
-            .driver
+        self.reads_in(self.replay_prefab_epoch)
+            .with_held(self.held_prefabs())
+    }
+
+    fn held_prefabs(&self) -> crate::prefab::HeldPrefabs {
+        self.driver
             .world()
             .resource::<crate::prefab::PrefabLibrary>()
-            .map(crate::prefab::PrefabLibrary::held_for_restart)
-            .unwrap_or_default();
-        self.reads_in(self.replay_prefab_epoch).with_held(held)
+            .map(crate::prefab::PrefabLibrary::held_outcomes)
+            .unwrap_or_default()
     }
 
     fn reads_in(&self, epoch: u32) -> crate::prefab::LoadReads {
@@ -10003,9 +10106,9 @@ pub(crate) struct RestoredWorld {
     /// predating the field. Installed on the restored driver, so an `input.inject` for a later frame
     /// still fires.
     pub pending_input: ludion_sim::InputScript,
-    /// The snapshot's `Actions` gesture state — idle for a snapshot without any, a resume or a
-    /// checkpoint. Restored into the world's `Actions` once the overrides are in.
-    pub actions: ludion_sim::actions::ActionState,
+    /// The snapshot's `Actions` gesture state, idle included; `None` for a resume or a checkpoint,
+    /// whose layer starts fresh. Restored into the world's `Actions` once the overrides are in.
+    pub actions: Option<ludion_sim::actions::ActionState>,
     /// The preferences the restore installs; none for a checkpoint.
     pub preferences: Preferences,
     /// Whether the snapshot was taken on the boundary a scene restart landed at: installed onto the
@@ -10054,8 +10157,9 @@ pub(crate) struct PreparedWorld {
     pub(crate) scene_name: Option<String>,
     pub(crate) scene_physics: Option<ScenePhysics>,
     pub(crate) docs: PreparedDocs,
-    /// The new world's library, seeded with the prefab texts the load read and with its `preload:`
-    /// entries readied; `None` on a restore, which installs an empty one.
+    /// The new world's library: seeded with the prefab texts a load read and with its `preload:`
+    /// entries readied, or holding the live one's outcomes on a checkpoint restore. `None` on
+    /// `engine.restore`, which installs an empty one.
     pub(crate) prefab_library: Option<crate::prefab::PrefabLibrary>,
     /// Each top-level instance's root and the placement its entry gave it; empty on a restore, which
     /// has no document behind it.
@@ -10083,7 +10187,7 @@ pub(crate) enum Rebuild {
         game_clock: GameClock,
         input: Box<InputState>,
         pending_input: ludion_sim::InputScript,
-        actions: ludion_sim::actions::ActionState,
+        actions: Option<ludion_sim::actions::ActionState>,
         preferences: Box<Preferences>,
         profile: Option<String>,
         arrived_by_restart: bool,
@@ -10108,6 +10212,19 @@ pub(crate) enum Rebuild {
         arrived_by_restart: bool,
         profile_text: Option<String>,
     },
+}
+
+impl Rebuild {
+    /// Whether the rebuilt world reads its prefab texts in a new replay epoch. A restart and a
+    /// checkpoint restore stay in the live one. [`starts_epoch`](crate::replay::starts_epoch) is this
+    /// rule read off a recording.
+    fn starts_prefab_epoch(&self) -> bool {
+        match self {
+            Rebuild::Load { .. } | Rebuild::Restore { .. } => true,
+            Rebuild::Switch { restart, .. } => !restart,
+            Rebuild::Checkpoint { .. } => false,
+        }
+    }
 }
 
 impl Engine {
@@ -10171,6 +10288,22 @@ impl Engine {
             mut kind,
         } = prepared;
         self.restore_begin(RestorePhase::Carry);
+        // A session restore is another session's state, and its snapshot holds none of these. A
+        // run-save resume (no gesture state) keeps the machine's own.
+        if matches!(
+            kind,
+            Rebuild::Restore {
+                actions: Some(_),
+                ..
+            }
+        ) {
+            self.input_overrides_refused = Default::default();
+        }
+        // A rebind belongs to the player, not to the world a load replaces.
+        let carried_overrides = match kind {
+            Rebuild::Load { .. } => self.live_input_overrides(),
+            Rebuild::Restore { .. } | Rebuild::Switch { .. } | Rebuild::Checkpoint { .. } => None,
+        };
         // Before `install_render_extent` mirrors the size onto the fresh world.
         if let Rebuild::Restore {
             render_extent: Some(size),
@@ -10362,6 +10495,9 @@ impl Engine {
             Rebuild::Load { .. } | Rebuild::Switch { .. } => GameClock::default(),
         });
         self.install_diagnostics(diagnostics);
+        if let Some(overrides) = carried_overrides {
+            self.carry_input_overrides(overrides);
+        }
         if let Rebuild::Restore {
             actions,
             preferences,
@@ -10370,7 +10506,7 @@ impl Engine {
         {
             self.restore_actions(
                 preferences.input_bindings.take(),
-                std::mem::take(actions),
+                actions.take(),
                 self.driver.frame(),
             );
         }
@@ -10399,9 +10535,7 @@ impl Engine {
         }
         self.restore_end(RestorePhase::FontLibrary);
         self.restore_begin(RestorePhase::PrefabLibrary);
-        if self.replay_prefab_text.is_some()
-            && !matches!(kind, Rebuild::Switch { restart: true, .. })
-        {
+        if self.replay_prefab_text.is_some() && kind.starts_prefab_epoch() {
             self.replay_prefab_epoch = self.replay_prefab_next_epoch;
             self.replay_prefab_next_epoch += 1;
         }
@@ -10837,6 +10971,82 @@ fn listener_pose(entity: EntityId, position: [f32; 3], rotation: Option<[f32; 4]
             up: [0.0, 1.0, 0.0],
             entity,
         },
+    }
+}
+
+/// Puts onto `actions` the set-aside entries whose action its map defines again, none at the cost of
+/// an entry in force. Returns a warning for each one that does not apply.
+fn apply_returning(
+    actions: &mut ludion_sim::actions::Actions,
+    held: &ludion_sim::actions::InputBindingsDoc,
+    live: &ludion_sim::actions::InputBindingsDoc,
+) -> Vec<Diagnostic> {
+    let returning: StableMap<_, _> = held
+        .actions
+        .iter()
+        .filter(|&(name, _)| actions.bindings(name).is_some() && !live.actions.contains_key(name))
+        .map(|(name, bindings)| (name.clone(), bindings.clone()))
+        .collect();
+    let mut warnings = Vec::new();
+    if returning.is_empty() {
+        return warnings;
+    }
+    let in_force = actions.overrides().clone();
+    let mut all = in_force.clone();
+    for (name, bindings) in &returning {
+        all.actions.insert(name.clone(), bindings.clone());
+    }
+    // Together first, as two of them can trade inputs.
+    actions.apply_overrides(&all);
+    if holds(actions, &all) {
+        return warnings;
+    }
+    actions.apply_overrides(&in_force);
+    for (name, bindings) in &returning {
+        let before = actions.overrides().clone();
+        let mut one = before.clone();
+        one.actions.insert(name.clone(), bindings.clone());
+        let said = actions.apply_overrides(&one);
+        if !holds(actions, &one) {
+            actions.apply_overrides(&before);
+            let path = format!("/actions/{name}");
+            let found = said.into_iter().find(|d| d.path.as_ref() == Some(&path));
+            warnings.push(found.unwrap_or_else(|| {
+                Diagnostic::new(
+                    code::INPUT_OVERRIDE_INVALID,
+                    format!("the override for `{name}` does not fit the overrides in force"),
+                )
+                .with_path(path)
+                .with_help("bind the action again")
+            }));
+        }
+    }
+    warnings
+}
+
+/// Whether every entry of `doc` is in force on `actions`.
+fn holds(
+    actions: &ludion_sim::actions::Actions,
+    doc: &ludion_sim::actions::InputBindingsDoc,
+) -> bool {
+    doc.actions
+        .iter()
+        .all(|(name, bindings)| actions.bindings(name) == Some(bindings.as_slice()))
+}
+
+/// Files into `refused` each of `wanted` whose action the map of `actions` does not define, and
+/// forgets the rest.
+fn keep_refused(
+    refused: &mut ludion_sim::actions::InputBindingsDoc,
+    actions: &ludion_sim::actions::Actions,
+    wanted: ludion_sim::actions::InputBindingsDoc,
+) {
+    for (name, bindings) in wanted.actions {
+        if actions.bindings(&name).is_none() {
+            refused.actions.insert(name, bindings);
+        } else {
+            refused.actions.remove(&name);
+        }
     }
 }
 

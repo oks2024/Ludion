@@ -23,7 +23,9 @@ use ludion_engine::{
     projectiles_step, replay_hashes_with, spawn_projectile,
 };
 use ludion_projectiles::ProjectileDesc;
-use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
+use ludion_protocol::command::{
+    CheckpointNameParams, EngineRestoreParams, InputInjectParams, SceneLoadParams,
+};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::response::{CheckpointRefusal, CheckpointRestore};
 use ludion_protocol::{Command, ResponseBody};
@@ -1775,4 +1777,185 @@ fn a_refused_disk_slot_names_its_backup() {
     let error = checkpoints(&engine).disk_error().expect("the refusal");
     let help = error.help.as_deref().unwrap();
     assert!(help.contains(&kept[0]), "{help}");
+}
+
+// --- A replayed scene load carries its scene path ----------------------------------------------
+
+fn load(engine: &mut Engine, path: &str) -> bool {
+    engine
+        .execute(Command::SceneLoad(SceneLoadParams { path: path.into() }))
+        .is_ok()
+}
+
+fn capture_over_the_wire(engine: &mut Engine) {
+    engine
+        .execute(Command::CheckpointCapture(CheckpointNameParams {
+            name: "a".into(),
+        }))
+        .unwrap();
+}
+
+/// A replay samples a frame once the commands at its boundary have run.
+fn settle(engine: &mut Engine, trace: &mut Trace) {
+    *trace.last_mut().unwrap() = sample(engine);
+}
+
+fn tick(engine: &mut Engine, live: &mut Trace, n: usize) {
+    for _ in 0..n {
+        engine.advance_live();
+        live.push(sample(engine));
+    }
+}
+
+/// Records `drive` over the hub, running `acts` in the game, and returns the live trace and the
+/// file.
+fn record_drive(
+    dir: &Path,
+    acts: &Script,
+    drive: impl FnOnce(&mut Engine, &mut Trace),
+) -> (Trace, Vec<u8>) {
+    let sink = SharedSink::default();
+    let mut engine = boot(game(dir, 4, acts.clone()));
+    engine.set_recording(sink.clone()).unwrap();
+    let mut live = vec![sample(&mut engine)];
+    drive(&mut engine, &mut live);
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+    (live, bytes)
+}
+
+fn assert_replays(dir: &Path, acts: &Script, live: &Trace, bytes: &[u8]) {
+    let replayed = replay_hashes_with(game(dir, 4, acts.clone()), bytes, dir).unwrap();
+    assert_eq!(&replayed, live);
+}
+
+#[test]
+fn a_wire_capture_after_a_recorded_load_replays_to_the_live_hashes() {
+    let dir = fresh_dir("load-wire");
+    let acts = script(&[]);
+    let (live, bytes) = record_drive(&dir, &acts, |engine, live| {
+        tick(engine, live, 2);
+        assert!(load(engine, "next.yaml"));
+        settle(engine, live);
+        tick(engine, live, 3);
+        capture_over_the_wire(engine);
+        settle(engine, live);
+        tick(engine, live, 3);
+    });
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+#[test]
+fn a_game_capture_after_a_recorded_load_replays_to_the_live_hashes() {
+    let dir = fresh_dir("load-game");
+    let acts = script(&[(5, Act::Capture("a"))]);
+    let (live, bytes) = record_drive(&dir, &acts, |engine, live| {
+        tick(engine, live, 2);
+        assert!(load(engine, "next.yaml"));
+        settle(engine, live);
+        tick(engine, live, 8);
+    });
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+#[test]
+fn a_loaded_subfolder_path_replays_as_it_was_given() {
+    let dir = fresh_dir("load-subfolder");
+    std::fs::create_dir(dir.join("levels")).unwrap();
+    std::fs::write(dir.join("levels/two.yaml"), NEXT).unwrap();
+    let acts = script(&[(5, Act::Capture("a"))]);
+    let (live, bytes) = record_drive(&dir, &acts, |engine, live| {
+        tick(engine, live, 2);
+        assert!(load(engine, "levels/two.yaml"));
+        settle(engine, live);
+        tick(engine, live, 8);
+    });
+    // The record alone carries the load.
+    std::fs::remove_dir_all(dir.join("levels")).unwrap();
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+#[test]
+fn a_refused_load_leaves_the_replayed_path_as_it_was() {
+    let dir = fresh_dir("load-refused");
+    std::fs::write(dir.join("broken.yaml"), "format: 1\nentities: [\n").unwrap();
+    let acts = script(&[(5, Act::Capture("a"))]);
+    let (live, bytes) = record_drive(&dir, &acts, |engine, live| {
+        tick(engine, live, 2);
+        assert!(load(engine, "next.yaml"));
+        settle(engine, live);
+        assert!(!load(engine, "broken.yaml"));
+        assert!(!load(engine, "missing.yaml"));
+        tick(engine, live, 8);
+    });
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+#[test]
+fn a_capture_after_an_inline_load_replays_without_a_path() {
+    let dir = fresh_dir("load-inline");
+    let acts = script(&[(5, Act::Capture("a"))]);
+    let (live, bytes) = record_drive(&dir, &acts, |engine, live| tick(engine, live, 8));
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+/// Restores the keyframe at frame 0 and drives the records after it, returning the samples from
+/// there on.
+fn seek_and_drive(dir: &Path, acts: &Script, bytes: &[u8]) -> Trace {
+    let mut records: Vec<_> = ReplayReader::new(bytes)
+        .unwrap()
+        .records()
+        .unwrap()
+        .into_iter()
+        .collect();
+    let at = records
+        .iter()
+        .rposition(|r| matches!(r, ReplayRecord::Keyframe { frame, .. } if frame.as_u64() == 0))
+        .expect("the keyframe");
+    let rest = records.split_off(at + 1);
+    let Some(ReplayRecord::Keyframe { snapshot, .. }) = records.pop() else {
+        unreachable!("the last record is the keyframe");
+    };
+    let mut engine = boot(game(dir, 4, acts.clone()));
+    engine
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    let mut trace = vec![sample(&mut engine)];
+    for record in rest {
+        match record {
+            ReplayRecord::SceneLoad { path, .. } => {
+                assert!(load(&mut engine, &path));
+                settle(&mut engine, &mut trace);
+            }
+            ReplayRecord::Command {
+                command: Command::SimStep(step),
+                ..
+            } => {
+                for _ in 0..step.ticks {
+                    engine.advance_live();
+                    trace.push(sample(&mut engine));
+                }
+            }
+            ReplayRecord::Command { command, .. } => {
+                engine.execute(command).unwrap();
+                settle(&mut engine, &mut trace);
+            }
+            _ => {}
+        }
+    }
+    trace
+}
+
+#[test]
+fn a_seek_from_before_a_load_reaches_the_live_hashes_past_a_capture() {
+    let dir = fresh_dir("load-seek-before");
+    let acts = script(&[(5, Act::Capture("a"))]);
+    let (live, bytes) = record_drive(&dir, &acts, |engine, live| {
+        tick(engine, live, 2);
+        assert!(load(engine, "next.yaml"));
+        settle(engine, live);
+        tick(engine, live, 8);
+    });
+    let sought = seek_and_drive(&dir, &acts, &bytes);
+    assert_eq!(sought, live);
 }

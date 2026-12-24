@@ -8,10 +8,13 @@ use std::sync::{Arc, Mutex};
 use ludion_core::ids::EntityId;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
-use ludion_engine::{Engine, EngineBuilder, replay_hashes_with, spawn_prefab};
+use ludion_engine::{
+    CheckpointConfig, Checkpoints, Engine, EngineBuilder, MapSpawn, SceneSwitch,
+    replay_hashes_with, spawn_map, spawn_prefab,
+};
 use ludion_protocol::command::{
-    AssetReloadParams, EngineRestoreParams, Placement, PrefabSpawnParams, SceneLoadParams,
-    SimStepParams,
+    AssetReloadParams, CheckpointNameParams, EngineRestoreParams, Placement, PrefabSpawnParams,
+    SceneLoadParams, SimStepParams,
 };
 use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
 use ludion_protocol::{Command, ResponseBody};
@@ -927,4 +930,432 @@ fn a_nested_edit_that_breaks_the_outer_is_refused_naming_it() {
         "a later spawn still composes the old inner"
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What a scripted tick asks for.
+#[derive(Clone, Copy)]
+enum Act {
+    Capture,
+    Restore,
+    Spawn(&'static str),
+    Room,
+    Switch,
+}
+
+/// Each scripted spawn's outcome, in order: the part count, or the refusal's code. Kept outside the
+/// world, which a restore rewinds.
+type Outcomes = Arc<Mutex<Vec<Result<usize, String>>>>;
+
+fn scripted(root: &Path, script: &[(u64, Act)], outcomes: &Outcomes) -> EngineBuilder {
+    let script = script.to_vec();
+    let outcomes = Arc::clone(outcomes);
+    Engine::builder()
+        .project_root(root)
+        .checkpoints(CheckpointConfig { max_slots: 4 })
+        .system("director", move |world: &mut World, ctx: &SystemCtx| {
+            for (_, act) in script.iter().filter(|(at, _)| *at == ctx.frame.as_u64()) {
+                let spawned = match act {
+                    Act::Capture => {
+                        world.resource_mut::<Checkpoints>().unwrap().capture("a");
+                        continue;
+                    }
+                    Act::Restore => {
+                        world.resource_mut::<Checkpoints>().unwrap().restore("a");
+                        continue;
+                    }
+                    Act::Switch => {
+                        world.resource_mut::<SceneSwitch>().unwrap().request(
+                            "next.yaml",
+                            "gate-from-start",
+                            Vec::new(),
+                        );
+                        continue;
+                    }
+                    Act::Spawn(path) => spawn_prefab(world, path, None, None, false),
+                    Act::Room => spawn_map(world, "crypt.map.yaml", MapSpawn::default()),
+                };
+                outcomes.lock().unwrap().push(
+                    spawned
+                        .map(|ids| ids.len())
+                        .map_err(|found| found[0].code.as_str().to_owned()),
+                );
+            }
+        })
+}
+
+/// A recording of the scripted game, and the live side of it.
+struct Session {
+    root: PathBuf,
+    script: Vec<(u64, Act)>,
+    engine: Engine,
+    outcomes: Outcomes,
+    sink: SharedSink,
+    trace: Trace,
+}
+
+impl Session {
+    fn new(root: PathBuf, scene: &str, script: &[(u64, Act)]) -> Self {
+        let outcomes = Outcomes::default();
+        let sink = SharedSink::default();
+        let mut engine = scripted(&root, script, &outcomes).build().unwrap();
+        engine.load_inline_scene(scene).unwrap();
+        let trace = vec![(engine.frame(), engine.world_hash().unwrap())];
+        engine.set_recording(sink.clone()).unwrap();
+        Session {
+            root,
+            script: script.to_vec(),
+            engine,
+            outcomes,
+            sink,
+            trace,
+        }
+    }
+
+    fn run_to(&mut self, until: u64) {
+        run_to(&mut self.engine, until, &mut self.trace);
+    }
+
+    fn command(&mut self, command: Command) {
+        self.engine.execute(command).unwrap();
+        restamp(&mut self.engine, &mut self.trace);
+    }
+
+    fn outcomes(&self) -> Vec<Result<usize, String>> {
+        self.outcomes.lock().unwrap().clone()
+    }
+
+    /// Stops the recording, deletes `gone`, and replays every hash.
+    fn assert_replays_without(mut self, gone: &[&str]) {
+        self.engine.stop_recording().unwrap();
+        for path in gone {
+            std::fs::remove_file(self.root.join(path)).unwrap();
+        }
+        let builder = scripted(&self.root, &self.script, &Outcomes::default());
+        let replayed = replay_hashes_with(builder, &self.sink.bytes(), &self.root).unwrap();
+        assert_eq!(replayed, self.trace);
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn unresolved() -> Result<usize, String> {
+    Err("L1230".to_owned())
+}
+
+fn scripted_spawns_replay(tag: &str, script: &[(u64, Act)], spawns: usize) {
+    let mut session = Session::new(root(tag), SCENE, script);
+    session.run_to(8);
+    assert_eq!(session.outcomes(), vec![Ok(2); spawns]);
+    session.assert_replays_without(&[PATH]);
+}
+
+#[test]
+fn a_spawn_a_checkpoint_restore_and_a_spawn_replay() {
+    let script = [
+        (2, Act::Spawn(PATH)),
+        (3, Act::Capture),
+        (4, Act::Restore),
+        (6, Act::Spawn(PATH)),
+    ];
+    scripted_spawns_replay("cp-around", &script, 2);
+}
+
+#[test]
+fn a_first_spawn_after_a_checkpoint_restore_replays() {
+    let script = [(1, Act::Capture), (3, Act::Restore), (5, Act::Spawn(PATH))];
+    scripted_spawns_replay("cp-first", &script, 1);
+}
+
+#[test]
+fn a_spawn_between_the_capture_and_the_restore_replays() {
+    let script = [
+        (1, Act::Capture),
+        (2, Act::Spawn(PATH)),
+        (4, Act::Restore),
+        (6, Act::Spawn(PATH)),
+    ];
+    scripted_spawns_replay("cp-between", &script, 2);
+}
+
+#[test]
+fn a_first_spawn_in_the_tick_of_the_restore_replays() {
+    let script = [
+        (1, Act::Capture),
+        (4, Act::Spawn(PATH)),
+        (4, Act::Restore),
+        (6, Act::Spawn(PATH)),
+    ];
+    scripted_spawns_replay("cp-same-tick", &script, 2);
+}
+
+#[test]
+fn a_reload_before_a_restore_stays_in_force_and_replays() {
+    let script = [
+        (1, Act::Capture),
+        (2, Act::Spawn(PATH)),
+        (6, Act::Restore),
+        (8, Act::Spawn(PATH)),
+    ];
+    let mut session = Session::new(root("cp-reload"), SCENE, &script);
+    session.run_to(4);
+    std::fs::write(session.root.join(PATH), V2).unwrap();
+    session.command(Command::AssetReload(AssetReloadParams {
+        path: Some(PATH.to_owned()),
+    }));
+    session.run_to(10);
+    assert_eq!(session.outcomes(), vec![Ok(2), Ok(3)]);
+    session.assert_replays_without(&[PATH]);
+}
+
+#[test]
+fn an_edit_on_disk_reaches_a_spawn_after_a_restore_only_through_a_reload() {
+    let script = [
+        (1, Act::Capture),
+        (2, Act::Spawn(PATH)),
+        (4, Act::Restore),
+        (6, Act::Spawn(PATH)),
+        (8, Act::Spawn(PATH)),
+    ];
+    let mut session = Session::new(root("cp-edit"), SCENE, &script);
+    session.run_to(3);
+    std::fs::write(session.root.join(PATH), V2).unwrap();
+    session.run_to(7);
+    assert_eq!(session.outcomes(), vec![Ok(2), Ok(2)]);
+    session.command(Command::AssetReload(AssetReloadParams {
+        path: Some(PATH.to_owned()),
+    }));
+    session.run_to(9);
+    assert_eq!(session.outcomes(), vec![Ok(2), Ok(2), Ok(3)]);
+    session.assert_replays_without(&[PATH]);
+}
+
+const ROOM_KIT: &str =
+    "format: 1\nkind: map-kit\nname: k\ntiles:\n  \".\":\n    - name: floor\n      shape: cube\n";
+const ROOM_MAP: &str = "format: 1\nkind: map\nname: crypt\nkit: room.kit.yaml\ncell_size: 2.0\norigin:\n  - 0.0\n  - 0.0\nrows:\n  - \"..\"\n";
+
+fn room_root(tag: &str, kit: &str) -> PathBuf {
+    let dir = root(tag);
+    std::fs::write(dir.join("room.kit.yaml"), kit).unwrap();
+    std::fs::write(dir.join("crypt.map.yaml"), ROOM_MAP).unwrap();
+    dir
+}
+
+#[test]
+fn a_room_spawn_around_a_checkpoint_restore_replays() {
+    let script = [
+        (2, Act::Room),
+        (3, Act::Capture),
+        (4, Act::Restore),
+        (6, Act::Room),
+    ];
+    let mut session = Session::new(room_root("cp-room", ROOM_KIT), SCENE, &script);
+    session.run_to(8);
+    let outcomes = session.outcomes();
+    assert!(
+        outcomes[0].is_ok() && outcomes[0] == outcomes[1],
+        "{outcomes:?}"
+    );
+    session.assert_replays_without(&["room.kit.yaml", "crypt.map.yaml"]);
+}
+
+/// A scene declaring the collider layer and surface named `name`.
+fn declaring(name: &str) -> String {
+    format!(
+        "format: 1\nseed: 3\nphysics:\n  space: free\n  layers:\n    - name: {name}\n  surfaces:\n    - {name}\n\
+         entities:\n  - name: gate-from-start\n    components:\n      Transform: {{}}\n"
+    )
+}
+
+const LAYERED: &str = "format: 1\nkind: prefab\nname: layered\nentities:\n  - name: block\n    components:\n      Transform: {}\n      Collider:\n        shape:\n          box:\n            half_extents:\n              - 0.5\n              - 0.5\n              - 0.5\n        body: static\n        layer: stone\n";
+
+/// Captures in a scene declaring `home`, switches to one declaring `away`, runs `act` there,
+/// restores and runs it again.
+fn across_physics(tag: &str, home: &str, away: &str, act: Act) -> Session {
+    let kit = format!(
+        "{ROOM_KIT}      collider:\n        box:\n          - 0.5\n          - 0.5\n          - 0.5\n        surface: stone\n"
+    );
+    let dir = room_root(tag, &kit);
+    std::fs::write(dir.join("layered.prefab.yaml"), LAYERED).unwrap();
+    std::fs::write(dir.join("next.yaml"), declaring(away)).unwrap();
+    let script = [
+        (1, Act::Capture),
+        (2, Act::Switch),
+        (4, act),
+        (6, Act::Restore),
+        (8, act),
+    ];
+    let mut session = Session::new(dir, &declaring(home), &script);
+    session.run_to(10);
+    session
+}
+
+#[test]
+fn a_prefab_refused_by_another_scenes_physics_loads_after_restoring_out_of_it() {
+    let session = across_physics(
+        "cp-refused",
+        "stone",
+        "wood",
+        Act::Spawn("layered.prefab.yaml"),
+    );
+    let outcomes = session.outcomes();
+    assert!(outcomes[0].is_err() && outcomes[1] == Ok(1), "{outcomes:?}");
+    session.assert_replays_without(&["layered.prefab.yaml", "next.yaml"]);
+}
+
+#[test]
+fn a_room_compiled_under_another_scenes_physics_is_not_reused_after_a_restore() {
+    let session = across_physics("cp-compiled", "wood", "stone", Act::Room);
+    let outcomes = session.outcomes();
+    assert!(outcomes[0].is_ok() && outcomes[1].is_err(), "{outcomes:?}");
+    session.assert_replays_without(&["room.kit.yaml", "crypt.map.yaml", "next.yaml"]);
+}
+
+#[test]
+fn a_failed_read_stays_failed_after_a_restore() {
+    let script = [
+        (1, Act::Capture),
+        (2, Act::Spawn("late.prefab.yaml")),
+        (4, Act::Restore),
+        (6, Act::Spawn("late.prefab.yaml")),
+    ];
+    let mut session = Session::new(root("cp-failed"), SCENE, &script);
+    session.run_to(5);
+    std::fs::write(session.root.join("late.prefab.yaml"), V1).unwrap();
+    session.run_to(8);
+    assert_eq!(session.outcomes(), vec![unresolved(), unresolved()]);
+    session.assert_replays_without(&["late.prefab.yaml"]);
+}
+
+#[test]
+fn a_failed_nested_read_stays_failed_after_a_restore_across_physics() {
+    let script = [
+        (1, Act::Capture),
+        (2, Act::Switch),
+        (4, Act::Spawn("outer.prefab.yaml")),
+        (6, Act::Restore),
+        (8, Act::Spawn("outer.prefab.yaml")),
+    ];
+    let dir = root("cp-nested");
+    std::fs::write(dir.join("outer.prefab.yaml"), OUTER).unwrap();
+    std::fs::write(dir.join("next.yaml"), declaring("wood")).unwrap();
+    let mut session = Session::new(dir, &declaring("stone"), &script);
+    session.run_to(7);
+    std::fs::write(session.root.join("inner.prefab.yaml"), INNER).unwrap();
+    session.run_to(10);
+    assert_eq!(session.outcomes(), vec![unresolved(), unresolved()]);
+    session.assert_replays_without(&["inner.prefab.yaml", "outer.prefab.yaml", "next.yaml"]);
+}
+
+#[test]
+fn a_restore_followed_by_a_scene_load_with_a_prefab_replays() {
+    let script = [(2, Act::Spawn(PATH)), (4, Act::Capture), (6, Act::Restore)];
+    let mut session = Session::new(nested_root("cp-load"), SCENE, &script);
+    session.run_to(8);
+    session.command(Command::SceneLoad(SceneLoadParams {
+        path: "scene.yaml".to_owned(),
+    }));
+    session.run_to(3);
+    assert_eq!(session.outcomes(), vec![Ok(2), Ok(2)]);
+    session.assert_replays_without(&["outer.prefab.yaml", "inner.prefab.yaml"]);
+}
+
+/// A host's own spawn leaves its read in the library until the next tick, which the restore
+/// forestalls.
+#[test]
+fn a_wire_restore_keeps_a_text_not_yet_recorded() {
+    let script = [(5, Act::Spawn(PATH))];
+    let mut session = Session::new(root("cp-wire"), SCENE, &script);
+    session.run_to(2);
+    let slot = || CheckpointNameParams {
+        name: "a".to_owned(),
+    };
+    session.command(Command::CheckpointCapture(slot()));
+    spawn_prefab(session.engine.world_mut(), PATH, None, None, false).unwrap();
+    session.command(Command::CheckpointRestore(slot()));
+    session.run_to(7);
+    assert_eq!(session.outcomes(), vec![Ok(2)]);
+    session.assert_replays_without(&[PATH]);
+}
+
+/// Spawns a user of the absent `inner.prefab.yaml`, restores, creates the file, spawns again, reloads
+/// the file and spawns once more: only the last one succeeds.
+fn recovers_through_a_reload(dir: PathBuf, act: Act, gone: &[&str]) {
+    let script = [
+        (1, Act::Capture),
+        (2, act),
+        (4, Act::Restore),
+        (6, act),
+        (10, act),
+    ];
+    let mut session = Session::new(dir, SCENE, &script);
+    session.run_to(5);
+    std::fs::write(session.root.join("inner.prefab.yaml"), INNER).unwrap();
+    session.run_to(8);
+    assert_eq!(session.outcomes(), vec![unresolved(), unresolved()]);
+    session.command(Command::AssetReload(AssetReloadParams {
+        path: Some("inner.prefab.yaml".to_owned()),
+    }));
+    session.run_to(12);
+    let outcomes = session.outcomes();
+    assert!(outcomes[2].is_ok(), "{outcomes:?}");
+    session.assert_replays_without(gone);
+}
+
+#[test]
+fn a_prefab_missing_a_nested_file_recovers_through_its_reload() {
+    let dir = root("nest-reload");
+    std::fs::write(dir.join("outer.prefab.yaml"), OUTER).unwrap();
+    recovers_through_a_reload(
+        dir,
+        Act::Spawn("outer.prefab.yaml"),
+        &["outer.prefab.yaml", "inner.prefab.yaml"],
+    );
+}
+
+#[test]
+fn a_room_missing_a_nested_prefab_recovers_through_its_reload() {
+    let dir = room_root("room-reload", ROOM_KIT);
+    std::fs::write(
+        dir.join("crypt.map.yaml"),
+        format!("{ROOM_MAP}fragments:\n  - annex.yaml\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("annex.yaml"),
+        "format: 1\nentities:\n  - name: annex\n    prefab: inner.prefab.yaml\n",
+    )
+    .unwrap();
+    recovers_through_a_reload(
+        dir,
+        Act::Room,
+        &[
+            "crypt.map.yaml",
+            "room.kit.yaml",
+            "annex.yaml",
+            "inner.prefab.yaml",
+        ],
+    );
+}
+
+/// A second user of a file whose read failed must not read it live: the replay holds no such read
+/// for the first one's spawn.
+#[test]
+fn a_nested_file_that_failed_to_read_stays_unread_for_every_user() {
+    let dir = root("nest-sticky");
+    std::fs::write(dir.join("outer.prefab.yaml"), OUTER).unwrap();
+    std::fs::write(dir.join("other.prefab.yaml"), OUTER).unwrap();
+    let script = [
+        (2, Act::Spawn("outer.prefab.yaml")),
+        (6, Act::Spawn("other.prefab.yaml")),
+        (8, Act::Spawn("inner.prefab.yaml")),
+    ];
+    let mut session = Session::new(dir, SCENE, &script);
+    session.run_to(4);
+    std::fs::write(session.root.join("inner.prefab.yaml"), INNER).unwrap();
+    session.run_to(10);
+    assert_eq!(session.outcomes(), vec![unresolved(); 3]);
+    session.assert_replays_without(&[
+        "outer.prefab.yaml",
+        "other.prefab.yaml",
+        "inner.prefab.yaml",
+    ]);
 }

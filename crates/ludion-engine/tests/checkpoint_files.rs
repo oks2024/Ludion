@@ -10,7 +10,12 @@ use super::checkpoints::{
 use super::player_profile::{age, block_backup};
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
-use ludion_engine::{CheckpointFileInfo, Engine, RefusalKind, RestoreOutcome, replay_with};
+use ludion_engine::{
+    CheckpointFileInfo, Engine, EngineBuilder, RefusalKind, ReplayPlayback, ReplayPlaybackConfig,
+    RestoreOutcome, RunRecording, RunRecordingConfig, replay_with,
+};
+use ludion_protocol::Command;
+use ludion_protocol::command::{SceneLoadParams, SceneSaveParams};
 use ludion_sim::WorldHash;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -837,4 +842,162 @@ fn a_listed_file_header_carries_no_component_hashes() {
     assert_eq!(read.build.components, None);
     let text = std::fs::read_to_string(file_path(&dir, "one")).unwrap();
     assert!(text.contains("\"components\":{"), "the file keeps them");
+}
+
+// --- A playback leaves the live Continue slot as it found it -----------------------------------
+
+fn playback_host(dir: &Path, acts: &[(u64, Act)]) -> EngineBuilder {
+    persisting(dir, script(acts))
+        .run_recordings(RunRecordingConfig::default())
+        .replay_playback(ReplayPlaybackConfig::default())
+}
+
+/// Records twelve ticks running `acts` as the replay `p`.
+fn record_p(dir: &Path, acts: &[(u64, Act)]) {
+    let mut engine = boot(playback_host(dir, acts));
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    trace(&mut engine, 12);
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    trace(&mut engine, 1);
+}
+
+/// Plays `p` under `acts`, which the live world is too young to reach, and checks that the
+/// Continue slot, its error and its file come back untouched.
+fn playback_keeps_the_disk_slot(dir: &Path, mut engine: Engine) {
+    let file = dir.join("save/checkpoint.json");
+    let disk = checkpoints(&engine).disk().cloned();
+    let error = checkpoints(&engine).disk_error().cloned();
+    let bytes = std::fs::read(&file).ok();
+
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", "next.yaml");
+    trace(&mut engine, 1);
+    assert_eq!(engine.playing(), Some("p"));
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+
+    assert_eq!(checkpoints(&engine).disk().cloned(), disk);
+    assert_eq!(checkpoints(&engine).disk_error().cloned(), error);
+    assert_eq!(std::fs::read(&file).ok(), bytes);
+}
+
+const PERSISTS: &[(u64, Act)] = &[(3, Act::Capture("b")), (5, Act::Persist("b"))];
+const DISCARDS: &[(u64, Act)] = &[(5, Act::DiscardDisk)];
+
+/// A live Continue slot `a`, written by an earlier session.
+fn write_live_slot(dir: &Path) {
+    let acts = [(2, Act::Capture("a")), (4, Act::Persist("a"))];
+    trace(&mut boot(playback_host(dir, &acts)), 6);
+}
+
+fn live_slot_outlives(name: &str, acts: &[(u64, Act)]) {
+    let dir = fresh_dir(name);
+    record_p(&dir, acts);
+    write_live_slot(&dir);
+    let engine = boot(playback_host(&dir, acts));
+    assert_eq!(checkpoints(&engine).disk().unwrap().name, "a");
+    playback_keeps_the_disk_slot(&dir, engine);
+}
+
+#[test]
+fn a_playback_that_persists_leaves_the_live_continue_slot() {
+    live_slot_outlives("playback-persists", PERSISTS);
+}
+
+#[test]
+fn a_playback_that_discards_leaves_the_live_continue_slot() {
+    live_slot_outlives("playback-discards", DISCARDS);
+}
+
+fn live_disk_error_outlives(name: &str, acts: &[(u64, Act)]) {
+    let dir = fresh_dir(name);
+    record_p(&dir, acts);
+    not_json(&dir.join("save/checkpoint.json"));
+    let engine = boot(playback_host(&dir, acts));
+    assert_eq!(
+        checkpoints(&engine).disk_error().unwrap().code,
+        code::CHECKPOINT_DISK_LOAD_REFUSED
+    );
+    playback_keeps_the_disk_slot(&dir, engine);
+}
+
+#[test]
+fn a_playback_that_persists_leaves_the_live_disk_error() {
+    live_disk_error_outlives("playback-persists-error", PERSISTS);
+}
+
+#[test]
+fn a_playback_that_discards_leaves_the_live_disk_error() {
+    live_disk_error_outlives("playback-discards-error", DISCARDS);
+}
+
+/// The replayed load's path claims nothing of the real file: a save is refused during playback,
+/// and the player's own scene saves as before after the return.
+#[test]
+fn a_playback_past_a_load_leaves_the_scene_files_alone() {
+    let dir = fresh_dir("playback-load");
+    let next = std::fs::read_to_string(dir.join("next.yaml")).unwrap();
+    std::fs::write(dir.join("mine.yaml"), &next).unwrap();
+    let load = |engine: &mut Engine, path: &str| {
+        engine
+            .execute(Command::SceneLoad(SceneLoadParams { path: path.into() }))
+            .unwrap();
+    };
+    let save = |engine: &mut Engine, path: &str| {
+        engine
+            .execute(Command::SceneSave(SceneSaveParams {
+                path: path.into(),
+                force: false,
+            }))
+            .map(|_| ())
+            .map_err(|error| error.code.to_string())
+    };
+
+    let mut engine = boot(playback_host(&dir, &[]));
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    trace(&mut engine, 2);
+    load(&mut engine, "next.yaml");
+    trace(&mut engine, 6);
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    trace(&mut engine, 1);
+    drop(engine);
+
+    let mut engine = boot(playback_host(&dir, &[]));
+    load(&mut engine, "mine.yaml");
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", "mine.yaml");
+    trace(&mut engine, 6);
+    assert_eq!(engine.playing(), Some("p"), "past the recorded load");
+    assert_eq!(save(&mut engine, "next.yaml"), Err("L1405".to_string()));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("next.yaml")).unwrap(),
+        next
+    );
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+    assert_eq!(save(&mut engine, "mine.yaml"), Ok(()));
 }

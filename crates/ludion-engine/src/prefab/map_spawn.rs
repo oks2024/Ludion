@@ -271,6 +271,7 @@ impl PrefabLibrary {
         let mut nested = Vec::new();
         let loaded = self.load(map_key, &prefab_text, &mut nested, deps);
         self.record_nested(nested);
+        self.note_unread(deps);
         loaded
     }
 

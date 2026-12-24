@@ -1082,6 +1082,43 @@ impl Actions {
         self.state.clone()
     }
 
+    /// What a snapshot carries for a layer that has not resolved: the latches its first
+    /// [`resolve`](Actions::resolve) on `input` would set, so a restore of it latches as that
+    /// resolve does. A trigger has no down edge, so each is latched, and one that is up clears
+    /// then. A wheel step is never latched. `None` once the layer has state of its own: a resolve
+    /// gave it entries, or a restore told it what was down.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_sim::actions::{ActionMap, Actions, InputActionsDoc};
+    /// use ludion_sim::InputState;
+    ///
+    /// let doc: InputActionsDoc = serde_json::from_value(serde_json::json!({
+    ///     "actions": { "fire": { "kind": "button", "bindings": [{ "trigger": "right" }] } }
+    /// })).unwrap();
+    /// let mut actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
+    /// let input = InputState::default();
+    /// assert!(actions.unresolved_latches(&input).is_some_and(|latches| !latches.is_idle()));
+    /// actions.resolve(&input);
+    /// assert!(actions.unresolved_latches(&input).is_none());
+    /// ```
+    pub fn unresolved_latches(&self, input: &InputState) -> Option<ActionState> {
+        if self.restored || !self.state.0.is_empty() {
+            return None;
+        }
+        let latches = self.map.inputs.iter().filter(|&&physical| match physical {
+            PhysicalInput::Trigger { .. } => true,
+            PhysicalInput::WheelUp | PhysicalInput::WheelDown => false,
+            _ => read_level(physical, false, input),
+        });
+        let latched = InputGesture {
+            latched: true,
+            ..InputGesture::default()
+        };
+        Some(ActionState(latches.map(|&p| (p, latched)).collect()))
+    }
+
     /// Restores a gesture state, dropping entries for inputs the map does not track.
     ///
     /// # Errors
@@ -1111,6 +1148,32 @@ impl Actions {
         self.state = ActionState(kept);
         self.restored = true;
         Ok(())
+    }
+
+    /// Whether any input the map tracks reads at level in `input`, a trigger against its press
+    /// threshold. After a resolve such an input is down or latched, so an
+    /// [idle](ActionState::is_idle) state beside one belongs to a layer that never resolved it.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_sim::actions::{ActionMap, Actions, InputActionsDoc};
+    /// use ludion_sim::{InputEvent, InputState, Key};
+    ///
+    /// let doc: InputActionsDoc = serde_json::from_value(serde_json::json!({
+    ///     "actions": { "jump": { "kind": "button", "bindings": [{ "key": "Space" }] } }
+    /// })).unwrap();
+    /// let actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
+    /// let mut input = InputState::default();
+    /// assert!(!actions.any_input_at_level(&input));
+    /// input.apply(InputEvent::KeyDown { key: Key::Space });
+    /// assert!(actions.any_input_at_level(&input));
+    /// ```
+    pub fn any_input_at_level(&self, input: &InputState) -> bool {
+        self.map
+            .inputs
+            .iter()
+            .any(|&physical| read_level(physical, false, input))
     }
 
     /// Advances every gesture one tick against `input` and recomputes every action's reads.

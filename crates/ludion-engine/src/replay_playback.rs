@@ -193,6 +193,9 @@ pub(crate) struct SavedHost {
     pub(crate) profile_off_disk: bool,
     pub(crate) profile_text: Option<String>,
     pub(crate) input_bindings: ludion_sim::actions::InputBindingsDoc,
+    /// The overrides in force when the playback started, saved or not.
+    pub(crate) input_overrides: Option<ludion_sim::actions::InputBindingsDoc>,
+    pub(crate) input_overrides_refused: ludion_sim::actions::InputBindingsDoc,
     pub(crate) settings: crate::settings::SettingsDoc,
     pub(crate) anti_aliasing_settings: Option<ludion_renderer::AntiAliasing>,
     pub(crate) anti_aliasing_game: Option<ludion_renderer::AntiAliasing>,
@@ -341,4 +344,89 @@ pub(crate) struct PlaybackPlan {
     pub(crate) doc_texts: BTreeMap<String, InlineDoc>,
     pub(crate) resolved: PathBuf,
     pub(crate) return_text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Engine, ReplayPlayback, ReplayPlaybackConfig, RunRecording, RunRecordingConfig};
+    use ludion_protocol::Command;
+    use ludion_protocol::command::SceneLoadParams;
+    use ludion_protocol::event::{Event, SceneChangeKind};
+
+    const SCENE: &str = "format: 1\nseed: 1\nentities: []\n";
+    const MAP: &str = "format: 1\nkind: input-actions\nactions:\n  jump:\n    kind: button\n    \
+                       bindings:\n      - key: Space\n";
+
+    /// With the return scene and the fallback both failing, the replayed world stays up and no
+    /// scene claims it.
+    #[test]
+    fn a_return_that_cannot_load_names_no_scene() {
+        let dir = std::env::temp_dir().join(format!("ludion-no-return-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("input")).unwrap();
+        std::fs::write(dir.join("input/actions.yaml"), MAP).unwrap();
+        std::fs::write(dir.join("mine.yaml"), SCENE).unwrap();
+        let boot = || {
+            let mut engine = Engine::builder()
+                .input_actions()
+                .project_root(&dir)
+                .persist_profile()
+                .run_recordings(RunRecordingConfig::default())
+                .replay_playback(ReplayPlaybackConfig::default())
+                .build()
+                .expect("boots");
+            engine
+                .execute(Command::SceneLoad(SceneLoadParams {
+                    path: "mine.yaml".into(),
+                }))
+                .unwrap();
+            engine
+        };
+        let mut recording = boot();
+        recording
+            .world_mut()
+            .resource_mut::<RunRecording>()
+            .unwrap()
+            .start("p");
+        for _ in 0..4 {
+            recording.advance_live();
+        }
+        recording
+            .world_mut()
+            .resource_mut::<RunRecording>()
+            .unwrap()
+            .stop();
+        recording.advance_live();
+        drop(recording);
+
+        let mut engine = boot();
+        engine
+            .world_mut()
+            .resource_mut::<ReplayPlayback>()
+            .unwrap()
+            .play("p", "mine.yaml");
+        engine.advance_live();
+        assert_eq!(engine.playing(), Some("p"));
+        std::fs::write(dir.join("input/actions.yaml"), "format: [\n").unwrap();
+        engine.take_events();
+        while engine.playing().is_some() {
+            engine.advance_live();
+        }
+
+        let loaded = engine
+            .take_events()
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::SceneChanged(data) if data.kind == SceneChangeKind::Load => Some(data.path),
+                _ => None,
+            });
+        assert_eq!(loaded, Some(None));
+        assert_eq!(engine.current_scene_path(), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("mine.yaml")).unwrap(),
+            SCENE
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

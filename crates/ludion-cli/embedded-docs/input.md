@@ -197,9 +197,9 @@ Reads: `pressed` / `held` / `released` (buttons; `released` waits for the last h
 `held_ticks` and `hold_progress` (a `hold` binding's ticks down and its fraction of the threshold),
 `axis` (`axis1`), `axis2`. An unknown name reads inactive or zero and is reported once through
 `take_unknown()`; with the builder opt-in the engine reports each unknown name once as `L4270`.
-`Actions` is fresh after `scene.load` and a run-save resume, carried by a scene switch and a
-checkpoint, and continued by `engine.restore` and a replay seek (the snapshot carries its gesture state and
-overrides). A fresh layer **latches** an input already held on its first tick (a trigger already at or
+Gestures start fresh after `scene.load` and a run-save resume; a load keeps the overrides. A scene
+switch and a checkpoint restore carry `Actions` over. `engine.restore` and a replay seek continue it,
+because the snapshot holds its gesture state and overrides. A fresh layer **latches** an input already held on its first tick (a trigger already at or
 above `press` too): it fires nothing, reads inactive and contributes no `held_ticks` until released, so
 after a load or a run-save resume a held input needs a fresh press. A binding names one source; the source must fit the action's kind:
 
@@ -272,8 +272,13 @@ place, and each `save()` retries it first, writing nothing (`L4278`)
 until it succeeds. A boot that drops a saved entry (`L4272`–`L4274`) copies the file to the same
 kind of `.bak` before the first save rewrites it.
 
-The file is read once, at build, as the **overrides at start**; every fresh `Actions` (a build, a load) starts
-from them, a carried one (a scene switch, a checkpoint) keeps its own. A snapshot carries the mid-session
+The file is read once, at build, as the **overrides at start**, which a fresh `Actions` starts from. A carried
+one (a scene switch, a checkpoint) keeps its own, and the overrides in force, saved or not, carry over a
+`scene.load` and an in-place playback (a replay's own stay in the replay). An override naming
+an action the map does not define is set aside; the first `scene.load` whose map defines it applies it,
+or drops it with a warning if it does not fit beside the ones in force. A snapshot does not hold it, so
+`engine.restore` forgets it. A save made meanwhile leaves the set-aside entry out of the file, so one saved
+earlier is then only in the `.bak` copy. A snapshot carries the mid-session
 overrides when they differ from the ones at start (`input_bindings`), so `engine.restore` and a replay seek
 keep a rebind; a run-save resume keeps the machine's own overrides instead. Without the switch a test, a replay or
 `--check-docs` never reads or writes the file. A recording carries the overrides at start in its header

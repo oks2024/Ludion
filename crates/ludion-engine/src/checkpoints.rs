@@ -1372,7 +1372,10 @@ impl Engine {
     fn report_disk(&mut self, diagnostic: Diagnostic, refusal: Option<RefusalKind>) {
         eprintln!("{diagnostic}");
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
-        if let Some(state) = self.checkpoints.as_mut() {
+        // The disk state is the live run's: a playback reports, but leaves it as it found it.
+        if !self.is_playback()
+            && let Some(state) = self.checkpoints.as_mut()
+        {
             state.disk_error = Some(diagnostic);
             state.disk_refusal = refusal;
         }
@@ -1399,7 +1402,9 @@ impl Engine {
     }
 
     fn clear_disk_error(&mut self) {
-        if let Some(state) = self.checkpoints.as_mut() {
+        if !self.is_playback()
+            && let Some(state) = self.checkpoints.as_mut()
+        {
             state.disk_error = None;
             state.disk_refusal = None;
         }
@@ -1444,7 +1449,9 @@ impl Engine {
                 return;
             }
         }
-        if let Some(state) = self.checkpoints.as_mut() {
+        if !self.is_playback()
+            && let Some(state) = self.checkpoints.as_mut()
+        {
             state.disk = None;
             // A host that deletes nothing still holds the bytes to back up.
             if persisting {
@@ -1580,7 +1587,9 @@ impl Engine {
         if !self.write_slot(&DiskTarget::Continue, &slot, "", false) {
             return;
         }
-        if let Some(state) = self.checkpoints.as_mut() {
+        if !self.is_playback()
+            && let Some(state) = self.checkpoints.as_mut()
+        {
             state.disk = Some(slot.info);
         }
         self.clear_disk_error();
@@ -2186,10 +2195,12 @@ impl Engine {
         }
     }
 
-    /// The name a disk refusal reports: the disk slot's own when known.
+    /// The name a disk refusal reports: the disk slot's own when known. A playback sees no disk
+    /// slot, as a replay engine holds none.
     fn disk_refusal_name(&self) -> String {
         self.checkpoints
             .as_ref()
+            .filter(|_| !self.is_playback())
             .and_then(|state| state.disk.as_ref())
             .map_or_else(|| DISK_REFUSAL_NAME.to_string(), |info| info.name.clone())
     }
@@ -2253,7 +2264,9 @@ impl Engine {
             }
             match target {
                 DiskTarget::Continue => {
-                    if let Some(state) = self.checkpoints.as_mut() {
+                    if !self.is_playback()
+                        && let Some(state) = self.checkpoints.as_mut()
+                    {
                         state.disk = None;
                         state.disk_backup = pending;
                     }
@@ -2399,6 +2412,11 @@ impl Engine {
             physics.skip_frames(elapsed);
         }
         let profile_text = self.emit_profile_text();
+        // The replaced library's unrecorded reads must reach the recording: its successor holds
+        // those texts and never logs them again.
+        self.drain_prefab_texts();
+        let prefab_library =
+            self.restored_prefab_library(restored.scene_physics.clone(), restored.driver.frame());
         self.restore_end(RestorePhase::Docs);
         self.commit_world(PreparedWorld {
             driver: restored.driver,
@@ -2407,7 +2425,7 @@ impl Engine {
             scene_name: restored.scene_name,
             scene_physics: restored.scene_physics,
             docs,
-            prefab_library: None,
+            prefab_library: Some(prefab_library),
             prefab_placements: Vec::new(),
             base_provenance: None,
             kind: Rebuild::Checkpoint {

@@ -600,7 +600,8 @@ fn apply_scene_load(
 ) -> Result<(), Diagnostic> {
     engine
         .load_inline_scene(document)
-        .map(drop)
+        // A checkpoint slot hashes the path, so it is the one the live load stored.
+        .map(|_| engine.set_current_scene_path(Some(path.to_string())))
         .map_err(|diagnostics| {
             let mut diagnostic = collapse(diagnostics);
             diagnostic.message = format!(
@@ -1118,8 +1119,8 @@ impl PrefabScan {
     }
 }
 
-/// A record whose replay rebuilds the world — and with it the prefab library: a restore, a load or
-/// a switch.
+/// A record whose replay starts a prefab epoch: a restore, a load or a switch. It mirrors
+/// `Rebuild::starts_prefab_epoch`; a checkpoint restore stays in its epoch.
 pub(crate) fn starts_epoch(record: &ReplayRecord) -> bool {
     match record {
         ReplayRecord::Command { command, .. } => matches!(command, Command::EngineRestore(_)),
@@ -1456,6 +1457,145 @@ entities:
             "a seek reconstruction whose deltas cross the switch reproduces the linear trace off-disk \
              — the pre-scanned scene-text map wins over the reverted district file"
         );
+    }
+
+    /// Spawns a prefab early, captures, and after the first keyframe restores and spawns again.
+    fn restore_past_the_keyframe(world: &mut World, ctx: &SystemCtx) {
+        let interval = crate::KEYFRAME_INTERVAL;
+        let frame = ctx.frame.as_u64();
+        if frame == 2 || frame == interval + 20 {
+            // A replay that cannot resolve the text refuses, and its hash says so.
+            let _ = crate::spawn_prefab(world, "crate.prefab.yaml", None, None, false);
+        }
+        if let Some(checkpoints) = world.resource_mut::<crate::Checkpoints>() {
+            if frame == 3 {
+                checkpoints.capture("a");
+            }
+            if frame == interval + 10 {
+                checkpoints.restore("a");
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_past_a_checkpoint_restore_resolves_the_later_spawn() {
+        let dir = fresh_dir("checkpoint-restore");
+        std::fs::write(
+            dir.join("crate.prefab.yaml"),
+            "format: 1\nkind: prefab\nname: crate\nentities:\n  - name: lid\n    components: {}\n",
+        )
+        .unwrap();
+        let build = || {
+            Engine::builder()
+                .system("restore_past_the_keyframe", restore_past_the_keyframe)
+                .checkpoints(crate::CheckpointConfig { max_slots: 1 })
+                .project_root(&dir)
+        };
+        let sink = SharedSink::default();
+        let mut engine = build().build().unwrap();
+        engine.load_inline_scene(START).unwrap();
+        engine.set_recording(sink.clone()).unwrap();
+        let mut live = BTreeMap::new();
+        for _ in 0..crate::KEYFRAME_INTERVAL + 30 {
+            engine
+                .execute(Command::SimStep(SimStepParams {
+                    ticks: 1,
+                    hash: false,
+                }))
+                .unwrap();
+            live.insert(engine.frame(), engine.world_hash().unwrap());
+        }
+        engine.stop_recording().unwrap();
+        let bytes = sink.0.lock().unwrap().clone();
+        std::fs::remove_file(dir.join("crate.prefab.yaml")).unwrap();
+
+        let target = FrameIndex::new(crate::KEYFRAME_INTERVAL + 25);
+        let seek = seek_reconstruct(build(), &bytes, target, &dir);
+        assert!(seek.last().unwrap().0 > target);
+        for (frame, hash) in seek {
+            assert_eq!(Some(&hash), live.get(&frame), "frame {}", frame.as_u64());
+        }
+    }
+
+    /// Fails a spawn on an absent nested file, restores past the first keyframe, then spawns after
+    /// the file's reload.
+    fn reload_past_the_keyframe(world: &mut World, ctx: &SystemCtx) {
+        let interval = crate::KEYFRAME_INTERVAL;
+        let frame = ctx.frame.as_u64();
+        if [2, interval + 14, interval + 22].contains(&frame) {
+            let _ = crate::spawn_prefab(world, "outer.prefab.yaml", None, None, false);
+        }
+        if let Some(checkpoints) = world.resource_mut::<crate::Checkpoints>() {
+            if frame == 3 {
+                checkpoints.capture("a");
+            }
+            if frame == interval + 10 {
+                checkpoints.restore("a");
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_past_the_reload_of_a_nested_file_agrees_with_the_live_run() {
+        let dir = fresh_dir("nested-reload");
+        std::fs::write(
+            dir.join("outer.prefab.yaml"),
+            "format: 1\nkind: prefab\nname: outer\nentities:\n  - name: inner\n    prefab: inner.prefab.yaml\n",
+        )
+        .unwrap();
+        let build = || {
+            Engine::builder()
+                .system("reload_past_the_keyframe", reload_past_the_keyframe)
+                .checkpoints(crate::CheckpointConfig { max_slots: 1 })
+                .project_root(&dir)
+        };
+        let sink = SharedSink::default();
+        let mut engine = build().build().unwrap();
+        engine.load_inline_scene(START).unwrap();
+        engine.set_recording(sink.clone()).unwrap();
+        let mut live = BTreeMap::new();
+        while engine.frame().as_u64() < crate::KEYFRAME_INTERVAL + 30 {
+            if engine.frame().as_u64() == crate::KEYFRAME_INTERVAL + 12 {
+                std::fs::write(
+                    dir.join("inner.prefab.yaml"),
+                    "format: 1\nkind: prefab\nname: inner\nentities:\n  - name: gun\n    components: {}\n",
+                )
+                .unwrap();
+            }
+            if engine.frame().as_u64() == crate::KEYFRAME_INTERVAL + 18 {
+                engine
+                    .execute(Command::AssetReload(
+                        ludion_protocol::command::AssetReloadParams {
+                            path: Some("inner.prefab.yaml".to_owned()),
+                        },
+                    ))
+                    .unwrap();
+            }
+            engine
+                .execute(Command::SimStep(SimStepParams {
+                    ticks: 1,
+                    hash: false,
+                }))
+                .unwrap();
+            live.insert(engine.frame(), engine.world_hash().unwrap());
+        }
+        engine.stop_recording().unwrap();
+        let bytes = sink.0.lock().unwrap().clone();
+        std::fs::remove_file(dir.join("outer.prefab.yaml")).unwrap();
+        std::fs::remove_file(dir.join("inner.prefab.yaml")).unwrap();
+        let at = |offset| live[&FrameIndex::new(crate::KEYFRAME_INTERVAL + offset)];
+        assert_ne!(at(22), at(23), "the spawn after the reload lands");
+
+        let target = FrameIndex::new(crate::KEYFRAME_INTERVAL + 25);
+        let seek = seek_reconstruct(build(), &bytes, target, &dir);
+        assert!(seek.last().unwrap().0 > target);
+        for (frame, hash) in seek {
+            assert_eq!(Some(&hash), live.get(&frame), "frame {}", frame.as_u64());
+        }
+        let linear = replay_hashes_with(build(), &bytes, &dir).unwrap();
+        for (frame, hash) in linear.into_iter().skip(1) {
+            assert_eq!(Some(&hash), live.get(&frame), "frame {}", frame.as_u64());
+        }
     }
 
     /// Requests a restart on the tick that carries the frame counter to the keyframe boundary.

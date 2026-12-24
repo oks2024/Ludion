@@ -85,8 +85,9 @@ pub(crate) struct PrefabLibrary {
     /// Per room, every text key its compile read or resolved (map, kit, fragments, nested prefabs):
     /// the rooms a reload of one of them drops.
     room_deps: BTreeMap<map_spawn::RoomKey, BTreeSet<String>>,
-    /// The map, kit and fragment keys whose read failed this epoch, with the refusal: a failed read
-    /// stays failed until `asset.reload` of the key, because a replay cannot see a file appear.
+    /// The keys whose read failed this epoch, with the refusal: a failed read stays failed, for
+    /// every user of the file, until `asset.reload` of the key, because a replay cannot see a file
+    /// appear.
     unread: BTreeMap<String, Diagnostic>,
 }
 
@@ -108,14 +109,36 @@ pub(crate) struct LoadReads {
     pub(crate) held: HeldPrefabs,
 }
 
-/// What a library has already decided in its epoch, for a restart to inherit: every held text
-/// (reloads included) and every refusal, with the dependencies of the refused keys.
+/// What a library has already decided in its epoch, for the library that replaces it in that epoch (a
+/// restart or a checkpoint restore): every held text (reloads included), every refusal with the
+/// dependencies of the refused keys, and the compiled rooms.
 #[derive(Default)]
 pub(crate) struct HeldPrefabs {
     texts: BTreeMap<String, String>,
     failed: BTreeMap<String, Vec<Diagnostic>>,
     deps: BTreeMap<String, BTreeSet<String>>,
     unread: BTreeMap<String, Diagnostic>,
+    rooms: BTreeMap<map_spawn::RoomKey, Result<Arc<Ready>, Vec<Diagnostic>>>,
+    room_deps: BTreeMap<map_spawn::RoomKey, BTreeSet<String>>,
+}
+
+impl HeldPrefabs {
+    /// Drops what was validated against a `physics:` block that no longer applies: the compiled
+    /// rooms and the refusals. A refusal for a failed read stays, because a replay cannot see a file
+    /// appear.
+    pub(crate) fn drop_validated(&mut self) {
+        let failed_read = |found: &[Diagnostic]| {
+            found
+                .iter()
+                .any(|diagnostic| diagnostic.code == code::PREFAB_UNRESOLVED)
+        };
+        self.failed.retain(|_, found| failed_read(found));
+        self.deps.retain(|key, _| self.failed.contains_key(key));
+        self.rooms
+            .retain(|_, room| room.as_ref().is_err_and(|found| failed_read(found)));
+        self.room_deps
+            .retain(|room, _| self.rooms.contains_key(room));
+    }
 }
 
 impl LoadReads {
@@ -226,7 +249,9 @@ impl PrefabLibrary {
 
     /// The snapshot the instance rooted at `root` was expanded from: the one it is bound to, else
     /// the earliest holding `key` (a scene-loaded instance, whose texts the load seeded). `None` when
-    /// no snapshot holds `key`, as after a restore; the instance then resolves from disk.
+    /// no snapshot holds `key`, as after `engine.restore`; the instance then resolves from disk. A
+    /// checkpoint restore keeps the held texts and drops the bindings, so there the instance reads the
+    /// latest held text of `key`.
     pub(crate) fn expanded_from(&self, root: EntityId, key: &str) -> Option<usize> {
         self.bound.get(&root).copied().or_else(|| {
             self.snapshots
@@ -282,8 +307,8 @@ impl PrefabLibrary {
         self.placements.get(&root)
     }
 
-    /// The outcomes a restart inherits: the held texts, the refusals and the refused keys' dependencies.
-    pub(crate) fn held_for_restart(&self) -> HeldPrefabs {
+    /// The outcomes a replacing library of the same epoch inherits.
+    pub(crate) fn held_outcomes(&self) -> HeldPrefabs {
         let failed: BTreeMap<_, _> = self
             .prefabs
             .iter()
@@ -298,6 +323,8 @@ impl PrefabLibrary {
             failed,
             deps,
             unread: self.unread.clone(),
+            rooms: self.rooms.clone(),
+            room_deps: self.room_deps.clone(),
         }
     }
 
@@ -313,6 +340,8 @@ impl PrefabLibrary {
         }
         self.deps.extend(held.deps);
         self.unread.extend(held.unread);
+        self.rooms.extend(held.rooms);
+        self.room_deps.extend(held.room_deps);
     }
 
     /// Holds the texts a scene load read and logs them at the library's frame, so the recording files
@@ -373,10 +402,14 @@ impl PrefabLibrary {
                     let mut deps = BTreeSet::new();
                     let loaded = self.load(rel, &source, &mut nested, &mut deps);
                     self.record_nested(nested);
+                    self.note_unread(&deps);
                     self.deps.insert(rel.to_owned(), deps);
                     loaded
                 }
-                Err(diagnostics) => Err(diagnostics),
+                Err(diagnostics) => {
+                    self.unread.insert(rel.to_owned(), diagnostics[0].clone());
+                    Err(diagnostics)
+                }
             };
             self.prefabs.insert(rel.to_owned(), loaded);
         }
@@ -402,8 +435,26 @@ impl PrefabLibrary {
             .map(drop)
     }
 
+    /// Marks as unread every key a load resolved and could not read: the ones it left without a
+    /// text.
+    fn note_unread(&mut self, resolved: &BTreeSet<String>) {
+        for key in resolved {
+            if !self.texts.contains_key(key) && !self.unread.contains_key(key) {
+                let failed = Diagnostic::new(
+                    code::PREFAB_UNRESOLVED,
+                    format!("cannot read prefab `{key}`: an earlier read of it failed"),
+                )
+                .with_help("`asset.reload` the file once it exists");
+                self.unread.insert(key.clone(), failed);
+            }
+        }
+    }
+
     /// The text of `rel`: from the disk, or under replay the one this epoch read.
     fn read(&self, rel: &str) -> Result<String, Vec<Diagnostic>> {
+        if let Some(failed) = self.unread.get(rel) {
+            return Err(vec![failed.clone()]);
+        }
         fetch(&self.root, self.source.as_deref(), self.epoch, rel).map_err(|found| vec![found])
     }
 
@@ -477,7 +528,9 @@ impl PrefabLibrary {
             reloaded.push((dependent, loaded, resolved));
         }
 
+        self.unread.remove(key);
         for (dependent, loaded, resolved) in reloaded {
+            self.note_unread(&resolved);
             self.prefabs.insert(dependent.clone(), loaded);
             self.deps.insert(dependent, resolved);
         }

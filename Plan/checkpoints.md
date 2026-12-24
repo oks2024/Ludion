@@ -47,7 +47,8 @@ are Wave 4. `SnapshotDoc` does not change (its schema feeds `replay_content_hash
   replaces residue and `authored_names` with the slot's;
 - `game_clock` rebased (decision 3); `arrived_by_restart` the slot's;
 - profile reinstalled from the text taken before the swap (the Switch precedent);
-- prefab library fresh and the replay prefab epoch bumped, as `Restore` does;
+- prefab library rebuilt over the texts and outcomes the live one holds, in the same replay prefab
+  epoch (as a restart);
 - no physics prime: the slot carries its own `PhysicsWorld`.
 
 **3. GameClock rebase.** `held_new = slot.held + (now − slot.frame)`, `holding` from the slot, so

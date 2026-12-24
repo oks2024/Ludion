@@ -7978,8 +7978,9 @@ fn apply_rest_delta(rest: &Trs, delta: &ludion_scene::PartPose) -> Trs {
 ///
 /// Track values are the part's absolute local TRS, a channel the track lacks reading the part's
 /// authored rest. The rest is read from the text the instance was expanded from, so editing the
-/// prefab file does not shift an instance already live; an instance with no held text (after a
-/// restore) reads the file's rest. The sample is applied **relative to that rest**: a part whose
+/// prefab file does not shift an instance already live; an instance with no held text (after
+/// `engine.restore`) reads the file's rest, and after a checkpoint restore it reads the latest held
+/// text. The sample is applied **relative to that rest**: a part whose
 /// stored `Transform` is the authored one takes the sample as is, and one the instance placed or
 /// overrode takes `stored * rest^-1 * sample`, so the placement rides on top (exact for uniform
 /// scale).

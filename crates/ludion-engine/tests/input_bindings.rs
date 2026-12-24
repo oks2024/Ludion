@@ -4,13 +4,15 @@
 //! installs them from there and never reads or writes the file, and a restore reverts to the
 //! at-start overrides.
 
+use ludion_core::codes::code;
 use ludion_ecs::{SystemCtx, World};
+use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
     Engine, EngineBuilder, ReplayPlayback, ReplayPlaybackConfig, ResumeOutcome, RunRecording,
     RunRecordingConfig, RunSave, replay_hashes_with,
 };
-use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
-use ludion_protocol::replay::{ReplayReader, ReplayWriter};
+use ludion_protocol::command::{EngineRestoreParams, InputInjectParams, SceneLoadParams};
+use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::rebind::{CaptureOptions, CaptureResult, CaptureSlot, Resolve};
 use ludion_sim::{ActionName, Actions, Device, DeviceFacts, GamepadFamily, InputState, Key};
@@ -869,4 +871,466 @@ fn a_bindings_file_that_cannot_be_read_stays_where_it_is_at_boot() {
     tap(&mut engine, "F");
     assert_eq!(scans(&engine), 1, "the saved binding is back");
     assert_eq!(backups_of(&path), Vec::<String>::new());
+}
+
+// --- A rebind made in the session outlives a load and a playback ------------------------------
+
+fn rebind(engine: &mut Engine, action: &str, key: Key) {
+    engine
+        .world_mut()
+        .resource_mut::<Actions>()
+        .unwrap()
+        .rebind(
+            action,
+            0,
+            ludion_sim::actions::BindingDoc {
+                key: Some(key),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn key_of(engine: &Engine, action: &str) -> Option<Key> {
+    engine
+        .world()
+        .resource::<Actions>()
+        .unwrap()
+        .bindings(action)
+        .unwrap()[0]
+        .key
+}
+
+fn playback_game(root: &Path) -> EngineBuilder {
+    builder(root, true, false)
+        .persist_profile()
+        .run_recordings(RunRecordingConfig::default())
+        .replay_playback(ReplayPlaybackConfig::default())
+}
+
+/// Records six ticks of the game under `root` as the replay `p`, with `bound` on `scan`.
+fn record_run(root: &Path, bound: Option<Key>) {
+    std::fs::write(root.join("content/hub.yaml"), SCENE).unwrap();
+    let mut engine = booted(playback_game(root));
+    if let Some(key) = bound {
+        rebind(&mut engine, "scan", key);
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    engine.advance_live();
+    for _ in 0..2 {
+        tap(&mut engine, "F");
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+}
+
+fn play(engine: &mut Engine, return_to: &str) {
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", return_to);
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("p"));
+}
+
+fn play_out(engine: &mut Engine) {
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+}
+
+fn assert_file_holds(root: &Path, keys: &[&str]) {
+    let text = file_text(root);
+    for key in keys {
+        assert!(text.contains(&format!("key: {key}")), "{key}: {text}");
+    }
+}
+
+fn saved_rebinds_around_a_playback(root: &Path, return_to: &str) {
+    record_run(root, None);
+    let mut engine = booted(playback_game(root));
+    rebind(&mut engine, "jump", Key::J);
+    save_now(&mut engine);
+    play(&mut engine, return_to);
+    play_out(&mut engine);
+    rebind(&mut engine, "scan", Key::G);
+    save_now(&mut engine);
+    assert_file_holds(root, &["J", "G"]);
+}
+
+#[test]
+fn a_saved_rebind_survives_a_playback() {
+    saved_rebinds_around_a_playback(&fresh_dir("keep-playback"), "hub.yaml");
+}
+
+#[test]
+fn a_saved_rebind_survives_a_playback_whose_return_scene_fails() {
+    let root = fresh_dir("keep-fallback");
+    std::fs::write(root.join("content/broken.yaml"), "format: 1\nentities: [\n").unwrap();
+    saved_rebinds_around_a_playback(&root, "broken.yaml");
+}
+
+#[test]
+fn a_saved_rebind_survives_a_scene_load() {
+    let root = fresh_dir("keep-load");
+    let mut engine = booted(builder(&root, true, false));
+    rebind(&mut engine, "jump", Key::J);
+    save_now(&mut engine);
+    engine.load_inline_scene(SCENE).unwrap();
+    rebind(&mut engine, "scan", Key::G);
+    save_now(&mut engine);
+    assert_file_holds(&root, &["J", "G"]);
+}
+
+#[test]
+fn an_unsaved_rebind_survives_a_scene_load() {
+    let root = fresh_dir("keep-unsaved");
+    let mut engine = booted(builder(&root, true, false));
+    rebind(&mut engine, "jump", Key::J);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::J));
+}
+
+/// The replay's bindings stay in the replay and the player's stay out of it: the playback hashes as
+/// `--replay-verify` does, and the return has the player's unsaved rebind.
+#[test]
+fn a_playback_keeps_the_players_and_the_recordings_bindings_apart() {
+    let root = fresh_dir("apart");
+    record_run(&root, Some(Key::F));
+    let bytes = std::fs::read(root.join("save/replays/p.lrp")).unwrap();
+    let verified = replay_hashes_with(playback_game(&root), &bytes, root.join("content")).unwrap();
+
+    let mut engine = booted(playback_game(&root));
+    rebind(&mut engine, "scan", Key::G);
+    play(&mut engine, "hub.yaml");
+    let mut compared = 0;
+    while engine.playing().is_some() {
+        assert_eq!(key_of(&engine, "scan"), Some(Key::F));
+        let now = (engine.frame(), engine.world_hash().unwrap());
+        assert!(verified.contains(&now), "frame {:?} diverged", now.0);
+        compared += 1;
+        engine.advance_live();
+    }
+    assert!(compared > 2);
+    assert_eq!(key_of(&engine, "scan"), Some(Key::G));
+}
+
+/// `R` rebinds `scan` to F and saves, the way a controls screen driven by input would.
+fn rebind_on_r(world: &mut World, _ctx: &SystemCtx) {
+    let pressed = world
+        .resource::<InputState>()
+        .is_some_and(|input| input.was_pressed(Key::R));
+    if pressed && let Some(actions) = world.resource_mut::<Actions>() {
+        let binding = ludion_sim::actions::BindingDoc {
+            key: Some(Key::F),
+            ..Default::default()
+        };
+        actions.rebind("scan", 0, binding).unwrap();
+        actions.save();
+    }
+}
+
+#[test]
+fn a_recorded_load_after_a_rebind_replays_and_seeks_to_the_live_hashes() {
+    let root = fresh_dir("recorded-load");
+    std::fs::write(root.join("content/hub.yaml"), SCENE).unwrap();
+    let game = || builder(&root, true, false).system("rebind_on_r", rebind_on_r);
+    let path = root.join("session.lrp");
+    let mut engine = booted(game());
+    engine
+        .set_recording(std::fs::File::create(&path).unwrap())
+        .unwrap();
+    let mut live = vec![(engine.frame(), engine.world_hash().unwrap())];
+    tap(&mut engine, "R");
+    live.push((engine.frame(), engine.world_hash().unwrap()));
+    engine
+        .execute(Command::SceneLoad(SceneLoadParams {
+            path: "hub.yaml".into(),
+        }))
+        .unwrap();
+    for tick in 0..320 {
+        if tick == 310 {
+            inject(&mut engine, None, json!({ "kind": "key_down", "key": "F" }));
+        }
+        engine.advance_live();
+        live.push((engine.frame(), engine.world_hash().unwrap()));
+    }
+    engine.stop_recording().unwrap();
+    assert_eq!(
+        scans(&engine),
+        1,
+        "the rebound key still scans after the load"
+    );
+
+    let bytes = std::fs::read(&path).unwrap();
+    let replayed = replay_hashes_with(game(), &bytes, root.join("content")).unwrap();
+    for sample in &live {
+        assert!(replayed.contains(sample), "frame {:?} diverged", sample.0);
+    }
+
+    let mut records: Vec<_> = ReplayReader::new(&bytes)
+        .unwrap()
+        .records()
+        .unwrap()
+        .into_iter()
+        .collect();
+    let keyframe = records
+        .iter()
+        .position(|r| matches!(r, ReplayRecord::Keyframe { frame, .. } if frame.as_u64() == 300))
+        .expect("a keyframe past the save and the load");
+    let rest = records.split_off(keyframe + 1);
+    let Some(ReplayRecord::Keyframe { snapshot, .. }) = records.pop() else {
+        unreachable!("the last record is the keyframe");
+    };
+    let mut sought = booted(game());
+    sought
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    for record in rest {
+        match record {
+            ReplayRecord::Input { frame, event } => {
+                inject(&mut sought, Some(frame.as_u64()), event);
+            }
+            ReplayRecord::Command { command, .. } => {
+                sought.execute(command).unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(scans(&sought), 1);
+    assert!(live.contains(&(sought.frame(), sought.world_hash().unwrap())));
+}
+
+#[test]
+fn a_load_whose_map_lost_an_action_warns_and_the_next_save_backs_the_file_up() {
+    let root = fresh_dir("lost-action");
+    let map = root.join("content/input/actions.yaml");
+    std::fs::create_dir_all(map.parent().unwrap()).unwrap();
+    std::fs::write(&map, MAP).unwrap();
+    let mut engine = booted(
+        Engine::builder()
+            .components(|reg| reg.register::<Scans>("Scans"))
+            .input_actions()
+            .persist_input_bindings()
+            .project_root(root.join("content"))
+            .save_root(&root),
+    );
+    rebind(&mut engine, "jump", Key::J);
+    save_now(&mut engine);
+    let saved = file_text(&root);
+
+    std::fs::write(&map, MAP.split("  jump:").next().unwrap()).unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+    let diagnostics = engine.world().resource::<Diagnostics>().unwrap();
+    assert!(
+        diagnostics
+            .reported(code::INPUT_OVERRIDE_UNKNOWN)
+            .next()
+            .is_some()
+    );
+
+    save_now(&mut engine);
+    assert_eq!(
+        std::fs::read_to_string(copy_backup(&root, &saved)).unwrap(),
+        saved
+    );
+}
+
+// --- An override the map refuses waits for a map that takes it ----------------------------------
+
+fn disk_map_game(root: &Path) -> EngineBuilder {
+    Engine::builder()
+        .components(|reg| reg.register::<Scans>("Scans"))
+        .input_actions()
+        .persist_input_bindings()
+        .project_root(root.join("content"))
+        .save_root(root)
+}
+
+/// The map on disk, with or without `jump`.
+fn write_map(root: &Path, jump: bool) {
+    let map = root.join("content/input/actions.yaml");
+    std::fs::create_dir_all(map.parent().unwrap()).unwrap();
+    let text = if jump {
+        MAP
+    } else {
+        MAP.split("  jump:").next().unwrap()
+    };
+    std::fs::write(map, text).unwrap();
+}
+
+fn reported(engine: &Engine) -> usize {
+    engine
+        .world()
+        .resource::<Diagnostics>()
+        .map_or(0, |d| d.reported(code::INPUT_OVERRIDE_UNKNOWN).count())
+}
+
+fn a_refused_rebind_returns_with_the_map(name: &str, saved: bool) {
+    let root = fresh_dir(name);
+    write_map(&root, true);
+    let mut engine = booted(disk_map_game(&root));
+    rebind(&mut engine, "jump", Key::J);
+    if saved {
+        save_now(&mut engine);
+    }
+    write_map(&root, false);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(reported(&engine), 1);
+    save_now(&mut engine);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(reported(&engine), 0, "reported once");
+    write_map(&root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::J));
+    save_now(&mut engine);
+    assert_file_holds(&root, &["J"]);
+}
+
+#[test]
+fn a_saved_rebind_the_map_lost_returns_when_the_map_does() {
+    a_refused_rebind_returns_with_the_map("refused-saved", true);
+}
+
+#[test]
+fn an_unsaved_rebind_the_map_lost_returns_when_the_map_does() {
+    a_refused_rebind_returns_with_the_map("refused-unsaved", false);
+}
+
+fn boot_refused(name: &str) -> (PathBuf, Engine) {
+    let root = fresh_dir(name);
+    write_map(&root, false);
+    write_file(&root, &overrides_file("  jump:\n    - key: J\n"));
+    let engine = booted(disk_map_game(&root));
+    assert_eq!(codes(&engine), ["L4273"]);
+    assert_eq!(reported(&engine), 0, "boot reported it");
+    (root, engine)
+}
+
+#[test]
+fn an_entry_refused_at_boot_applies_when_a_load_brings_its_action() {
+    let (root, mut engine) = boot_refused("refused-boot");
+    write_map(&root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::J));
+}
+
+/// Guard: a returning entry never costs a rebind that is in force.
+#[test]
+fn a_returning_entry_gives_way_to_a_rebind_in_force() {
+    let (root, mut engine) = boot_refused("refused-clash");
+    rebind(&mut engine, "scan", Key::J);
+    write_map(&root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "scan"), Some(Key::J));
+    assert_eq!(key_of(&engine, "jump"), Some(Key::Space));
+    assert_eq!(
+        engine
+            .world()
+            .resource::<Diagnostics>()
+            .unwrap()
+            .reported(code::INPUT_OVERRIDE_INVALID)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_refused_entry_outlives_a_playback() {
+    let root = fresh_dir("refused-playback");
+    write_map(&root, false);
+    write_file(&root, &overrides_file("  jump:\n    - key: J\n"));
+    std::fs::write(root.join("content/hub.yaml"), SCENE).unwrap();
+    let game = || {
+        disk_map_game(&root)
+            .persist_profile()
+            .run_recordings(RunRecordingConfig::default())
+            .replay_playback(ReplayPlaybackConfig::default())
+    };
+    let mut engine = booted(game());
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    engine.advance_live();
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    play(&mut engine, "hub.yaml");
+    play_out(&mut engine);
+    write_map(&root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::J));
+}
+
+/// `jump` on `M` clashes with `scan`'s default: dropped, not set aside, so a later change to
+/// `scan` does not bring it back.
+#[test]
+fn a_clash_refused_entry_does_not_return_after_a_reset() {
+    let root = fresh_dir("refused-reset");
+    write_map(&root, true);
+    write_file(&root, &overrides_file("  jump:\n    - key: M\n"));
+    let mut engine = booted(disk_map_game(&root));
+    assert_eq!(codes(&engine), ["L4274"]);
+    rebind(&mut engine, "scan", Key::G);
+    engine
+        .world_mut()
+        .resource_mut::<Actions>()
+        .unwrap()
+        .reset("jump")
+        .unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::Space));
+}
+
+#[test]
+fn a_set_aside_entry_survives_a_run_save_resume() {
+    let root = fresh_dir("refused-resume");
+    write_map(&root, false);
+    write_file(&root, &overrides_file("  jump:\n    - key: J\n"));
+    let mut engine = booted(
+        disk_map_game(&root)
+            .profile::<Save>()
+            .persist_profile()
+            .run_save(),
+    );
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .suspend();
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .resume();
+    engine.advance_live();
+    let resumed = engine
+        .world()
+        .resource::<RunSave>()
+        .unwrap()
+        .last_resume()
+        .cloned();
+    assert!(
+        matches!(resumed, Some(ResumeOutcome::Resumed { .. })),
+        "{resumed:?}"
+    );
+    write_map(&root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::J));
 }

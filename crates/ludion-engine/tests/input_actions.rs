@@ -5,15 +5,18 @@
 
 use ludion_core::codes::code;
 use ludion_core::par;
+use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
-use ludion_engine::{Engine, EngineBuilder, SceneSwitch};
+use ludion_engine::{Engine, EngineBuilder, ResumeOutcome, RunSave, SceneSwitch};
 use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
+use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{ActionName, Actions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const CROUCH: ActionName = ActionName::new("crouch");
@@ -418,4 +421,313 @@ fn the_documented_sample_loads() {
     let text = format!("format: 1\nkind: input-actions\n{sample}");
     let engine = game("doc-sample", &text).build();
     assert!(engine.is_ok(), "{:?}", engine.err());
+}
+
+const TRIGGER_MAP: &str = "\
+format: 1
+kind: input-actions
+actions:
+  crouch:
+    kind: button
+    bindings:
+      - trigger: right
+  prone:
+    kind: button
+    bindings:
+      - key: Z
+";
+
+fn trigger(value: f32) -> Value {
+    json!({ "kind": "gamepad_axis", "axis": "right_trigger", "value_bits": value.to_bits() })
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default, Clone, Debug, PartialEq)]
+struct Save {
+    runs: u32,
+}
+
+fn trigger_game(dir: &std::path::Path) -> EngineBuilder {
+    Engine::builder()
+        .components(|reg| reg.register::<Stance>("Stance"))
+        .system("stance", stance)
+        .input_actions()
+        .doc_text("input/actions.yaml", TRIGGER_MAP)
+        .project_root(dir)
+        .save_root(dir)
+}
+
+fn trigger_booted(builder: EngineBuilder) -> Engine {
+    let mut engine = builder.build().expect("boots");
+    engine.load_inline_scene(SCENE).unwrap();
+    engine
+}
+
+#[test]
+fn a_trigger_pulled_right_after_a_seek_keyframe_fires() {
+    let dir = fresh_dir("trigger-seek");
+    let path = dir.join("session.lrp");
+    let mut engine = trigger_booted(trigger_game(&dir));
+    engine
+        .set_recording(std::fs::File::create(&path).unwrap())
+        .unwrap();
+    let mut live = BTreeMap::new();
+    for _ in 0..360 {
+        if engine.frame().as_u64() == 300 {
+            inject(&mut engine, None, trigger(1.0));
+        }
+        engine.advance_live();
+        live.insert(engine.frame().as_u64(), engine.world_hash().unwrap());
+    }
+    assert_eq!(stance_of(&engine), CROUCHING, "the live pull fired");
+    engine.stop_recording().unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    let seek = ReplayReader::new(&bytes)
+        .unwrap()
+        .seek(FrameIndex::new(350))
+        .unwrap();
+    let (keyframe, snapshot) = seek.keyframe.expect("a keyframe");
+    assert_eq!(keyframe.as_u64(), 300);
+    let mut recon = trigger_booted(trigger_game(&dir));
+    restore(&mut recon, snapshot);
+    for record in seek.deltas {
+        let left = 350 - recon.frame().as_u64();
+        if left == 0 {
+            break;
+        }
+        match record {
+            ReplayRecord::Input { frame, event } => {
+                inject(&mut recon, Some(frame.as_u64()), event);
+            }
+            ReplayRecord::Command { mut command, .. } => {
+                // A free run is recorded as one multi-tick step.
+                if let Command::SimStep(step) = &mut command {
+                    step.ticks = step.ticks.min(left);
+                }
+                recon.execute(command).unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(recon.frame().as_u64(), 350);
+    assert_eq!(stance_of(&recon), CROUCHING, "the sought pull fired");
+    assert_eq!(recon.world_hash().unwrap(), live[&350]);
+}
+
+#[test]
+fn a_trigger_pulled_the_tick_after_a_restore_presses_once() {
+    let dir = fresh_dir("trigger-restore");
+    let mut engine = trigger_booted(trigger_game(&dir));
+    for _ in 0..4 {
+        engine.advance_live();
+    }
+    let snapshot = snapshot_of(&mut engine);
+    restore(&mut engine, snapshot);
+    inject(&mut engine, None, trigger(1.0));
+    engine.advance_live();
+    assert_eq!(stance_of(&engine), CROUCHING);
+    let actions = engine.world().resource::<Actions>().unwrap();
+    assert!(actions.pressed(CROUCH));
+    engine.advance_live();
+    let actions = engine.world().resource::<Actions>().unwrap();
+    assert!(!actions.pressed(CROUCH) && actions.held(CROUCH));
+}
+
+/// A run save taken with the trigger held, resumed by a second engine.
+fn resumed_with_a_held_trigger(name: &str) -> Engine {
+    let dir = fresh_dir(name);
+    let game = || {
+        trigger_game(&dir)
+            .profile::<Save>()
+            .persist_profile()
+            .run_save()
+    };
+    let mut a = trigger_booted(game());
+    a.advance_live();
+    inject(&mut a, None, trigger(1.0));
+    a.advance_live();
+    // Stance back to standing, so a press after the resume is visible.
+    let hero = a.world().entities().next().unwrap();
+    a.world_mut()
+        .get_mut::<Stance>(hero)
+        .unwrap()
+        .unwrap()
+        .value = STAND;
+    a.world_mut().resource_mut::<RunSave>().unwrap().suspend();
+    a.advance_live();
+
+    let mut b = trigger_booted(game());
+    b.advance_live();
+    b.world_mut().resource_mut::<RunSave>().unwrap().resume();
+    b.advance_live();
+    assert!(matches!(
+        b.world().resource::<RunSave>().unwrap().last_resume(),
+        Some(ResumeOutcome::Resumed { .. })
+    ));
+    assert_eq!(stance_of(&b), STAND);
+    b
+}
+
+fn assert_needs_a_fresh_pull(engine: &mut Engine) {
+    for _ in 0..3 {
+        engine.advance_live();
+        assert_eq!(stance_of(engine), STAND, "a held trigger is not a press");
+    }
+    inject(engine, None, trigger(0.0));
+    engine.advance_live();
+    inject(engine, None, trigger(1.0));
+    engine.advance_live();
+    assert_eq!(stance_of(engine), CROUCHING);
+}
+
+#[test]
+fn a_resumed_held_trigger_needs_a_fresh_pull() {
+    let mut engine = resumed_with_a_held_trigger("trigger-resume");
+    assert_needs_a_fresh_pull(&mut engine);
+}
+
+#[test]
+fn a_restore_right_after_a_resume_still_needs_a_fresh_pull() {
+    let mut engine = resumed_with_a_held_trigger("trigger-resume-restore");
+    let snapshot = snapshot_of(&mut engine);
+    restore(&mut engine, snapshot);
+    assert_needs_a_fresh_pull(&mut engine);
+}
+
+#[test]
+fn a_frame_zero_snapshot_with_a_held_key_does_not_press() {
+    let mut holder = booted("frame-zero-holder");
+    inject(&mut holder, None, key("key_down", "Z"));
+    holder.advance_live();
+    holder.advance_live();
+    let held = snapshot_of(&mut holder)["input"].clone();
+
+    let mut engine = booted("frame-zero");
+    let mut snapshot = snapshot_of(&mut engine);
+    snapshot["input"] = held;
+    restore(&mut engine, snapshot);
+    for _ in 0..HOLD_TICKS + 10 {
+        engine.advance_live();
+        assert_eq!(stance_of(&engine), STAND);
+    }
+}
+
+// --- A snapshot of a layer that has not resolved -------------------------------------------------
+
+fn run_save_game(dir: &std::path::Path) -> EngineBuilder {
+    trigger_game(dir)
+        .profile::<Save>()
+        .persist_profile()
+        .run_save()
+}
+
+/// A run resumed into an engine that was sent `before`, with no tick since the resume.
+fn resumed_after(name: &str, before: &[Value]) -> Engine {
+    let dir = fresh_dir(name);
+    let mut a = trigger_booted(run_save_game(&dir));
+    a.advance_live();
+    a.world_mut().resource_mut::<RunSave>().unwrap().suspend();
+    a.advance_live();
+
+    let mut b = trigger_booted(run_save_game(&dir));
+    for event in before {
+        inject(&mut b, None, event.clone());
+    }
+    b.advance_live();
+    b.world_mut().resource_mut::<RunSave>().unwrap().resume();
+    b.advance_live();
+    assert!(matches!(
+        b.world().resource::<RunSave>().unwrap().last_resume(),
+        Some(ResumeOutcome::Resumed { .. })
+    ));
+    b
+}
+
+fn restored_from(engine: &mut Engine, name: &str) -> Engine {
+    let snapshot = snapshot_of(engine);
+    let mut other = trigger_booted(run_save_game(&fresh_dir(name)));
+    restore(&mut other, snapshot);
+    other
+}
+
+fn reads(engine: &Engine) -> [(bool, bool, u32); 2] {
+    let actions = engine.world().resource::<Actions>().unwrap();
+    [CROUCH, PRONE].map(|name| {
+        (
+            actions.pressed(name),
+            actions.held(name),
+            actions.held_ticks(name),
+        )
+    })
+}
+
+/// Sends `event` to both before tick `at` and holds them equal for 30 ticks; returns the stance.
+fn same_run(mut a: Engine, mut b: Engine, at: usize, event: Value) -> u32 {
+    for tick in 0..30 {
+        if tick == at {
+            inject(&mut a, None, event.clone());
+            inject(&mut b, None, event.clone());
+        }
+        a.advance_live();
+        b.advance_live();
+        assert_eq!(reads(&b), reads(&a), "tick {tick}");
+        assert_eq!(
+            b.world_hash().unwrap(),
+            a.world_hash().unwrap(),
+            "tick {tick}"
+        );
+    }
+    stance_of(&a)
+}
+
+#[test]
+fn a_restore_right_after_a_resume_latches_the_next_pull_as_the_run_does() {
+    let mut run = resumed_after("unresolved-resume", &[]);
+    let restored = restored_from(&mut run, "unresolved-resume-restored");
+    assert_eq!(same_run(run, restored, 0, trigger(1.0)), STAND);
+}
+
+/// Guard: a load starts at frame 0, which restores fresh.
+#[test]
+fn a_restore_right_after_a_load_latches_the_next_pull_as_the_run_does() {
+    let mut run = trigger_booted(run_save_game(&fresh_dir("unresolved-load")));
+    run.advance_live();
+    run.load_inline_scene(SCENE).unwrap();
+    let restored = restored_from(&mut run, "unresolved-load-restored");
+    assert_eq!(same_run(run, restored, 0, trigger(1.0)), STAND);
+}
+
+/// Guard: what is up on the first tick presses when it goes down after it, or with an edge on it.
+#[test]
+fn a_restore_right_after_a_resume_keeps_later_presses() {
+    let mut run = resumed_after("unresolved-second", &[]);
+    let restored = restored_from(&mut run, "unresolved-second-restored");
+    assert_eq!(same_run(run, restored, 1, trigger(1.0)), CROUCHING);
+
+    let mut run = resumed_after("unresolved-key", &[]);
+    let restored = restored_from(&mut run, "unresolved-key-restored");
+    assert_eq!(
+        same_run(run, restored, 0, key("key_down", "Z")),
+        PRONE_STANCE
+    );
+}
+
+/// Guard: a key already down stays latched.
+#[test]
+fn a_restore_right_after_a_resume_keeps_a_held_key_latched() {
+    let mut run = resumed_after("unresolved-held", &[key("key_down", "Z")]);
+    let restored = restored_from(&mut run, "unresolved-held-restored");
+    assert_eq!(same_run(run, restored, 1, trigger(0.0)), STAND);
+}
+
+/// Guard: an idle layer that resolved, or that a restore told so, writes no `actions` key.
+#[test]
+fn a_resolved_idle_layer_writes_no_actions() {
+    let mut engine = trigger_booted(run_save_game(&fresh_dir("resolved-idle")));
+    for _ in 0..4 {
+        engine.advance_live();
+    }
+    assert!(snapshot_of(&mut engine).get("actions").is_none());
+    let mut restored = restored_from(&mut engine, "resolved-idle-restored");
+    assert!(snapshot_of(&mut restored).get("actions").is_none());
 }

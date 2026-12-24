@@ -48,6 +48,8 @@ Requests are drained at the frame boundary, never mid-tick, so no system sees a 
 | other resources | reset to fresh | resources are not world state |
 | the slots, `RunSave` pending, an open `RunRecording` | kept | a restore is repeatable and recorded |
 
+Prefab, map and kit texts already read stay held across a restore, and so does a failed read: an edited or newly created file reaches a later spawn only after `asset.reload` of it.
+
 The rebuild's audio stop applies: music and loops fade out, so restart music from `last_restore()`. Every entity is cut for interpolation on the restore tick. A `SceneChanged` event with kind `restore` and the slot's scene path is pushed for tools.
 
 ## Drain order
@@ -128,7 +130,7 @@ fn continue_logic(world: &mut World, _ctx: &SystemCtx) {
 - **The frame never moves back.** A Continue usually runs at a title-screen frame below the slot's: the frame jumps forward to the slot's, so `game_frame` equals the slot's. Input injected for frames in between is dropped; held input stays.
 - Disk only on a persisting host (`persist_profile`). Elsewhere `persist` only updates `disk()` and `load_disk()` is `Refused` ("this host keeps no saves"); tests and replays never touch disk.
 - **Strict refusal.** A garbled or newer-format file, one written by another build (engine version, component or data schemas, projectile pool), or an invalid name is `L4209` at boot or at `load_disk`, and so is a slot that no longer restores, at `load_disk` only: the file is renamed to `checkpoint.json.bak.<hash>`, `disk()` becomes `None`, and the world is untouched. A file that cannot be read is left where it is (`L4209`); the next `persist` or `discard_disk` moves it aside first (to `.bak.<hash>` if it reads by then, else to `checkpoint.json.bak.unread-<n>`). If a backup fails, the file is left in place and each `persist` or `discard_disk` retries it first, writing and deleting nothing (`L4208`, naming the path to move away) until it succeeds. While a recording is open the load is refused (`L4209`) with the file **kept** and no backup: stop the recording first. The file carries `body_hash` over the bytes of its world (`slot`); a mismatch is refused as damaged (`Unreadable`), under `DiskDrift::Migrate` too, and for a named file at boot. To load a file edited by hand, remove `body_hash`. A game can let a file from an older build of itself load: § Across a game update.
-- `disk()` is **disk input**, like `RunSave::pending()`: a replay and a playback see `None`. Read it on the title screen, before a recording starts. A continued run cannot be recorded from the loaded state (a recording starts from scene text).
+- `disk()` is **disk input**, like `RunSave::pending()`: a replay and a playback see `None`, and a playback leaves `disk()` as it was. Read it on the title screen, before a recording starts. A continued run cannot be recorded from the loaded state (a recording starts from scene text).
 - A write is crash-durable, so a quit mid-write keeps the previous file. A failed write or delete is `L4208`; the next request retries.
 
 **Continue policy:** offer `RunSave::pending()` first (the exact quit moment); fall back to `disk()` (the last threshold). Quit versus suspend: a quit that wants the exact moment suspends; a game that only wants a threshold persists at the capture and needs nothing at quit.

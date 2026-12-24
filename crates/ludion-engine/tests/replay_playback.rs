@@ -1330,3 +1330,89 @@ fn a_replayed_run_save_request_leaves_the_live_run_alone() {
         );
     }
 }
+
+fn load_disk_on_three(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 3
+        && let Some(checkpoints) = world.resource_mut::<Checkpoints>()
+    {
+        checkpoints.load_disk();
+    }
+}
+
+/// A live disk slot names no refusal a replay makes: it holds none.
+#[test]
+fn a_playback_refuses_load_disk_as_a_replay_verify_does() {
+    let dir = fresh_dir("disk-refusal-name");
+    std::fs::write(dir.join("probe.yaml"), PROBE_HUB).unwrap();
+    let game = || {
+        saving_game(&dir)
+            .checkpoints(CheckpointConfig { max_slots: 4 })
+            .system("load_disk_on_three", load_disk_on_three)
+    };
+    let boot_probe = || {
+        let mut engine = game().build().unwrap();
+        engine.load_inline_scene(PROBE_HUB).unwrap();
+        engine
+    };
+    let mut engine = boot_probe();
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("run");
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    drop(engine);
+
+    let mut engine = boot_probe();
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .capture("a");
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .persist("a");
+    engine.advance_live();
+    drop(engine);
+    assert!(dir.join("save/checkpoint.json").exists());
+
+    let restore_of = |engine: &Engine| {
+        let held = engine.world().resource::<Checkpoints>().unwrap();
+        held.last_restore().cloned()
+    };
+    let bytes = std::fs::read(dir.join("save/replays/run.lrp")).unwrap();
+    let mut verified = Vec::new();
+    ludion_engine::replay_with(game(), &bytes, &dir, |engine, frame| {
+        verified.push((frame, engine.world_hash()?, restore_of(engine)));
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+
+    let mut engine = boot_probe();
+    playback(&mut engine).play("run", "probe.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"));
+    let mut refused = false;
+    while engine.playing().is_some() {
+        let (frame, hash) = sample(&mut engine);
+        let restore = restore_of(&engine);
+        refused |= restore.is_some();
+        assert!(
+            verified.contains(&(frame, hash, restore.clone())),
+            "frame {frame:?}: {restore:?} is not in {verified:?}"
+        );
+        engine.advance_live();
+    }
+    assert!(refused, "the recording asks for the disk slot");
+}
