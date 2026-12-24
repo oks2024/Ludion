@@ -6,10 +6,11 @@ use ludion_core::paths::relative_refusal;
 use ludion_protocol::ResponseBody;
 use ludion_protocol::command::{SceneCheckParams, SceneLoadParams, SceneSaveParams};
 use ludion_protocol::event::{Event, SceneChangeKind, SceneChangedData};
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use crate::commands::collapse;
-use crate::engine::Engine;
+use crate::engine::{Engine, base_key};
 
 /// Joins a client-supplied `path` onto the content root, refusing anything that is not a plain path
 /// below it (`L3040`). Every scene command resolves through here, so every client gets the rule.
@@ -65,6 +66,7 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
     let count = engine
         .load_scene_document(document, &path)
         .map_err(collapse)?;
+    engine.set_full_copy(&resolved, false);
     engine.set_scene_base(resolved, base);
     engine.set_current_scene_path(Some(path.clone()));
     // The world was replaced — notify `scene.changed` subscribers (dropped if none are open).
@@ -82,7 +84,12 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
 /// write-only generator output (`L1267`). Then the destination is read: a `kind:` document there is
 /// `L3059`, and a scene there bearing `generated_from:` is `L1267` — both even with `force`. Unless
 /// `force`, a destination whose text differs from both the output and the text this session last
-/// loaded or saved there is `L3058`. A session loaded through `base:` saves the derived scene: its
+/// loaded or saved there is `L3058`. A world whose base record is gone (after `engine.restore`, a
+/// checkpoint of another scene or a restart) is never written over a file of the current scene's
+/// base chain (`L1852`, even with `force`), and without `force` is `L3060` where writing it would
+/// flatten a derived scene or replace a base, except over an unchanged full copy this process
+/// wrote that no known chain names. A plain scene saved onto a derived one is `L3060` too. A
+/// session loaded through `base:` saves the derived scene: its
 /// `base:` and its own entities only, refusing a save onto a file of the base chain (`L1852`), an
 /// edited or destroyed inherited entity (`L1856`) and an own entity referencing an inherited one
 /// (`L1857`); the session's own text stays the flattened scene. Checker findings over the written text ride the response and
@@ -92,12 +99,13 @@ pub(crate) fn save(
     params: SceneSaveParams,
 ) -> Result<ResponseBody, Diagnostic> {
     let resolved = resolve_in_root(engine, &params.path)?;
-    let scene = save_scene(engine, &params.path)?;
+    let (scene, chain) = prepare_save(engine, &params.path)?;
     let existing = match std::fs::read(&resolved) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(write_failure(&resolved, &error)),
     };
+    let mut destination_based = false;
     if let Some(Ok(text)) = existing.as_deref().map(std::str::from_utf8) {
         if let Some(kind) = ludion_scene::peek_kind(text) {
             let mut refusal = Diagnostic::new(
@@ -117,13 +125,25 @@ pub(crate) fn save(
             });
             return Err(refusal);
         }
-        if let Ok(ludion_scene::Scene {
-            generated_from: Some(generator),
-            ..
-        }) = ludion_scene::parse(text)
-        {
-            return Err(generated_refusal(&params.path, &generator));
+        if let Ok(scene) = ludion_scene::parse(text) {
+            if let Some(generator) = scene.generated_from {
+                return Err(generated_refusal(&params.path, &generator));
+            }
+            destination_based = scene.base.is_some();
         }
+    }
+    // What the session knows of a file counts too: it may since have gone or lost its `base:`.
+    destination_based |= engine
+        .scene_base(&resolved)
+        .is_some_and(|text| base_of(text).is_some());
+    if !params.force && engine.base_provenance().is_none() {
+        let destination = Destination {
+            path: &params.path,
+            resolved: &resolved,
+            exists: existing.is_some(),
+            based: destination_based,
+        };
+        refuse_lost_base(engine, &destination, chain)?;
     }
     let yaml = ludion_scene::emit(&scene, engine.registry());
     if !params.force
@@ -155,6 +175,11 @@ pub(crate) fn save(
     let (_, diagnostics) = check_document(engine, &yaml, &params.path);
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
+    if engine.base_provenance().is_some() {
+        engine.set_full_copy(&resolved, false);
+    } else if params.force {
+        engine.set_full_copy(&resolved, true);
+    }
     engine.set_scene_base(resolved, yaml);
     engine.clear_base_edits();
     engine.refresh_scene_session();
@@ -173,11 +198,24 @@ pub(crate) fn save(
 
 /// The scene a save to `path` writes, with every refusal that precedes the destination read.
 pub(crate) fn save_scene(engine: &Engine, path: &str) -> Result<ludion_scene::Scene, Diagnostic> {
+    Ok(prepare_save(engine, path)?.0)
+}
+
+/// [`save_scene`], with the current scene's chain where it had to be walked.
+fn prepare_save(
+    engine: &Engine,
+    path: &str,
+) -> Result<(ludion_scene::Scene, Option<BaseChain>), Diagnostic> {
     let scene = engine.world_to_scene()?;
     if let Some(generator) = &scene.generated_from {
         return Err(generated_refusal(path, generator));
     }
-    derive_for_save(engine, scene, path)
+    let resolved = engine.project_root().join(path);
+    if engine.base_provenance().is_some() {
+        return Ok((derive_for_save(engine, scene, path)?, None));
+    }
+    let chain = refuse_replacing_lost_base(engine, path, &resolved)?;
+    Ok((scene, chain))
 }
 
 /// The scene a save writes: `scene` itself, or for a based session the derived file.
@@ -190,7 +228,9 @@ fn derive_for_save(
         return Ok(scene);
     };
     let key = ludion_scene::normalize_prefab_path(path);
-    if held.layers.contains(&key) {
+    let file = base_key(&engine.project_root().join(path));
+    let is_layer = |layer: &String| base_key(&engine.project_root().join(layer)) == file;
+    if held.layers.contains(&key) || held.layers.iter().any(is_layer) {
         return Err(Diagnostic::new(
             code::SCENE_BASE_CYCLE,
             format!("`{path}` is a base of this scene; saving there would make it its own base"),
@@ -228,6 +268,212 @@ fn derive_for_save(
         engine.registry(),
     )
     .map_err(collapse)
+}
+
+/// The files named by walking `base:`, for a world whose base record is gone.
+#[derive(Default)]
+struct BaseChain {
+    /// Each named file's [`base_key`].
+    files: Vec<PathBuf>,
+    /// The first file of the chain that is there but could not be read.
+    unread: Option<(String, std::io::Error)>,
+}
+
+impl BaseChain {
+    /// The chain under the current scene, content-root path `key`.
+    fn of_current(engine: &Engine, key: &str) -> Self {
+        let mut chain = Self::default();
+        chain.walk(engine, vec![key.to_owned()]);
+        chain
+    }
+
+    /// Adds the chain under every scene the session knows.
+    fn add_known(&mut self, engine: &Engine) {
+        let root = engine.project_root();
+        let keys = engine
+            .scene_texts()
+            .filter_map(|(file, _)| crate::docs::doc_key(root, file))
+            .collect();
+        self.walk(engine, keys);
+    }
+
+    /// Adds the files under the scenes at content-root paths `pending`. Both the text the session
+    /// knows and the one on disk are followed: either may name a base the other does not.
+    fn walk(&mut self, engine: &Engine, mut pending: Vec<String>) {
+        while let Some(key) = pending.pop() {
+            let resolved = engine.project_root().join(&key);
+            let known = engine.scene_base(&resolved);
+            let disk = match std::fs::read_to_string(&resolved) {
+                Ok(text) => Some(text),
+                Err(error) => {
+                    self.note_unread(&key, error);
+                    None
+                }
+            };
+            let changed = disk.as_deref().filter(|text| Some(*text) != known);
+            for base in known.into_iter().chain(changed).filter_map(base_of) {
+                let next = ludion_core::paths::sibling(&key, &base);
+                let file = base_key(&engine.project_root().join(&next));
+                if !self.files.contains(&file) {
+                    self.files.push(file);
+                    pending.push(next);
+                }
+            }
+        }
+    }
+
+    /// A missing file or one that is not text ends a walk; any other failure may pass.
+    fn note_unread(&mut self, key: &str, error: std::io::Error) {
+        if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) {
+            self.unread.get_or_insert_with(|| (key.to_owned(), error));
+        }
+    }
+
+    /// Whether the chain names `resolved`, there or gone.
+    fn names(&self, resolved: &Path) -> bool {
+        self.files.contains(&base_key(resolved))
+    }
+}
+
+/// The `base:` of a scene text. A text without the word is not parsed.
+fn base_of(text: &str) -> Option<String> {
+    if !text.contains("base") {
+        return None;
+    }
+    ludion_scene::parse(text).ok()?.base
+}
+
+/// The text of the scene at content-root path `key`: as last loaded or saved, else the file.
+fn scene_text_at(engine: &Engine, key: &str) -> std::io::Result<String> {
+    let resolved = engine.project_root().join(key);
+    match engine.scene_base(&resolved) {
+        Some(text) => Ok(text.to_owned()),
+        None => std::fs::read_to_string(&resolved),
+    }
+}
+
+/// Without a record the world is flat, so it never replaces a base of the current scene. Returns
+/// that scene's chain.
+fn refuse_replacing_lost_base(
+    engine: &Engine,
+    path: &str,
+    resolved: &Path,
+) -> Result<Option<BaseChain>, Diagnostic> {
+    let Some(current) = engine.current_scene_path() else {
+        return Ok(None);
+    };
+    let chain = BaseChain::of_current(engine, current);
+    if !chain.names(resolved) {
+        return Ok(Some(chain));
+    }
+    Err(Diagnostic::new(
+        code::SCENE_BASE_CYCLE,
+        format!(
+            "`{path}` is a base of `{current}`; saving there would replace it with the whole world"
+        ),
+    )
+    .with_path("/params/path")
+    .with_help(
+        "save under another name with `force: true` to keep the edits (a full copy without \
+         `base:`); `scene.load` the derived scene again drops every unsaved edit, including those \
+         made before a restart; `force` does not overwrite a base",
+    ))
+}
+
+struct Destination<'a> {
+    path: &'a str,
+    resolved: &'a Path,
+    exists: bool,
+    /// Whether its text, on disk or as the session knows it, has a `base:`.
+    based: bool,
+}
+
+/// The refusals of an unforced save whose world has no base record: `L3060` where writing would
+/// flatten a derived scene or replace a base, `L1015` while a file that could tell is unreadable.
+/// `chain` is the current scene's, when there is a current scene.
+fn refuse_lost_base(
+    engine: &Engine,
+    destination: &Destination,
+    chain: Option<BaseChain>,
+) -> Result<(), Diagnostic> {
+    let Destination {
+        path,
+        resolved,
+        exists,
+        based,
+    } = *destination;
+    let current = engine.current_scene_path();
+    let current_based = current.is_some_and(|current| {
+        scene_text_at(engine, current).is_ok_and(|text| base_of(&text).is_some())
+    });
+    let mut chain = chain.unwrap_or_else(|| {
+        let mut chain = BaseChain::default();
+        chain.add_known(engine);
+        chain
+    });
+    // A copy this process wrote may be written again while nothing is built on it.
+    let own_copy = current_based && engine.holds_full_copy(resolved) && {
+        chain.add_known(engine);
+        !chain.names(resolved)
+    };
+    let lost = "and this session holds no record of which entities are inherited";
+    let (why, help) = match current {
+        Some(current) if based && !current_based => (
+            format!(
+                "`{path}` is a derived scene; saving `{current}` there would replace it and drop \
+                 its `base:`"
+            ),
+            "save under another name, or pass `force: true` to replace it (also skips the \
+             changed-on-disk check)",
+        ),
+        _ if based => (
+            format!(
+                "`{path}` is a derived scene {lost}; saving would write every entity into it and \
+                 drop its `base:`"
+            ),
+            "to keep the edits, save under another name with `force: true` (a full copy without \
+             `base:`); `scene.load` the derived scene again drops every unsaved edit, including \
+             those made before a restart; `force: true` here writes the flattened scene over it \
+             (also skips the changed-on-disk check)",
+        ),
+        Some(current) if current_based && !own_copy => (
+            format!(
+                "`{current}` has a `base:` {lost}; saving would write every inherited entity to \
+                 `{path}`, with no `base:`"
+            ),
+            "to keep the edits, save under another name with `force: true` (a full copy without \
+             `base:`); `scene.load` the derived scene again drops every unsaved edit, including \
+             those made before a restart; `force: true` here writes the flattened scene (also \
+             skips the changed-on-disk check)",
+        ),
+        None if chain.names(resolved) => (
+            format!(
+                "`{path}` is the base of a scene this session loaded, which holds no record of what \
+                 the world came from; saving would replace that base with the whole world"
+            ),
+            "to keep the edits, save under another name with `force: true` (a full copy without \
+             `base:`); `scene.load` drops every unsaved edit, including those made before a \
+             restart; `force: true` here overwrites the base (also skips the changed-on-disk \
+             check)",
+        ),
+        _ => {
+            return match chain.unread {
+                Some((file, error)) if exists => Err(Diagnostic::new(
+                    code::SCENE_IO,
+                    format!(
+                        "could not read `{file}`: {error}; without it `{path}` may be a base of \
+                         this world's scene"
+                    ),
+                )
+                .with_path("/params/path")
+                .with_help("make the file readable and save again, or pass `force: true`")),
+                _ => Ok(()),
+            };
+        }
+    };
+    Err(Diagnostic::new(code::SCENE_SAVE_BASE_LOST, why)
+        .with_path("/params/path")
+        .with_help(help))
 }
 
 fn generated_refusal(path: &str, generator: &str) -> Diagnostic {

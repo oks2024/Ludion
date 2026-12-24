@@ -24,6 +24,9 @@ file before it binds, never loading the scene; once the restore succeeds the fil
 exists only while a snapshot is waiting to be restored. The snapshot and the shutdown are wire
 commands you could send yourself; the restore is the host's `--restore` boot flag
 (`ludion docs running`). `dev` invents no endpoint.
+A scene with a `base:` cannot be saved after a reload (`L3060`): to keep the edits, save under another
+name with `force: true` first; `scene.load`ing it again drops every unsaved edit, older ones included.
+
 The upshot for you: **your code swaps onto the live world.** The restored snapshot carries the world's
 component state (positions, scores, RNG, the current frame) while the *new* binary's code drives it —
 so you can change a system, save, and watch the fix apply mid-session without rebuilding the state you

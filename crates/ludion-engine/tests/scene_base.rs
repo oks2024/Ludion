@@ -10,8 +10,9 @@ use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{Engine, EngineBuilder, Name, SceneSwitch, replay_hashes_with};
 use ludion_protocol::command::{
-    AssetReloadParams, CheckpointNameParams, ComponentSetParams, EntityDestroyParams,
-    EntitySpawnParams, SceneCheckParams, SceneLoadParams, SceneSaveParams, SimStepParams,
+    AssetReloadParams, CheckpointNameParams, ComponentSetParams, EngineRestoreParams,
+    EntityDestroyParams, EntitySpawnParams, SceneCheckParams, SceneLoadParams, SceneSaveParams,
+    SimStepParams,
 };
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::WorldHash;
@@ -880,5 +881,360 @@ fn a_base_reload_by_absolute_path_reloads_the_scene() {
     let absolute = absolute.to_str().unwrap();
     assert_eq!(reload(&mut engine, absolute).unwrap(), [absolute]);
     assert!(names(&mut engine).contains(&"extra".to_owned()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+const BASE_LOST: &str = "L3060";
+const CYCLE: &str = "L1852";
+
+fn save_force(
+    engine: &mut Engine,
+    path: &str,
+    force: bool,
+) -> Result<(), ludion_core::diagnostics::Diagnostic> {
+    engine
+        .execute(Command::SceneSave(SceneSaveParams {
+            path: path.to_owned(),
+            force,
+        }))
+        .map(|_| ())
+}
+
+/// A save refused with `code` leaves every scene of the content root as it was.
+#[track_caller]
+fn refused(engine: &mut Engine, root: &Path, path: &str, force: bool, code: &str) {
+    let scenes = || {
+        [
+            "svariant.yaml",
+            "sbase.yaml",
+            "variant.yaml",
+            "main.yaml",
+            "new.yaml",
+            "t.yaml",
+        ]
+        .map(|file| std::fs::read_to_string(root.join(file)).ok())
+    };
+    let before = scenes();
+    let written = save_force(engine, path, force).map_err(|d| d.code.to_string());
+    assert_eq!(written, Err(code.to_owned()), "{path} force={force}");
+    assert_eq!(scenes(), before, "{path} force={force}");
+}
+
+#[track_caller]
+fn forced_flat(engine: &mut Engine, root: &Path, path: &str) {
+    save_force(engine, path, true).unwrap();
+    let written = read(root, path);
+    assert!(!written.contains("base:"), "{written}");
+    for name in ["name: wall", "name: crate"] {
+        assert!(written.contains(name), "{written}");
+    }
+}
+
+fn snapshot(engine: &mut Engine) -> serde_json::Value {
+    match engine.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn restore(engine: &mut Engine, snapshot: serde_json::Value) {
+    engine
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+}
+
+/// What a `ludion dev` restart does to a session that loaded `scenes` in order.
+fn restarted(root: &Path, scenes: &[&str]) -> Engine {
+    restarted_after(root, |engine| {
+        for scene in scenes {
+            load(engine, scene).unwrap();
+        }
+    })
+}
+
+fn restarted_after(root: &Path, drive: impl FnOnce(&mut Engine)) -> Engine {
+    let sidecar = root.join("session.json");
+    let mut first = plain(root).build().unwrap();
+    first.set_scene_session_file(Some(sidecar.clone()));
+    drive(&mut first);
+    let taken = snapshot(&mut first);
+    let mut second = plain(root).build().unwrap();
+    restore(&mut second, taken);
+    second.adopt_scene_session(&sidecar).unwrap();
+    second
+}
+
+/// A session restored to `svariant.yaml` after loading `earlier`, it, then another based scene.
+fn restored_over_another(root: &Path, earlier: &[&str]) -> Engine {
+    restored_after(root, |engine| {
+        for scene in earlier.iter().chain(&["svariant.yaml"]) {
+            load(engine, scene).unwrap();
+        }
+    })
+}
+
+/// A session driven by `drive`, restored to where it left it after loading another based scene.
+fn restored_after(root: &Path, drive: impl FnOnce(&mut Engine)) -> Engine {
+    let mut engine = plain(root).build().unwrap();
+    drive(&mut engine);
+    let taken = snapshot(&mut engine);
+    load(&mut engine, "variant.yaml").unwrap();
+    restore(&mut engine, taken);
+    engine
+}
+
+#[test]
+fn a_restarted_session_does_not_flatten_a_based_scene() {
+    let root = save_root("lost-restart");
+    let mut engine = restarted(&root, &["svariant.yaml"]);
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    forced_flat(&mut engine, &root, "svariant.yaml");
+    save(&mut engine, "svariant.yaml").unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_restarted_session_does_not_replace_the_base() {
+    let root = save_root("lost-base");
+    let mut engine = restarted(&root, &["sbase.yaml", "svariant.yaml"]);
+    refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
+    refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
+    let text = engine
+        .save_text("sbase.yaml")
+        .map_err(|d| d.code.to_string());
+    assert_eq!(text.map(|_| ()), Err(CYCLE.to_owned()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_restore_over_another_based_scene_does_not_flatten() {
+    let root = save_root("lost-restore");
+    let mut engine = restored_over_another(&root, &[]);
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    forced_flat(&mut engine, &root, "svariant.yaml");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_restore_with_no_scene_path_does_not_replace_a_known_base() {
+    let root = save_root("lost-restore-base");
+    let mut engine = restored_over_another(&root, &["sbase.yaml"]);
+    refused(&mut engine, &root, "sbase.yaml", false, BASE_LOST);
+    forced_flat(&mut engine, &root, "sbase.yaml");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_checkpoint_from_another_scene_does_not_flatten_or_replace_the_base() {
+    let root = save_root("lost-checkpoint");
+    let mut engine = plain(&root)
+        .checkpoints(ludion_engine::CheckpointConfig::default())
+        .build()
+        .unwrap();
+    let slot = || CheckpointNameParams {
+        name: "a".to_owned(),
+    };
+    load(&mut engine, "svariant.yaml").unwrap();
+    engine.execute(Command::CheckpointCapture(slot())).unwrap();
+    // A scene switch keeps the slots; `scene.load` clears them.
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("sub/target.yaml".to_owned(), "gate".to_owned(), Vec::new());
+    step(&mut engine, 1);
+    assert!(names(&mut engine).contains(&"gate".to_owned()));
+    engine.execute(Command::CheckpointRestore(slot())).unwrap();
+    step(&mut engine, 1);
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
+    refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_base_spelled_in_another_case_is_refused_where_the_disk_ignores_case() {
+    let root = save_root("case");
+    if root.join("SBASE.yaml").exists() {
+        let mut engine = plain(&root).build().unwrap();
+        load(&mut engine, "sbase.yaml").unwrap();
+        load(&mut engine, "svariant.yaml").unwrap();
+        refused(&mut engine, &root, "SBASE.yaml", false, CYCLE);
+        refused(&mut engine, &root, "SBASE.yaml", true, CYCLE);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_base_further_down_a_lost_chain_is_refused() {
+    let root = save_root("lost-chain");
+    for (file, base) in [("mid.yaml", "sbase.yaml"), ("chain.yaml", "mid.yaml")] {
+        let text = format!("format: 1\nbase: {base}\nentities: []\n");
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    let mut engine = restarted(&root, &["sbase.yaml", "chain.yaml"]);
+    refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
+    refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn saves_that_lose_nothing_still_write() {
+    let root = save_root("lost-none");
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    load(&mut engine, "sbase.yaml").unwrap();
+    let eye = id_of(&mut engine, "eye");
+    set_component(&mut engine, eye, "Transform", moved());
+    save(&mut engine, "sbase.yaml").unwrap();
+
+    load(&mut engine, "svariant.yaml").unwrap();
+    save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+
+    let taken = snapshot(&mut engine);
+    load(&mut engine, "variant.yaml").unwrap();
+    restore(&mut engine, taken);
+    save(&mut engine, "new.yaml").unwrap();
+
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "sbase.yaml").unwrap();
+    let taken = snapshot(&mut engine);
+    restore(&mut engine, taken);
+    save(&mut engine, "sbase.yaml").unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `a.yaml -> m.yaml -> t.yaml` on disk, where the session knows `m.yaml` on `sbase.yaml`.
+fn rebase_behind_the_session(root: &Path, engine: &mut Engine) {
+    let derived = |base: &str| format!("format: 1\nbase: {base}\nentities: []\n");
+    std::fs::write(root.join("t.yaml"), MAIN).unwrap();
+    std::fs::write(root.join("m.yaml"), derived("sbase.yaml")).unwrap();
+    std::fs::write(root.join("a.yaml"), derived("m.yaml")).unwrap();
+    load(engine, "t.yaml").unwrap();
+    load(engine, "m.yaml").unwrap();
+    std::fs::write(root.join("m.yaml"), derived("t.yaml")).unwrap();
+    load(engine, "a.yaml").unwrap();
+}
+
+#[test]
+fn a_deleted_scene_is_still_known_after_a_restart() {
+    let root = save_root("lost-deleted-restart");
+    let mut engine = restarted(&root, &["svariant.yaml"]);
+    std::fs::remove_file(root.join("svariant.yaml")).unwrap();
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
+    refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_deleted_scene_is_still_known_after_a_restore() {
+    let root = save_root("lost-deleted-restore");
+    let mut engine = restored_over_another(&root, &[]);
+    std::fs::remove_file(root.join("svariant.yaml")).unwrap();
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    refused(&mut engine, &root, "sbase.yaml", false, BASE_LOST);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_base_named_only_on_disk_is_walked_with_the_scene_path_kept() {
+    let root = save_root("lost-disk-walk");
+    let mut engine = restarted_after(&root, |engine| rebase_behind_the_session(&root, engine));
+    refused(&mut engine, &root, "t.yaml", false, CYCLE);
+    refused(&mut engine, &root, "t.yaml", true, CYCLE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_base_named_only_on_disk_is_walked_with_no_scene_path() {
+    let root = save_root("lost-disk-walk-pathless");
+    let mut engine = restored_after(&root, |engine| rebase_behind_the_session(&root, engine));
+    refused(&mut engine, &root, "t.yaml", false, BASE_LOST);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_full_copy_the_session_wrote_saves_again() {
+    let root = save_root("copy-again");
+    let mut engine = restarted(&root, &["svariant.yaml"]);
+    save_force(&mut engine, "new.yaml", true).unwrap();
+    let eye = id_of(&mut engine, "eye");
+    set_component(&mut engine, eye, "Transform", moved());
+    save(&mut engine, "new.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+
+    let edited = format!("# by hand\n{}", read(&root, "new.yaml"));
+    std::fs::write(root.join("new.yaml"), edited).unwrap();
+    refused(&mut engine, &root, "new.yaml", false, "L3058");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_plain_scene_the_session_only_loaded_is_not_a_full_copy() {
+    let root = save_root("copy-loaded");
+    let mut engine = restarted(&root, &["main.yaml", "svariant.yaml"]);
+    refused(&mut engine, &root, "main.yaml", false, BASE_LOST);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_full_copy_another_scene_names_as_its_base_is_refused() {
+    let root = save_root("copy-base");
+    std::fs::write(root.join("new.yaml"), MAIN).unwrap();
+    std::fs::write(
+        root.join("b.yaml"),
+        "format: 1\nbase: new.yaml\nentities: []\n",
+    )
+    .unwrap();
+    let mut engine = restarted(&root, &["b.yaml", "svariant.yaml"]);
+    save_force(&mut engine, "new.yaml", true).unwrap();
+    refused(&mut engine, &root, "new.yaml", false, BASE_LOST);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unreadable_chain_file_refuses_an_unforced_save() {
+    let root = save_root("unread");
+    for (file, base) in [("mid.yaml", "sbase.yaml"), ("chain.yaml", "mid.yaml")] {
+        let text = format!("format: 1\nbase: {base}\nentities: []\n");
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    let mid = root.join("mid.yaml");
+    let text = read(&root, "mid.yaml");
+    let mut engine = restored_after(&root, |engine| {
+        load(engine, "chain.yaml").unwrap();
+    });
+    let block = || {
+        std::fs::remove_file(&mid).unwrap();
+        std::fs::create_dir(&mid).unwrap();
+    };
+    block();
+    refused(&mut engine, &root, "sbase.yaml", false, "L1015");
+
+    std::fs::remove_dir(&mid).unwrap();
+    std::fs::write(&mid, text).unwrap();
+    refused(&mut engine, &root, "sbase.yaml", false, BASE_LOST);
+
+    block();
+    save_force(&mut engine, "sbase.yaml", true).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_plain_scene_does_not_replace_a_derived_one_unforced() {
+    let root = save_root("plain-onto-derived");
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "main.yaml").unwrap();
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    let diagnostic = save(&mut engine, "svariant.yaml").unwrap_err();
+    assert!(
+        !diagnostic.message.contains("record"),
+        "{}",
+        diagnostic.message
+    );
+    save_force(&mut engine, "svariant.yaml", true).unwrap();
+    assert!(!read(&root, "svariant.yaml").contains("base:"));
     let _ = std::fs::remove_dir_all(&root);
 }

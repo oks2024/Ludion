@@ -2675,7 +2675,8 @@ pub mod code {
     /// was added or re-pointed after the scene loaded, and a tick has passed without a load.
     pub const TERRAIN_NOT_LOADED: DiagnosticCode = DiagnosticCode::new("L1851");
 
-    /// `L1852` — scenes' `base:` keys form a loop, directly or through a chain of bases.
+    /// `L1852` — scenes' `base:` keys form a loop, directly or through a chain of bases, or a
+    /// `scene.save` onto a base of the current scene would close one or replace that base.
     pub const SCENE_BASE_CYCLE: DiagnosticCode = DiagnosticCode::new("L1852");
 
     /// `L1853` — a scene's base cannot be read: a missing or unreadable file, an empty path, or a
@@ -3073,6 +3074,10 @@ pub mod code {
     /// `L3059` — `scene.save` refused: the destination is a `kind:` document (a prefab, mesh and so
     /// on), not a scene. Raised by `ludion-engine`.
     pub const SCENE_SAVE_WRONG_KIND: DiagnosticCode = DiagnosticCode::new("L3059");
+
+    /// `L3060` — `scene.save` refused: the world's base record is gone, so writing would flatten a
+    /// derived scene or replace a base. Raised by `ludion-engine`.
+    pub const SCENE_SAVE_BASE_LOST: DiagnosticCode = DiagnosticCode::new("L3060");
 
     // --- L4xxx: sim (raised by `ludion-sim`) ---
 
@@ -15933,7 +15938,8 @@ or saved there, or that this session never loaded. Writing would overwrite text 
 saw, so nothing was written. The message says which case it is.
 
 Fix: `scene.load` the destination to see it (its text becomes the session's base), or pass
-`force: true` to overwrite it knowingly. `force` skips only this check.",
+`force: true` to overwrite it knowingly. `force` also skips `L3060` and the `L1015` of a base chain
+file that cannot be read.",
     },
     CodeEntry {
         code: code::SCENE_SAVE_WRONG_KIND,
@@ -15945,6 +15951,22 @@ Saving the world there would replace that asset with a scene, so nothing was wri
 `force`.
 
 Fix: pick another destination. To change a prefab from the world, use `prefab.apply`.",
+    },
+    CodeEntry {
+        code: code::SCENE_SAVE_BASE_LOST,
+        severity: Severity::Error,
+        title: "scene save would lose a base",
+        explanation: "\
+A scene with a `base:` saves as a small derived file only while the session holds the record of the
+inherited entities. `engine.restore`, a checkpoint of another scene and a `ludion dev` restart lose
+it. Saving then would write every inherited entity into the file and drop its `base:`, or replace a
+base with the whole world, so nothing was written. A plain scene saved onto a derived scene's file
+is refused too: it would replace it and drop its `base:`.
+
+Fix: to keep the edits, save under another name with `force: true`, a full copy without `base:`.
+`scene.load` the derived scene again drops every unsaved edit, including those made before a
+restart. `force: true` onto the file itself writes the flattened scene over it, and also skips the
+changed-on-disk check. For a plain scene, use another name, or `force: true` to replace the file.",
     },
     CodeEntry {
         code: code::MELEE_SWING_INVALID,
@@ -16163,11 +16185,16 @@ loads.",
     CodeEntry {
         code: code::SCENE_BASE_CYCLE,
         severity: Severity::Error,
-        title: "scene bases form a loop",
+        title: "scene bases form a loop, or a save would overwrite one",
         explanation: "A scene's `base:` names a scene whose own `base:` chain leads back to it, so the base
 could never finish loading. The message shows the loop as `a.yaml -> b.yaml -> a.yaml`.
 
-Fix: remove the `base:` key that closes the loop.",
+Also `scene.save` onto a base of the current scene: the scene would become its own base or, once the
+record of what it inherits is lost, the base would be replaced with the whole world. `force` does not
+help, and nothing was written.
+
+Fix: remove the `base:` key that closes the loop. For a refused save, save under another name (with
+`force: true` once the record is lost), or edit the base file directly.",
     },
     CodeEntry {
         code: code::SCENE_BASE_UNRESOLVED,
@@ -17141,6 +17168,7 @@ mod tests {
         code::SIM_STEP_TOO_LONG,
         code::SCENE_SAVE_CONFLICT,
         code::SCENE_SAVE_WRONG_KIND,
+        code::SCENE_SAVE_BASE_LOST,
         // --- L4xxx: sim ---
         code::INVALID_SIM_SPEED,
         code::INPUT_SCRIPT_IO,

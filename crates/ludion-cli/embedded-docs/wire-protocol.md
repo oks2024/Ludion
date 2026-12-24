@@ -39,8 +39,11 @@ clients (CLI, MCP, Node, your own probe) send no `Origin` header and connect as 
 or `..` path is `L3040`. `scene.save` refuses a world or destination bearing `generated_from:` (`L1267`; edit the
 map and regenerate) and a destination that is a `kind:` document (`L3059`). It also refuses a
 destination whose text differs from what this session loaded or last saved there (`L3058`: `scene.load`
-it, or pass `force: true`, which skips only that check), and returns the checker's findings over what
-it wrote in `diagnostics`; they never block the write. `engine.restore` forgets the current scene path,
+it, or pass `force: true`, which skips that check). Once the record of a `base:` is lost (a restore,
+a checkpoint of another scene, a restart), an unforced save that would flatten a derived scene or
+replace a base is `L3060`, and one that cannot read a file of the chain is `L1015`; `force` skips
+both, never the refusal to write onto the current scene's base (`L1852`). It returns the checker's
+findings over what it wrote in `diagnostics`; they never block the write. `engine.restore` forgets the current scene path,
 so a later restart's `scene.changed` names none. `scene.check` runs everything `ludion check-scene`
 does, and returns warnings beside `valid: true`.
 

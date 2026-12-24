@@ -30,7 +30,7 @@
 
 use ludion_assets::AssetRoot;
 use ludion_core::math::glam::Vec3;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -308,6 +308,9 @@ pub struct Engine {
     /// `scene.save`'s conflict base. Outside the world, the snapshot and `WorldHash`; a dev restart
     /// carries it in the scene-session sidecar.
     scene_bases: BTreeMap<PathBuf, String>,
+    /// The [`base_key`]s this process wrote a world without a base record to by a forced save: full
+    /// copies, which it may save over again. Neither the sidecar nor a snapshot carries them.
+    full_copies: BTreeSet<PathBuf>,
     /// The inherited entities of the loaded scene's `base:` files, read through
     /// [`Engine::base_provenance`] only while it still matches the session's scene text. Outside
     /// the world, the snapshot and every recording.
@@ -1021,6 +1024,7 @@ impl Engine {
             scene_name: None,
             project_root,
             scene_bases: BTreeMap::new(),
+            full_copies: BTreeSet::new(),
             base_provenance: None,
             current_scene_path: None,
             scene_session_file: None,
@@ -7029,6 +7033,25 @@ impl Engine {
             .map(String::as_str)
     }
 
+    /// Every scene text this session last loaded or saved, under the [`base_key`] of its file.
+    pub(crate) fn scene_texts(&self) -> impl Iterator<Item = (&Path, &str)> {
+        self.scene_bases
+            .iter()
+            .map(|(file, text)| (file.as_path(), text.as_str()))
+    }
+
+    pub(crate) fn holds_full_copy(&self, resolved: &Path) -> bool {
+        self.full_copies.contains(&base_key(resolved))
+    }
+
+    pub(crate) fn set_full_copy(&mut self, resolved: &Path, held: bool) {
+        if held {
+            self.full_copies.insert(base_key(resolved));
+        } else {
+            self.full_copies.remove(&base_key(resolved));
+        }
+    }
+
     /// The inherited-entity record of the loaded scene's `base:` files, while the session's scene
     /// is still the text it was built for; a later load of another scene leaves a stale record that
     /// reads as absent.
@@ -9045,7 +9068,8 @@ impl Engine {
     ///
     /// # Errors
     /// The refusals `scene.save` makes before it reads the destination: `L1267`, `L1852`,
-    /// `L1856`, `L1857`.
+    /// `L1856`, `L1857`. What depends on the destination's text or on `force` (`L3060` among
+    /// them) is not checked here.
     ///
     /// ```
     /// let mut engine = ludion_engine::Engine::new();
@@ -9663,10 +9687,20 @@ fn reference_fault(
 }
 
 /// The key `scene_bases` files a scene path under: the canonical path, so two spellings of one
-/// file (case, `..`, symlinks) share a base. A path that does not exist keeps its own spelling —
-/// `scene.save` looks a base up only for an existing destination and inserts after the write.
-fn base_key(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+/// file (case, `..`, symlinks) share a base. A file that is gone is keyed through its folder, so
+/// what the session knows of it is still found; without a folder the path keeps its own spelling.
+pub(crate) fn base_key(path: &Path) -> PathBuf {
+    let through_folder = || {
+        let folder = match path.parent()? {
+            folder if folder.as_os_str().is_empty() => Path::new("."),
+            folder => folder,
+        };
+        Some(std::fs::canonicalize(folder).ok()?.join(path.file_name()?))
+    };
+    std::fs::canonicalize(path)
+        .ok()
+        .or_else(through_folder)
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Maps a replay-writing I/O error to an output-I/O diagnostic; a record the reader would refuse
