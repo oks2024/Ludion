@@ -416,9 +416,32 @@ fn an_unknown_ignore_layer_reports_once_and_freezes_the_pool() {
         .reported(code::PROJECTILE_CONFIG_INVALID)
         .collect();
     assert_eq!(keys, ["ignore_layers"]);
-    // The first volley (tick 0) is in the pool and never moved or aged.
+    // The first volley is in the pool and, once a physics world can judge the name, never moves.
     assert_eq!(projectiles.pool().len(), 4);
     assert_eq!(projectiles.pool().digest(), before);
+}
+
+#[test]
+fn a_declared_ignore_layer_is_not_refused_on_the_first_tick() {
+    let scene = SCENE.replacen(
+        "  space: free\n",
+        "  space: free\n  layers:\n    - name: pickups\n",
+        1,
+    );
+    let builder = base().projectiles(ProjectileConfig {
+        ignore_layers: ludion_physics::LayerSet::from(vec!["pickups".to_string()]),
+        ..config()
+    });
+    let mut engine = scheduled(builder, true).build().expect("boots");
+    engine.load_inline_scene(&scene).unwrap();
+    for _ in 0..4 {
+        engine.advance_live();
+    }
+    let reported = engine
+        .world()
+        .resource::<Diagnostics>()
+        .map_or(0, |d| d.reported(code::PROJECTILE_CONFIG_INVALID).count());
+    assert_eq!(reported, 0);
 }
 
 #[test]

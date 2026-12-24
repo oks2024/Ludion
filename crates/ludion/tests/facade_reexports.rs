@@ -60,3 +60,18 @@ fn patrol_route_types_are_nameable_through_the_prelude() {
     let _ = PatrolMode::PingPong;
     assert!(patrol_route(&World::new(), "yard.patrol.yaml").is_none());
 }
+
+#[test]
+fn a_mesh_with_a_rim_is_built_from_the_prelude_alone() {
+    use ludion::prelude::{Mesh, Rim};
+
+    let mesh = Mesh {
+        rim: Some(Rim {
+            color: [1.0, 0.5, 0.25],
+            strength: 2.0,
+            power: 3.0,
+        }),
+        ..Mesh::default()
+    };
+    assert!(mesh.rim.is_some());
+}

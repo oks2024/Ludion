@@ -9,6 +9,10 @@
 > one is `L1324`; a map leaving its root is not cooked and warns once (`L1325`). The runtime covers a
 > map by its project-relative path below a root. `ludion export` ships a root's tree and cooked maps.
 >
+> **Tables inside the content root (an external game's request, 2026-12-24).** The runtime found an
+> `[[import]]` table's maps only when its `to` lay outside the content root: it decoded the PNGs of a
+> tree inside it and raised no `L1271`. It now compares project-relative paths, as for roots.
+>
 > **Wave 3 (Windows side, 2026-10-14).** `ludion export` cooks `ios` in its sync and ships the referenced
 > `ios` store entries under `content/.ludion/cooked/ios/`; the PNGs still ship, a map with no entry is
 > counted in the export's summary line and falls back on the device. Vigil's bundle content, dot-files

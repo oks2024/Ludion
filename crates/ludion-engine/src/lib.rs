@@ -254,7 +254,7 @@ pub use components::{
     NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState, NavOrbitSense, NavReplan,
     NavRoute, NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint,
     ParticleBlend, ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight,
-    PostProcess, ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint,
+    PostProcess, ProbeShape, Projection, ReflectionProbe, Require, Residue, Rim, SightPoint,
     SightTarget, SightZone, SkinBone, SkyMode, SpotLight, Sprite, SpriteBlend, Static, Text,
     TextDecoration, TextOutline, TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind,
     UiAnchorShow, UiClipShape, UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir,

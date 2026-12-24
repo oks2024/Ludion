@@ -30,7 +30,7 @@
 //!   goes to a [`PlaybackInput`] resource (presentation systems only) and
 //!   `EngineBuilder::playback_controls` maps keys to [`PlaybackControls`] (pause, [`PlaybackSpeed`], stop).
 //! - **Built-in visual components** — [`Transform`], [`Sprite`] (+ [`SpriteBlend`], its `alpha` /
-//!   `additive` compositing flag), [`Mesh`] (+ [`MeshSource`]), [`PointLight`],
+//!   `additive` compositing flag), [`Mesh`] (+ [`MeshSource`], [`Rim`]), [`PointLight`],
 //!   [`SpotLight`], [`ReflectionProbe`] (+ [`ProbeShape`]), [`DirectionalLight`] (the sun), [`Camera`] (+ [`Projection`]), [`Text`],
 //!   [`Tilemap`] (+ [`TileAppearance`]), [`MeshGrid`], [`GroundMarker`] (+ [`GroundMarkerShape`], [`GroundMarkerStyle`]) — the flat
 //!   ground-anchored telegraph a ranged or area attack draws under its target — [`DropShadow`],
@@ -356,7 +356,7 @@ pub use ludion_engine::{
     RampSpec, Recenter, ReflectionProbe, RefusalKind, ReloadRefusal, RenderExtent, ReplayEntry,
     ReplayPlayback, ReplayPlaybackConfig, Require, Residue, ResidueStore, RestoreEntry,
     RestoreOutcome, ResumeOutcome, ReverbPreset, RigCollision, RigCollisionConfig, RigConfig,
-    RigMode, RigState, Rumble, RumbleEffect, RunRecording, RunRecordingConfig, RunSave,
+    RigMode, RigState, Rim, Rumble, RumbleEffect, RunRecording, RunRecordingConfig, RunSave,
     SceneSwitch, Sense, SequenceEvents, Settings, SettingsView, ShakeConfig, Shutdown, SightPoint,
     SightSample, SightSampleRecord, SightTarget, SightZone, SkinBone, SkyMode, SpotLight, Springs,
     Sprite, SpriteBlend, Static, Stimulus, StimulusRecord, Subtitles, SurfaceNoise, SuspendInfo,

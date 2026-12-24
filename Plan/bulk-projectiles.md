@@ -133,6 +133,10 @@ Gib bench (release, unpinned M5 laptop, 2026-11-08, indicative only): 5,000 shot
 1,000 gibs parked; the digest traces are identical. `extract_present_scene` for 1,000 Mesh/Voxel
 gibs on top of 5,000 shots adds about 0.03 ms (0.143 to 0.170 ms). Pinned figures owed.
 
+2026-12-24: with `ignore_layers` set, the first tick's empty stand-in for a not-yet-built
+`PhysicsWorld` no longer refuses the names with a false `L4027`; a shot live on that tick now moves.
+A wrong name is reported from the first tick that has a `PhysicsWorld`.
+
 ## Explicitly out of scope (triggers recorded)
 
 - **Volleys are not bridged to the pool.** Trigger: a 2D-pattern game needs physics-swept bullets, or

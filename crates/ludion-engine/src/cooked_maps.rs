@@ -111,7 +111,7 @@ pub(crate) struct CookLookup {
     target: Option<CookTarget>,
     /// `<project>/.ludion/cooked/<target>`.
     store: PathBuf,
-    /// Each `[[import]]` table's `to`, as a prefix of a content-root-relative map path, with its cap.
+    /// Each `[[import]]` table's `to`, project-relative with `/` separators, with its cap.
     tables: Vec<(String, Option<u32>)>,
     /// The content root relative to the manifest, `/`-separated; empty when they are the same.
     content_dir: String,
@@ -133,7 +133,6 @@ pub(crate) fn lookup_for(project_root: &Path, supported: &[CookTarget]) -> Optio
         return None;
     }
     let below = project_root.strip_prefix(&project).ok()?;
-    let depth = below.components().count();
     let content_dir = below
         .components()
         .map(|part| part.as_os_str().to_string_lossy())
@@ -149,7 +148,7 @@ pub(crate) fn lookup_for(project_root: &Path, supported: &[CookTarget]) -> Optio
         .iter()
         .map(|table| {
             let to = table.to.to_string_lossy().replace('\\', "/");
-            (table_prefix(depth, &to), table.max_texture_size)
+            (ludion_core::paths::normalize(&to), table.max_texture_size)
         })
         .collect();
     let target = pick_target(&project, supported);
@@ -174,14 +173,6 @@ fn pick_target(project: &Path, supported: &[CookTarget]) -> Option<CookTarget> {
         .or_else(|| supported.first().copied())
 }
 
-/// The prefix a map under the table `to` carries when the content root is `depth` directories below
-/// the manifest: one `..` per directory, then `to` (vigil's `scenes/` root names its town maps
-/// `../assets/town/…`).
-fn table_prefix(depth: usize, to: &str) -> String {
-    let climb = "../".repeat(depth);
-    ludion_core::paths::normalize(&format!("{climb}{to}"))
-}
-
 impl CookLookup {
     /// The target this lookup reads, `None` when the GPU supports neither format.
     pub(crate) fn target(&self) -> Option<CookTarget> {
@@ -193,18 +184,18 @@ impl CookLookup {
     /// A table is cooked only at `<to>/<stem>/…` (a non-dot stem directory holding the map), so a
     /// file directly under `<to>/` is not covered; a root covers every depth below it.
     pub(crate) fn cap_for(&self, rel: &str) -> Option<Option<u32>> {
+        let path = self.project_relative(rel);
         self.tables
             .iter()
-            .find(|(prefix, _)| {
-                rel.strip_prefix(prefix.as_str())
-                    .and_then(|rest| rest.strip_prefix('/'))
+            .find(|(to, _)| {
+                strip_dir_ignore_case(&path, to)
                     .and_then(|rest| rest.split_once('/'))
                     .is_some_and(|(stem, file)| {
                         !stem.is_empty() && !stem.starts_with('.') && !file.is_empty()
                     })
             })
             .map(|(_, cap)| *cap)
-            .or_else(|| self.under_root(rel).then_some(None))
+            .or_else(|| self.under_root(&path).then_some(None))
     }
 
     /// Whether sync cooks the map the terrain recipe at `recipe` (content-root-relative) names as
@@ -247,11 +238,10 @@ impl CookLookup {
         }
     }
 
-    fn under_root(&self, rel: &str) -> bool {
-        let path = self.project_relative(rel);
+    fn under_root(&self, path: &str) -> bool {
         self.roots
             .iter()
-            .any(|root| below_root(&path, root).is_some())
+            .any(|root| below_root(path, root).is_some())
     }
 
     /// Reads the cooked copy of the map whose PNG content hash is `png_hash`, in `role` under the
@@ -287,17 +277,22 @@ impl CookLookup {
 /// The part of the project-relative `path` below `root`. No segment below the root may start with
 /// `.`, as the sync's walk skips those.
 fn below_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
-    if !path
-        .get(..root.len())
-        .is_some_and(|head| head.eq_ignore_ascii_case(root))
-    {
-        return None;
-    }
-    path[root.len()..].strip_prefix('/').filter(|below| {
+    strip_dir_ignore_case(path, root).filter(|below| {
         below
             .split('/')
             .all(|part| !part.is_empty() && !part.starts_with('.'))
     })
+}
+
+/// The part of `path` after `dir/`, matching `dir` without regard to ASCII case.
+fn strip_dir_ignore_case<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    if !path
+        .get(..dir.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(dir))
+    {
+        return None;
+    }
+    path[dir.len()..].strip_prefix('/')
 }
 
 /// Whether `path` (relative or absolute, either separator) lies in a cooked store, a file that is
@@ -344,24 +339,23 @@ pub(crate) fn not_cooked_warning(
 mod tests {
     use super::*;
 
-    fn lookup(depth: usize, tables: &[(&str, Option<u32>)]) -> CookLookup {
+    fn lookup(content_dir: &str, tables: &[(&str, Option<u32>)]) -> CookLookup {
         CookLookup {
             target: Some(CookTarget::Desktop),
             store: PathBuf::new(),
             tables: tables
                 .iter()
-                .map(|(to, cap)| (table_prefix(depth, to), *cap))
+                .map(|(to, cap)| (to.to_string(), *cap))
                 .collect(),
-            content_dir: String::new(),
+            content_dir: content_dir.to_string(),
             roots: Vec::new(),
         }
     }
 
     fn with_roots(content_dir: &str, roots: &[&str]) -> CookLookup {
         CookLookup {
-            content_dir: content_dir.to_string(),
             roots: roots.iter().map(ToString::to_string).collect(),
-            ..lookup(0, &[])
+            ..lookup(content_dir, &[])
         }
     }
 
@@ -416,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_content_root_at_the_manifest_dir_prefixes_the_table_directly() {
-        let lookup = lookup(0, &[("assets/kit", Some(512)), ("assets/town", None)]);
+        let lookup = lookup("", &[("assets/kit", Some(512)), ("assets/town", None)]);
         assert_eq!(
             lookup.cap_for("assets/kit/k/textures/x.png"),
             Some(Some(512))
@@ -426,7 +420,7 @@ mod tests {
 
     #[test]
     fn a_content_root_below_the_manifest_climbs_to_the_table() {
-        let lookup = lookup(1, &[("assets/town", Some(256))]);
+        let lookup = lookup("scenes", &[("assets/town", Some(256))]);
         assert_eq!(
             lookup.cap_for("../assets/town/k/textures/x.png"),
             Some(Some(256))
@@ -436,8 +430,39 @@ mod tests {
     }
 
     #[test]
+    fn a_table_inside_the_content_root_is_found_at_any_content_depth() {
+        let one = lookup("scenes", &[("scenes/models/kit", Some(128))]);
+        assert_eq!(one.cap_for("models/kit/k/x.png"), Some(Some(128)));
+        assert_eq!(one.cap_for("Models/Kit/k/x.png"), Some(Some(128)));
+
+        let two = lookup("game/scenes", &[("game/scenes/models/kit", None)]);
+        assert_eq!(two.cap_for("models/kit/k/x.png"), Some(None));
+
+        let above = lookup("assets/kit/level", &[("assets/kit", None)]);
+        assert_eq!(above.cap_for("../k/x.png"), Some(None));
+
+        assert_eq!(one.cap_for("models/kitchen/k/x.png"), None);
+        assert_eq!(one.cap_for("models/kit/x.png"), None);
+    }
+
+    #[test]
+    fn lookup_for_covers_a_table_inside_the_content_root() {
+        let dir = std::env::temp_dir().join(format!("ludion-cook-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scenes")).unwrap();
+        std::fs::write(
+            dir.join("ludion.toml"),
+            "name = \"in\"\ndefault_scene = \"scenes/main.yaml\"\n\n[[import]]\nfrom = \"art/*.gltf\"\nto = \"scenes/models/kit\"\n",
+        )
+        .unwrap();
+        let found = lookup_for(&dir.join("scenes"), &[CookTarget::Desktop]).unwrap();
+        assert_eq!(found.cap_for("models/kit/k/textures/x.png"), Some(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_map_outside_every_table_or_sharing_only_a_name_prefix_is_not_covered() {
-        let lookup = lookup(0, &[("assets/kit", None)]);
+        let lookup = lookup("", &[("assets/kit", None)]);
         assert_eq!(lookup.cap_for("textures/x.png"), None);
         assert_eq!(lookup.cap_for("assets/kitchen/x.png"), None);
         assert_eq!(lookup.cap_for("assets/kit"), None);
@@ -445,7 +470,7 @@ mod tests {
 
     #[test]
     fn a_map_outside_a_stem_directory_is_not_covered() {
-        let lookup = lookup(0, &[("assets/kit", None)]);
+        let lookup = lookup("", &[("assets/kit", None)]);
         assert_eq!(lookup.cap_for("assets/kit/x.png"), None);
         assert_eq!(lookup.cap_for("assets/kit/.hidden/x.png"), None);
         assert_eq!(lookup.cap_for("assets/kit/stem/x.png"), Some(None));

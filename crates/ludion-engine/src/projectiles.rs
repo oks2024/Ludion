@@ -270,11 +270,17 @@ pub fn projectiles_step(world: &mut World, ctx: &SystemCtx) {
     if world.resource::<PhysicsWorld>().is_none() && fallback_physics.is_none() {
         *fallback_physics = Some(PhysicsWorld::new(TickRate::DEFAULT));
     }
-    let physics = match world.resource::<PhysicsWorld>() {
-        Some(physics) => physics,
-        None => fallback_physics
-            .as_ref()
-            .expect("the fallback was created above"),
+    // The empty stand-in declares no layers and holds nothing to ignore, so it takes no layer
+    // names: a wrong one is reported once a real `PhysicsWorld` can judge it.
+    let unlayered = QueryFilter::new();
+    let (physics, query) = match world.resource::<PhysicsWorld>() {
+        Some(physics) => (physics, &*query),
+        None => (
+            fallback_physics
+                .as_ref()
+                .expect("the fallback was created above"),
+            &unlayered,
+        ),
     };
     match physics.sweep_filter(query) {
         Ok(filter) => {

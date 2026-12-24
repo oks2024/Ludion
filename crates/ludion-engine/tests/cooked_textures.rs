@@ -408,6 +408,68 @@ fn needs_gpu_a_scene_load_retries_a_cook_fallback() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// [`project`] with the scenes and the `[[import]]` tree inside the content root `scenes/`.
+fn project_inside_content_root(tag: &str) -> PathBuf {
+    let dir = project(tag);
+    std::fs::create_dir_all(dir.join("scenes/models")).unwrap();
+    std::fs::rename(dir.join("assets/kit"), dir.join("scenes/models/kit")).unwrap();
+    let manifest = std::fs::read_to_string(dir.join("ludion.toml")).unwrap();
+    std::fs::write(
+        dir.join("ludion.toml"),
+        manifest.replace("\"assets/kit\"", "\"scenes/models/kit\""),
+    )
+    .unwrap();
+    dir
+}
+
+/// An engine hosting `dir`'s content root `scenes/`, observing the load.
+fn inside_engine(dir: &Path) -> Engine {
+    let mut engine = Engine::builder()
+        .project_root(dir.join("scenes"))
+        .build()
+        .expect("builds");
+    engine.set_textures(TextureSource::Cooked);
+    engine.observe_load();
+    engine
+        .load_inline_scene(&SCENE.replace("assets/kit", "models/kit"))
+        .expect("the scene loads");
+    engine
+}
+
+/// A table inside the content root is read from the store, and reported when it misses.
+#[test]
+fn needs_gpu_a_table_inside_the_content_root_is_cooked() {
+    let Some(target) = target_or_skip("a_table_inside_the_content_root_is_cooked") else {
+        return;
+    };
+    let dir = project_inside_content_root("inside-full");
+    for (png, space) in [(BASE, ColorSpace::Srgb), (NORMAL, ColorSpace::Linear)] {
+        let png = png.replace("assets/kit", "scenes/models/kit");
+        cook_map(&dir, &png, target, space, None);
+    }
+    let report = ludion_engine::profile_engine(&mut inside_engine(&dir), "inside".into(), 1, 0)
+        .expect("profiles");
+    let load = report.load.expect("the load was observed");
+    let textures = load
+        .assets
+        .iter()
+        .find(|counters| counters.kind == "texture")
+        .expect("a texture row");
+    assert_eq!((textures.cooked, textures.decoded), (2, 0), "{textures:?}");
+    let rounds = live_logs(inside_engine(&dir), 1);
+    assert!(l1271(&rounds[0]).is_empty(), "{:?}", rounds[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let dir = project_inside_content_root("inside-empty");
+    let rounds = live_logs(inside_engine(&dir), 2);
+    let first = l1271(&rounds[0]);
+    assert_eq!(first.len(), 1, "{:?}", rounds[0]);
+    let diagnostic = first[0].diagnostic.as_ref().unwrap();
+    assert_eq!(diagnostic.related.len(), 2, "{diagnostic:?}");
+    assert!(l1271(&rounds[1]).is_empty(), "{:?}", rounds[1]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const TERRAIN_SCENE: &str = "\
 format: 1
 physics:

@@ -14960,7 +14960,8 @@ A `ProjectileConfig` cannot build a pool. The message names the field:
 
 Raised by `Engine::builder().build()` for the first two and for an empty name, by a snapshot
 restore whose recorded config fails the same check, and, for an unknown layer name, by
-`projectiles_step` (reported once; the pool does not move until the name is fixed).
+`projectiles_step`: once the scene has a physics world, it is reported once and the pool is held
+until the name is fixed.
 
 Fix: correct the field the message names. An unknown layer is a typo against `physics.layers`.",
     },
