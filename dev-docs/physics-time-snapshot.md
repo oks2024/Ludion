@@ -36,8 +36,12 @@ impulse joints, multibody joints) plus the creation-order handle table, the join
 plane, plus the last step's touching set, contact events and windows, blast hits, fresh colliders
 and `last_step_dt`. The sensor baseline (`sensing`), `sensor_events` and `despawned` ride too (`occupants` is rebuilt from `sensing`); a frozen step clears the events but keeps the baseline and `despawned`. The step pipeline and CCD workspace carry nothing across a step and are rebuilt. Bytes rather
 than a structured value because the narrow phase's 128-bit solver masks do not fit in a JSON number;
-base64-wrapping is the caller's job. A bincode major bump is a snapshot-format event. The timestep
-comes from the `TickRate` argument, not the bytes, so a session restores at the rate it runs at.
+base64-wrapping is the caller's job. A bincode major bump is a snapshot-format event. The timestep comes from the `TickRate` argument, not the bytes, so a session restores at the rate it runs at.
+
+Two optional tails follow the body, in this order, each written only when off its default so other blobs keep their bytes:
+
+- `LPJ1`: the island edits of joints added, removed or broken since the last step (rapier does not serialize them; the tick a joint breaks and a frozen tick leave some). The bincode list, its length as `u32` LE, the marker. `from_bytes` refuses an empty or partly decoded list.
+- `LPT1`: the pose clock as an `f32` LE and the marker, when it differs from `last_step_dt`.
 
 ## Verify
 

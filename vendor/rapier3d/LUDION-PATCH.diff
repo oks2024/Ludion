@@ -874,7 +874,27 @@
      /// Provides a value that can be passed to the `removed_colliders` argument
 --- a/src/dynamics/joint/impulse_joint/impulse_joint_set.rs
 +++ b/src/dynamics/joint/impulse_joint/impulse_joint_set.rs
-@@ -82,6 +82,11 @@
+@@ -13,6 +13,19 @@
+ pub(crate) type JointIndex = usize;
+ pub(crate) type JointGraphEdge = crate::data::graph::Edge<ImpulseJoint>;
+ 
++/// The island-connectivity edits a set holds for its next step, in order. The set does not
++/// serialize them, so a snapshot taken between a joint edit and a step carries them apart.
++#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
++#[derive(Clone, Default, Debug)]
++pub struct PendingIslandEdits(Vec<crate::dynamics::ImpulseJointIslandEvent>);
++
++impl PendingIslandEdits {
++    /// Whether no edit is waiting.
++    pub fn is_empty(&self) -> bool {
++        self.0.is_empty()
++    }
++}
++
+ #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+ #[derive(Clone, Default, Debug)]
+ /// The collection that stores all joints connecting rigid bodies in your physics world.
+@@ -82,6 +95,22 @@
          }
      }
  
@@ -883,9 +903,31 @@
 +        !self.to_wake_up.is_empty() || !self.to_join.is_empty() || !self.island_events.is_empty()
 +    }
 +
++    /// A copy of the island edits waiting for the next step.
++    pub fn pending_island_edits(&self) -> PendingIslandEdits {
++        PendingIslandEdits(self.island_events.clone())
++    }
++
++    /// Replaces the island edits waiting for the next step, to restore what
++    /// [`Self::pending_island_edits`] read from the set these joints were saved from.
++    pub fn set_pending_island_edits(&mut self, edits: PendingIslandEdits) {
++        self.island_events = edits.0;
++    }
++
      /// Drops the memo of the last [`Self::select_active_interactions`], forcing the next
      /// call to recompute into the caller's buffer.
      pub(crate) fn invalidate_selection_memo(&mut self) {
+--- a/src/dynamics/joint/impulse_joint/mod.rs
++++ b/src/dynamics/joint/impulse_joint/mod.rs
+@@ -1,7 +1,7 @@
+ pub use self::impulse_joint::ImpulseJoint;
+ pub use self::impulse_joint_handle::ImpulseJointHandle;
+ #[cfg(feature = "alloc")]
+-pub use self::impulse_joint_set::ImpulseJointSet;
++pub use self::impulse_joint_set::{ImpulseJointSet, PendingIslandEdits};
+ #[cfg(feature = "alloc")]
+ pub(crate) use self::impulse_joint_set::{JointGraphEdge, JointIndex};
+ 
 --- a/src/dynamics/joint/multibody_joint/multibody_joint_set.rs
 +++ b/src/dynamics/joint/multibody_joint/multibody_joint_set.rs
 @@ -89,6 +89,13 @@

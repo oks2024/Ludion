@@ -1,7 +1,7 @@
 pub use self::impulse_joint::ImpulseJoint;
 pub use self::impulse_joint_handle::ImpulseJointHandle;
 #[cfg(feature = "alloc")]
-pub use self::impulse_joint_set::ImpulseJointSet;
+pub use self::impulse_joint_set::{ImpulseJointSet, PendingIslandEdits};
 #[cfg(feature = "alloc")]
 pub(crate) use self::impulse_joint_set::{JointGraphEdge, JointIndex};
 

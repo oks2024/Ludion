@@ -9,7 +9,8 @@ use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};
 use ludion_physics::{
-    DEFAULT_SOLVER_ITERATIONS, NoParent, PhysicsSettings, PhysicsSpace, PhysicsWorld, install,
+    DEFAULT_SOLVER_ITERATIONS, NoParent, PhysicsError, PhysicsSettings, PhysicsSpace, PhysicsWorld,
+    install,
 };
 use ludion_spatial::{Body, Collider, Joint, JointKind, RigidBody, Shape, Velocity};
 
@@ -766,4 +767,213 @@ fn joint_events_survive_a_snapshot_round_trip() {
         events_before.as_slice(),
         "joint_events must survive to_bytes/from_bytes"
     );
+}
+
+const PENDING_TICKS: u64 = 240;
+
+/// What changes the joint between ticks, and when the snapshot is taken.
+#[derive(Clone, Copy)]
+enum PendingEdit {
+    /// The first tick's impulse breaks a welded joint.
+    Break,
+    /// A slider is added on a frozen tick.
+    Add,
+    /// A slider is removed on a frozen tick.
+    Remove,
+}
+
+const FROZEN_TICK: u64 = 5;
+
+fn save_tick(edit: PendingEdit) -> u64 {
+    match edit {
+        PendingEdit::Break => 0,
+        PendingEdit::Add | PendingEdit::Remove => FROZEN_TICK,
+    }
+}
+
+fn crate_body(world: &mut World, at: [f32; 3], mass: f32, gravity_scale: f32) -> EntityId {
+    let entity = world.spawn();
+    world
+        .insert(entity, TestPose::at(at))
+        .expect("a fresh entity accepts a pose");
+    let body = RigidBody {
+        mass,
+        gravity_scale,
+        ..RigidBody::default()
+    };
+    world
+        .insert(entity, rigid(small_sphere(), body))
+        .expect("a fresh entity accepts a collider");
+    world
+        .insert(entity, Velocity::default())
+        .expect("a fresh entity accepts a velocity");
+    entity
+}
+
+fn link(world: &mut World, a: EntityId, b: EntityId, kind: JointKind, break_impulse: Option<f32>) {
+    world
+        .insert(
+            b,
+            Joint {
+                a,
+                b,
+                kind,
+                anchor: [0.0; 3],
+                break_impulse,
+                collide: false,
+                zero: None,
+            },
+        )
+        .expect("a live entity accepts a joint");
+}
+
+/// A weightless heavy crate, which alone would fall asleep, and a light one that falls.
+fn crate_pair(edit: PendingEdit) -> (World, EntityId, EntityId) {
+    let mut world = World::new();
+    let heavy = crate_body(&mut world, [0.0; 3], 1000.0, 0.0);
+    let light = crate_body(&mut world, [1.0, 0.0, 0.0], 1.0, 1.0);
+    match edit {
+        PendingEdit::Break => link(&mut world, heavy, light, JointKind::Fixed {}, Some(0.02)),
+        PendingEdit::Remove => link(&mut world, heavy, light, slider(), None),
+        PendingEdit::Add => {}
+    }
+    (world, heavy, light)
+}
+
+fn slider() -> JointKind {
+    JointKind::Slider {
+        axis: [0.0, 1.0, 0.0],
+        limits: None,
+    }
+}
+
+fn scripted_tick(
+    world: &mut World,
+    schedule: &mut Schedule,
+    edit: PendingEdit,
+    frame: u64,
+    (heavy, light): (EntityId, EntityId),
+) {
+    if frame == FROZEN_TICK && !matches!(edit, PendingEdit::Break) {
+        world
+            .resource_mut::<PhysicsWorld>()
+            .expect("installed")
+            .freeze();
+        match edit {
+            PendingEdit::Add => link(world, heavy, light, slider(), None),
+            _ => {
+                world.remove::<Joint>(light).expect("a live entity");
+            }
+        }
+    }
+    tick(world, schedule, frame);
+}
+
+fn crate_state(world: &World, crates: [EntityId; 2]) -> [(TestPose, Option<bool>); 2] {
+    let physics = world.resource::<PhysicsWorld>().expect("installed");
+    crates.map(|entity| (pose_of(world, entity), physics.is_sleeping(entity)))
+}
+
+fn saved_at(edit: PendingEdit) -> (Capture, Schedule, World, EntityId, EntityId) {
+    let (mut world, heavy, light) = crate_pair(edit);
+    let mut schedule = chain_schedule();
+    for frame in 0..=save_tick(edit) {
+        scripted_tick(&mut world, &mut schedule, edit, frame, (heavy, light));
+    }
+    (capture(&world), schedule, world, heavy, light)
+}
+
+fn assert_resumes_bit_for_bit(edit: PendingEdit) {
+    let (captured, mut schedule, mut world, heavy, light) = saved_at(edit);
+    let mut resumed = restore(&captured);
+    let mut resumed_schedule = chain_schedule();
+    for frame in save_tick(edit) + 1..PENDING_TICKS {
+        scripted_tick(&mut world, &mut schedule, edit, frame, (heavy, light));
+        scripted_tick(
+            &mut resumed,
+            &mut resumed_schedule,
+            edit,
+            frame,
+            (heavy, light),
+        );
+        assert_eq!(
+            crate_state(&resumed, [heavy, light]),
+            crate_state(&world, [heavy, light]),
+            "the resumed crates diverge at tick {frame}"
+        );
+    }
+}
+
+#[test]
+fn a_snapshot_on_the_tick_a_joint_breaks_continues_bit_for_bit() {
+    let (captured, _, world, _, _) = saved_at(PendingEdit::Break);
+    let physics = world.resource::<PhysicsWorld>().expect("installed");
+    assert_eq!(physics.joint_events().len(), 1, "the first tick must break");
+    assert!(captured.bytes.ends_with(b"LPJ1"));
+    assert_resumes_bit_for_bit(PendingEdit::Break);
+}
+
+#[test]
+fn a_joint_added_on_a_frozen_tick_survives_a_snapshot() {
+    assert_resumes_bit_for_bit(PendingEdit::Add);
+}
+
+#[test]
+fn a_joint_removed_on_a_frozen_tick_survives_a_snapshot() {
+    assert_resumes_bit_for_bit(PendingEdit::Remove);
+}
+
+/// Saving a restored world gives the same bytes, with the joint tail alone and in front of the
+/// pose clock's.
+#[test]
+fn pending_joint_edits_round_trip_byte_for_byte() {
+    for (edit, marker) in [
+        (PendingEdit::Break, b"LPJ1"),
+        (PendingEdit::Add, b"LPT1"),
+        (PendingEdit::Remove, b"LPT1"),
+    ] {
+        let bytes = saved_at(edit).0.bytes;
+        assert!(bytes.ends_with(marker));
+        assert!(bytes.windows(4).any(|window| window == b"LPJ1"));
+        let restored = PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT).expect("its own bytes");
+        assert_eq!(restored.to_bytes().expect("encodes"), bytes);
+    }
+}
+
+#[test]
+fn a_damaged_joint_edit_tail_is_refused_with_a_readable_error() {
+    let plain = PhysicsWorld::new(TickRate::DEFAULT)
+        .to_bytes()
+        .expect("encodes");
+    let tailed = saved_at(PendingEdit::Break).0.bytes;
+    let end = tailed.len();
+    let list_len = u32::from_le_bytes(tailed[end - 8..end - 4].try_into().expect("4 bytes"));
+    let tail = &tailed[end - 8 - list_len as usize..];
+    let body = &tailed[..end - tail.len()];
+
+    let with = |prefix: &[u8], list: &[u8], len: u32, marker: &[u8]| {
+        [prefix, list, &len.to_le_bytes(), marker].concat()
+    };
+    let list = &tail[..list_len as usize];
+    let mut cases = vec![
+        ("a cut marker", tailed[..end - 1].to_vec()),
+        ("a cut tail", [&plain[..], &tail[tail.len() - 8..]].concat()),
+        ("a marker alone", [&plain[..], b"LPJ1"].concat()),
+        ("an oversized length", with(body, list, u32::MAX, b"LPJ1")),
+        ("a short length", with(body, list, list_len - 1, b"LPJ1")),
+        ("an unknown marker", with(body, list, list_len, b"LPJ2")),
+        ("an empty list", with(&plain, &[0; 8], 8, b"LPJ1")),
+    ];
+    let padded = [list, &[0]].concat();
+    cases.push((
+        "bytes after the list",
+        with(body, &padded, list_len + 1, b"LPJ1"),
+    ));
+    for (name, bytes) in cases {
+        let Err(PhysicsError::Decode(why)) = PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT)
+        else {
+            panic!("{name} must be refused");
+        };
+        assert!(why.contains("LPJ1"), "{name}: {why}");
+    }
 }

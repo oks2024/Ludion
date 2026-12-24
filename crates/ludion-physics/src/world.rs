@@ -19,6 +19,7 @@ use ludion_spatial::{
     AxisLock, Body, Collider, CombineRule, CompoundPart, Joint, JointKind, JointMotor, Plane,
     RigidBody, Shape, Velocity,
 };
+use rapier3d::dynamics::PendingIslandEdits;
 use rapier3d::parry::utils::PoseOpt;
 use rapier3d::prelude::{
     Array2, CoefficientCombineRule, Collider as RapierCollider, ColliderBuilder, ColliderHandle,
@@ -343,16 +344,22 @@ const PHYSICS_BLOB_MAGIC: [u8; 4] = *b"LPB1";
 /// The layout version of a tagged blob's body (the field set of `SnapshotOwned`). A blob written
 /// at another version is refused rather than decoded positionally into the wrong shape.
 ///
-/// The one exception is the pose clock's tail ([`POSE_TIME_MARKER`]): it is written only when it
-/// differs from `last_step_dt`, which is the default unless time is scaled, held or frozen, so a
-/// blob without it is byte-identical to one written before the tail existed and every committed
-/// replay stays valid. Any later field bumps the version.
+/// The exceptions are two tails, each written only when its state is off its default, so a blob
+/// without them is byte-identical to one written before they existed and every committed replay
+/// stays valid: the pose clock's ([`POSE_TIME_MARKER`]), when it differs from `last_step_dt`
+/// (time scaled, held or frozen), and the pending joint edits' ([`JOINT_EDITS_MARKER`]). Any other
+/// new field bumps the version.
 pub const PHYSICS_BLOB_VERSION: u32 = 2;
 
 /// Ends a blob whose pose clock is not its default: the clock as an `f32` in little-endian bytes
 /// comes right before it. A body never ends in it: its last field is `last_write_held`, one 0 byte
 /// or a `u64` frame count whose top bytes are 0.
 const POSE_TIME_MARKER: [u8; 4] = *b"LPT1";
+
+/// Ends the tail of joint edits no step has applied yet, written after the body and before the pose
+/// clock's tail, only when there are some: the bincode list, its length as a `u32` in little-endian
+/// bytes, this marker. A body never ends in it, as for [`POSE_TIME_MARKER`].
+const JOINT_EDITS_MARKER: [u8; 4] = *b"LPJ1";
 
 /// The snapshot as written. Borrowed, because the solver state is not `Clone`.
 #[derive(Serialize)]
@@ -1713,6 +1720,17 @@ impl PhysicsWorld {
         };
         bincode::serialize_into(&mut *out, &body)
             .map_err(|why| PhysicsError::Encode(why.to_string()))?;
+        let edits = self.rapier.impulse_joints.pending_island_edits();
+        if !edits.is_empty() {
+            let start = out.len();
+            bincode::serialize_into(&mut *out, &edits)
+                .map_err(|why| PhysicsError::Encode(why.to_string()))?;
+            let len = u32::try_from(out.len() - start).map_err(|_| {
+                PhysicsError::Encode("too many joint edits are pending".to_string())
+            })?;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&JOINT_EDITS_MARKER);
+        }
         if self.pose_time.to_bits() != self.last_step_dt.to_bits() {
             out.extend_from_slice(&self.pose_time.to_le_bytes());
             out.extend_from_slice(&POSE_TIME_MARKER);
@@ -1738,6 +1756,7 @@ impl PhysicsWorld {
         };
         let body = check_blob_tag(rest)?;
         let (body, tail) = split_pose_time(body)?;
+        let (body, joint_edits) = split_joint_edits(body)?;
         // `bincode::deserialize` is this chain plus `allow_trailing_bytes`; anything else after the body is corrupt.
         let snapshot: SnapshotOwned = bincode::DefaultOptions::new()
             .with_fixint_encoding()
@@ -1745,8 +1764,9 @@ impl PhysicsWorld {
             .deserialize(body)
             .map_err(|why| {
                 PhysicsError::Decode(format!(
-                    "the blob's body does not decode ({why}); a blob ends in its body or in an \
-                     8-byte pose clock tail, an f32 and the marker LPT1"
+                    "the blob's body does not decode ({why}); after its body a blob holds only \
+                     the pending joint edits (a list, its u32 length and the marker LPJ1) and \
+                     then the pose clock (an f32 and the marker LPT1), each optional"
                 ))
             })?;
         let mut world = PhysicsWorld {
@@ -1809,6 +1829,9 @@ impl PhysicsWorld {
             motor_stats: Mutex::default(),
         };
         world.rapier.integration_parameters.dt = seconds_per_tick(tick_rate);
+        if let Some(edits) = joint_edits {
+            world.rapier.impulse_joints.set_pending_island_edits(edits);
+        }
         world.reindex();
         world.reindex_joints();
         world.sync_solver_pool();
@@ -4109,6 +4132,41 @@ fn split_pose_time(body: &[u8]) -> Result<(&[u8], Option<f32>), PhysicsError> {
         )));
     }
     Ok((rest, Some(time)))
+}
+
+/// Splits the pending joint edits' tail off `body`, when it ends in one.
+fn split_joint_edits(body: &[u8]) -> Result<(&[u8], Option<PendingIslandEdits>), PhysicsError> {
+    let Some(without) = body.strip_suffix(&JOINT_EDITS_MARKER) else {
+        return Ok((body, None));
+    };
+    let refused = |why: String| {
+        PhysicsError::Decode(format!(
+            "the blob's pending joint edits (marker LPJ1) are damaged: {why}"
+        ))
+    };
+    let Some((rest, len)) = without.split_last_chunk::<4>() else {
+        return Err(refused("there is no length before the marker".to_string()));
+    };
+    let len = u32::from_le_bytes(*len);
+    let Some(at) = usize::try_from(len)
+        .ok()
+        .and_then(|len| rest.len().checked_sub(len))
+    else {
+        return Err(refused(format!(
+            "they claim {len} bytes and only {} come before them",
+            rest.len()
+        )));
+    };
+    let (body, list) = rest.split_at(at);
+    let edits: PendingIslandEdits = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(list)
+        .map_err(|why| refused(format!("the list does not decode ({why})")))?;
+    if edits.is_empty() {
+        return Err(refused("the list is empty".to_string()));
+    }
+    Ok((body, Some(edits)))
 }
 
 /// The inverse of [`entity_bits`].

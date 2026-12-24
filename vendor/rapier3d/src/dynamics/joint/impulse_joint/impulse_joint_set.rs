@@ -13,6 +13,19 @@ use crate::dynamics::{
 pub(crate) type JointIndex = usize;
 pub(crate) type JointGraphEdge = crate::data::graph::Edge<ImpulseJoint>;
 
+/// The island-connectivity edits a set holds for its next step, in order. The set does not
+/// serialize them, so a snapshot taken between a joint edit and a step carries them apart.
+#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+#[derive(Clone, Default, Debug)]
+pub struct PendingIslandEdits(Vec<crate::dynamics::ImpulseJointIslandEvent>);
+
+impl PendingIslandEdits {
+    /// Whether no edit is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Default, Debug)]
 /// The collection that stores all joints connecting rigid bodies in your physics world.
@@ -85,6 +98,17 @@ impl ImpulseJointSet {
     /// Whether a wake-up, island join or island edit is waiting for the next step.
     pub(crate) fn has_pending_changes(&self) -> bool {
         !self.to_wake_up.is_empty() || !self.to_join.is_empty() || !self.island_events.is_empty()
+    }
+
+    /// A copy of the island edits waiting for the next step.
+    pub fn pending_island_edits(&self) -> PendingIslandEdits {
+        PendingIslandEdits(self.island_events.clone())
+    }
+
+    /// Replaces the island edits waiting for the next step, to restore what
+    /// [`Self::pending_island_edits`] read from the set these joints were saved from.
+    pub fn set_pending_island_edits(&mut self, edits: PendingIslandEdits) {
+        self.island_events = edits.0;
     }
 
     /// Drops the memo of the last [`Self::select_active_interactions`], forcing the next
