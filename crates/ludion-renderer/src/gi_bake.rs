@@ -1225,9 +1225,11 @@ fn hit_cache_bytes(count: [u32; 3]) -> u64 {
 /// identity (`ceil(n / 1) == n` for every count a lattice can hold), which is what keeps `full` a
 /// byte-for-byte unchanged bake.
 ///
-/// Scaling only ever *removes* probes, so the `L2103`/`L2105` budgets `ludion-engine` enforced on
-/// the authored spacing cannot be breached from here — and the floor of two probes per axis, which
+/// Scaling only ever *removes* probes, so the probe-count budgets `ludion-engine` enforced on the
+/// authored lattice cannot be breached from here, and the floor of two probes per axis, which
 /// trilinear interpolation needs, survives because the `+ 1` sits outside the `ceil` of a positive.
+/// The spacing does grow: `L2105` allows 2048 cells as authored, so up to 8192 scaled, and there the
+/// step limit of `probe_reachable` is what bounds the walk.
 pub(crate) fn scaled_probe_count(count: [u32; 3], scale: f32) -> [u32; 3] {
     std::array::from_fn(|axis| ((count[axis] - 1) as f32 / scale).ceil() as u32 + 1)
 }
@@ -3527,6 +3529,278 @@ mod tests {
             0,
             "a neighbour of a buried probe must not average it in"
         );
+    }
+
+    /// The CPU twin of `probe_reachable`: the sample count, shared by both walks.
+    fn reach_samples(p: Vec3, q: Vec3) -> u32 {
+        ((2.0 * (q - p).length()).ceil() as u32).max(1)
+    }
+
+    /// The most samples `probe_reachable` may take over a grid of `extent` cells.
+    fn reach_step_limit(extent: [u32; 3]) -> u32 {
+        2 * (extent[0] + extent[1] + extent[2]) + 16
+    }
+
+    fn occupied_at(p: Vec3, grid: &WorldVoxelGrid) -> bool {
+        let c = p.floor().to_array();
+        let e = grid.extent;
+        if (0..3).any(|a| !(c[a] >= 0.0 && c[a] < e[a] as f32)) {
+            return false;
+        }
+        let flat = c[0] as u32 + e[0] * (c[1] as u32 + e[1] * c[2] as u32);
+        grid.occupancy[flat as usize]
+    }
+
+    /// The answer and the samples taken by the walk over every sample of `p..q`: the reference the
+    /// bounded walk must agree with. It takes `reach_samples` steps, so call it on short lines only.
+    fn walk_every_sample(p: Vec3, q: Vec3, grid: &WorldVoxelGrid) -> (bool, u32) {
+        let samples = reach_samples(p, q);
+        for j in 0..samples {
+            let t = (j as f32 + 0.5) / samples as f32;
+            if occupied_at(p * (1.0 - t) + q * t, grid) {
+                return (false, j + 1);
+            }
+        }
+        (true, samples)
+    }
+
+    /// The answer and the samples taken by the shader's walk.
+    fn walk_bounded(p: Vec3, q: Vec3, grid: &WorldVoxelGrid) -> (bool, u32) {
+        let samples = reach_samples(p, q);
+        let lo = Vec3::splat(-0.5);
+        let hi = Vec3::from_array(std::array::from_fn(|a| grid.extent[a] as f32 + 0.5));
+        let d = q - p;
+        let (mut near, mut far) = (0.0f32, 1.0f32);
+        for a in 0..3 {
+            if d[a] == 0.0 {
+                if p[a] < lo[a] || p[a] > hi[a] {
+                    return (true, 0);
+                }
+            } else {
+                let (t0, t1) = ((lo[a] - p[a]) / d[a], (hi[a] - p[a]) / d[a]);
+                near = near.max(t0.min(t1));
+                far = far.min(t0.max(t1));
+            }
+        }
+        if far < near {
+            return (true, 0);
+        }
+        let n = samples as f32;
+        let first = ((near * n - 0.5).ceil() - 1.0).clamp(0.0, n) as u32;
+        let end = samples.min(((far * n - 0.5).floor() + 2.0).clamp(0.0, n) as u32);
+        let mut steps = 0;
+        for k in 0..reach_step_limit(grid.extent) {
+            let j = first.saturating_add(k);
+            if j >= end {
+                break;
+            }
+            steps = k + 1;
+            let t = (j as f32 + 0.5) / samples as f32;
+            if occupied_at(p * (1.0 - t) + q * t, grid) {
+                return (false, steps);
+            }
+        }
+        (true, steps)
+    }
+
+    fn neighbour_offsets() -> impl Iterator<Item = Vec3> {
+        itertools3().map(|(x, y, z)| Vec3::new(x as f32, y as f32, z as f32) - Vec3::ONE)
+    }
+
+    /// A probe spacing of any size leaves the walk within its step limit, on an empty grid where
+    /// nothing ends it early.
+    #[test]
+    fn the_reach_walk_takes_a_bounded_number_of_steps_at_any_spacing() {
+        let grid = grid_of([16, 12, 16], |_, _, _| None);
+        let limit = reach_step_limit(grid.extent);
+        for ratio in [1.0, 2.0, 7.5, 2048.0, 1e10, 1e19, f32::INFINITY] {
+            for p in [Vec3::ZERO, Vec3::new(8.0, 6.0, 8.0), Vec3::splat(-ratio)] {
+                for offset in neighbour_offsets() {
+                    // An axis the neighbour does not move on keeps `p`'s value: `0 * inf` is NaN.
+                    let q = Vec3::from_array(std::array::from_fn(|a| {
+                        if offset[a] == 0.0 {
+                            p[a]
+                        } else {
+                            p[a] + offset[a] * ratio
+                        }
+                    }));
+                    let (_, steps) = walk_bounded(p, q, &grid);
+                    assert!(
+                        steps <= limit,
+                        "ratio {ratio}: {p} to {q} takes {steps} > {limit}"
+                    );
+                }
+            }
+        }
+        let nan = Vec3::splat(f32::NAN);
+        assert!(walk_bounded(nan, nan, &grid).1 <= limit);
+    }
+
+    /// The bounded walk gives the same answer as the walk over every sample, on the spacings
+    /// scenes use (1 to 3 cells) at every `gi_probe_scale`, for points inside, outside and across
+    /// random grids, and for every line between points on a grid's faces, edges and corners.
+    #[test]
+    fn the_bounded_reach_walk_answers_as_the_full_walk_does() {
+        let mut rng = ludion_core::rng::DeterministicRng::new(1);
+        let mut answers = [0u32; 2];
+        let mut check = |p: Vec3, q: Vec3, grid: &WorldVoxelGrid| -> bool {
+            let full = walk_every_sample(p, q, grid).0;
+            let (bounded, steps) = walk_bounded(p, q, grid);
+            assert_eq!(bounded, full, "{p} to {q} in {:?}", grid.extent);
+            assert!(steps <= reach_step_limit(grid.extent));
+            answers[usize::from(full)] += 1;
+            full
+        };
+
+        let scales = [1.0, 1.5, 2.0, 4.0];
+        for _ in 0..200 {
+            let extent: [u32; 3] = std::array::from_fn(|_| rng.gen_range_u32(1..25));
+            let density = [0.02, 0.1, 0.4][rng.gen_range_usize(0..3)];
+            let cells: Vec<bool> = (0..extent[0] * extent[1] * extent[2])
+                .map(|_| rng.next_f32() < density)
+                .collect();
+            let grid = grid_of(extent, |x, y, z| {
+                cells[(x + extent[0] * (y + extent[1] * z)) as usize].then_some(0.0)
+            });
+            for _ in 0..100 {
+                let spacing = [1.0, 2.0, 3.0, 1.0 + 2.0 * rng.next_f32()]
+                    [rng.gen_range_usize(0..4)]
+                    * scales[rng.gen_range_usize(0..scales.len())];
+                let anywhere = |rng: &mut ludion_core::rng::DeterministicRng| {
+                    Vec3::from_array(std::array::from_fn(|a| {
+                        rng.next_f32() * (extent[a] as f32 + 8.0) - 4.0
+                    }))
+                };
+                // A lattice probe, up to the closing one past the far face.
+                let lattice = Vec3::from_array(std::array::from_fn(|a| {
+                    let count = (extent[a] as f32 / spacing).ceil().max(1.0) as u32 + 1;
+                    rng.gen_range_u32(0..count) as f32 * spacing
+                }));
+                // Where a pushed-out probe starts its march.
+                let centre = anywhere(&mut rng).floor() + 0.5;
+                let p = [lattice, centre, anywhere(&mut rng)][rng.gen_range_usize(0..3)];
+                let offset = Vec3::from_array(std::array::from_fn(|_| {
+                    rng.gen_range_u32(0..3) as f32 - 1.0
+                }));
+                let q = [p + offset * spacing, anywhere(&mut rng)][rng.gen_range_usize(0..2)];
+                check(p, q, &grid);
+            }
+        }
+
+        let extent = [4u32, 3, 5];
+        let points: Vec<Vec3> = {
+            let along = |a: usize| {
+                let e = extent[a] as f32;
+                [-2.0, 0.0, 1.5, e, e + 2.0]
+            };
+            let mut points = Vec::new();
+            for x in along(0) {
+                for y in along(1) {
+                    for z in along(2) {
+                        points.push(Vec3::new(x, y, z));
+                    }
+                }
+            }
+            points
+        };
+        let grids = [
+            grid_of(extent, |_, _, _| Some(0.0)),
+            grid_of(extent, |x, y, z| {
+                (x == 0 || y == 0 || z == 0).then_some(0.0)
+            }),
+            grid_of(extent, |x, y, z| {
+                (x + 1 == extent[0] || y + 1 == extent[1] || z + 1 == extent[2]).then_some(0.0)
+            }),
+        ];
+        for grid in &grids {
+            for &p in &points {
+                for &q in &points {
+                    check(p, q, grid);
+                }
+            }
+        }
+        // Lines of 2048 cells, and of the 8192 that the largest `gi_probe_scale` makes of it,
+        // through a grid with half a wall across X: starting inside, on a face and outside.
+        let grid = grid_of([16, 12, 16], |x, y, _| (x == 8 && y < 6).then_some(0.0));
+        let mut long = [0u32; 2];
+        for length in [2048.0, 8192.0] {
+            for direction in [
+                Vec3::X,
+                Vec3::NEG_Y,
+                Vec3::Z,
+                Vec3::new(1.0, 0.0, 1.0),
+                Vec3::new(-1.0, 1.0, 1.0),
+            ] {
+                let reach = direction * length;
+                let mut lines: Vec<(Vec3, Vec3)> = [
+                    Vec3::new(3.5, 2.5, 8.5),
+                    Vec3::new(3.5, 9.5, 8.5),
+                    Vec3::new(0.0, 2.5, 8.5),
+                ]
+                .map(|p| (p, p + reach))
+                .to_vec();
+                // Both ends outside, passing through the grid midway, at the wall's height and over it.
+                lines.extend(
+                    [Vec3::new(12.0, 2.5, 8.5), Vec3::new(12.0, 9.5, 8.5)]
+                        .map(|middle| (middle - reach * 0.5, middle + reach * 0.5)),
+                );
+                for (p, q) in lines {
+                    long[usize::from(check(p, q, &grid))] += 1;
+                }
+            }
+        }
+        assert!(
+            long[0] > 0 && long[1] > 0,
+            "long lines must answer both ways: {long:?}"
+        );
+        assert!(
+            answers[0] > 5_000 && answers[1] > 5_000,
+            "both answers must be well represented: {answers:?}"
+        );
+    }
+
+    /// The lines of `probe_reachable` the twin states, missing from `source`.
+    fn missing_reach_lines(source: &str) -> Vec<&'static str> {
+        let start = source
+            .find("fn probe_reachable(")
+            .expect("the shader defines it");
+        let len = source[start..].find("\n}\n").expect("the function ends");
+        let body = &source[start..start + len];
+        [
+            "let samples = max(1u, u32(ceil(2.0 * length(q - p))));",
+            "let lo = vec3<f32>(-0.5);",
+            "let hi = vec3<f32>(extent) + 0.5;",
+            "let d = q - p;",
+            "let still = d == vec3<f32>(0.0);",
+            "if (any(still & ((p < lo) | (p > hi)))) {\n        return true;\n    }",
+            "let divisor = select(d, vec3<f32>(1.0), still);",
+            "let a = (lo - p) / divisor;",
+            "let b = (hi - p) / divisor;",
+            "let t0 = select(min(a, b), vec3<f32>(0.0), still);",
+            "let t1 = select(max(a, b), vec3<f32>(1.0), still);",
+            "let near = max(max(max(t0.x, t0.y), t0.z), 0.0);",
+            "let far = min(min(min(t1.x, t1.y), t1.z), 1.0);",
+            "if (far < near) {\n        return true;\n    }",
+            "let n = f32(samples);",
+            "let first = u32(clamp(ceil(near * n - 0.5) - 1.0, 0.0, n));",
+            "let end = min(samples, u32(clamp(floor(far * n - 0.5) + 2.0, 0.0, n)));",
+            "let limit = u32(2 * (extent.x + extent.y + extent.z) + 16);",
+            "for (var k = 0u; k < limit; k = k + 1u) {",
+            "let j = first + k;",
+            "if (j >= end) {\n            break;\n        }",
+            "let t = (f32(j) + 0.5) / f32(samples);",
+            "occupied_at(mix(p, q, t), extent)",
+        ]
+        .into_iter()
+        .filter(|line| !body.contains(line))
+        .collect()
+    }
+
+    /// The shader keeps the sample rule, the span and the step limit the twin states.
+    #[test]
+    fn the_shader_bounds_the_reach_walk() {
+        let missing = missing_reach_lines(include_str!("shaders/gi_bake.wgsl"));
+        assert!(missing.is_empty(), "`probe_reachable` lost {missing:?}");
     }
 
     const ISOLATION_LIMIT: f32 = 8.0;

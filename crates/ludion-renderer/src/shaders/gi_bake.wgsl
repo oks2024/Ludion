@@ -519,9 +519,41 @@ fn probe_start(world: vec3<f32>, extent: vec3<i32>, start: ptr<function, vec3<f3
 // Whether free cells join `p` to `q` (both grid-cell units, both in free cells): every one of
 // `max(1, ceil(2 * len))` samples along the segment is free, `len` in cells. This is the filter's whole
 // leak control — a probe behind a wall never contributes to one in front of it.
+//
+// A sample outside the grid is free, so only those near it are read, and never more than `limit` of
+// them: a huge `probe_spacing` would otherwise hold the GPU in this loop.
 fn probe_reachable(p: vec3<f32>, q: vec3<f32>, extent: vec3<i32>) -> bool {
     let samples = max(1u, u32(ceil(2.0 * length(q - p))));
-    for (var j = 0u; j < samples; j = j + 1u) {
+
+    // The span of `t` inside the grid widened by half a cell, so a line lying on a face is inside.
+    let lo = vec3<f32>(-0.5);
+    let hi = vec3<f32>(extent) + 0.5;
+    let d = q - p;
+    let still = d == vec3<f32>(0.0);
+    if (any(still & ((p < lo) | (p > hi)))) {
+        return true;
+    }
+    let divisor = select(d, vec3<f32>(1.0), still);
+    let a = (lo - p) / divisor;
+    let b = (hi - p) / divisor;
+    let t0 = select(min(a, b), vec3<f32>(0.0), still);
+    let t1 = select(max(a, b), vec3<f32>(1.0), still);
+    let near = max(max(max(t0.x, t0.y), t0.z), 0.0);
+    let far = min(min(min(t1.x, t1.y), t1.z), 1.0);
+    if (far < near) {
+        return true;
+    }
+
+    // One sample wider than the span at each end.
+    let n = f32(samples);
+    let first = u32(clamp(ceil(near * n - 0.5) - 1.0, 0.0, n));
+    let end = min(samples, u32(clamp(floor(far * n - 0.5) + 2.0, 0.0, n)));
+    let limit = u32(2 * (extent.x + extent.y + extent.z) + 16);
+    for (var k = 0u; k < limit; k = k + 1u) {
+        let j = first + k;
+        if (j >= end) {
+            break;
+        }
         let t = (f32(j) + 0.5) / f32(samples);
         if (occupied_at(mix(p, q, t), extent)) {
             return false;
