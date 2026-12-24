@@ -52,13 +52,15 @@ struct GiBakeParams {
     // fallbacks are bound and the bounce half is skipped entirely.
     // y = rays traced per probe (`QualityParams::gi_rays`), a whole multiple of HIT_RAYS. It took a
     // pad lane rather than growing this struct, so every prior field's offset is unchanged.
-    // z = the first probe z this dispatch covers (the bake is submitted in z-slabs), w = pad.
+    // z, w = pad.
     flags: vec4<u32>,
     // xyz = the direction sunlight travels (normalized), w = 1.0 when the scene has a sun.
     sun_dir: vec4<f32>,
     // rgb = the sun's premultiplied colour (`SunData::color`), w = pad.
     sun_color: vec4<f32>,
     bin: GiBinParams,
+    // xyz = the first probe this dispatch covers (the bake is submitted in boxes of probes), w = pad.
+    offset: vec4<u32>,
 };
 
 // `snippets/lights.wgsl`'s `Light`, declared here because `lights.wgsl` also declares its group 1
@@ -415,7 +417,7 @@ fn store_escaped_hits(gid: vec3<u32>) {
 
 @compute @workgroup_size(4, 4, 4)
 fn bake(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
-    let gid = dispatch_id + vec3<u32>(0u, 0u, bake_params.flags.z);
+    let gid = dispatch_id + bake_params.offset.xyz;
     if (any(gid >= bake_params.counts.xyz)) {
         return;
     }
@@ -572,7 +574,7 @@ fn reach_bit(dx: i32, dy: i32, dz: i32) -> u32 {
 // the push-out's reach has nothing to average, so its mask is the centre bit alone.
 @compute @workgroup_size(4, 4, 4)
 fn reach(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
-    let gid = dispatch_id + vec3<u32>(0u, 0u, bake_params.flags.z);
+    let gid = dispatch_id + bake_params.offset.xyz;
     if (any(gid >= bake_params.counts.xyz)) {
         return;
     }
@@ -604,7 +606,7 @@ fn reach(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
 
 @compute @workgroup_size(4, 4, 4)
 fn smooth_probes(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
-    let gid = dispatch_id + vec3<u32>(0u, 0u, bake_params.flags.z);
+    let gid = dispatch_id + bake_params.offset.xyz;
     if (any(gid >= bake_params.counts.xyz)) {
         return;
     }

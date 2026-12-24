@@ -90,6 +90,17 @@ pub(crate) struct LightBin {
     pub indices: Vec<u32>,
 }
 
+impl LightBin {
+    /// How many lights the fullest cell holds: the longest list a shader can loop.
+    pub(crate) fn fullest_cell(&self) -> u32 {
+        self.table
+            .iter()
+            .map(|&[_, count]| count)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 /// Which table [`build_bin`] builds.
 ///
 /// The shipping build has exactly one variant: the degenerate oracle is `#[cfg(test)]`, so it is not
@@ -575,6 +586,19 @@ mod tests {
             BinBuild::Culled,
         );
         assert_eq!(cells_of(&bin, 0).len(), BIN_CELLS);
+    }
+
+    #[test]
+    fn the_fullest_cell_counts_the_lights_that_share_it() {
+        let world = grid(Vec3::ZERO, 1.0, [64, 16, 64]);
+        let bin_of = |lights: &[Light]| build_bin(&world, world.origin, lights, BinBuild::Culled);
+        assert_eq!(bin_of(&[]).fullest_cell(), 0);
+
+        // Three lights together and one too far off to share a cell with them.
+        let near = light(Vec3::new(8.0, 4.0, 8.0), 2.0);
+        let far = light(Vec3::new(56.0, 4.0, 56.0), 2.0);
+        assert_eq!(bin_of(&[near, far]).fullest_cell(), 1);
+        assert_eq!(bin_of(&[near, far, near, near]).fullest_cell(), 3);
     }
 
     /// An empty light set builds an empty-but-well-formed bin: every cell zero-count, no indices.

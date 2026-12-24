@@ -778,8 +778,9 @@ pub struct GiBakeParams {
     pub sun_dir: [f32; 4],
     pub sun_color: [f32; 4],
     pub bin: GiBinParams,
+    pub offset: [u32; 4],
 }
-const _: () = assert!(core::mem::size_of::<GiBakeParams>() == 144);
+const _: () = assert!(core::mem::size_of::<GiBakeParams>() == 160);
 const _: () = assert!(core::mem::offset_of!(GiBakeParams, grid) == 0);
 const _: () = assert!(core::mem::offset_of!(GiBakeParams, probe) == 16);
 const _: () = assert!(core::mem::offset_of!(GiBakeParams, counts) == 32);
@@ -787,6 +788,7 @@ const _: () = assert!(core::mem::offset_of!(GiBakeParams, flags) == 48);
 const _: () = assert!(core::mem::offset_of!(GiBakeParams, sun_dir) == 64);
 const _: () = assert!(core::mem::offset_of!(GiBakeParams, sun_color) == 80);
 const _: () = assert!(core::mem::offset_of!(GiBakeParams, bin) == 96);
+const _: () = assert!(core::mem::offset_of!(GiBakeParams, offset) == 144);
 
 /// WGSL `struct GiBinParams`.
 ///

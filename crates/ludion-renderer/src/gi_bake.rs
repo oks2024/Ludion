@@ -120,14 +120,66 @@ pub(crate) const HIT_RAYS: u32 = shader_gen::HIT_RAYS;
 /// probe-rays took ~363 ms in one packet on an RTX 3090, so this budget is ~30 ms per packet there.
 const BAKE_PROBE_RAYS_PER_SUBMIT: u64 = 8 << 20;
 
-/// The z-depth, in probes, of one bake slab: the largest multiple of `WORKGROUP[2]` whose
-/// `cx·cy·depth·rays` stays within `budget`. One workgroup layer is the minimum, even when a single
-/// layer exceeds the budget, and a slab never exceeds the lattice rounded up to a whole layer.
-fn bake_slab_depth(count: [u32; 3], rays: u32, budget: u64) -> u32 {
-    let layer = WORKGROUP[2];
-    let per_z = u64::from(count[0]) * u64::from(count[1]) * u64::from(rays);
-    let fits = u32::try_from(budget / per_z.max(1)).unwrap_or(u32::MAX) / layer * layer;
-    fits.clamp(layer, count[2].next_multiple_of(layer))
+/// How many lights in the fullest bin [`BAKE_PROBE_RAYS_PER_SUBMIT`] is taken to cover: the march
+/// sums a bin's lights at every hit, so a fuller bin shrinks the budget in proportion. An estimate,
+/// not a measured cost.
+const BAKE_LIGHTS_PER_BUDGETED_RAY: u32 = 64;
+
+/// What the march's per-submit budget is divided by. Without bounce the march reads no light.
+fn bake_ray_weight(fullest_bin: u32, bounce: bool) -> u32 {
+    if bounce {
+        fullest_bin.div_ceil(BAKE_LIGHTS_PER_BUDGETED_RAY).max(1)
+    } else {
+        1
+    }
+}
+
+/// The box of probes one submit covers, each axis a multiple of `WORKGROUP`, holding at most
+/// `budget / weight` probe-rays — except that it is never smaller than one workgroup.
+///
+/// The lattice is cut into z-slabs first. Only when the probes of one workgroup layer are over the
+/// budget is the layer cut into rows in y, and then in x.
+fn bake_submit_box(count: [u32; 3], rays: u32, budget: u64, weight: u32) -> [u32; 3] {
+    let budget = budget / u64::from(weight);
+    let [cx, cy, cz] = count;
+    let [wx, wy, wz] = WORKGROUP;
+    // How many of an axis's probes fit when each one costs `cost` probe-rays.
+    let fit = |cost: u64| u32::try_from(budget / cost.max(1)).unwrap_or(u32::MAX);
+    // `n` probes of an axis as whole workgroups, or the whole axis when they all fit.
+    let along = |n: u32, len: u32, step: u32| {
+        if n >= len {
+            len.next_multiple_of(step)
+        } else {
+            (n / step * step).max(step)
+        }
+    };
+    let rays = u64::from(rays);
+    // Rounded down even where the whole axis would fit, which keeps a lattice whose layer fits
+    // split in z alone, at whole layers within the budget.
+    let z =
+        (fit(u64::from(cx) * u64::from(cy) * rays) / wz * wz).clamp(wz, cz.next_multiple_of(wz));
+    // The probes a slab holds: a lattice thinner than a workgroup costs only its own depth.
+    let depth = u64::from(z.min(cz));
+    let y = along(fit(u64::from(cx) * depth * rays), cy, wy);
+    let x = along(fit(u64::from(y.min(cy)) * depth * rays), cx, wx);
+    [x, y, z]
+}
+
+/// Each submit's first probe and workgroup counts for boxes of `tile` probes over a `count`
+/// lattice: z outermost, then y, then x.
+fn submit_boxes(count: [u32; 3], tile: [u32; 3]) -> impl Iterator<Item = ([u32; 3], [u32; 3])> {
+    let starts = move |axis: usize| (0..count[axis]).step_by(tile[axis] as usize);
+    starts(2).flat_map(move |z| {
+        starts(1).flat_map(move |y| {
+            starts(0).map(move |x| {
+                let first = [x, y, z];
+                let groups = std::array::from_fn(|a| {
+                    tile[a].min(count[a] - first[a]).div_ceil(WORKGROUP[a])
+                });
+                (first, groups)
+            })
+        })
+    })
 }
 
 /// A packed hit word's face-code bit position — the flat cell index occupies bits 0..24, the face
@@ -340,10 +392,10 @@ pub(crate) struct GiBake {
     /// outside `cfg(test)`: the degenerate bin is an oracle, never a shipping mode.
     #[cfg(test)]
     bin_build: std::cell::Cell<BinBuild>,
-    /// **Test-only.** Overrides [`BAKE_PROBE_RAYS_PER_SUBMIT`] so the slab oracle can bake one scene
-    /// as a single slab and as one workgroup layer per slab. Absent from a shipping build.
+    /// **Test-only.** Overrides [`BAKE_PROBE_RAYS_PER_SUBMIT`] so the split oracle can bake one
+    /// scene as a single submit and as many. Absent from a shipping build.
     #[cfg(test)]
-    slab_budget: std::cell::Cell<Option<u64>>,
+    submit_budget: std::cell::Cell<Option<u64>>,
     /// **Test-only.** Overrides [`GI_FILTER_PASSES`]: the raw-march tests bake with `0` to read the
     /// march's own values.
     #[cfg(test)]
@@ -410,7 +462,7 @@ impl GiBake {
             #[cfg(test)]
             bin_build: std::cell::Cell::new(BinBuild::Culled),
             #[cfg(test)]
-            slab_budget: std::cell::Cell::new(None),
+            submit_budget: std::cell::Cell::new(None),
             #[cfg(test)]
             filter_passes: std::cell::Cell::new(None),
         }
@@ -583,10 +635,11 @@ impl GiBake {
     /// Runs the bake for `input`, returning the finished probe volumes. The bounce trio rides the
     /// same dispatches, because it comes off the same march.
     ///
-    /// The lattice is submitted in z-slabs of at most [`BAKE_PROBE_RAYS_PER_SUBMIT`] probe-rays, one
-    /// encoder and one submit each, so no single GPU packet can outlast the OS watchdog. Each probe
-    /// is one independent invocation that writes only its own texels and hit-cache words, so the
-    /// slab a probe runs in cannot change its bytes.
+    /// The lattice is submitted in boxes of at most [`BAKE_PROBE_RAYS_PER_SUBMIT`] probe-rays
+    /// ([`bake_submit_box`]; fewer under a crowded light bin), one encoder and one submit each, so
+    /// that no single GPU packet outlasts the OS watchdog. Each probe is one independent invocation
+    /// that writes only its own texels and hit-cache words, so the box a probe runs in cannot
+    /// change its bytes.
     ///
     /// The lattice's size is an invariant, not a runtime branch: `ludion-engine`'s `probe_lattice`
     /// caps every axis at [`MAX_GI_TEXTURE_AXIS`] and reports `L2105` before the renderer is handed
@@ -648,6 +701,8 @@ impl GiBake {
         let bin_build = self.bin_build.get();
         let bin = build_bin(input.grid, input.grid.origin, &lights, bin_build);
 
+        let weight = bake_ray_weight(bin.fullest_cell(), bounce_enabled);
+
         // wgpu rejects a zero-sized buffer binding, and naga sizes a runtime array as exactly one
         // element; an empty scene uploads a single zeroed light the shader never reaches, because
         // every bin cell's count is 0.
@@ -684,6 +739,7 @@ impl GiBake {
             sun_dir,
             sun_color,
             bin: bin.params,
+            offset: [0; 4],
         };
         let (lights_buf, bin_table_buf, bin_indices_buf) = {
             use wgpu::util::DeviceExt;
@@ -782,10 +838,13 @@ impl GiBake {
         #[cfg(not(test))]
         let budget = BAKE_PROBE_RAYS_PER_SUBMIT;
         #[cfg(test)]
-        let budget = self.slab_budget.get().unwrap_or(BAKE_PROBE_RAYS_PER_SUBMIT);
-        let depth = bake_slab_depth(input.gi.count, input.rays, budget);
-        for z0 in (0..cz).step_by(depth as usize) {
-            params.flags[2] = z0;
+        let budget = self
+            .submit_budget
+            .get()
+            .unwrap_or(BAKE_PROBE_RAYS_PER_SUBMIT);
+        let march = bake_submit_box(input.gi.count, input.rays, budget, weight);
+        for ([x, y, z], groups) in submit_boxes(input.gi.count, march) {
+            params.offset = [x, y, z, 0];
             let params_buf = {
                 use wgpu::util::DeviceExt;
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -805,11 +864,7 @@ impl GiBake {
                 });
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
-                pass.dispatch_workgroups(
-                    cx.div_ceil(WORKGROUP[0]),
-                    cy.div_ceil(WORKGROUP[1]),
-                    depth.min(cz - z0).div_ceil(WORKGROUP[2]),
-                );
+                pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
             }
             gpu.queue().submit(Some(encoder.finish()));
         }
@@ -818,20 +873,21 @@ impl GiBake {
         let passes = GI_FILTER_PASSES;
         #[cfg(test)]
         let passes = self.filter_passes.get().unwrap_or(GI_FILTER_PASSES);
-        params.flags[2] = 0;
+        // The reach mask and the filter read no light.
+        let tile = bake_submit_box(input.gi.count, input.rays, budget, 1);
         let reach = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gi reach"),
             size: u64::from(cx) * u64::from(cy) * u64::from(cz) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        self.write_reach(gpu, &params, &occupancy_view, &reach, input.gi.count, depth);
+        self.write_reach(gpu, &params, &occupancy_view, &reach, input.gi.count, tile);
         let (texture, bounce) = self.smooth(
             gpu,
             &params,
             &reach,
             input.gi.count,
-            depth,
+            tile,
             passes,
             (texture, bounce),
         );
@@ -846,9 +902,9 @@ impl GiBake {
         }
     }
 
-    /// Dispatches the `reach` entry over the lattice in the bake's z-slabs: one neighbour-reachability
-    /// mask per probe into `reach`. `params` is the bake's own uniform (`flags[2]` is overwritten
-    /// per slab).
+    /// Dispatches the `reach` entry over the lattice, one submit per `tile` box: one
+    /// neighbour-reachability mask per probe into `reach`. `params` is the bake's own uniform
+    /// (`offset` is overwritten per submit).
     fn write_reach(
         &self,
         gpu: &Gpu,
@@ -856,13 +912,12 @@ impl GiBake {
         occupancy_view: &wgpu::TextureView,
         reach: &wgpu::Buffer,
         count: [u32; 3],
-        depth: u32,
+        tile: [u32; 3],
     ) {
         let device = gpu.device();
-        let [cx, cy, cz] = count;
         let mut params = *params;
-        for z0 in (0..cz).step_by(depth as usize) {
-            params.flags[2] = z0;
+        for ([x, y, z], groups) in submit_boxes(count, tile) {
+            params.offset = [x, y, z, 0];
             let params_buf = {
                 use wgpu::util::DeviceExt;
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -901,11 +956,7 @@ impl GiBake {
                 });
                 pass.set_pipeline(&self.reach_pipeline);
                 pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
-                pass.dispatch_workgroups(
-                    cx.div_ceil(WORKGROUP[0]),
-                    cy.div_ceil(WORKGROUP[1]),
-                    depth.min(cz - z0).div_ceil(WORKGROUP[2]),
-                );
+                pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
             }
             gpu.queue().submit(Some(encoder.finish()));
         }
@@ -914,8 +965,8 @@ impl GiBake {
     /// Runs the wall-aware tent filter `passes` times over a visibility volume and its optional
     /// bounce volumes, ping-ponging into a scratch set, and returns the set holding the result (the
     /// inputs for an even count, the scratch for an odd one). `params` is the bake's own uniform
-    /// (`flags[0]` = bounce on, `flags[2]` is overwritten per slab); the filter dispatches in the
-    /// same z-slabs as the march, one submit each.
+    /// (`flags[0]` = bounce on, `offset` is overwritten per submit); the filter submits one `tile`
+    /// box at a time.
     #[allow(clippy::too_many_arguments)]
     fn smooth(
         &self,
@@ -923,7 +974,7 @@ impl GiBake {
         params: &GiBakeParams,
         reach: &wgpu::Buffer,
         count: [u32; 3],
-        depth: u32,
+        tile: [u32; 3],
         passes: u32,
         volumes: (wgpu::Texture, Option<[wgpu::Texture; 3]>),
     ) -> (wgpu::Texture, Option<[wgpu::Texture; 3]>) {
@@ -959,8 +1010,8 @@ impl GiBake {
                 Some(v) => std::array::from_fn(|c| probe_view(&v[c], BOUNCE_LABELS[c])),
                 None => self.bounce_fallback.clone(),
             };
-            for z0 in (0..cz).step_by(depth as usize) {
-                params.flags[2] = z0;
+            for ([x, y, z], groups) in submit_boxes(count, tile) {
+                params.offset = [x, y, z, 0];
                 let params_buf = {
                     use wgpu::util::DeviceExt;
                     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1002,11 +1053,7 @@ impl GiBake {
                     });
                     pass.set_pipeline(&self.filter_pipeline);
                     pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
-                    pass.dispatch_workgroups(
-                        cx.div_ceil(WORKGROUP[0]),
-                        cy.div_ceil(WORKGROUP[1]),
-                        depth.min(cz - z0).div_ceil(WORKGROUP[2]),
-                    );
+                    pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
                 }
                 gpu.queue().submit(Some(encoder.finish()));
             }
@@ -1075,10 +1122,10 @@ impl GiBake {
         self.filter_passes.set(Some(passes));
     }
 
-    /// **Test-only.** Sets the probe-rays-per-submit budget the next bake slabs by.
+    /// **Test-only.** Sets the probe-rays-per-submit budget the next bake splits by.
     #[cfg(test)]
-    pub(crate) fn set_slab_budget(&self, budget: u64) {
-        self.slab_budget.set(Some(budget));
+    pub(crate) fn set_submit_budget(&self, budget: u64) {
+        self.submit_budget.set(Some(budget));
     }
 }
 
@@ -2582,47 +2629,159 @@ mod tests {
         );
     }
 
-    /// A lattice small enough for the budget is one slab; the plaza-shaped one splits; the depth is
-    /// always whole workgroup layers, never below one, and the slabs tile `0..cz` exactly.
-    #[test]
-    fn the_bake_slab_depth_bounds_a_packet_and_tiles_the_lattice() {
-        let rays = QualityParams::FULL.gi_rays;
-        let layer = WORKGROUP[2];
-
-        let small = [9, 9, 9];
-        let depth = bake_slab_depth(small, rays, BAKE_PROBE_RAYS_PER_SUBMIT);
-        assert!(
-            depth >= small[2],
-            "a small lattice fits one slab, got depth {depth}"
-        );
-
-        let plaza = [180, 45, 180];
-        let depth = bake_slab_depth(plaza, rays, BAKE_PROBE_RAYS_PER_SUBMIT);
-        assert!(
-            plaza[2].div_ceil(depth) >= 8,
-            "a plaza-sized lattice must split into at least 8 slabs, got depth {depth}",
-        );
-
-        for count in [small, plaza, [7, 5, 13], [300, 300, 3], [1, 1, 1]] {
-            for budget in [1, 1 << 16, BAKE_PROBE_RAYS_PER_SUBMIT, u64::MAX] {
-                let depth = bake_slab_depth(count, rays, budget);
-                assert_eq!(depth % layer, 0, "{count:?} @ {budget}: depth {depth}");
-                assert!(depth >= layer);
-                let covered: u32 = (0..count[2])
-                    .step_by(depth as usize)
-                    .map(|z0| depth.min(count[2] - z0))
-                    .sum();
-                assert_eq!(covered, count[2], "{count:?} @ {budget}: slabs tile 0..cz");
-            }
-        }
-
-        // One layer over the budget still gets the one-layer minimum, not zero.
-        assert_eq!(bake_slab_depth([1000, 1000, 40], rays, 1), layer);
+    /// The lattice's probes inside the submit that starts at `first`.
+    fn probes_in(count: [u32; 3], tile: [u32; 3], first: [u32; 3]) -> u64 {
+        (0..3)
+            .map(|a| u64::from(tile[a].min(count[a] - first[a])))
+            .product()
     }
 
-    /// **The slab oracle.** Submitting the bake one workgroup layer at a time writes exactly the bytes
-    /// a single dispatch writes — visibility, bounce volumes and hit cache — including the overhang
-    /// of a lattice depth that is not a whole number of layers.
+    /// Every probe lies in exactly one submit, and each submit's workgroups cover its probes.
+    fn assert_tiles(count: [u32; 3], tile: [u32; 3]) {
+        for a in 0..3 {
+            assert!(tile[a] >= WORKGROUP[a], "{count:?}: {tile:?}");
+            assert_eq!(tile[a] % WORKGROUP[a], 0, "{count:?}: {tile:?}");
+        }
+        let mut seen = vec![false; (count[0] * count[1] * count[2]) as usize];
+        for (first, groups) in submit_boxes(count, tile) {
+            let size: [u32; 3] = std::array::from_fn(|a| tile[a].min(count[a] - first[a]));
+            for a in 0..3 {
+                assert_eq!(groups[a], size[a].div_ceil(WORKGROUP[a]));
+            }
+            for z in first[2]..first[2] + size[2] {
+                for y in first[1]..first[1] + size[1] {
+                    for x in first[0]..first[0] + size[0] {
+                        let at = (x + count[0] * (y + count[1] * z)) as usize;
+                        assert!(!seen[at], "{count:?} @ {tile:?}: probe {x},{y},{z} twice");
+                        seen[at] = true;
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "{count:?} @ {tile:?}: a gap");
+    }
+
+    /// A wide, flat lattice has a layer far over the budget, so the z split alone cannot bound it.
+    #[test]
+    fn a_wide_flat_lattice_is_split_within_a_layer() {
+        let count = [1024, 1024, 2];
+        let rays = QualityParams::FULL.gi_rays;
+        let tile = bake_submit_box(count, rays, BAKE_PROBE_RAYS_PER_SUBMIT, 1);
+        for (first, _) in submit_boxes(count, tile) {
+            let work = probes_in(count, tile, first) * u64::from(rays);
+            assert!(
+                work <= BAKE_PROBE_RAYS_PER_SUBMIT,
+                "{work} probe-rays in the submit at {first:?} of {tile:?}",
+            );
+        }
+    }
+
+    /// Many lights in one bin divide the budget; a submit goes over it only as a single workgroup.
+    #[test]
+    fn a_crowded_bin_shrinks_the_submit_down_to_one_workgroup() {
+        let weight = bake_ray_weight(10_000, true);
+        assert_eq!(weight, 10_000u32.div_ceil(BAKE_LIGHTS_PER_BUDGETED_RAY));
+        assert_eq!(
+            bake_ray_weight(10_000, false),
+            1,
+            "no bounce reads no light"
+        );
+        assert_eq!(bake_ray_weight(0, true), 1);
+        assert_eq!(bake_ray_weight(BAKE_LIGHTS_PER_BUDGETED_RAY, true), 1);
+        assert_eq!(bake_ray_weight(BAKE_LIGHTS_PER_BUDGETED_RAY + 1, true), 2);
+
+        for count in [[9, 9, 9], [180, 45, 180], [1024, 1024, 2]] {
+            for rays in [16, 64] {
+                let tile = bake_submit_box(count, rays, BAKE_PROBE_RAYS_PER_SUBMIT, weight);
+                for (first, _) in submit_boxes(count, tile) {
+                    let work = probes_in(count, tile, first) * u64::from(rays);
+                    assert!(
+                        work <= BAKE_PROBE_RAYS_PER_SUBMIT / u64::from(weight) || tile == WORKGROUP,
+                        "{work} probe-rays at weight {weight} in {tile:?} of {count:?}",
+                    );
+                }
+            }
+        }
+        // A budget below one workgroup still dispatches one.
+        assert_eq!(bake_submit_box([1000, 1000, 40], 64, 1, weight), WORKGROUP);
+    }
+
+    #[test]
+    fn the_submit_boxes_tile_the_lattice_exactly() {
+        for count in [
+            [9, 9, 9],
+            [180, 45, 180],
+            [7, 5, 13],
+            [300, 300, 3],
+            [1, 1, 1],
+            [2, 131, 6],
+            [131, 2, 7],
+            [1025, 3, 2],
+        ] {
+            for budget in [1, 1 << 10, 1 << 16, BAKE_PROBE_RAYS_PER_SUBMIT, u64::MAX] {
+                assert_tiles(count, bake_submit_box(count, 64, budget, 1));
+            }
+        }
+    }
+
+    /// A lattice whose first workgroup layer fits the budget, under up to
+    /// [`BAKE_LIGHTS_PER_BUDGETED_RAY`] lights a bin, is split in z alone.
+    #[test]
+    fn a_lattice_whose_layer_fits_is_split_in_z_alone() {
+        let z_depth = |count: [u32; 3], rays: u32, budget: u64| {
+            let per_z = u64::from(count[0]) * u64::from(count[1]) * u64::from(rays);
+            let fits = u32::try_from(budget / per_z).unwrap_or(u32::MAX) / 4 * 4;
+            fits.clamp(4, count[2].next_multiple_of(4))
+        };
+        let presets = [
+            QualityParams::FULL,
+            QualityParams::HIGH,
+            QualityParams::MEDIUM,
+            QualityParams::LOW,
+        ];
+        let mut checked = 0;
+        for count in [
+            [9, 9, 9],
+            [180, 45, 180],
+            [7, 5, 13],
+            [1, 1, 1],
+            [181, 45, 7],
+            [200, 200, 2],
+        ] {
+            for rays in presets.map(|p| p.gi_rays) {
+                for budget in [1 << 16, BAKE_PROBE_RAYS_PER_SUBMIT, u64::MAX] {
+                    let layer = u64::from(count[0])
+                        * u64::from(count[1])
+                        * u64::from(count[2].min(4))
+                        * u64::from(rays);
+                    if layer > budget {
+                        continue;
+                    }
+                    for lights in 0..=BAKE_LIGHTS_PER_BUDGETED_RAY {
+                        let weight = bake_ray_weight(lights, true);
+                        let tile = bake_submit_box(count, rays, budget, weight);
+                        let today = [
+                            count[0].next_multiple_of(4),
+                            count[1].next_multiple_of(4),
+                            z_depth(count, rays, budget),
+                        ];
+                        assert_eq!(tile, today, "{count:?} {rays} rays, {lights} lights");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 40, "the table must exercise the rule: {checked}");
+        // Thinner than a workgroup: within the budget at its own depth, though not at four.
+        let thin = [200, 200, 2];
+        let tile = bake_submit_box(thin, 64, BAKE_PROBE_RAYS_PER_SUBMIT, 1);
+        assert_eq!(submit_boxes(thin, tile).count(), 1, "{tile:?}");
+    }
+
+    /// **The split oracle.** Submitting the bake one workgroup layer at a time, or one workgroup at
+    /// a time, writes exactly the bytes a single dispatch writes — visibility, bounce volumes, hit
+    /// cache and reach mask — including the overhang of an axis that is not a whole number of
+    /// workgroups.
     #[test]
     fn needs_gpu_a_slabbed_bake_writes_the_same_bytes_as_one_dispatch() {
         let Some(gpu) = skip_or_gpu("a_slabbed_bake_writes_the_same_bytes_as_one_dispatch") else {
@@ -2646,21 +2805,23 @@ mod tests {
             * u64::from(gi.count[1])
             * u64::from(FULL_RAYS)
             * u64::from(WORKGROUP[2]);
-        let slab_depth = bake_slab_depth(gi.count, FULL_RAYS, one_layer);
-        assert_eq!(slab_depth, WORKGROUP[2]);
-        assert!(
-            gi.count[2].div_ceil(slab_depth) > 1,
-            "the lattice must split into more than one slab",
+        assert_eq!(
+            bake_submit_box(gi.count, FULL_RAYS, one_layer, 1)[2],
+            WORKGROUP[2],
         );
-        assert_ne!(
-            gi.count[2] % slab_depth,
-            0,
-            "the lattice depth must leave an overhang for the guard to discard",
-        );
+        let one_workgroup = bake_submit_box(gi.count, FULL_RAYS, 1, 1);
+        assert_eq!(one_workgroup, WORKGROUP);
+        for (probes, step) in gi.count.into_iter().zip(WORKGROUP) {
+            assert!(
+                probes > step && !probes.is_multiple_of(step),
+                "every axis must split and leave an overhang for the guard to discard: {:?}",
+                gi.count,
+            );
+        }
 
         let bake_with = |budget: u64| {
             let bake = GiBake::new(&gpu);
-            bake.set_slab_budget(budget);
+            bake.set_submit_budget(budget);
             bake.resolve(
                 &gpu,
                 Some(BakeInput {
@@ -2688,18 +2849,26 @@ mod tests {
                 &bake.cached_hits().expect("a bounce bake caches its hits"),
                 probes * HIT_RAYS as usize,
             );
-            (read, hits)
+            let reach = read_buffer_u32(
+                &gpu,
+                &bake.cached_reach().expect("a bake caches its reach masks"),
+                probes,
+            );
+            (read, hits, reach)
         };
 
         let whole = bake_with(u64::MAX);
-        let slabbed = bake_with(one_layer);
         assert!(
             whole.0[0].iter().any(|probe| probe[0] > 0.0),
             "the lights must actually bounce, or the comparison below is black agreeing with black",
         );
         assert!(whole.1.iter().any(|&word| word != 0));
-        assert_eq!(whole.0, slabbed.0, "slabbing moved a volume byte");
-        assert_eq!(whole.1, slabbed.1, "slabbing moved a hit-cache word");
+        for budget in [one_layer, 1] {
+            let split = bake_with(budget);
+            assert_eq!(whole.0, split.0, "budget {budget} moved a volume byte");
+            assert_eq!(whole.1, split.1, "budget {budget} moved a hit-cache word");
+            assert_eq!(whole.2, split.2, "budget {budget} moved a reach mask");
+        }
     }
 
     /// **The exclusion is exact (§11 T5a).** A marked light is filtered out by
@@ -3239,8 +3408,8 @@ mod tests {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        bake.write_reach(&gpu, &params, &occupancy, &reach, count, 5);
-        let (out, bounce) = bake.smooth(&gpu, &params, &reach, count, 5, 1, (spike, None));
+        bake.write_reach(&gpu, &params, &occupancy, &reach, count, [8, 8, 8]);
+        let (out, bounce) = bake.smooth(&gpu, &params, &reach, count, [8, 8, 8], 1, (spike, None));
         assert!(bounce.is_none(), "no bounce in, none out");
         let probes = read_probes(&gpu, &out);
         let at = |x: usize, y: usize, z: usize| probes[x + 5 * (y + 5 * z)][0];
