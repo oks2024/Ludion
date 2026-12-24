@@ -72,10 +72,10 @@ Host-side, from `PerceptionResults`, the perception components and the stimulus 
 - **The last completed tick.** The engine rolls the drawing over at each frame boundary, so a paused
   sim keeps its final drawing and nothing accumulates across ticks.
 - **Host state, never sim state.** The filter lives on the `Engine` (`set_debug_draw`), not in the
-  world: it is never hashed, snapshotted or recorded, and no system can read it. That is why the pen
-  **always records** whether or not anything is shown — a system that branched on "is debug draw
-  on" would make the sim depend on the host. A session with every category enabled hashes and
-  replays identically to one with none.
+  world: it is never hashed, snapshotted or recorded, and no system can read it. So the pen
+  **always records** (a branch on "is debug draw on" would make the sim depend on the host): a shape
+  is kept as one record and its lines are built at each extraction that shows the category, so cost
+  follows what is shown. Every category on hashes and replays like none.
 - **1-px lines, after tonemapping.** They draw over the finished frame, before any UI, so bloom,
   depth of field and tonemapping never touch them.
 - **X-ray.** A line behind scene geometry still draws, at 30% opacity: a hidden collider outline

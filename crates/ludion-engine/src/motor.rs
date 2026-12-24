@@ -40,7 +40,13 @@ const NORMAL_LENGTH: f32 = 0.25;
 /// The push displacement the capsule drawing adds; zero without a `DebugDraw` resource, where
 /// nothing is drawn.
 fn push_for_draw(world: &World, entity: EntityId) -> [f32; 3] {
-    if world.resource::<crate::debug_draw::DebugDraw>().is_none() {
+    // Without a push nothing is due; asking the physics crate costs a motor more than this does.
+    let pushed = world
+        .get::<CharacterMotorState>(entity)
+        .ok()
+        .flatten()
+        .is_some_and(|state| state.push != [0.0; 3]);
+    if !pushed || world.resource::<crate::debug_draw::DebugDraw>().is_none() {
         return [0.0; 3];
     }
     pending_push_displacement(world, entity)
@@ -429,23 +435,29 @@ fn draw(
     displacement: [f32; 3],
     report: &MoveReport,
 ) {
-    let Some((feet, rotation)) = world
-        .get::<Transform>(entity)
-        .ok()
-        .flatten()
-        .map(|pose| (pose.translation, pose.rotation_quat()))
-    else {
+    let Some(pose) = world.get::<Transform>(entity).ok().flatten() else {
         return;
     };
-    let Some(motor) = world.get::<CharacterMotor>(entity).ok().flatten().cloned() else {
+    let Some(motor) = world.get::<CharacterMotor>(entity).ok().flatten() else {
         return;
     };
-    let state = world
-        .get::<ludion_physics::CharacterMotorState>(entity)
-        .ok()
-        .flatten();
-    let (from, to, radius) = motor_capsule_segment(&motor, state, feet, rotation);
-    let motor = motor_in_force(&motor, state);
+    let state = world.get::<CharacterMotorState>(entity).ok().flatten();
+    let feet = pose.translation;
+    // Only a lying posture reads the rotation, which costs trigonometry.
+    let rotation = if state.is_some_and(|state| state.posture.is_some()) {
+        pose.rotation_quat()
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    };
+    let (from, to, radius) = motor_capsule_segment(motor, state, feet, rotation);
+    // A posture may change the snap distance; without one the motor's own numbers are in force, and
+    // copying it is not needed.
+    let reach = if state.is_some_and(|state| state.posture.is_some()) {
+        let in_force = motor_in_force(motor, state);
+        ground_probe_reach(&in_force, was_grounded, displacement)
+    } else {
+        ground_probe_reach(motor, was_grounded, displacement)
+    };
     let colour = if report.stuck {
         MOTOR_STUCK
     } else if report.grounded {
@@ -454,7 +466,6 @@ fn draw(
         MOTOR_AIRBORNE
     };
     let up = |y: f32| [feet[0], feet[1] + y, feet[2]];
-    let reach = ground_probe_reach(&motor, was_grounded, displacement);
     let normal = |n: [f32; 3]| n.map(|c| c * NORMAL_LENGTH);
     let mut pen = debug_draw(world, CATEGORY);
     pen.capsule(from, to, radius, colour);
@@ -481,11 +492,15 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use ludion_ecs::SystemCtx;
     use ludion_renderer::DebugSegment;
+    use ludion_spatial::{Body, Collider};
 
     use super::*;
     use crate::Engine;
+    use crate::debug_draw::reference::RefPen;
     use crate::debug_draw::{DebugCategories, segments};
 
     fn block(v: [f32; 3], indent: &str) -> String {
@@ -533,6 +548,207 @@ entities:
 ",
             boxed("floor", [0.0, -0.5, 0.0], [20.0, 0.5, 20.0])
         )
+    }
+
+    /// The `motor` drawing as it was before the pen recorded shapes: the same calls, expanded at
+    /// once.
+    fn reference_draw(
+        world: &World,
+        pen: &mut RefPen,
+        entity: EntityId,
+        was_grounded: bool,
+        displacement: [f32; 3],
+        report: &MoveReport,
+    ) {
+        let pose = world.get::<Transform>(entity).unwrap().unwrap();
+        let (feet, rotation) = (pose.translation, pose.rotation_quat());
+        let motor = world.get::<CharacterMotor>(entity).unwrap().unwrap();
+        let state = world.get::<CharacterMotorState>(entity).unwrap();
+        let (from, to, radius) = motor_capsule_segment(motor, state, feet, rotation);
+        let motor = ludion_physics::motor_in_force(motor, state);
+        let colour = if report.stuck {
+            MOTOR_STUCK
+        } else if report.grounded {
+            MOTOR_GROUNDED
+        } else {
+            MOTOR_AIRBORNE
+        };
+        let normal = |n: [f32; 3]| n.map(|c| c * NORMAL_LENGTH);
+        let reach = ground_probe_reach(&motor, was_grounded, displacement);
+        pen.capsule(from, to, radius, colour);
+        if let Some(ground) = report.ground {
+            pen.ray(ground.point, normal(ground.normal), MOTOR_GROUND_NORMAL);
+        }
+        for wall in &report.walls {
+            pen.ray(wall.point, normal(wall.normal), MOTOR_WALL);
+        }
+        if let Some(ceiling) = report.ceiling {
+            pen.cross(ceiling.point, CEILING_CROSS, MOTOR_CEILING).ray(
+                ceiling.point,
+                normal(ceiling.normal),
+                MOTOR_CEILING,
+            );
+        }
+        if report.platform.entity.is_some() {
+            let carry = report.platform;
+            let to = [0, 1, 2].map(|i| carry.translation[i] + carry.surface[i]);
+            pen.ray(feet, to, MOTOR_CARRY);
+        }
+        pen.line(feet, [feet[0], feet[1] - reach, feet[2]], MOTOR_PROBE);
+    }
+
+    /// Standing, airborne, walking into a wall, lying, pushed, under a ceiling, and riding a
+    /// platform, in this order of spawn.
+    fn crowd() -> String {
+        let motor = |name: &str, at: [f32; 3]| {
+            let at = block(at, "          ");
+            format!(
+                "  - name: {name}
+    components:
+      Transform:
+        translation:{at}
+      CharacterMotor:
+        radius: 0.28
+        height: 0.9
+        postures:
+          prone:
+            shape:
+              lying:
+                length: 1.2
+                radius: 0.2
+            snap_distance: 0.4
+"
+            )
+        };
+        let platform = boxed("platform", [0.0, 0.5, 6.0], [3.0, 0.2, 1.0])
+            .replace("body: static", "body: kinematic");
+        let mut out = String::from("format: 1\nseed: 5\nphysics:\n  space: free\nentities:\n");
+        out += &boxed("floor", [0.0, -0.5, 0.0], [20.0, 0.5, 20.0]);
+        out += &boxed("wall", [4.5, 1.0, 0.0], [0.2, 1.0, 1.0]);
+        out += &boxed("roof", [-6.0, 1.1, 0.0], [1.0, 0.2, 1.0]);
+        out += &platform;
+        out += &motor("standing", [0.0, 0.0, 0.0]);
+        out += &motor("airborne", [2.0, 8.0, 0.0]);
+        out += &motor("walling", [3.9, 0.0, 0.0]);
+        out += &motor("lying", [-3.0, 0.0, 0.0]);
+        out += &motor("pushed", [0.0, 0.0, -4.0]);
+        out += &motor("roofed", [-6.0, 0.0, 0.0]);
+        out += &motor("rider", [0.0, 0.72, 6.0]);
+        out
+    }
+
+    fn drive(world: &mut World, ctx: &SystemCtx, want: &Mutex<Vec<DebugSegment>>) {
+        let mut ids: Vec<EntityId> = world
+            .query_ids::<(&CharacterMotor,)>()
+            .map(|(entity, _)| entity)
+            .collect();
+        ids.sort();
+        let platform: Vec<EntityId> = world
+            .query_ids::<(&Collider,)>()
+            .filter(|(_, (c,))| matches!(c.body, Body::Kinematic(_)))
+            .map(|(entity, _)| entity)
+            .filter(|entity| !ids.contains(entity))
+            .collect();
+        for entity in platform {
+            world
+                .get_mut::<Transform>(entity)
+                .unwrap()
+                .unwrap()
+                .translation[0] += 0.02;
+        }
+        let tick = ctx.frame.as_u64();
+        if tick == 3 {
+            set_character_posture(world, ids[3], Some("prone")).unwrap();
+        }
+        if tick == 6 {
+            push_character(world, ids[4], [2.0, 3.0, 0.0]).unwrap();
+        }
+        let moves: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let x = if i == 2 { 0.05 } else { 0.0 };
+                let y = if i == 5 && tick % 8 == 7 { 0.5 } else { -0.1 };
+                (id, [x, y, 0.0])
+            })
+            .collect();
+        let before: Vec<(bool, [f32; 3])> = ids
+            .iter()
+            .map(|&id| {
+                let state = world.get::<CharacterMotorState>(id).unwrap();
+                let grounded = state.is_some_and(|state| state.grounded);
+                (grounded, pending_push_displacement(world, id))
+            })
+            .collect();
+        let mut out = vec![Err(MotorError::NoPhysicsWorld); moves.len()];
+        move_characters(world, &moves, &mut out);
+        let mut pen = RefPen::default();
+        for ((&(id, asked), result), (grounded, pushed)) in moves.iter().zip(&out).zip(before) {
+            if let Ok(report) = result {
+                reference_draw(world, &mut pen, id, grounded, add(asked, pushed), report);
+            }
+        }
+        *want.lock().unwrap() = pen.0;
+    }
+
+    #[test]
+    fn a_crowds_recorded_drawing_is_the_drawing_expanded_at_once() {
+        let want = Arc::new(Mutex::new(Vec::new()));
+        let boot = || {
+            let into = Arc::clone(&want);
+            let mut engine = Engine::builder()
+                .system("drive", move |world: &mut World, ctx: &SystemCtx| {
+                    drive(world, ctx, &into);
+                })
+                .build()
+                .expect("boots");
+            engine.load_inline_scene(&crowd()).unwrap();
+            engine
+        };
+        let bits = |lines: &[DebugSegment]| -> Vec<[u32; 6]> {
+            lines
+                .iter()
+                .map(|s| {
+                    let [a, b, c] = s.a;
+                    let [d, e, f] = s.b;
+                    [a, b, c, d, e, f].map(f32::to_bits)
+                })
+                .collect()
+        };
+        let mut engine = boot();
+        let mut seen = Vec::new();
+        for tick in 0..30 {
+            engine.advance_live();
+            // Nothing is enabled during the tick: the category is asked for afterwards, as when a
+            // paused session turns it on.
+            let got = segments(
+                engine.world(),
+                &DebugCategories::parse("motor"),
+                ludion_core::math::glam::Vec3::ZERO,
+            );
+            let want = want.lock().unwrap();
+            assert_eq!(bits(&got), bits(&want), "tick {tick}");
+            assert!(got.iter().zip(want.iter()).all(|(g, w)| g.color == w.color));
+            seen.extend(got.iter().map(|s| s.color));
+        }
+        for colour in [
+            MOTOR_GROUNDED,
+            MOTOR_AIRBORNE,
+            MOTOR_GROUND_NORMAL,
+            MOTOR_WALL,
+            MOTOR_CEILING,
+            MOTOR_CARRY,
+            MOTOR_PROBE,
+        ] {
+            assert!(seen.contains(&colour), "no {colour:?} line was drawn");
+        }
+
+        let mut shown = boot();
+        shown.set_debug_draw(DebugCategories::parse("motor"));
+        for _ in 0..30 {
+            shown.advance_live();
+        }
+        assert_eq!(shown.world_hash().unwrap(), engine.world_hash().unwrap());
     }
 
     fn hero(world: &mut World) -> EntityId {

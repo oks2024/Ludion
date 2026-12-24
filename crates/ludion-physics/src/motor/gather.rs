@@ -21,6 +21,11 @@ pub(crate) struct Gather {
 }
 
 impl Gather {
+    /// How many leaves the walk kept.
+    pub(crate) fn kept(&self) -> usize {
+        self.leaves.len()
+    }
+
     /// The kept leaves with their BVH boxes.
     #[cfg(test)]
     pub(crate) fn handles(&self) -> Vec<ColliderHandle> {

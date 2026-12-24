@@ -122,13 +122,12 @@ pub fn motor_capsule_segment(
     feet: [f32; 3],
     rotation: [f32; 4],
 ) -> ([f32; 3], [f32; 3], f32) {
-    let force = super::component::in_force(motor, state);
-    match &force.lying {
+    let (radius, height, lying) = super::component::capsule_in_force(motor, state);
+    match &lying {
         Some(lying) => lying_segment(lying, feet, yaw_of(rotation)),
         None => {
-            let radius = force.motor.radius;
             let up = |y: f32| [feet[0], feet[1] + y, feet[2]];
-            (up(radius), up(force.motor.height - radius), radius)
+            (up(radius), up(height - radius), radius)
         }
     }
 }

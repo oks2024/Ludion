@@ -257,10 +257,7 @@ pub(crate) fn in_force(motor: &CharacterMotor, state: Option<&CharacterMotorStat
         ..motor.clone()
     };
     let mut lying = None;
-    if let Some(posture) = state
-        .and_then(|state| state.posture.as_deref())
-        .and_then(|name| motor.postures.get(name))
-    {
+    if let Some(posture) = posture_in_force(motor, state) {
         lying = apply_posture(&mut effective, posture);
     }
     if lying.is_none()
@@ -274,30 +271,61 @@ pub(crate) fn in_force(motor: &CharacterMotor, state: Option<&CharacterMotorStat
     }
 }
 
-/// `motor` with `posture`'s shape and tunables applied; the lying shape when the posture has one.
-pub(crate) fn apply_posture(motor: &mut CharacterMotor, posture: &Posture) -> Option<Lying> {
-    let lying = match &posture.shape {
-        PostureShape::Upright { height, radius } => {
-            motor.height = *height;
-            if let Some(radius) = radius {
-                motor.radius = *radius;
-            }
-            None
-        }
+/// The posture `state` names, when `motor` declares it.
+fn posture_in_force<'a>(
+    motor: &'a CharacterMotor,
+    state: Option<&CharacterMotorState>,
+) -> Option<&'a Posture> {
+    state
+        .and_then(|state| state.posture.as_deref())
+        .and_then(|name| motor.postures.get(name))
+}
+
+/// The radius, height and lying shape of `shape` on a motor of `radius`.
+fn posture_capsule(shape: &PostureShape, radius: f32) -> (f32, f32, Option<Lying>) {
+    match *shape {
+        PostureShape::Upright {
+            height,
+            radius: own,
+        } => (own.unwrap_or(radius), height, None),
         PostureShape::Lying {
             length,
             radius,
             offset,
-        } => {
-            motor.radius = *radius;
-            motor.height = 2.0 * *radius;
+        } => (
+            radius,
+            2.0 * radius,
             Some(Lying {
-                length: *length,
-                radius: *radius,
-                offset: *offset,
-            })
-        }
-    };
+                length,
+                radius,
+                offset,
+            }),
+        ),
+    }
+}
+
+/// The radius, height and lying shape in force, read without cloning the motor: what
+/// [`in_force`] gives its copy.
+pub(super) fn capsule_in_force(
+    motor: &CharacterMotor,
+    state: Option<&CharacterMotorState>,
+) -> (f32, f32, Option<Lying>) {
+    let (radius, height, lying) = posture_in_force(motor, state)
+        .map_or((motor.radius, motor.height, None), |posture| {
+            posture_capsule(&posture.shape, motor.radius)
+        });
+    let height = state
+        .and_then(|state| state.height)
+        .filter(|_| lying.is_none())
+        .unwrap_or(height);
+    (radius, height, lying)
+}
+
+/// `motor` with `posture`'s shape and tunables applied; the lying shape when the posture has one.
+pub(crate) fn apply_posture(motor: &mut CharacterMotor, posture: &Posture) -> Option<Lying> {
+    let (radius, height, lying) = posture_capsule(&posture.shape, motor.radius);
+    motor.radius = radius;
+    motor.height = height;
     if let Some(value) = posture.step_height {
         motor.step_height = value;
     }
@@ -816,6 +844,67 @@ mod tests {
                 codes_at(json!({"postures": {name: {"shape": {"upright": {"height": 1.0}}}}}));
             assert_eq!(found.len(), 1, "{name:?}");
             assert_eq!(found[0].0, "L1294");
+        }
+    }
+
+    #[test]
+    fn the_borrowed_capsule_in_force_is_the_copied_motors() {
+        let upright = |radius| Posture {
+            shape: PostureShape::Upright {
+                height: 0.7,
+                radius,
+            },
+            step_height: None,
+            slope_limit_deg: None,
+            snap_distance: None,
+        };
+        let prone = Posture {
+            shape: PostureShape::Lying {
+                length: 1.7,
+                radius: 0.17,
+                offset: 0.35,
+            },
+            step_height: Some(0.1),
+            slope_limit_deg: None,
+            snap_distance: Some(0.4),
+        };
+        let motor = CharacterMotor {
+            postures: BTreeMap::from([
+                ("crouch".to_string(), upright(None)),
+                ("slim".to_string(), upright(Some(0.2))),
+                ("prone".to_string(), prone),
+            ]),
+            ..CharacterMotor::default()
+        };
+        let mut states = vec![None];
+        for posture in [
+            None,
+            Some("crouch"),
+            Some("slim"),
+            Some("prone"),
+            Some("gone"),
+        ] {
+            for height in [None, Some(0.9)] {
+                states.push(Some(CharacterMotorState {
+                    posture: posture.map(str::to_string),
+                    height,
+                    ..CharacterMotorState::default()
+                }));
+            }
+        }
+        for state in &states {
+            let (radius, height, lying) = capsule_in_force(&motor, state.as_ref());
+            let force = in_force(&motor, state.as_ref());
+            let shape = |l: Lying| [l.length, l.radius, l.offset];
+            assert_eq!(
+                (radius, height, lying.map(shape)),
+                (
+                    force.motor.radius,
+                    force.motor.height,
+                    force.lying.map(shape)
+                ),
+                "{state:?}"
+            );
         }
     }
 

@@ -10,7 +10,7 @@ use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalContact, QuerySegment};
 use crate::motor::capsule_grid;
 use crate::motor::family::QuerySieve;
-use crate::motor::query_stats::{QueryKind, count};
+use crate::motor::query_stats::timed_count;
 use crate::queries::{QueryHit, check_cast, check_ray};
 use crate::world::{
     PhysicsWorld, cmp_triple, entity_from_bits, from_vector, shape_builder, to_pose,
@@ -120,15 +120,17 @@ impl PhysicsWorld {
                     let (p0, p1) = segment.posed(&pos12);
                     capsule_grid::contact(field, p0, p1, segment.radius, prediction)
                 }
-                _ => {
-                    count(QueryKind::ParryContact);
-                    pipeline
-                        .dispatcher
-                        .contact(&pos12, collider.shape(), shape, prediction)
-                        .ok()
-                        .flatten()
-                        .map(LocalContact::from)
-                }
+                _ => timed_count(
+                    || self.parry_kind(collider, false),
+                    || {
+                        pipeline
+                            .dispatcher
+                            .contact(&pos12, collider.shape(), shape, prediction)
+                            .ok()
+                            .flatten()
+                            .map(LocalContact::from)
+                    },
+                ),
             };
             let Some(local) = local else {
                 return;

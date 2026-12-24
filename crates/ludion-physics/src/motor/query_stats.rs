@@ -13,7 +13,7 @@ pub(crate) enum QueryKind {
     ProbePlaneRest,
     ProbeRim,
     ProbeSteep,
-    /// Its time is also inside the cast or contacts row that asked.
+    /// Nested: its time is also inside the cast or contacts row that asked.
     PropFree,
     SlideIteration,
     GridContactTriangle,
@@ -22,12 +22,23 @@ pub(crate) enum QueryKind {
     GridCastWide,
     /// Of the visited triangles, those a distance bound skipped.
     GridContactCulled,
+    /// Nested in the cast row that asked; motor targets have their own row.
     ParryCast,
+    /// Nested in the contacts or refine row that asked; motor targets have their own row.
     ParryContact,
+    /// The solve's one BVH walk.
+    Gather,
+    /// The leaves that walk kept; a count.
+    GatherLeaves,
+    /// The parry casts against a kinematic capsule, which is what another motor's body is. Nested
+    /// like [`ParryCast`](QueryKind::ParryCast), and not counted there.
+    MotorPairCast,
+    /// The contact twin of [`MotorPairCast`](QueryKind::MotorPairCast).
+    MotorPairContact,
 }
 
 /// The row names, indexed by [`QueryKind`].
-const NAMES: [&str; 18] = [
+const NAMES: [&str; 22] = [
     "contacts (depenetrate)",
     "refine query",
     "refine memo hit",
@@ -46,6 +57,20 @@ const NAMES: [&str; 18] = [
     "grid contact culled",
     "parry fallback (cast)",
     "parry fallback (contact)",
+    "gather (BVH walk)",
+    "gather kept leaves",
+    "parry motor pair (cast)",
+    "parry motor pair (contact)",
+];
+
+/// The rows whose time is also inside another row's. Their clock reads are inside those rows and
+/// [`MotorQueryStats::solve_nanos`], so splits compare only between builds with the same rows.
+const NESTED: [QueryKind; 5] = [
+    QueryKind::PropFree,
+    QueryKind::ParryCast,
+    QueryKind::ParryContact,
+    QueryKind::MotorPairCast,
+    QueryKind::MotorPairContact,
 ];
 
 /// What the motors' solves asked the physics world since the last
@@ -58,6 +83,9 @@ pub struct MotorQueryStats {
     pub solve_nanos: u64,
     /// One row per kind of query or counter, in a fixed order.
     pub rows: Vec<MotorQueryRow>,
+    /// The wall time of [`move_characters`](crate::move_characters)'s parallel prepare, parallel
+    /// solve and serial apply, summed over the calls. Not part of `solve_nanos`.
+    pub batch_nanos: [u64; 3],
 }
 
 /// One kind of query in [`MotorQueryStats`].
@@ -69,6 +97,13 @@ pub struct MotorQueryRow {
     pub calls: u64,
     /// The time inside it, summed over threads; 0 for a row that only counts.
     pub nanos: u64,
+}
+
+impl MotorQueryRow {
+    /// Whether this row's time is also inside another row's, so that a sum of rows must skip it.
+    pub fn is_nested(&self) -> bool {
+        NESTED.iter().any(|&kind| NAMES[kind as usize] == self.name)
+    }
 }
 
 impl Default for MotorQueryStats {
@@ -84,6 +119,7 @@ impl Default for MotorQueryStats {
                     nanos: 0,
                 })
                 .collect(),
+            batch_nanos: [0; 3],
         }
     }
 }
@@ -103,49 +139,133 @@ impl MotorQueryStats {
             row.calls += more.calls;
             row.nanos += more.nanos;
         }
+        for (total, more) in self.batch_nanos.iter_mut().zip(other.batch_nanos) {
+            *total += more;
+        }
     }
 }
 
 #[cfg(feature = "profiler")]
 thread_local! {
-    /// The counts bumped below the solver; a solve never leaves its thread.
-    static COUNTS: [std::cell::Cell<u64>; NAMES.len()] =
-        const { [const { std::cell::Cell::new(0) }; NAMES.len()] };
+    /// The `(calls, nanos)` bumped below the solver; a solve never leaves its thread.
+    static COUNTS: [std::cell::Cell<(u64, u64)>; NAMES.len()] =
+        const { [const { std::cell::Cell::new((0, 0)) }; NAMES.len()] };
+}
+
+#[cfg(feature = "profiler")]
+fn bump(kind: QueryKind, calls: u64, nanos: u64) {
+    COUNTS.with(|counts| {
+        let cell = &counts[kind as usize];
+        let (c, n) = cell.get();
+        cell.set((c + calls, n + nanos));
+    });
 }
 
 /// Counts one `kind` on this thread.
 #[inline(always)]
 pub(crate) fn count(kind: QueryKind) {
+    count_many(kind, 1);
+}
+
+/// Counts `calls` of `kind` on this thread.
+#[inline(always)]
+pub(crate) fn count_many(kind: QueryKind, calls: u64) {
     #[cfg(feature = "profiler")]
-    COUNTS.with(|counts| {
-        let cell = &counts[kind as usize];
-        cell.set(cell.get() + 1);
-    });
+    bump(kind, calls, 0);
     #[cfg(not(feature = "profiler"))]
-    let _ = kind;
+    let _ = (kind, calls);
+}
+
+/// Runs `run`, counted and timed on this thread under `kind()`; `kind` is only asked in a
+/// `profiler` build.
+#[inline(always)]
+pub(crate) fn timed_count<T>(kind: impl FnOnce() -> QueryKind, run: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "profiler")]
+    {
+        let kind = kind();
+        let (out, nanos) = clocked(run);
+        bump(kind, 1, nanos);
+        out
+    }
+    #[cfg(not(feature = "profiler"))]
+    {
+        let _ = kind;
+        run()
+    }
 }
 
 /// Zeroes this thread's counts, adding them to `into` when given.
 #[cfg(feature = "profiler")]
 pub(crate) fn drain_counts(into: Option<&mut MotorQueryStats>) {
     COUNTS.with(|counts| {
-        let taken = counts.each_ref().map(|cell| cell.replace(0));
+        let taken = counts.each_ref().map(|cell| cell.replace((0, 0)));
         if let Some(stats) = into {
-            for (row, calls) in stats.rows.iter_mut().zip(taken) {
+            for (row, (calls, nanos)) in stats.rows.iter_mut().zip(taken) {
                 row.calls += calls;
+                row.nanos += nanos;
             }
         }
     });
 }
 
+#[cfg(feature = "profiler")]
+// The crate's clock reads: a span is reported to tools and never reaches the simulation.
+#[allow(clippy::disallowed_methods)]
+fn now() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 /// Runs `run` and returns its result with the nanoseconds it took.
 #[cfg(feature = "profiler")]
-// The crate's one clock read: a span is reported to tools and never reaches the simulation.
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn clocked<T>(run: impl FnOnce() -> T) -> (T, u64) {
-    let start = std::time::Instant::now();
+    let start = now();
     let out = run();
     (out, start.elapsed().as_nanos() as u64)
+}
+
+/// The wall time of a batch's consecutive phases; empty without the `profiler` feature.
+pub(crate) struct PhaseClock {
+    #[cfg(feature = "profiler")]
+    last: std::time::Instant,
+    #[cfg(feature = "profiler")]
+    nanos: [u64; 3],
+}
+
+impl PhaseClock {
+    #[inline(always)]
+    pub(crate) fn start() -> Self {
+        PhaseClock {
+            #[cfg(feature = "profiler")]
+            last: now(),
+            #[cfg(feature = "profiler")]
+            nanos: [0; 3],
+        }
+    }
+
+    /// Gives the time since the last call (or the start) to `phase`.
+    #[inline(always)]
+    pub(crate) fn end(&mut self, phase: usize) {
+        #[cfg(feature = "profiler")]
+        {
+            let at = now();
+            self.nanos[phase] += at.duration_since(self.last).as_nanos() as u64;
+            self.last = at;
+        }
+        #[cfg(not(feature = "profiler"))]
+        let _ = phase;
+    }
+
+    /// Adds the phases to `stats`.
+    #[cfg(feature = "profiler")]
+    pub(crate) fn report(&self, stats: &std::sync::Mutex<MotorQueryStats>) {
+        let mut stats = stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (total, nanos) in stats.batch_nanos.iter_mut().zip(self.nanos) {
+            *total += nanos;
+        }
+    }
 }
 
 #[cfg(all(test, feature = "profiler"))]

@@ -59,6 +59,7 @@ mod crowd_driver;
 mod crowd_extras;
 mod crowd_scene;
 mod crowd_stall;
+mod crowd_terrain_bench;
 mod culling_bench;
 mod debug_draw;
 mod dialogue;

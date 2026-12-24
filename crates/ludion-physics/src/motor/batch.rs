@@ -8,6 +8,7 @@ use ludion_spatial::ParentPose;
 
 use super::component::PlatformPose;
 use super::mover::{Outcome, Prepared, Solver, apply, platform_after, prepare};
+use super::query_stats::PhaseClock;
 use super::report::{MotorError, MoveReport};
 use crate::pose::PhysicsPose;
 use crate::world::PhysicsWorld;
@@ -69,6 +70,7 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
         out.len()
     );
 
+    let mut clock = PhaseClock::start();
     let mut seen = StableSet::new();
     let mut unique = Vec::with_capacity(moves.len());
     for (index, &(entity, displacement)) in moves.iter().enumerate() {
@@ -98,6 +100,7 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
             Err(error) => out[index] = Err(error),
         }
     }
+    clock.end(0);
 
     {
         let Some(physics) = shared.resource::<PhysicsWorld>() else {
@@ -127,6 +130,7 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
             }
         });
     }
+    clock.end(1);
 
     for slot in slots {
         if let Some((outcome, platform_now)) = slot.solved {
@@ -139,5 +143,10 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
                 slot.prepared.push,
             ));
         }
+    }
+    clock.end(2);
+    #[cfg(feature = "profiler")]
+    if let Some(physics) = world.resource::<PhysicsWorld>() {
+        clock.report(&physics.motor_stats);
     }
 }

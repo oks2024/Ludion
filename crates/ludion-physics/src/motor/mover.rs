@@ -21,7 +21,7 @@ use super::ignore::motor_partners;
 use super::push::{clip, due_push};
 #[cfg(feature = "profiler")]
 use super::query_stats::{self, MotorQueryStats};
-use super::query_stats::{QueryKind, count};
+use super::query_stats::{QueryKind, count, count_many};
 use super::report::{GroundHit, GroundProbe, MotorError, MoveReport, PlatformCarry, SurfaceHit};
 use super::shape::{InForce, forward, lying_rotation, yaw_of};
 use super::surface::SurfaceVelocity;
@@ -792,7 +792,11 @@ impl<'a> Solver<'a> {
                 .shape
                 .compute_aabb(&to_pose(self.center(start), self.rotation));
             let bounds = capsule.loosened(reach);
-            Rc::new(self.physics.gather(bounds, &self.filter))
+            let gather = self.timed(QueryKind::Gather, || {
+                self.physics.gather(bounds, &self.filter)
+            });
+            count_many(QueryKind::GatherLeaves, gather.kept() as u64);
+            Rc::new(gather)
         });
     }
 

@@ -16,7 +16,7 @@ use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalHit, QuerySegment};
 use crate::motor::capsule_grid::{self, GridCast};
 use crate::motor::family::QuerySieve;
-use crate::motor::query_stats::{QueryKind, count};
+use crate::motor::query_stats::{QueryKind, timed_count};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
 use crate::world::{
@@ -542,6 +542,22 @@ impl PhysicsWorld {
         ))
     }
 
+    /// The profiler row a parry fallback against `collider` falls in: a kinematic capsule is
+    /// another motor's body.
+    pub(crate) fn parry_kind(&self, collider: &Collider, cast: bool) -> QueryKind {
+        let motor = collider.shape().as_capsule().is_some()
+            && collider
+                .parent()
+                .and_then(|body| self.rapier.bodies.get(body))
+                .is_some_and(|body| body.is_kinematic());
+        match (motor, cast) {
+            (true, true) => QueryKind::MotorPairCast,
+            (true, false) => QueryKind::MotorPairContact,
+            (false, true) => QueryKind::ParryCast,
+            (false, false) => QueryKind::ParryContact,
+        }
+    }
+
     /// [`shape_cast`](PhysicsWorld::shape_cast) past the input checks, with the filter resolved,
     /// `unit_dir` normalized and `query_shape` already built (a motor builds each of its capsules
     /// once per solve). `exact_boxes`, set by the motor's casts and its prop-push casts, answers a
@@ -614,9 +630,6 @@ impl PhysicsWorld {
                     if let Target::Clear = target {
                         return;
                     }
-                    if exact_boxes {
-                        count(QueryKind::ParryCast);
-                    }
                     let query = |target: &Target| {
                         let pose = target.pose();
                         let hit = pipeline
@@ -632,13 +645,20 @@ impl PhysicsWorld {
                             .flatten()?;
                         Some((pose, LocalHit::from(hit)))
                     };
-                    query(&target).and_then(|(pose, hit)| {
-                        if target.on_clip_face(hit.witness) {
-                            query(&Target::Whole(collider.shape(), *collider.position()))
-                        } else {
-                            Some((pose, hit))
-                        }
-                    })
+                    let cast = || {
+                        query(&target).and_then(|(pose, hit)| {
+                            if target.on_clip_face(hit.witness) {
+                                query(&Target::Whole(collider.shape(), *collider.position()))
+                            } else {
+                                Some((pose, hit))
+                            }
+                        })
+                    };
+                    if exact_boxes {
+                        timed_count(|| self.parry_kind(collider, true), cast)
+                    } else {
+                        cast()
+                    }
                 }
             };
             let Some((pose, hit)) = found else {

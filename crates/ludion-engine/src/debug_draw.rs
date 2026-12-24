@@ -5,6 +5,9 @@
 //! boundary the engine calls [`DebugDraw::end_tick`], so the resource shows exactly the **last
 //! completed tick** — a paused sim keeps its final drawing, and nothing accumulates.
 //!
+//! The resource keeps what the pen was asked for, not the lines: a capsule or a circle is one
+//! record, expanded only when a shown category is extracted.
+//!
 //! Which categories reach the renderer is the **host's** choice ([`DebugCategories`], set through
 //! [`Engine::set_debug_draw`](crate::Engine::set_debug_draw)) and is applied only when a
 //! [`RenderScene`](ludion_renderer::RenderScene) is extracted. The pen always records, and the
@@ -22,6 +25,8 @@ use ludion_renderer::DebugSegment;
 const CIRCLE_SEGMENTS: usize = 16;
 /// Segments in one capsule end-cap half circle.
 const ARC_SEGMENTS: usize = CIRCLE_SEGMENTS / 2;
+/// A category buffer of at most this many records is never shrunk.
+const KEPT_CAPACITY: usize = 1024;
 
 /// The category [`segments`] draws from the world's `Parent` links.
 pub(crate) const HIERARCHY: &str = "hierarchy";
@@ -72,30 +77,93 @@ pub(crate) const PERCEPTION_MEMORY: &str = "perception:memory";
 /// The category name that stands for every category in [`DebugCategories`]; no system may draw under it.
 const ALL: &str = "all";
 
-/// An ECS resource: the lines systems drew this tick (`pending`) and the last completed tick's
-/// (`last`), by category. Installed by the engine into every world it builds; excluded from the
-/// `WorldHash` and from snapshots.
+/// What the pen was asked for. A shape that would draw nothing is never recorded.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    Line(DebugSegment),
+    Aabb {
+        min: Vec3,
+        max: Vec3,
+        color: [f32; 4],
+    },
+    Sphere {
+        center: Vec3,
+        radius: f32,
+        color: [f32; 4],
+    },
+    Capsule {
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        color: [f32; 4],
+    },
+    /// `segments` chords of the circle in the basis `e1`, `e2`, from `e1` over `sweep` radians.
+    Arc {
+        center: Vec3,
+        e1: Vec3,
+        e2: Vec3,
+        radius: f32,
+        segments: usize,
+        sweep: f32,
+        color: [f32; 4],
+    },
+    /// The outline of the sector `-half..half` between `r_inner` and `r_outer`.
+    Sector {
+        apex: Vec3,
+        e1: Vec3,
+        e2: Vec3,
+        half: f32,
+        r_inner: f32,
+        r_outer: f32,
+        color: [f32; 4],
+    },
+}
+
+/// One category's shapes: this tick's and the last completed tick's. The two swap at the tick's
+/// end, so both keep their capacity unless it is far above what recent ticks used.
+#[derive(Default, Debug)]
+struct Category {
+    pending: Vec<Shape>,
+    last: Vec<Shape>,
+}
+
+/// An ECS resource: the shapes systems drew this tick and the last completed tick's, by category.
+/// Installed by the engine into every world it builds; excluded from the `WorldHash` and from
+/// snapshots.
 #[derive(Default, Debug)]
 pub struct DebugDraw {
-    pending: BTreeMap<&'static str, Vec<DebugSegment>>,
-    last: BTreeMap<&'static str, Vec<DebugSegment>>,
+    categories: BTreeMap<&'static str, Category>,
 }
 
 impl DebugDraw {
     /// The segments drawn so far this tick under `category`.
     #[cfg(test)]
-    pub(crate) fn pending(&self, category: &str) -> &[DebugSegment] {
-        self.pending.get(category).map_or(&[], Vec::as_slice)
+    pub(crate) fn pending(&self, category: &str) -> Vec<DebugSegment> {
+        self.categories
+            .get(category)
+            .map_or_else(Vec::new, |shapes| expand(&shapes.pending))
     }
 
     /// Ends the tick: what was drawn becomes what is shown, and the next tick starts empty.
     pub fn end_tick(&mut self) {
-        self.last = std::mem::take(&mut self.pending);
+        for category in self.categories.values_mut() {
+            std::mem::swap(&mut category.pending, &mut category.last);
+            let used = category.pending.len().max(category.last.len());
+            category.pending.clear();
+            for buffer in [&mut category.pending, &mut category.last] {
+                if buffer.capacity() > KEPT_CAPACITY.max(4 * used) {
+                    buffer.shrink_to(2 * used);
+                }
+            }
+        }
     }
 
     /// The categories the last completed tick drew under, sorted.
     pub fn drawn(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.last.keys().copied()
+        self.categories
+            .iter()
+            .filter(|(_, category)| !category.last.is_empty())
+            .map(|(name, _)| *name)
     }
 }
 
@@ -130,17 +198,18 @@ pub struct DebugPen<'w> {
 }
 
 impl DebugPen<'_> {
-    fn push(&mut self, a: Vec3, b: Vec3, color: [f32; 4]) {
+    fn record(&mut self, shape: Shape) {
         if let Some(draw) = self.draw.as_deref_mut() {
-            draw.pending
+            draw.categories
                 .entry(self.category)
                 .or_default()
-                .push(DebugSegment {
-                    a: a.to_array(),
-                    b: b.to_array(),
-                    color,
-                });
+                .pending
+                .push(shape);
         }
+    }
+
+    fn push(&mut self, a: Vec3, b: Vec3, color: [f32; 4]) {
+        self.record(Shape::Line(line(a, b, color)));
     }
 
     /// A line from `a` to `b`.
@@ -189,100 +258,34 @@ impl DebugPen<'_> {
 
     /// The twelve edges of the axis-aligned box `min`..`max`.
     pub fn aabb(&mut self, min: [f32; 3], max: [f32; 3], color: [f32; 4]) -> &mut Self {
-        let (lo, hi) = (Vec3::from(min), Vec3::from(max));
-        let corner = |i: usize| {
-            Vec3::new(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            )
-        };
-        for i in 0..8usize {
-            for bit in [1usize, 2, 4] {
-                if i & bit == 0 {
-                    self.push(corner(i), corner(i | bit), color);
-                }
-            }
-        }
+        self.record(Shape::Aabb {
+            min: min.into(),
+            max: max.into(),
+            color,
+        });
         self
     }
 
     /// Three great circles of `radius` around `center`.
     pub fn sphere(&mut self, center: [f32; 3], radius: f32, color: [f32; 4]) -> &mut Self {
-        let c = Vec3::from(center);
-        self.arc_chords(
-            c,
-            Vec3::X,
-            Vec3::Y,
+        self.record(Shape::Sphere {
+            center: center.into(),
             radius,
-            CIRCLE_SEGMENTS,
-            0.0,
-            TAU,
             color,
-        );
-        self.arc_chords(
-            c,
-            Vec3::Y,
-            Vec3::Z,
-            radius,
-            CIRCLE_SEGMENTS,
-            0.0,
-            TAU,
-            color,
-        );
-        self.arc_chords(
-            c,
-            Vec3::Z,
-            Vec3::X,
-            radius,
-            CIRCLE_SEGMENTS,
-            0.0,
-            TAU,
-            color,
-        );
+        });
         self
     }
 
     /// A capsule of `radius` around the segment `a`..`b`: a ring and four side lines along the shaft,
     /// and two half-circle arcs (in perpendicular planes) capping each end. `a == b` is a sphere.
     pub fn capsule(&mut self, a: [f32; 3], b: [f32; 3], radius: f32, color: [f32; 4]) -> &mut Self {
-        let (a, b) = (Vec3::from(a), Vec3::from(b));
-        let Some(axis) = (b - a).try_normalize() else {
-            return self.sphere(a.to_array(), radius, color);
-        };
-        let helper = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-        let u = axis.cross(helper).normalize();
-        let v = axis.cross(u);
-        for end in [a, b] {
-            self.arc_chords(end, u, v, radius, CIRCLE_SEGMENTS, 0.0, TAU, color);
-        }
-        for side in [u, v, -u, -v] {
-            self.push(a + side * radius, b + side * radius, color);
-        }
-        for (end, cap) in [(a, -axis), (b, axis)] {
-            self.arc_chords(end, u, cap, radius, ARC_SEGMENTS, 0.0, PI, color);
-            self.arc_chords(end, v, cap, radius, ARC_SEGMENTS, 0.0, PI, color);
-        }
+        self.record(Shape::Capsule {
+            a: a.into(),
+            b: b.into(),
+            radius,
+            color,
+        });
         self
-    }
-
-    /// `segments` chords along `center + radius * (cos t * e1 + sin t * e2)` for `t` in `start..start + sweep`.
-    #[allow(clippy::too_many_arguments)]
-    fn arc_chords(
-        &mut self,
-        center: Vec3,
-        e1: Vec3,
-        e2: Vec3,
-        radius: f32,
-        segments: usize,
-        start: f32,
-        sweep: f32,
-        color: [f32; 4],
-    ) {
-        let point = |i: usize| arc_point(center, e1, e2, radius, arc_t(start, sweep, i, segments));
-        for i in 0..segments {
-            self.push(point(i), point(i + 1), color);
-        }
     }
 
     /// A full ring of `radius` around `center` in the plane ⊥ `normal`, with a chord count that
@@ -305,8 +308,15 @@ impl DebugPen<'_> {
         let Some((e1, e2)) = plane_basis(normal, helper) else {
             return self;
         };
-        let segments = segments_for(radius, TAU);
-        self.arc_chords(center.into(), e1, e2, radius, segments, 0.0, TAU, color);
+        self.record(Shape::Arc {
+            center: center.into(),
+            e1,
+            e2,
+            radius,
+            segments: segments_for(radius, TAU),
+            sweep: TAU,
+            color,
+        });
         self
     }
 
@@ -333,8 +343,15 @@ impl DebugPen<'_> {
             return self;
         };
         let sweep = sweep_deg.to_radians();
-        let segments = segments_for(radius, sweep);
-        self.arc_chords(center.into(), e1, e2, radius, segments, 0.0, sweep, color);
+        self.record(Shape::Arc {
+            center: center.into(),
+            e1,
+            e2,
+            radius,
+            segments: segments_for(radius, sweep),
+            sweep,
+            color,
+        });
         self
     }
 
@@ -379,15 +396,15 @@ impl DebugPen<'_> {
         let Some((e1, e2)) = plane_basis(normal.into(), forward.into()) else {
             return self;
         };
-        self.sector(
-            apex.into(),
+        self.record(Shape::Sector {
+            apex: apex.into(),
             e1,
             e2,
-            half_angle_deg.to_radians(),
+            half: half_angle_deg.to_radians(),
             r_inner,
             r_outer,
             color,
-        );
+        });
         self
     }
 
@@ -419,8 +436,15 @@ impl DebugPen<'_> {
         let radius = length * s / c;
         let apex = Vec3::from(apex);
         let base = apex + a * length;
-        let segments = segments_for(radius, TAU);
-        self.arc_chords(base, e1, e2, radius, segments, 0.0, TAU, color);
+        self.record(Shape::Arc {
+            center: base,
+            e1,
+            e2,
+            radius,
+            segments: segments_for(radius, TAU),
+            sweep: TAU,
+            color,
+        });
         for quarter in 0..4u8 {
             let t = f32::from(quarter) * (PI / 2.0);
             self.push(apex, arc_point(base, e1, e2, radius, t), color);
@@ -462,39 +486,161 @@ impl DebugPen<'_> {
             return self;
         };
         let apex = Vec3::from(apex);
-        self.sector(apex, h1, h2, half_h_deg.to_radians(), 0.0, range, color);
-        self.sector(apex, v1, v2, half_v_deg.to_radians(), 0.0, range, color);
+        for (e1, e2, half_deg) in [(h1, h2, half_h_deg), (v1, v2, half_v_deg)] {
+            self.record(Shape::Sector {
+                apex,
+                e1,
+                e2,
+                half: half_deg.to_radians(),
+                r_inner: 0.0,
+                r_outer: range,
+                color,
+            });
+        }
         self
     }
+}
 
-    /// The outline of the sector `-half..half` between `r_inner` and `r_outer` in the basis `e1`, `e2`:
-    /// edge at `-half`, outer arc, edge at `+half`, then the inner arc back when `r_inner > 0`. Edge
-    /// ends reuse the arcs' own angles, so they meet the arcs bit-exactly.
-    #[allow(clippy::too_many_arguments)]
-    fn sector(
-        &mut self,
-        apex: Vec3,
-        e1: Vec3,
-        e2: Vec3,
-        half: f32,
-        r_inner: f32,
-        r_outer: f32,
-        color: [f32; 4],
-    ) {
-        let sweep = 2.0 * half;
-        let n_outer = segments_for(r_outer, sweep);
-        let n_inner = segments_for(r_inner, sweep);
-        let at = |radius: f32, t: f32| arc_point(apex, e1, e2, radius, t);
-        let outer_lo = arc_t(-half, sweep, 0, n_outer);
-        let outer_hi = arc_t(-half, sweep, n_outer, n_outer);
-        let inner_hi = arc_t(half, -sweep, 0, n_inner);
-        let inner_lo = arc_t(half, -sweep, n_inner, n_inner);
-        self.push(at(r_inner, inner_lo), at(r_outer, outer_lo), color);
-        self.arc_chords(apex, e1, e2, r_outer, n_outer, -half, sweep, color);
-        self.push(at(r_outer, outer_hi), at(r_inner, inner_hi), color);
-        if r_inner > 0.0 {
-            self.arc_chords(apex, e1, e2, r_inner, n_inner, half, -sweep, color);
+fn line(a: Vec3, b: Vec3, color: [f32; 4]) -> DebugSegment {
+    DebugSegment {
+        a: a.to_array(),
+        b: b.to_array(),
+        color,
+    }
+}
+
+/// The lines of `shapes`, in the order they were drawn.
+fn expand(shapes: &[Shape]) -> Vec<DebugSegment> {
+    let mut out = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        expand_shape(*shape, &mut out);
+    }
+    out
+}
+
+fn expand_shape(shape: Shape, out: &mut Vec<DebugSegment>) {
+    match shape {
+        Shape::Line(segment) => out.push(segment),
+        Shape::Aabb {
+            min: lo,
+            max: hi,
+            color,
+        } => {
+            let corner = |i: usize| {
+                Vec3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                )
+            };
+            for i in 0..8usize {
+                for bit in [1usize, 2, 4] {
+                    if i & bit == 0 {
+                        out.push(line(corner(i), corner(i | bit), color));
+                    }
+                }
+            }
         }
+        Shape::Sphere {
+            center,
+            radius,
+            color,
+        } => sphere_lines(center, radius, color, out),
+        Shape::Capsule {
+            a,
+            b,
+            radius,
+            color,
+        } => {
+            let Some(axis) = (b - a).try_normalize() else {
+                sphere_lines(a, radius, color, out);
+                return;
+            };
+            let helper = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+            let u = axis.cross(helper).normalize();
+            let v = axis.cross(u);
+            for end in [a, b] {
+                arc_chords(end, u, v, radius, CIRCLE_SEGMENTS, 0.0, TAU, color, out);
+            }
+            for side in [u, v, -u, -v] {
+                out.push(line(a + side * radius, b + side * radius, color));
+            }
+            for (end, cap) in [(a, -axis), (b, axis)] {
+                arc_chords(end, u, cap, radius, ARC_SEGMENTS, 0.0, PI, color, out);
+                arc_chords(end, v, cap, radius, ARC_SEGMENTS, 0.0, PI, color, out);
+            }
+        }
+        Shape::Arc {
+            center,
+            e1,
+            e2,
+            radius,
+            segments,
+            sweep,
+            color,
+        } => arc_chords(center, e1, e2, radius, segments, 0.0, sweep, color, out),
+        // Edge at `-half`, outer arc, edge at `+half`, then the inner arc back when `r_inner > 0`.
+        // Edge ends reuse the arcs' own angles, so they meet the arcs bit-exactly.
+        Shape::Sector {
+            apex,
+            e1,
+            e2,
+            half,
+            r_inner,
+            r_outer,
+            color,
+        } => {
+            let sweep = 2.0 * half;
+            let n_outer = segments_for(r_outer, sweep);
+            let n_inner = segments_for(r_inner, sweep);
+            let at = |radius: f32, t: f32| arc_point(apex, e1, e2, radius, t);
+            let outer_lo = arc_t(-half, sweep, 0, n_outer);
+            let outer_hi = arc_t(-half, sweep, n_outer, n_outer);
+            let inner_hi = arc_t(half, -sweep, 0, n_inner);
+            let inner_lo = arc_t(half, -sweep, n_inner, n_inner);
+            out.push(line(at(r_inner, inner_lo), at(r_outer, outer_lo), color));
+            arc_chords(apex, e1, e2, r_outer, n_outer, -half, sweep, color, out);
+            out.push(line(at(r_outer, outer_hi), at(r_inner, inner_hi), color));
+            if r_inner > 0.0 {
+                arc_chords(apex, e1, e2, r_inner, n_inner, half, -sweep, color, out);
+            }
+        }
+    }
+}
+
+/// Three great circles of `radius` around `center`.
+fn sphere_lines(center: Vec3, radius: f32, color: [f32; 4], out: &mut Vec<DebugSegment>) {
+    for (e1, e2) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
+        arc_chords(
+            center,
+            e1,
+            e2,
+            radius,
+            CIRCLE_SEGMENTS,
+            0.0,
+            TAU,
+            color,
+            out,
+        );
+    }
+}
+
+/// `segments` chords along `center + radius * (cos t * e1 + sin t * e2)` for `t` in `start..start + sweep`.
+#[allow(clippy::too_many_arguments)]
+fn arc_chords(
+    center: Vec3,
+    e1: Vec3,
+    e2: Vec3,
+    radius: f32,
+    segments: usize,
+    start: f32,
+    sweep: f32,
+    color: [f32; 4],
+    out: &mut Vec<DebugSegment>,
+) {
+    let point = |i: usize| arc_point(center, e1, e2, radius, arc_t(start, sweep, i, segments));
+    for i in 0..segments {
+        out.push(line(point(i), point(i + 1), color));
     }
 }
 
@@ -639,7 +785,10 @@ pub(crate) fn pen_lines(
         draw: Some(&mut scratch),
         category,
     });
-    scratch.pending.remove(category).unwrap_or_default()
+    scratch
+        .categories
+        .get(category)
+        .map_or_else(Vec::new, |shapes| expand(&shapes.pending))
 }
 
 /// The last completed tick's segments in the categories `filter` enables, in category order.
@@ -667,10 +816,10 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories, origin: Vec3) ->
         return Vec::new();
     };
     let mut categories: BTreeMap<&str, Vec<DebugSegment>> = draw
-        .last
+        .categories
         .iter()
-        .filter(|(category, _)| filter.enables(category))
-        .map(|(category, drawn)| (*category, drawn.clone()))
+        .filter(|(name, category)| filter.enables(name) && !category.last.is_empty())
+        .map(|(name, category)| (*name, expand(&category.last)))
         .collect();
     if filter.enables(HIERARCHY) {
         categories
@@ -792,7 +941,11 @@ pub(crate) fn drawn(world: &World) -> Vec<&'static str> {
 }
 
 #[cfg(test)]
+pub(crate) mod reference;
+
+#[cfg(test)]
 mod tests {
+    use super::reference::RefPen;
     use super::*;
 
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -805,7 +958,7 @@ mod tests {
 
     fn count(world: &mut World, draw: impl FnOnce(&mut DebugPen<'_>)) -> usize {
         draw(&mut debug_draw(world, "t"));
-        world.resource::<DebugDraw>().unwrap().pending["t"].len()
+        world.resource::<DebugDraw>().unwrap().pending("t").len()
     }
 
     #[test]
@@ -876,7 +1029,7 @@ mod tests {
             .capsule([0.0, 0.5, 0.0], [0.2, 1.5, 0.1], 0.4, RED)
             .capsule([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 0.4, RED);
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for s in &world.resource::<DebugDraw>().unwrap().pending["t"] {
+        for s in &world.resource::<DebugDraw>().unwrap().pending("t") {
             for v in s.a.into_iter().chain(s.b) {
                 for byte in v.to_bits().to_le_bytes() {
                     hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
@@ -957,7 +1110,7 @@ mod tests {
             2.0,
             RED,
         );
-        let s = &world.resource::<DebugDraw>().unwrap().pending["t"];
+        let s = &world.resource::<DebugDraw>().unwrap().pending("t");
         let (first, arc, last) = (s[0], &s[1..s.len() - 1], s[s.len() - 1]);
         assert_eq!(first.a, [1.0, 2.0, 3.0]);
         assert_eq!(
@@ -983,7 +1136,7 @@ mod tests {
             } else {
                 pen.wedge(a, n, f, 60.0, 3.0, RED);
             }
-            world.resource::<DebugDraw>().unwrap().pending["t"].clone()
+            world.resource::<DebugDraw>().unwrap().pending("t").clone()
         };
         let (ring, wedge) = (draw(true), draw(false));
         assert!(!wedge.is_empty());
@@ -1018,7 +1171,13 @@ mod tests {
             .frustum_wedge(o, up, up, 45.0, 30.0, 1.0, RED)
             .frustum_wedge(o, fwd, up, 91.0, 30.0, 1.0, RED)
             .circle(o, up, 1.0, [f32::NAN, 0.0, 0.0, 1.0]);
-        assert!(world.resource::<DebugDraw>().unwrap().pending.is_empty());
+        assert!(
+            world
+                .resource::<DebugDraw>()
+                .unwrap()
+                .pending("t")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1028,7 +1187,7 @@ mod tests {
         debug_draw(&mut world, "t")
             .circle(c, n.to_array(), 2.5, RED)
             .arc(c, n.to_array(), [0.3, 0.1, 0.9], 2.5, -200.0, RED);
-        let pending = &world.resource::<DebugDraw>().unwrap().pending["t"];
+        let pending = &world.resource::<DebugDraw>().unwrap().pending("t");
         assert!(pending.len() > 16);
         for s in pending {
             for p in [s.a, s.b] {
@@ -1049,14 +1208,20 @@ mod tests {
         debug_draw(&mut world, "t")
             .path(&[], RED)
             .path(&[[0.0; 3]], RED);
-        assert!(world.resource::<DebugDraw>().unwrap().pending.is_empty());
+        assert!(
+            world
+                .resource::<DebugDraw>()
+                .unwrap()
+                .pending("t")
+                .is_empty()
+        );
     }
 
     #[test]
     fn capsule_points_lie_on_the_capsule() {
         let mut world = world();
         debug_draw(&mut world, "t").capsule([0.0; 3], [0.0, 2.0, 0.0], 0.5, RED);
-        for s in &world.resource::<DebugDraw>().unwrap().pending["t"] {
+        for s in &world.resource::<DebugDraw>().unwrap().pending("t") {
             for p in [s.a, s.b] {
                 let along = p[1].clamp(0.0, 2.0);
                 let dy = p[1] - along;
@@ -1072,11 +1237,143 @@ mod tests {
         debug_draw(&mut world, "t").cross([0.0; 3], 1.0, RED);
         let draw = world.resource_mut::<DebugDraw>().unwrap();
         draw.end_tick();
-        assert_eq!(draw.last["t"].len(), 3);
-        assert!(draw.pending.is_empty());
+        assert_eq!(expand(&draw.categories["t"].last).len(), 3);
+        assert!(draw.pending("t").is_empty());
         assert_eq!(draw.drawn().collect::<Vec<_>>(), ["t"]);
+        // The category keeps its buffers; a tick that drew nothing under it did not draw it.
         draw.end_tick();
-        assert!(draw.last.is_empty());
+        assert!(expand(&draw.categories["t"].last).is_empty());
+        assert_eq!(draw.drawn().count(), 0);
+    }
+
+    /// One tick of `capsules` capsules under `"t"`, ended.
+    fn crowd_tick(world: &mut World, capsules: usize) {
+        for i in 0..capsules {
+            let x = i as f32;
+            debug_draw(world, "t").capsule([x, 0.0, 0.0], [x, 1.0, 0.0], 0.3, RED);
+        }
+        world.resource_mut::<DebugDraw>().unwrap().end_tick();
+    }
+
+    /// The two buffers' capacities, smaller first.
+    fn capacities(world: &World) -> [usize; 2] {
+        let category = &world.resource::<DebugDraw>().unwrap().categories["t"];
+        let mut out = [category.pending.capacity(), category.last.capacity()];
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn a_spike_releases_its_memory_and_still_shows_the_last_tick() {
+        let mut world = world();
+        for _ in 0..4 {
+            crowd_tick(&mut world, 20_000);
+        }
+        assert!(capacities(&world)[0] >= 20_000);
+        for _ in 0..3 {
+            crowd_tick(&mut world, 1);
+            let draw = world.resource::<DebugDraw>().unwrap();
+            assert_eq!(draw.drawn().collect::<Vec<_>>(), ["t"]);
+            assert_eq!(
+                expand(&draw.categories["t"].last).len(),
+                2 * CIRCLE_SEGMENTS + 4 + 4 * ARC_SEGMENTS
+            );
+        }
+        assert!(capacities(&world)[1] <= KEPT_CAPACITY);
+    }
+
+    #[test]
+    fn a_varying_crowd_keeps_its_buffers() {
+        let mut world = world();
+        for capsules in [2_200, 2_200] {
+            crowd_tick(&mut world, capsules);
+        }
+        let kept = capacities(&world);
+        for capsules in [2_000, 2_200, 1_980, 2_100, 2_200, 2_000] {
+            crowd_tick(&mut world, capsules);
+            assert_eq!(capacities(&world), kept);
+        }
+    }
+
+    /// A tiny deterministic generator for the primitives' arguments.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn range(&mut self, lo: f32, hi: f32) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            lo + (hi - lo) * (self.0 >> 40) as f32 / (1u64 << 24) as f32
+        }
+
+        fn point(&mut self) -> [f32; 3] {
+            [0; 3].map(|_| self.range(-20.0, 20.0))
+        }
+    }
+
+    fn bits(lines: &[DebugSegment]) -> Vec<[u32; 10]> {
+        lines
+            .iter()
+            .map(|s| {
+                let mut out = [0; 10];
+                for (slot, v) in out
+                    .iter_mut()
+                    .zip(s.a.into_iter().chain(s.b).chain(s.color))
+                {
+                    *slot = v.to_bits();
+                }
+                out
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_primitive_expands_to_the_lines_drawn_at_once() {
+        let mut rng = Lcg(17);
+        let mut world = world();
+        let mut want = RefPen::default();
+        for round in 0..200 {
+            let (a, b, c) = (rng.point(), rng.point(), rng.point());
+            let color = [0; 4].map(|_| rng.range(0.0, 1.0));
+            // Past the valid ranges at both ends, so rejected shapes are compared too.
+            let radius = rng.range(-0.5, 6.0);
+            let sweep = rng.range(-400.0, 400.0);
+            let half = rng.range(-10.0, 100.0);
+            let inner = rng.range(-0.5, 2.0);
+            let range = rng.range(-0.5, 6.0);
+            let (half_h, half_v) = (rng.range(-5.0, 95.0), rng.range(-5.0, 95.0));
+            let end = if round % 10 == 0 { a } else { b };
+            let rotation = {
+                let (s, c) = sin_cos(rng.range(-3.0, 3.0));
+                [0.0, s, 0.0, c]
+            };
+            macro_rules! both {
+                ($($call:ident($($arg:expr),*)),* $(,)?) => {$(
+                    debug_draw(&mut world, "t").$call($($arg),*);
+                    want.$call($($arg),*);
+                )*};
+            }
+            both!(
+                line(a, b, color),
+                ray(a, b, color),
+                path(&[a, b, c], color),
+                cross(a, radius, color),
+                axes(a, rotation, radius),
+                aabb(a, b, color),
+                sphere(a, radius, color),
+                capsule(a, end, radius, color),
+                circle(a, b, radius, color),
+                arc(a, b, c, radius, sweep, color),
+                wedge(a, b, c, half, range, color),
+                ring_sector(a, b, c, half, inner, range, color),
+                cone(a, b, half, range, color),
+                frustum_wedge(a, b, c, half_h, half_v, range, color),
+            );
+        }
+        let got = world.resource::<DebugDraw>().unwrap().pending("t");
+        assert!(want.0.len() > 20_000, "{}", want.0.len());
+        assert_eq!(bits(&got), bits(&want.0));
     }
 
     #[test]
@@ -1261,7 +1558,7 @@ mod tests {
         let half = std::f32::consts::FRAC_1_SQRT_2;
         // 90 degrees about +Y: X maps to -Z, Z maps to +X.
         debug_draw(&mut world, "t").axes([1.0, 2.0, 3.0], [0.0, half, 0.0, half], 2.0);
-        let segments = &world.resource::<DebugDraw>().unwrap().pending["t"];
+        let segments = &world.resource::<DebugDraw>().unwrap().pending("t");
         let colors: Vec<_> = segments.iter().map(|s| s.color).collect();
         assert_eq!(
             colors,

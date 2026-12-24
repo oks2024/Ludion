@@ -71,26 +71,26 @@ const SMOKE: Size = Size {
 };
 
 #[derive(Clone, Copy, PartialEq)]
-enum Ground {
+pub(crate) enum Ground {
     Terrain,
     Flat,
 }
 
 #[allow(clippy::disallowed_methods)]
-fn now() -> Instant {
+pub(crate) fn now() -> Instant {
     Instant::now()
 }
 
 #[allow(clippy::disallowed_methods)]
-fn lap(start: Instant) -> Duration {
+pub(crate) fn lap(start: Instant) -> Duration {
     start.elapsed()
 }
 
-fn ms(d: Duration) -> f64 {
+pub(crate) fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1_000.0
 }
 
-fn median_ms(samples: &[Duration]) -> f64 {
+pub(crate) fn median_ms(samples: &[Duration]) -> f64 {
     let mut s = samples.to_vec();
     s.sort_unstable();
     if s.is_empty() {
@@ -104,7 +104,7 @@ fn median_ms(samples: &[Duration]) -> f64 {
     }
 }
 
-fn p99_ms(samples: &[Duration]) -> f64 {
+pub(crate) fn p99_ms(samples: &[Duration]) -> f64 {
     let mut s = samples.to_vec();
     s.sort_unstable();
     s.get((s.len() * 99).div_ceil(100).saturating_sub(1))
@@ -112,7 +112,7 @@ fn p99_ms(samples: &[Duration]) -> f64 {
         .map_or(0.0, ms)
 }
 
-type Laps = Arc<Mutex<Vec<Duration>>>;
+pub(crate) type Laps = Arc<Mutex<Vec<Duration>>>;
 
 fn timed(
     laps: &Laps,
@@ -127,7 +127,7 @@ fn timed(
 }
 
 /// Hills plus a river cut, in metres; `extent` is `side - 1`. The steepest bank is about 27 degrees.
-fn height(x: f32, z: f32, extent: f32) -> f32 {
+pub(crate) fn height(x: f32, z: f32, extent: f32) -> f32 {
     let hills = 5.0 * sin(TAU * x / 200.0) * sin(TAU * z / 260.0) + 2.0 * sin(TAU * (x + z) / 90.0);
     let xc = extent / 2.0 + 0.06 * extent * sin(TAU * z / (0.6 * extent));
     let d = (x - xc).abs();
@@ -142,7 +142,7 @@ fn height(x: f32, z: f32, extent: f32) -> f32 {
 }
 
 /// Row-major, columns along x and rows along z, so vertex `(r, c)` is at world `(c, r)`.
-fn heights(side: u32) -> Vec<f32> {
+pub(crate) fn heights(side: u32) -> Vec<f32> {
     let extent = (side - 1) as f32;
     (0..side)
         .flat_map(|r| (0..side).map(move |c| height(c as f32, r as f32, extent)))
@@ -150,7 +150,7 @@ fn heights(side: u32) -> Vec<f32> {
 }
 
 /// Spawns the ground covering `[0, side - 1]` on both axes; physics creates it on the next tick.
-fn insert_ground(engine: &mut Engine, ground: Ground, side: u32) {
+pub(crate) fn insert_ground(engine: &mut Engine, ground: Ground, side: u32) {
     let extent = (side - 1) as f32;
     let half = extent / 2.0;
     let (shape, y) = match ground {
@@ -256,7 +256,7 @@ struct Arm {
     stats: Option<MotorQueryStats>,
 }
 
-fn take_stats(engine: &Engine) -> Option<MotorQueryStats> {
+pub(crate) fn take_stats(engine: &Engine) -> Option<MotorQueryStats> {
     engine
         .world()
         .resource::<PhysicsWorld>()
@@ -265,7 +265,7 @@ fn take_stats(engine: &Engine) -> Option<MotorQueryStats> {
 }
 
 /// The cost of one empty timing span, in nanoseconds.
-fn span_nanos() -> f64 {
+pub(crate) fn span_nanos() -> f64 {
     const SPANS: u32 = 1_000_000;
     let start = now();
     for _ in 0..SPANS {
@@ -312,9 +312,13 @@ fn print_split(threads: usize, terrain: &MotorQueryStats, flat: &MotorQueryStats
         (flat.solves, flat.solve_nanos),
     );
     let rest = |stats: &MotorQueryStats| {
-        stats
-            .solve_nanos
-            .saturating_sub(stats.rows.iter().map(|row| row.nanos).sum())
+        let attributed = stats
+            .rows
+            .iter()
+            .filter(|row| !row.is_nested())
+            .map(|row| row.nanos)
+            .sum();
+        stats.solve_nanos.saturating_sub(attributed)
     };
     row(
         "unattributed",
