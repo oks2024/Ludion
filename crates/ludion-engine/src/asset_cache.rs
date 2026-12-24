@@ -258,6 +258,9 @@ fn decode(
         }
         AssetKind::Sculpt => {
             let (mesh, sources) = crate::sculpt_mesh::load_with_sources(project_root, rel)?;
+            let vertices = (mesh.positions.len() / 3) as u64;
+            crate::mesh_limit::check(&format!("`{rel}`"), vertices, mesh.indices.len() as u64)
+                .map_err(|d| vec![d])?;
             (Decoded::Sculpt(mesh), sources)
         }
         AssetKind::Assembly => {
@@ -702,8 +705,8 @@ impl AssetCache {
     /// document once (via [`crate::mesh_asset`]), inserts it, and returns it.
     ///
     /// # Errors
-    /// `L1101`/`L1110`/`L1111` if a *missing* entry cannot be read, parsed, or validated; a cached
-    /// entry never errors.
+    /// `L1101`/`L1110`/`L1111` if a *missing* entry cannot be read, parsed, or validated, and `L1860`
+    /// if it or one of its levels is larger than one GPU buffer; a cached entry never errors.
     pub(crate) fn load_mesh(
         &mut self,
         project_root: AssetRoot<'_>,
@@ -725,8 +728,9 @@ impl AssetCache {
     /// mesh cache re-uploads on the new content hash.
     ///
     /// # Errors
-    /// `L1101`/`L1113`/`L1114` if a *missing* entry cannot be read, parsed, or validated; a cached
-    /// entry never errors.
+    /// `L1101`/`L1113`/`L1114` if a *missing* entry cannot be read, parsed, or validated, and `L1860`
+    /// if it or one of its levels meshes to more than one GPU buffer holds; a cached entry never
+    /// errors.
     pub(crate) fn load_voxel(
         &mut self,
         project_root: AssetRoot<'_>,
@@ -797,7 +801,8 @@ impl AssetCache {
     ///
     /// # Errors
     /// `L1101`/`L1137`–`L1142` if a *missing* entry (or one of its parts or clips) cannot be read,
-    /// parsed, or validated; a cached entry never errors.
+    /// parsed, or validated, and `L1860` if a part meshes to more than one GPU buffer holds; a
+    /// cached entry never errors.
     pub(crate) fn load_assembly(
         &mut self,
         project_root: AssetRoot<'_>,
@@ -1121,8 +1126,7 @@ impl AssetCache {
         key: &str,
     ) -> Result<SourceFiles, Vec<Diagnostic>> {
         if kind == AssetKind::Mesh {
-            let (doc, hash) = crate::mesh_asset::read_document(project_root, rel)?;
-            let levels = crate::mesh_asset::read_levels(project_root, rel, &doc)?;
+            let (doc, hash, levels) = crate::mesh_asset::read_drawn(project_root, rel)?;
             let (mesh, sources) = crate::mesh_asset::assemble(
                 rel,
                 &doc,
@@ -1425,10 +1429,7 @@ impl AssetCache {
         }
         self.begin(LoadPhase::Mesh);
         let read = ludion_core::par::par_map_chunks(&todo, 1, |_, chunk| {
-            crate::mesh_asset::read_document(project_root, chunk[0]).and_then(|(doc, hash)| {
-                let levels = crate::mesh_asset::read_levels(project_root, chunk[0], &doc)?;
-                Ok((doc, hash, levels))
-            })
+            crate::mesh_asset::read_drawn(project_root, chunk[0])
         });
         self.end(LoadPhase::Mesh);
         let docs: Vec<(
@@ -1598,7 +1599,8 @@ impl AssetCache {
     /// `L1101`/`L1102` (texture), `L1101`/`L1110`/`L1111` (mesh, or a sculpt's mesh part),
     /// `L1101`/`L1113`/`L1114` (voxel, or a sculpt's voxel part), `L1101`/`L1156`/`L1157`/`L1160`
     /// (sculpt), `L1101`/`L1137`–`L1142` (assembly), or `L1101`/`L1102`/`L1153` (atlas) if a dependent
-    /// entry can no longer be read, decoded, or validated. Every dependent is re-read; the first
+    /// entry can no longer be read, decoded, or validated, and `L1860` if a mesh, voxel, sculpt or
+    /// assembly entry is now larger than one GPU buffer. Every dependent is re-read; the first
     /// failure is returned and each failed entry is left dropped and remembered under `key`, so a
     /// later reload of that file re-reads it; a one-shot extract, or a live pass once the failure is
     /// forgotten, reinstates it too.
@@ -4577,5 +4579,120 @@ parts:
         }
         let later = text.replacen("name: hinge", "name: later", 1);
         assert!(cache.prefab_rests(&later).is_some());
+    }
+
+    #[test]
+    fn a_voxel_model_no_buffer_holds_is_refused_until_it_is_repaired() {
+        use ludion_core::codes::code;
+
+        let dir = revalidation_dir("oversized-voxel");
+        let root = AssetRoot::content(&dir);
+        let checkerboard = crate::voxel_mesh::cube_64_text(false, |sum| sum.is_multiple_of(2));
+        let rel = "voxels/v.voxel.yaml";
+        let refused = |faults: &[Diagnostic]| {
+            assert_eq!(faults[0].code, code::MESH_TOO_LARGE, "{faults:?}");
+            assert!(faults[0].message.contains(rel), "{}", faults[0].message);
+        };
+
+        write_file(&dir, rel, &checkerboard);
+        let mut cache = AssetCache::new();
+        refused(&cache.load_voxel(root, rel).unwrap_err());
+        assert!(!cache.holds(AssetKind::Voxel, rel));
+
+        write_voxel(&dir, "A");
+        cache.reload(root, rel).expect("forgets the failure");
+        cache
+            .load_voxel(root, rel)
+            .expect("the repaired file loads");
+        write_file(&dir, rel, &checkerboard);
+        refused(&[cache.reload(root, rel).unwrap_err()]);
+        assert!(!cache.holds(AssetKind::Voxel, rel));
+        write_voxel(&dir, "B");
+        cache.reload(root, rel).expect("the repaired file reloads");
+        assert!(cache.holds(AssetKind::Voxel, rel));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_mesh_no_buffer_holds_is_refused_until_it_is_repaired() {
+        use ludion_core::codes::code;
+
+        fn mesh_doc(vertices: usize, tail: &str) -> String {
+            let positions: String = ["0, 0, 0", "1, 0, 0", "0, 1, 0", "1, 1, 0"][..vertices]
+                .iter()
+                .flat_map(|point| point.split(", "))
+                .map(|value| format!("  - {value}\n"))
+                .collect();
+            format!(
+                "format: 1\nkind: mesh\npositions:\n{positions}indices:\n  - 0\n  - 1\n  - 2\n{tail}"
+            )
+        }
+
+        let _limit = crate::mesh_limit::LoweredVertexLimit::to(3);
+        let dir = revalidation_dir("oversized-mesh");
+        let root = AssetRoot::content(&dir);
+        let rel = "meshes/m.mesh.yaml";
+        let refused = |fault: &Diagnostic, subject: &str| {
+            assert_eq!(fault.code, code::MESH_TOO_LARGE, "{fault:?}");
+            assert!(fault.message.starts_with(subject), "{}", fault.message);
+        };
+        let named = format!("`{rel}`");
+
+        write_file(&dir, rel, &mesh_doc(3, ""));
+        let mut cache = AssetCache::new();
+        cache.load_mesh(root, rel).expect("a triangle loads");
+        write_file(&dir, rel, &mesh_doc(4, ""));
+        refused(&cache.reload(root, rel).unwrap_err(), &named);
+        assert!(!cache.holds(AssetKind::Mesh, rel));
+
+        let mut fresh = AssetCache::new();
+        refused(&fresh.load_mesh(root, rel).unwrap_err()[0], &named);
+        assert!(!fresh.holds(AssetKind::Mesh, rel));
+
+        write_file(&dir, rel, &mesh_doc(3, ""));
+        cache.reload(root, rel).expect("the repaired file reloads");
+        assert!(cache.holds(AssetKind::Mesh, rel));
+
+        let chain = "lods:\n  - mesh: m.lod1.mesh.yaml\n    screen_size: 0.25\n";
+        write_file(&dir, "meshes/m.lod1.mesh.yaml", &mesh_doc(4, ""));
+        write_file(&dir, rel, &mesh_doc(3, chain));
+        let mut chained = AssetCache::new();
+        refused(
+            &chained.load_mesh(root, rel).unwrap_err()[0],
+            "level 1 of `meshes/m.mesh.yaml` (`meshes/m.lod1.mesh.yaml`)",
+        );
+        assert!(!chained.holds(AssetKind::Mesh, rel));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_assembly_with_a_part_no_buffer_holds_is_refused() {
+        use ludion_core::codes::code;
+
+        let dir = revalidation_dir("oversized-part");
+        write_file(
+            &dir,
+            "a.assembly.yaml",
+            "format: 1\nkind: assembly\nname: a\nsize:\n  - 64\n  - 64\n  - 64\npalette:\n  A:\n    color:\n      - 1.0\n      - 0.0\n      - 0.0\n      - 1.0\nparts:\n  - name: body\n    file: parts/body.part.yaml\n    place:\n      - 0\n      - 0\n      - 0\n",
+        );
+        write_file(
+            &dir,
+            "parts/body.part.yaml",
+            &crate::voxel_mesh::cube_64_text(true, |sum| sum.is_multiple_of(2)),
+        );
+        let mut cache = AssetCache::new();
+        let faults = cache
+            .load_assembly(AssetRoot::content(&dir), "a.assembly.yaml")
+            .unwrap_err();
+        assert_eq!(faults[0].code, code::MESH_TOO_LARGE, "{faults:?}");
+        assert!(
+            faults[0]
+                .message
+                .contains("part `body` (`parts/body.part.yaml`)"),
+            "{}",
+            faults[0].message
+        );
+        assert!(!cache.holds(AssetKind::Assembly, "a.assembly.yaml"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

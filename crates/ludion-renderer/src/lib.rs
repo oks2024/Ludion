@@ -139,6 +139,7 @@ pub use local_shadow::{
 pub use look_motion::{LookCounts, LookMotion};
 pub use ludion_font::GlyphQuad;
 pub use ludion_render_graph::PresentOutcome;
+pub use mesh::{max_mesh_indices, max_mesh_vertices};
 pub use presenter::{
     PresentBackend, PresentPacket, PresentSettings, Presenter, PresenterNote, TickStamp,
     WindowBackend,
@@ -158,7 +159,7 @@ pub use rain::{
     rain_draw_per_tile, rain_layout, rain_per_tile, rain_tiles,
 };
 pub use render::{
-    GpuUploads, Renderer, SHADER_SOURCE_DIR, dump_scene_frame_graph_json, view_scene,
+    GpuUploads, RefusedMesh, Renderer, SHADER_SOURCE_DIR, dump_scene_frame_graph_json, view_scene,
 };
 pub use scene::{
     BlendMode, BlendedMesh, CookedMap, DEFAULT_AMBIENT, DEFAULT_POROSITY,

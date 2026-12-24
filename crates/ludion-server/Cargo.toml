@@ -30,6 +30,7 @@ socket2.workspace = true
 # Path-only, no `version`: see `ludion-client`'s dev-dependency comment for why a test-only
 # dependency must not carry a registry version before these crates are actually published.
 ludion-client = { path = "../ludion-client" }
+ludion-renderer = { path = "../ludion-renderer" }
 ludion-testkit = { path = "../ludion-testkit" }
 tungstenite.workspace = true
 png.workspace = true

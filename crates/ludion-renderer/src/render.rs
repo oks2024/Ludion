@@ -7,6 +7,7 @@
 //! back into [`FrameRecorder`], which records the actual draws. Determinism: the same scene on the
 //! same adapter produces byte-identical pixels, across processes.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +28,8 @@ mod mesh_batch;
 mod mesh_pipeline;
 mod rain;
 use rain::WetInput;
+mod refused_mesh;
+pub use refused_mesh::RefusedMesh;
 mod silhouette;
 mod static_batch;
 mod terrain_draw;
@@ -583,6 +586,8 @@ struct MeshAssetGpu {
     levels: Vec<MeshAssetGpu>,
     /// `screen_size` of each of [`levels`](Self::levels), strictly decreasing.
     screen: Vec<f32>,
+    /// The vertex and index counts of a mesh over the buffer limit, whose buffers are a placeholder.
+    refused: Option<(u64, u64)>,
 }
 
 /// The 1×1 textures bound wherever a material group's slot carries no map. They keep every bind group
@@ -898,6 +903,42 @@ impl Renderer {
     /// ```
     pub fn uploads(&self) -> GpuUploads {
         self.uploads.get()
+    }
+
+    /// The meshes and LOD levels held that are over a buffer limit, each drawn as nothing, sorted.
+    /// Read it after a render; empty when nothing is refused. A host that builds its own scenes has
+    /// to ask, since the frame succeeds.
+    ///
+    /// ```no_run
+    /// # use ludion_renderer::{FrameSize, RenderScene, Renderer};
+    /// # fn demo(scene: &RenderScene) -> Result<(), ludion_core::diagnostics::Diagnostic> {
+    /// let renderer = Renderer::new()?;
+    /// renderer.render(scene, FrameSize::native(64, 64))?;
+    /// for refused in renderer.refused_meshes() {
+    ///     eprintln!("{}", refused.diagnostic());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn refused_meshes(&self) -> Vec<RefusedMesh> {
+        let cache = self.mesh_asset_cache.borrow();
+        let mut refused: Vec<RefusedMesh> = cache
+            .iter()
+            .flat_map(|(&hash, asset)| {
+                std::iter::once(asset)
+                    .chain(&asset.levels)
+                    .enumerate()
+                    .filter_map(move |(level, upload)| {
+                        upload.refused.map(|(vertices, indices)| RefusedMesh {
+                            hash,
+                            level,
+                            vertices,
+                            indices,
+                        })
+                    })
+            })
+            .collect();
+        refused.sort_unstable();
+        refused
     }
 
     /// Builds every pipeline, mesh buffer, and the font atlas on a GPU the caller already has —
@@ -1937,6 +1978,9 @@ impl Renderer {
     /// `L2012` if `size` fails [`FrameSize::validate`]; `L2001`/`L2002` if the (fixed) graph fails
     /// to schedule — it never does — or `L2005` on a readback failure; `L2010`/`L2011` if the GPU
     /// rejected the work or the device was lost.
+    ///
+    /// A mesh over a buffer limit is no error: it draws nothing, and
+    /// [`refused_meshes`](Renderer::refused_meshes) names it.
     pub fn render(
         &self,
         scene: &RenderScene,
@@ -9383,17 +9427,31 @@ fn mesh_primitive(variant: MeshVariant) -> wgpu::PrimitiveState {
     }
 }
 
-/// Uploads an asset mesh's [`MeshData`] to GPU buffers: an interleaved [`MeshVertex`] vertex buffer
-/// (position + faceted normal + per-vertex color + per-vertex material + UV + tangent, zipped from
-/// the flat lists) and its `u32` index buffer.
-/// `material_bg` is the group-4 bind group the caller resolved for this mesh's material; it is stored
-/// beside the buffers so the draw loop binds it without touching a cache.
-fn upload_mesh_asset(
-    device: &wgpu::Device,
-    mesh: &MeshData,
-    material_bg: wgpu::BindGroup,
-) -> MeshAssetGpu {
+/// The bytes an asset mesh uploads, and the counts it draws.
+struct MeshPayload<'a> {
+    vertices: Vec<MeshVertex>,
+    indices: Cow<'a, [u32]>,
+    vertex_count: u32,
+    index_count: u32,
+    /// The counts of a mesh over the buffer limit, which uploads one unused vertex and index.
+    refused: Option<(u64, u64)>,
+}
+
+/// An interleaved [`MeshVertex`] per vertex (position + faceted normal + per-vertex color +
+/// per-vertex material + UV + tangent, zipped from the flat lists) and the `u32` indices. The size
+/// test comes before anything is read or built.
+fn mesh_payload(mesh: &MeshData) -> MeshPayload<'_> {
     let vertex_count = mesh.positions.len() / 3;
+    let counts = (vertex_count as u64, mesh.indices.len() as u64);
+    if refused_mesh::exceeds(counts.0, counts.1) {
+        return MeshPayload {
+            vertices: vec![MeshVertex::zeroed()],
+            indices: Cow::Owned(vec![0]),
+            vertex_count: 0,
+            index_count: 0,
+            refused: Some(counts),
+        };
+    }
     debug_assert_eq!(
         mesh.porosity.len(),
         vertex_count,
@@ -9444,21 +9502,40 @@ fn upload_mesh_asset(
             ],
         })
         .collect();
+    MeshPayload {
+        vertices,
+        indices: Cow::Borrowed(&mesh.indices),
+        vertex_count: vertex_count as u32,
+        index_count: mesh.indices.len() as u32,
+        refused: None,
+    }
+}
+
+/// Uploads an asset mesh's [`MeshData`] to GPU buffers: the vertex buffer and `u32` index buffer of
+/// its [`mesh_payload`].
+/// `material_bg` is the group-4 bind group the caller resolved for this mesh's material; it is stored
+/// beside the buffers so the draw loop binds it without touching a cache.
+fn upload_mesh_asset(
+    device: &wgpu::Device,
+    mesh: &MeshData,
+    material_bg: wgpu::BindGroup,
+) -> MeshAssetGpu {
+    let payload = mesh_payload(mesh);
     let vertex_buffer = init_buffer(
         device,
         wgpu::BufferUsages::VERTEX,
-        bytemuck::cast_slice(&vertices),
+        bytemuck::cast_slice(&payload.vertices),
     );
     let index_buffer = init_buffer(
         device,
         wgpu::BufferUsages::INDEX,
-        bytemuck::cast_slice(&mesh.indices),
+        bytemuck::cast_slice(&payload.indices),
     );
     MeshAssetGpu {
         vertices: vertex_buffer,
         indices: index_buffer,
-        vertex_count: vertex_count as u32,
-        index_count: mesh.indices.len() as u32,
+        vertex_count: payload.vertex_count,
+        index_count: payload.index_count,
         bounds: AssetBounds::of_mesh(mesh),
         double_sided: mesh.double_sided,
         cutout: mesh
@@ -9468,6 +9545,7 @@ fn upload_mesh_asset(
         material_bg,
         levels: Vec::new(),
         screen: Vec::new(),
+        refused: payload.refused,
     }
 }
 

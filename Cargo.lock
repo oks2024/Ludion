@@ -2099,6 +2099,7 @@ dependencies = [
  "ludion-core",
  "ludion-engine",
  "ludion-protocol",
+ "ludion-renderer",
  "ludion-testkit",
  "lz4_flex",
  "png",

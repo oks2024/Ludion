@@ -13,8 +13,9 @@
 //! rather than sleep, and gracefully skip the GPU-dependent assertions when the host has no adapter.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ludion_core::codes::code;
 use ludion_engine::Engine;
 use ludion_protocol::command::AssetReloadParams;
 use ludion_protocol::event::Event;
@@ -87,6 +88,38 @@ slices:
 ",
         rgb[0], rgb[1], rgb[2]
     )
+}
+
+/// A 64×64×64 model filled where `x + y + z` is even: no two filled cells share a face, so nothing
+/// merges and the mesh is 786,432 quads (3,145,728 vertices).
+fn voxel_checkerboard() -> String {
+    let mut text = String::from(
+        "format: 1
+kind: voxel
+size:
+  - 64
+  - 64
+  - 64
+palette:
+  A:
+    color:
+      - 0.8
+      - 0.8
+      - 0.8
+      - 1.0
+slices:
+",
+    );
+    for y in 0..64 {
+        text.push_str("  -\n");
+        for z in 0..64 {
+            let row: String = (0..64)
+                .map(|x| if (x + y + z) % 2 == 0 { 'A' } else { '.' })
+                .collect();
+            text.push_str(&format!("    - {row}\n"));
+        }
+    }
+    text
 }
 
 /// A fresh, empty temp project directory unique to `label` and this process, with a `voxels/` subdir.
@@ -207,6 +240,123 @@ fn needs_gpu_paused_engine_reloads_an_overwritten_voxel_model_over_the_wire() {
 
     client.unsubscribe(frames).unwrap();
     client.unsubscribe(reloaded).unwrap();
+    server.shutdown_clean();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A reload to a model whose mesh no GPU buffer can hold is refused with a reason, in the reply and
+/// in the log, and the session keeps running and draws the repaired file.
+#[test]
+fn needs_gpu_a_reload_to_an_oversized_voxel_model_leaves_the_session_running() {
+    const OVERSIZED_VERTICES: u64 = 3_145_728;
+    const VERTEX_BYTES: u64 = 112;
+    let oversized = voxel_checkerboard();
+    assert!(OVERSIZED_VERTICES > ludion_renderer::max_mesh_vertices());
+
+    // Proves the model cannot fit on this adapter before the engine is asked to hold it.
+    match ludion_renderer::Gpu::request() {
+        Ok(gpu) => {
+            let limit = gpu.device().limits().max_buffer_size;
+            let bytes = OVERSIZED_VERTICES * VERTEX_BYTES;
+            assert!(
+                limit < bytes,
+                "the model must not fit: max_buffer_size {limit} bytes, the model needs {bytes}"
+            );
+        }
+        Err(diag) => {
+            ludion_core::require_gpu::skip_no_adapter(true);
+            eprintln!("SKIPPED a_reload_to_an_oversized_voxel_model: {diag}");
+            return;
+        }
+    }
+
+    let root = temp_project("oversized-voxel-reload");
+    let voxel = root.join("voxels/model.voxel.yaml");
+    std::fs::write(&voxel, voxel_cube([0.9, 0.15, 0.1])).unwrap();
+
+    let mut engine = Engine::with_project_root(&root).with_render_size(256, 256);
+    engine.load_inline_scene(VOXEL_SCENE).unwrap();
+    ludion_engine::dispatch(&mut engine, Command::SimPause).unwrap();
+    let server = serve(engine);
+    let mut client = ludion_client::Client::connect(&server.url()).unwrap();
+    client.set_call_timeout(Some(Duration::from_secs(60)));
+
+    // Before the frames, so a render error is reported rather than read as a slow start.
+    client
+        .subscribe(Channel::Log, SubscribeMode::default(), FrameFormat::Qoi)
+        .unwrap();
+    let frames = client
+        .subscribe(
+            Channel::Frames,
+            SubscribeMode::LatestWins { max_fps: None },
+            FrameFormat::Qoi,
+        )
+        .unwrap();
+    // The first frame compiles every pipeline, which can take far longer than `READ`.
+    let started = Instant::now();
+    let baseline = loop {
+        match client.next_frame(READ) {
+            Ok(Some(frame)) => break frame.payload,
+            Ok(None) if started.elapsed() < Duration::from_secs(60) => {}
+            other => {
+                let mut logged = Vec::new();
+                while let Ok(Some(event)) = client.next_event(Duration::from_millis(500)) {
+                    logged.push(event.event);
+                }
+                panic!(
+                    "no baseline frame after {:?}: {other:?}; log events: {logged:#?}",
+                    started.elapsed()
+                );
+            }
+        }
+    };
+
+    std::fs::write(&voxel, oversized).unwrap();
+    let reload = client.call(Command::AssetReload(AssetReloadParams {
+        path: Some("voxels/model.voxel.yaml".into()),
+    }));
+    let shot = client.screenshot(Some(256), Some(256));
+    for _ in 0..3 {
+        client.sim_step(1, false).expect("the session must go on");
+    }
+
+    let refused = [
+        reload.expect_err("the reload is refused"),
+        shot.expect_err("no frame of a refused model"),
+    ];
+    for diag in &refused {
+        assert_eq!(diag.code, code::MESH_TOO_LARGE, "{diag}");
+        assert!(diag.message.contains("voxels/model.voxel.yaml"), "{diag}");
+    }
+    loop {
+        let event = client
+            .next_event(READ)
+            .unwrap()
+            .expect("the refusal must be logged");
+        if let Event::Log(record) = event.event
+            && record
+                .diagnostic
+                .is_some_and(|diag| diag.code == code::MESH_TOO_LARGE)
+        {
+            assert!(
+                record.message.contains("voxels/model.voxel.yaml"),
+                "{}",
+                record.message
+            );
+            break;
+        }
+    }
+
+    std::fs::write(&voxel, voxel_cube([0.1, 0.2, 0.95])).unwrap();
+    client
+        .call(Command::AssetReload(AssetReloadParams {
+            path: Some("voxels/model.voxel.yaml".into()),
+        }))
+        .expect("the repaired model reloads");
+    next_changed_frame(&mut client, &baseline)
+        .expect("the same subscription delivers the repaired model");
+
+    client.unsubscribe(frames).unwrap();
     server.shutdown_clean();
     let _ = std::fs::remove_dir_all(&root);
 }

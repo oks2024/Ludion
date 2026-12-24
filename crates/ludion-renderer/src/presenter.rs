@@ -30,7 +30,7 @@ use crate::graph::{AntiAliasing, FrameSize};
 use crate::look_motion::{LookCounts, LookMotion};
 use crate::probe_capture::ProbeResolve;
 use crate::quality::{Quality, QualityParams};
-use crate::render::Renderer;
+use crate::render::{RefusedMesh, Renderer};
 use crate::scene::RenderScene;
 
 /// The longest the loop parks on the mailbox when there is nothing to present (a minimized window,
@@ -110,6 +110,8 @@ pub enum PresenterNote {
     Fault(Diagnostic),
     /// The renderer's probe resolve changed.
     Probes(ProbeResolve),
+    /// The meshes the renderer draws nothing for, sent with each new tick that has any.
+    RefusedMeshes(Vec<RefusedMesh>),
     /// A non-fatal failure to log, deduplicated.
     Log(Diagnostic),
 }
@@ -140,6 +142,10 @@ pub trait PresentBackend: Send {
     /// The surface's maximum frame latency, when the backend has a swapchain.
     fn frame_latency(&self) -> Option<u32> {
         None
+    }
+    /// The meshes the backend's renderer draws nothing for.
+    fn refused_meshes(&self) -> Vec<RefusedMesh> {
+        Vec::new()
     }
 }
 
@@ -346,6 +352,13 @@ fn run_loop(
                         {
                             last_probes = probes.clone();
                             let _ = notes.send(PresenterNote::Probes(probes));
+                        }
+                        // Not remembered: a reload of the same bad scene must report again.
+                        if new_tick {
+                            let refused = backend.refused_meshes();
+                            if !refused.is_empty() {
+                                let _ = notes.send(PresenterNote::RefusedMeshes(refused));
+                            }
                         }
                     }
                     Err(diag) => failure = Some(diag),
@@ -759,6 +772,10 @@ impl PresentBackend for WindowBackend {
 
     fn frame_latency(&self) -> Option<u32> {
         Some(self.target.frame_latency())
+    }
+
+    fn refused_meshes(&self) -> Vec<RefusedMesh> {
+        self.renderer.refused_meshes()
     }
 }
 
@@ -1297,6 +1314,53 @@ mod tests {
         });
         assert!(matches!(&notes[0], PresenterNote::Fault(d) if d.code == code::RENDER_DEVICE_LOST));
         assert_eq!(log.lock().unwrap().presents, 0);
+    }
+
+    #[test]
+    fn a_new_tick_names_the_backends_refused_meshes() {
+        const REFUSED: RefusedMesh = RefusedMesh {
+            hash: 7,
+            level: 0,
+            vertices: 3_000_000,
+            indices: 3,
+        };
+        struct Refusing(Vec<RefusedMesh>);
+        impl PresentBackend for Refusing {
+            fn render(&mut self, _: &PresentPacket) -> Result<(), Diagnostic> {
+                Ok(())
+            }
+            fn present(&mut self) -> Result<PresentOutcome, Diagnostic> {
+                Ok(PresentOutcome::Skipped)
+            }
+            fn probe_resolve(&self) -> Option<ProbeResolve> {
+                None
+            }
+            fn reload_shader(&mut self, _: &str, _: String) -> Result<u64, Diagnostic> {
+                Ok(0)
+            }
+            fn idle(&self) -> bool {
+                false
+            }
+            fn refused_meshes(&self) -> Vec<RefusedMesh> {
+                self.0.clone()
+            }
+        }
+        let presenter = Presenter::spawn(Box::new(Refusing(vec![REFUSED])), None);
+        presenter.publish(packet(0));
+        let mut notes = Vec::new();
+        until("a refused-mesh note", || {
+            notes.extend(presenter.take_notes());
+            !notes.is_empty()
+        });
+        assert!(matches!(&notes[0], PresenterNote::RefusedMeshes(m) if *m == [REFUSED]));
+
+        let (presenter, log, gate) = spawn_fake();
+        presenter.publish(packet(0));
+        until("a render", || !log.lock().unwrap().renders.is_empty());
+        gate.send(()).unwrap();
+        until("a present", || log.lock().unwrap().presents > 0);
+        assert!(presenter.take_notes().is_empty());
+        drop(gate);
     }
 
     /// A latch whose camera sits at x = yaw extra; one count is one degree.

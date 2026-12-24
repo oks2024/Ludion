@@ -11,7 +11,7 @@ const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 
 /// A 64×64 map whose left half is `left` and right half `right`.
-fn split_map(hash: u64, left: [u8; 4], right: [u8; 4]) -> MeshTexture {
+pub(super) fn split_map(hash: u64, left: [u8; 4], right: [u8; 4]) -> MeshTexture {
     let row = [left.repeat(32), right.repeat(32)].concat();
     MeshTexture {
         image: MapImage::Source(Arc::new(crate::scene::TextureImage {
@@ -29,7 +29,12 @@ fn split_map(hash: u64, left: [u8; 4], right: [u8; 4]) -> MeshTexture {
 
 /// The unit quad with one map in the base-colour or emissive slot, its vertex material emitting at
 /// `emissive`.
-fn mapped_quad(hash: u64, map: MeshTexture, slot_is_emissive: bool, emissive: f32) -> MeshData {
+pub(super) fn mapped_quad(
+    hash: u64,
+    map: MeshTexture,
+    slot_is_emissive: bool,
+    emissive: f32,
+) -> MeshData {
     let mut quad = normal_mapped_quad(hash);
     quad.materials = [1.0, 0.0, emissive].repeat(4);
     let textures = quad.textures.as_mut().expect("the quad's textures");
@@ -42,7 +47,7 @@ fn mapped_quad(hash: u64, map: MeshTexture, slot_is_emissive: bool, emissive: f3
     quad
 }
 
-fn chain(mut base: MeshData, level: MeshData) -> Arc<MeshData> {
+pub(super) fn chain(mut base: MeshData, level: MeshData) -> Arc<MeshData> {
     base.lods = vec![crate::scene::MeshLod {
         mesh: Arc::new(level),
         screen_size: SWITCH,
@@ -76,22 +81,22 @@ fn base_key(mesh: &MeshData) -> MeshTextureKey {
     mesh_texture_key(map.base_color.as_ref().expect("base map"), true, None)
 }
 
-fn pixel(image: &RenderedImage, x: u32, y: u32) -> [u8; 3] {
+pub(super) fn pixel(image: &RenderedImage, x: u32, y: u32) -> [u8; 3] {
     let at = ((y * image.width + x) * 4) as usize;
     [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
 }
 
-fn draw(renderer: &Renderer, scene: &RenderScene) -> RenderedImage {
+pub(super) fn draw(renderer: &Renderer, scene: &RenderScene) -> RenderedImage {
     renderer
         .render(scene, FrameSize::native(64, 64))
         .expect("render succeeds")
 }
 
-fn assert_red([r, g, _]: [u8; 3], what: &str) {
+pub(super) fn assert_red([r, g, _]: [u8; 3], what: &str) {
     assert!(r > 80 && g < r / 2, "{what}: expected red, got {r},{g}");
 }
 
-fn assert_green([r, g, _]: [u8; 3], what: &str) {
+pub(super) fn assert_green([r, g, _]: [u8; 3], what: &str) {
     assert!(g > 80 && r < g / 2, "{what}: expected green, got {r},{g}");
 }
 

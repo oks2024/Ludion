@@ -83,7 +83,7 @@ ludion-sculpt          → core, scene
     dev: assets
 ludion-server          → assets{watch}, core, engine, protocol  [crossbeam-channel, futures-util,
       lz4_flex, qoi, serde_json, socket2, tokio, tokio-tungstenite]
-    dev: client, testkit  [png, schemars, serde, tungstenite]
+    dev: client, renderer, testkit  [png, schemars, serde, tungstenite]
 ludion-shader-bindgen  → core  [naga]
 ludion-sim             → core, ecs  [erased-serde, schemars, serde, serde_json, xxhash-rust]
     dev: protocol  [proptest]
@@ -142,7 +142,7 @@ of the four; `scripts/mobile-check.mjs` asserts it. The crates in the `no wgpu i
 what keeps `cargo check` fast for content and sim work.
 
 The block lists every dev-dependency; two are worth explaining, since the normal graph forbids
-nothing about them: `ludion-server → client, testkit` (the over-the-wire SSIM/parity tests live in
+nothing about them: `ludion-server → client, renderer, testkit` (the over-the-wire SSIM/parity tests live in
 the server's integration tests), and `ludion-testkit → ludion` (the gallery cycle example's host,
 `examples/character_cycle.rs`).
 

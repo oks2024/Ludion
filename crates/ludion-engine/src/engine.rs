@@ -54,8 +54,8 @@ use ludion_protocol::{Channel, PROTOCOL_VERSION, RequestId, SubId, schema};
 use ludion_renderer::{
     AntiAliasing, BlendData, FrameSinks, FrameSize, Gpu, PresentBackend, PresentPacket,
     PresentSettings, PresentSize, PresentTarget, Presenter, PresenterNote, ProbeResolve,
-    ProbeWorld, RenderScale, RenderScene, RenderedImage, Renderer, StreamReadback, TickStamp,
-    WindowBackend,
+    ProbeWorld, RefusedMesh, RenderScale, RenderScene, RenderedImage, Renderer, StreamReadback,
+    TickStamp, WindowBackend,
 };
 use ludion_scene::{ExpandedScene, InstanceTransform, Scene, SceneEntity, ScenePhysics};
 use ludion_sim::{DeviceFacts, InputState, RunState, SimConfig, SimDriver, Speed, WorldHash};
@@ -1958,6 +1958,28 @@ impl Engine {
         let diagnostic = crate::probe_bake::not_stored_warning(&missing);
         if let Some(sink) = self.driver.world_mut().resource_mut::<crate::Diagnostics>() {
             sink.report_full("probes: store", diagnostic);
+        }
+    }
+
+    /// Reports the meshes the renderer draws nothing for. Called after every render.
+    fn finish_refused_meshes(&mut self) {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return;
+        };
+        let refused = renderer.refused_meshes();
+        self.note_refused_meshes(&refused);
+    }
+
+    /// [`finish_refused_meshes`](Engine::finish_refused_meshes) over a list the caller already
+    /// holds — the sim-side renderer's, or the presenter's. One `L1860` per mesh and level until the
+    /// world is replaced.
+    fn note_refused_meshes(&mut self, refused: &[RefusedMesh]) {
+        for mesh in refused {
+            let key = mesh.key();
+            if crate::diagnostics::is_latched(self.driver.world(), code::MESH_TOO_LARGE, &key) {
+                continue;
+            }
+            crate::diagnostics::report_full(self.driver.world_mut(), key, mesh.diagnostic());
         }
     }
 
@@ -7579,6 +7601,7 @@ impl Engine {
         for note in notes {
             match note {
                 PresenterNote::Probes(resolved) => self.note_probe_resolve(&resolved),
+                PresenterNote::RefusedMeshes(refused) => self.note_refused_meshes(&refused),
                 PresenterNote::Log(diag) => {
                     self.push_event(Event::Log(LogEvent::from_diagnostic(diag)));
                 }
@@ -7908,6 +7931,7 @@ impl Engine {
         self.collect_perf_timings();
         self.finish_gi_frame();
         self.finish_probe_frame();
+        self.finish_refused_meshes();
         collected
     }
 
@@ -8145,6 +8169,7 @@ impl Engine {
         let image = renderer.render_view(&scene, index);
         self.finish_gi_frame();
         self.finish_probe_frame();
+        self.finish_refused_meshes();
         image.map_err(|d| vec![d])
     }
 
@@ -8192,6 +8217,7 @@ impl Engine {
         self.asset_cache.set_observer(observer);
         self.finish_gi_frame();
         self.finish_probe_frame();
+        self.finish_refused_meshes();
         image.map_err(|d| vec![d])
     }
 
@@ -11067,6 +11093,37 @@ mod tests {
             }),
         )
         .expect("step");
+    }
+
+    #[test]
+    fn a_refused_mesh_reports_once_until_the_scene_is_loaded_again() {
+        const DOC: &str = "format: 1\nentities: []\n";
+        let mut engine = Engine::new();
+        engine.load_inline_scene(DOC).unwrap();
+        let refused = |hash| RefusedMesh {
+            hash,
+            level: 0,
+            vertices: 3_000_000,
+            indices: 3,
+        };
+        let queued = |engine: &Engine| {
+            let diagnostics = engine.driver.world().resource::<crate::Diagnostics>();
+            diagnostics
+                .expect("the engine holds diagnostics")
+                .pending()
+                .iter()
+                .filter(|d| d.code == code::MESH_TOO_LARGE)
+                .count()
+        };
+
+        engine.note_refused_meshes(&[refused(1)]);
+        engine.note_refused_meshes(&[refused(1)]);
+        assert_eq!(queued(&engine), 1);
+        engine.note_refused_meshes(&[refused(1), refused(2)]);
+        assert_eq!(queued(&engine), 2);
+        engine.load_inline_scene(DOC).unwrap();
+        engine.note_refused_meshes(&[refused(1)]);
+        assert_eq!(queued(&engine), 1);
     }
 
     /// Arming is only legal on a loaded scene at frame 0 (`L3047`), and refusing leaves the engine

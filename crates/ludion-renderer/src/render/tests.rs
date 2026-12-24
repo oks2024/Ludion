@@ -30,6 +30,7 @@ mod mesh_medium;
 mod paint;
 mod particle_shadows;
 mod rain;
+mod refused_mesh;
 mod rim;
 mod screen_effect;
 mod sdf_coverage;

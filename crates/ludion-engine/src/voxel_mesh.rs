@@ -48,14 +48,19 @@ const FACES: [(usize, bool); 6] = [
 /// - `L1101` if the file cannot be read.
 /// - `L1113` if the bytes are not valid UTF-8 text, or the document is structurally malformed.
 /// - `L1114` if the document's data is inconsistent (dimensions, glyphs, colors).
+/// - `L1860` if the model or one of its levels meshes to more than one GPU buffer holds.
 ///
-/// All diagnostics carry a JSON Pointer into the *voxel document*; the caller ([`extract`](crate::extract))
+/// All diagnostics of the first three carry a JSON Pointer into the *voxel document*; the caller ([`extract`](crate::extract))
 /// re-points them at the referencing `Mesh` component.
 pub(crate) fn load(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
 ) -> Result<MeshData, Vec<Diagnostic>> {
     let (doc, hash) = read_document(root, rel)?;
+    let oversize = over_limit(&format!("`{rel}`"), &doc);
+    if !oversize.is_empty() {
+        return Err(oversize);
+    }
     Ok(mesh(&doc, hash))
 }
 
@@ -372,32 +377,29 @@ struct Frame<'a> {
     rim: Option<[f32; 4]>,
 }
 
-/// Greedily meshes one grid whose cells are `step` base voxels wide: a grid coordinate `c` lands at
-/// `c * step - offset`, so for `step = 1` this is the base mesh.
-fn mesh_grid(grid: &Grid, step: i64, frame: &Frame<'_>, hash: u64) -> MeshData {
-    let Frame {
-        offset,
-        colors,
-        materials,
-        porosity,
-        authored_material,
-        rim,
-    } = frame;
-    let to_model = |axis: usize, coord: i64| (coord * step) as f32 - offset[axis];
-    let mut positions: Vec<f32> = Vec::new();
-    let mut normals: Vec<f32> = Vec::new();
-    let mut vertex_colors: Vec<f32> = Vec::new();
-    let mut vertex_materials: Vec<f32> = Vec::new();
-    let mut vertex_porosity: Vec<f32> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
+/// One face rectangle of a greedy-meshed grid: the cells `ui..ui + w` by `vi..vi + h` of the plane
+/// at `a` along `axis`, all of palette index `pi`, facing `positive` along `axis`.
+struct MergedQuad {
+    axis: usize,
+    positive: bool,
+    a: i64,
+    ui: i64,
+    vi: i64,
+    w: i64,
+    h: i64,
+    pi: u8,
+}
 
+/// Calls `emit` for every quad of `grid`'s greedy mesh, in the order the module pins. Builds no
+/// vertex, so it also counts a mesh too large to build.
+fn for_each_quad(grid: &Grid, mut emit: impl FnMut(MergedQuad)) {
+    #[cfg(test)]
+    QUAD_WALKS.with(|walks| walks.set(walks.get() + 1));
     for &(axis, positive) in &FACES {
         let u = (axis + 1) % 3;
         let v = (axis + 2) % 3;
         let u_extent = grid.size[u];
         let v_extent = grid.size[v];
-        let mut normal = [0.0_f32; 3];
-        normal[axis] = if positive { 1.0 } else { -1.0 };
         let delta = if positive { 1 } else { -1 };
 
         for a in 0..grid.size[axis] {
@@ -456,46 +458,82 @@ fn mesh_grid(grid: &Grid, step: i64, frame: &Frame<'_>, hash: u64) -> MeshData {
                         }
                     }
 
-                    let pb = if positive { a + 1 } else { a };
-                    let (u0, u1, v0, v1) = (ui, ui + w, vi, vi + h);
-                    // Corners as (u-coord, v-coord). Winding is CCW seen from outside so
-                    // `(b−a)×(c−a)` matches the outward normal (mesh pipeline culls back faces).
-                    let corners: [(i64, i64); 4] = if positive {
-                        [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-                    } else {
-                        [(u0, v0), (u0, v1), (u1, v1), (u1, v0)]
-                    };
-                    let color = colors[pi as usize];
-                    let material = materials[pi as usize];
-                    let quad_porosity = porosity[pi as usize];
-                    let base = (positions.len() / 3) as u32;
-                    for (uc, vc) in corners {
-                        let mut g = [0_i64; 3];
-                        g[axis] = pb;
-                        g[u] = uc;
-                        g[v] = vc;
-                        positions.extend_from_slice(&[
-                            to_model(0, g[0]),
-                            to_model(1, g[1]),
-                            to_model(2, g[2]),
-                        ]);
-                        normals.extend_from_slice(&normal);
-                        vertex_colors.extend_from_slice(&color);
-                        vertex_materials.extend_from_slice(&material);
-                        vertex_porosity.push(quad_porosity);
-                    }
-                    indices.extend_from_slice(&[
-                        base,
-                        base + 1,
-                        base + 2,
-                        base,
-                        base + 2,
-                        base + 3,
-                    ]);
+                    emit(MergedQuad {
+                        axis,
+                        positive,
+                        a,
+                        ui,
+                        vi,
+                        w,
+                        h,
+                        pi,
+                    });
                 }
             }
         }
     }
+}
+
+/// Greedily meshes one grid whose cells are `step` base voxels wide: a grid coordinate `c` lands at
+/// `c * step - offset`, so for `step = 1` this is the base mesh.
+fn mesh_grid(grid: &Grid, step: i64, frame: &Frame<'_>, hash: u64) -> MeshData {
+    let Frame {
+        offset,
+        colors,
+        materials,
+        porosity,
+        authored_material,
+        rim,
+    } = frame;
+    let to_model = |axis: usize, coord: i64| (coord * step) as f32 - offset[axis];
+    let mut positions: Vec<f32> = Vec::new();
+    let mut normals: Vec<f32> = Vec::new();
+    let mut vertex_colors: Vec<f32> = Vec::new();
+    let mut vertex_materials: Vec<f32> = Vec::new();
+    let mut vertex_porosity: Vec<f32> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    for_each_quad(grid, |quad| {
+        let MergedQuad {
+            axis,
+            positive,
+            a,
+            ui,
+            vi,
+            w,
+            h,
+            pi,
+        } = quad;
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let mut normal = [0.0_f32; 3];
+        normal[axis] = if positive { 1.0 } else { -1.0 };
+        let pb = if positive { a + 1 } else { a };
+        let (u0, u1, v0, v1) = (ui, ui + w, vi, vi + h);
+        // Corners as (u-coord, v-coord). Winding is CCW seen from outside so
+        // `(b−a)×(c−a)` matches the outward normal (mesh pipeline culls back faces).
+        let corners: [(i64, i64); 4] = if positive {
+            [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        } else {
+            [(u0, v0), (u0, v1), (u1, v1), (u1, v0)]
+        };
+        let color = colors[pi as usize];
+        let material = materials[pi as usize];
+        let quad_porosity = porosity[pi as usize];
+        let base = (positions.len() / 3) as u32;
+        for (uc, vc) in corners {
+            let mut g = [0_i64; 3];
+            g[axis] = pb;
+            g[u] = uc;
+            g[v] = vc;
+            positions.extend_from_slice(&[to_model(0, g[0]), to_model(1, g[1]), to_model(2, g[2])]);
+            normals.extend_from_slice(&normal);
+            vertex_colors.extend_from_slice(&color);
+            vertex_materials.extend_from_slice(&material);
+            vertex_porosity.push(quad_porosity);
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    });
 
     // Voxel quads carry no texture mapping, so every vertex takes the unmapped default `(0, 0)` and
     // the placeholder tangent frame `(+X, +1)`.
@@ -521,6 +559,79 @@ fn mesh_grid(grid: &Grid, step: i64, frame: &Frame<'_>, hash: u64) -> MeshData {
         hash,
         lods: Vec::new(),
     }
+}
+
+/// Whether a model of `filled` solid cells could mesh past a GPU buffer: at most six faces a cell.
+/// Its coarser levels need no test of their own, as a coarse cell takes at least four solid ones.
+pub(crate) fn could_exceed_limit(filled: u64) -> bool {
+    crate::mesh_limit::check("", filled * 24, filled * 36).is_err()
+}
+
+/// The `L1860` of the base mesh and of each level of `doc` that no GPU buffer holds, found without
+/// building one. `subject` names the model and its file.
+///
+/// ```
+/// let source = "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  A:\n    color:\n      \
+///               - 1.0\n      - 1.0\n      - 1.0\n      - 1.0\nslices:\n  -\n    - \"A\"\n";
+/// let doc = ludion_scene::check_voxel(source).expect("a one-cell model");
+/// assert!(ludion_engine::voxel_over_limit("`one.voxel.yaml`", &doc).is_empty());
+/// ```
+pub fn over_limit(subject: &str, doc: &VoxelDocument) -> Vec<Diagnostic> {
+    if could_exceed_limit(doc.filled_count()) {
+        counted_over_limit(subject, doc)
+    } else {
+        Vec::new()
+    }
+}
+
+/// [`over_limit`] past its gate: counts the quads of every level.
+pub(crate) fn counted_over_limit(subject: &str, doc: &VoxelDocument) -> Vec<Diagnostic> {
+    let mut grid = Grid::from_doc(doc);
+    let mut found = Vec::new();
+    for level in 0..=doc.lods.len() {
+        let name = if level == 0 {
+            subject.to_string()
+        } else {
+            grid = grid.downsample();
+            format!("level {level} of {subject}")
+        };
+        let mut quads = 0_u64;
+        for_each_quad(&grid, |_| quads += 1);
+        found.extend(crate::mesh_limit::check(&name, quads * 4, quads * 6).err());
+    }
+    found
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many grids this thread has swept, so a test can tell a check from a meshing.
+    pub(crate) static QUAD_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The text of a 64×64×64 voxel model of one colour, or of a part (`part`), filled where
+/// `filled(x + y + z)`.
+#[cfg(test)]
+pub(crate) fn cube_64_text(part: bool, filled: fn(u32) -> bool) -> String {
+    let (kind, palette) = if part {
+        ("part", "")
+    } else {
+        (
+            "voxel",
+            "palette:\n  A:\n    color:\n      - 0.8\n      - 0.8\n      - 0.8\n      - 1.0\n",
+        )
+    };
+    let mut text =
+        format!("format: 1\nkind: {kind}\nsize:\n  - 64\n  - 64\n  - 64\n{palette}slices:\n");
+    for y in 0..64 {
+        text.push_str("  -\n");
+        for z in 0..64 {
+            let row: String = (0..64)
+                .map(|x| if filled(x + y + z) { 'A' } else { '.' })
+                .collect();
+            text.push_str(&format!("    - \"{row}\"\n"));
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -1472,6 +1583,83 @@ mod tests {
                 let mat: [f32; 3] = mat_quad[0..3].try_into().unwrap();
                 prop_assert!(mat_quad.chunks_exact(3).all(|m| m == mat), "one material per quad");
                 prop_assert!(entries.contains(&(color, mat)), "quad's (color, material) is a palette entry");
+            }
+        }
+    }
+
+    /// A model of the cells `filled` picks, one palette entry, with `levels` coarser levels.
+    fn patterned(
+        size: [u32; 3],
+        levels: usize,
+        filled: impl Fn(u32, u32, u32) -> bool,
+    ) -> VoxelDocument {
+        let mut model = doc(size, vec![entry("A", RED)], &[]);
+        model.slices = (0..size[1])
+            .map(|y| {
+                (0..size[2])
+                    .map(|z| {
+                        (0..size[0])
+                            .map(|x| if filled(x, y, z) { 'A' } else { '.' })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        model.lods = vec![ludion_scene::VoxelLod { screen_size: 0.5 }; levels];
+        model
+    }
+
+    #[test]
+    fn counted_quads_agree_with_the_built_mesh_at_every_level() {
+        let even = |x: u32, y: u32, z: u32| (x + y + z).is_multiple_of(2);
+        for model in [
+            patterned([1, 1, 1], 0, |_, _, _| true),
+            patterned([2, 1, 1], 0, |_, _, _| true),
+            patterned([3, 3, 3], 0, |x, y, z| (x, y, z) != (1, 1, 1)),
+            patterned([3, 3, 3], 0, even),
+            patterned([9, 6, 7], 2, |x, y, z| {
+                !(x + 2 * y + 3 * z).is_multiple_of(5)
+            }),
+        ] {
+            let data = mesh(&model, 0);
+            let built = std::iter::once(&data).chain(data.lods.iter().map(|lod| &*lod.mesh));
+            let mut grid = Grid::from_doc(&model);
+            let mut levels = 0;
+            for (level, mesh) in built.enumerate() {
+                if level > 0 {
+                    grid = grid.downsample();
+                }
+                let mut quads = 0;
+                for_each_quad(&grid, |_| quads += 1);
+                assert_eq!(quads * 4, mesh.positions.len() / 3, "level {level}");
+                levels += 1;
+            }
+            assert_eq!(levels, model.lods.len() + 1);
+        }
+    }
+
+    /// What lets the gate on the base's cell count stand for every coarser level.
+    #[test]
+    fn downsample_leaves_at_most_a_quarter_of_the_solid_cells() {
+        let solid = |grid: &Grid| grid.cells.iter().flatten().count();
+        let extents = [1, 2, 3, 5, 7];
+        let patterns: [fn(u32, u32, u32) -> bool; 3] = [
+            |_, _, _| true,
+            |x, y, z| (x + y + z).is_multiple_of(2),
+            |x, y, z| (x + 3 * y + 5 * z).is_multiple_of(7),
+        ];
+        for sx in extents {
+            for sy in extents {
+                for sz in extents {
+                    for filled in patterns {
+                        let mut grid = Grid::from_doc(&patterned([sx, sy, sz], 0, filled));
+                        for _ in 0..3 {
+                            let coarse = grid.downsample();
+                            assert!(solid(&coarse) * 4 <= solid(&grid), "{:?}", grid.size);
+                            grid = coarse;
+                        }
+                    }
+                }
             }
         }
     }

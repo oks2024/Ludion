@@ -49,6 +49,9 @@ struct Read {
     character_mesh: Option<String>,
     /// The local surface names a mesh document's `surfaces` key lists.
     surfaces: Vec<String>,
+    /// A mesh document's `L1860`, reported only where the mesh is drawn: a collider's never reaches
+    /// the GPU.
+    oversize: Vec<Diagnostic>,
 }
 
 /// Every `L1101`/`L1102` (or document code) a checked scene's mesh-like files report: `Mesh`
@@ -292,6 +295,11 @@ fn site_faults<'a>(
             );
         } else if maps {
             found.extend(
+                read.oversize
+                    .iter()
+                    .map(|d| (label, rel.to_string(), d.clone())),
+            );
+            found.extend(
                 read.maps
                     .iter()
                     .filter_map(|path| png_faults.get(path.as_str()))
@@ -488,6 +496,7 @@ fn read_one(root: AssetRoot<'_>, doc: Doc, rel: &str) -> Read {
                     .map(|tags| tags.names.clone())
                     .unwrap_or_default();
                 let levels = crate::mesh_asset::read_levels(root, rel, &document)?;
+                read.oversize = crate::mesh_asset::over_limit(rel, &document, &levels);
                 read.maps = crate::mesh_asset::map_paths(rel, &document)
                     .into_iter()
                     .chain(
@@ -501,9 +510,15 @@ fn read_one(root: AssetRoot<'_>, doc: Doc, rel: &str) -> Read {
                     .collect();
                 Ok(())
             }),
-        Doc::Voxel => crate::voxel_mesh::read_document(root, rel).map(|_| ()),
+        Doc::Voxel => crate::voxel_mesh::read_document(root, rel).map(|(document, _)| {
+            read.faults = crate::voxel_mesh::over_limit(&format!("`{rel}`"), &document);
+        }),
         Doc::Sculpt => crate::sculpt_mesh::read_document(root, rel).map(|_| ()),
-        Doc::Assembly => crate::assembly_mesh::load_documents(root, rel).map(|_| ()),
+        Doc::Assembly => {
+            crate::assembly_mesh::load_documents(root, rel).map(|(assembly, parts, ..)| {
+                read.faults = crate::assembly_mesh::over_limit(rel, &assembly, &parts);
+            })
+        }
         Doc::Character => unreachable!("`skinned_meshes` reads a skinned assembly"),
     };
     if let Err(faults) = outcome {
@@ -985,6 +1000,92 @@ indices:
         )
         .unwrap();
         assert!(check(&dir, &mesh_entity("asset: ok.mesh.yaml")).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_voxel_model_no_buffer_holds_is_reported_at_its_shape() {
+        let dir = scratch("oversized");
+        std::fs::write(
+            dir.join("big.voxel.yaml"),
+            crate::voxel_mesh::cube_64_text(false, |sum| sum.is_multiple_of(2)),
+        )
+        .unwrap();
+        let found = check(&dir, &mesh_entity("voxel: big.voxel.yaml"));
+        assert_eq!(
+            at(&found),
+            [("L1860", "/entities/0/components/Mesh/shape/voxel")]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_oversized_mesh_is_reported_where_it_is_drawn_and_not_on_a_collider() {
+        let read = Read {
+            oversize: vec![Diagnostic::new(code::MESH_TOO_LARGE, "too large")],
+            ..Read::default()
+        };
+        let reads = BTreeMap::from([((Doc::Mesh, "m.mesh.yaml"), read)]);
+        let site = |maps| Site {
+            doc: Doc::Mesh,
+            rel: "m.mesh.yaml".to_string(),
+            label: "mesh asset",
+            pointer: String::new(),
+            maps,
+            whole: false,
+            grid_cell: None,
+        };
+        let (none, png) = (BTreeMap::new(), BTreeMap::new());
+        assert_eq!(site_faults(&site(true), &none, &reads, &png).len(), 1);
+        assert!(site_faults(&site(false), &none, &reads, &png).is_empty());
+    }
+
+    #[test]
+    fn an_ordinary_check_does_not_sweep_the_grid() {
+        let dir = scratch("no-sweep");
+        std::fs::write(
+            dir.join("small.voxel.yaml"),
+            "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  A:\n    color:\n      - 1.0\n      - 0.5\n      - 0.2\n      - 1.0\nslices:\n  -\n    - \"A\"\n",
+        )
+        .unwrap();
+        let assembly = include_str!("../../ludion-cli/tests/fixtures/assembly/good.assembly.yaml");
+        std::fs::write(dir.join("good.assembly.yaml"), assembly).unwrap();
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        for part in ["body", "arm"] {
+            std::fs::write(
+                dir.join(format!("parts/{part}.part.yaml")),
+                "format: 1\nkind: part\nsize:\n  - 1\n  - 1\n  - 1\nslices:\n  -\n    - \"A\"\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("solid.voxel.yaml"),
+            crate::voxel_mesh::cube_64_text(false, |_| true),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("big.voxel.yaml"),
+            crate::voxel_mesh::cube_64_text(false, |sum| sum.is_multiple_of(2)),
+        )
+        .unwrap();
+
+        let walks = |doc, rel| {
+            let before = crate::voxel_mesh::QUAD_WALKS.get();
+            let read = read_one(AssetRoot::content(&dir), doc, rel);
+            (crate::voxel_mesh::QUAD_WALKS.get() - before, read.faults)
+        };
+        for (doc, rel) in [
+            (Doc::Voxel, "small.voxel.yaml"),
+            (Doc::Assembly, "good.assembly.yaml"),
+        ] {
+            let (swept, faults) = walks(doc, rel);
+            assert!(faults.is_empty(), "{faults:?}");
+            assert_eq!(swept, 0, "{rel}");
+        }
+        let (swept, faults) = walks(Doc::Voxel, "solid.voxel.yaml");
+        assert!(swept > 0 && faults.is_empty(), "{faults:?}");
+        let (swept, faults) = walks(Doc::Voxel, "big.voxel.yaml");
+        assert!(swept > 0 && !faults.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

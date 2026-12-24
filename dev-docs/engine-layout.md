@@ -46,6 +46,7 @@ each line points at the spoke that owns the file's depth.
 - `crates/ludion-engine/src/scene_check.rs`, `crates/ludion-engine/src/scene_session.rs` — the scene checks that need the filesystem; the sidecar `scene.save`'s conflict check reads after a dev restart.
 - `crates/ludion-engine/src/field_diff.rs`, `crates/ludion-engine/src/trace.rs`, `crates/ludion-engine/src/tick_observer.rs` — shared object-key diffing for the snapshot and profile migration reports; the numeric JSON Lines trace (`load_input_script` for `sim-hash --script`); the read-only per-tick watch behind `assert_deterministic`.
 - `crates/ludion-engine/src/load_observer.rs` — the clock-free seam scene load reports through (`ludion devdocs profiling`).
+- `crates/ludion-engine/src/mesh_limit.rs` — the one `L1860` verdict on a mesh too large for one GPU buffer; voxel, assembly-part, imported and sculpt loaders and `scene.check` call it, sim-side loaders do not.
 - `crates/ludion-engine/src/mesh_check.rs` — the mesh-asset pass of `scene.check`: every mesh, collider-mesh, mesh-texture, decal-map and grid-legend file a scene names must load (`ludion devdocs engine-image-paths`).
 - `crates/ludion-engine/src/replay_compat.rs` — the content hash a replay header records and the gate that compares it (`ludion devdocs engine-replay`).
 - `crates/ludion-engine/src/sprite_sheet.rs` — `ludion render --sprite` and `--atlas`: a sprite document's contact sheet and a packed atlas's overview (`ludion devdocs engine-image-paths`).

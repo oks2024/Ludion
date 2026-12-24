@@ -40,6 +40,32 @@ pub(crate) struct MeshVertex {
     pub bones: [u32; 4],
 }
 
+/// The most vertices one mesh may hold: what fits a single vertex buffer under
+/// [`engine_limits`](ludion_render_graph::engine_limits).
+///
+/// ```
+/// assert_eq!(ludion_renderer::max_mesh_vertices(), 2_396_745);
+/// ```
+pub fn max_mesh_vertices() -> u64 {
+    max_elements(size_of::<MeshVertex>())
+}
+
+/// The most indices one mesh may hold: what fits a single index buffer under
+/// [`engine_limits`](ludion_render_graph::engine_limits).
+///
+/// ```
+/// assert_eq!(ludion_renderer::max_mesh_indices(), 67_108_864);
+/// ```
+pub fn max_mesh_indices() -> u64 {
+    max_elements(size_of::<u32>())
+}
+
+/// Elements of `size` bytes in one buffer, never more than a `u32` count can name.
+fn max_elements(size: usize) -> u64 {
+    let fit = ludion_render_graph::engine_limits().max_buffer_size / size as u64;
+    fit.min(u64::from(u32::MAX))
+}
+
 /// The default material `(roughness 1, metallic 0, emissive 0, porosity 0.5)` — matte non-metal,
 /// worn by every vertex that authors none.
 pub(crate) const DEFAULT_MATERIAL: [f32; 4] = [1.0, 0.0, 0.0, DEFAULT_POROSITY];
@@ -171,4 +197,28 @@ fn sphere(sectors: usize, rings: usize) -> Vec<MeshVertex> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mesh_limits_are_the_largest_counts_that_fit_one_buffer() {
+        let bytes = ludion_render_graph::engine_limits().max_buffer_size;
+        for (limit, size, expected) in [
+            (
+                max_mesh_vertices(),
+                size_of::<MeshVertex>() as u64,
+                2_396_745,
+            ),
+            (max_mesh_indices(), size_of::<u32>() as u64, 67_108_864),
+        ] {
+            assert_eq!(limit, expected);
+            assert!(limit * size <= bytes);
+            assert!((limit + 1) * size > bytes);
+            // So no `u32` count overflows before the byte limit refuses it.
+            assert!(limit < u64::from(u32::MAX));
+        }
+    }
 }

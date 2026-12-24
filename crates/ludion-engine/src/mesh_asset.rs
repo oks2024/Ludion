@@ -65,6 +65,41 @@ pub(crate) fn load(
     .map(|(data, _)| data)
 }
 
+/// The `L1860` of the mesh at `rel` and of each of its levels that no GPU buffer holds.
+pub(crate) fn over_limit(rel: &str, doc: &MeshDocument, levels: &[LevelSource]) -> Vec<Diagnostic> {
+    let base = (format!("`{rel}`"), doc);
+    let coarser = levels.iter().enumerate().map(|(index, level)| {
+        let subject = format!("level {} of `{rel}` (`{}`)", index + 1, level.rel);
+        (subject, &level.doc)
+    });
+    std::iter::once(base)
+        .chain(coarser)
+        .filter_map(|(subject, doc)| {
+            let vertices = (doc.positions.len() / 3) as u64;
+            crate::mesh_limit::check(&subject, vertices, doc.indices.len() as u64).err()
+        })
+        .collect()
+}
+
+/// A mesh read to be drawn: [`read_document`] and [`read_levels`], refused if [`over_limit`]. [`load`]
+/// stays unchecked, as what it serves never reaches the GPU.
+///
+/// # Errors
+/// [`read_document`]'s, [`read_levels`]'s, and `L1860`.
+pub(crate) fn read_drawn(
+    root: ludion_assets::AssetRoot<'_>,
+    rel: &str,
+) -> Result<(MeshDocument, u64, Vec<LevelSource>), Vec<Diagnostic>> {
+    let (doc, hash) = read_document(root, rel)?;
+    let levels = read_levels(root, rel, &doc)?;
+    let oversize = over_limit(rel, &doc, &levels);
+    if oversize.is_empty() {
+        Ok((doc, hash, levels))
+    } else {
+        Err(oversize)
+    }
+}
+
 /// Resolves one mesh map, by its resolved project-relative path and colour role, to its image and
 /// the content hash of the PNG file it came from (the image's own identity is the cook key for a
 /// cooked map). The third argument is the `alpha_mode: mask` cutoff, set on the base-colour map only:
@@ -1114,5 +1149,40 @@ mod tests {
             ],
         );
         assert!(errors.iter().any(|d| d.code == code::MESH_LOD_CHAIN));
+    }
+
+    #[test]
+    fn a_base_or_level_no_buffer_holds_is_named() {
+        let small = ludion_scene::check_mesh(
+            "format: 1\nkind: mesh\npositions:\n  - 0\n  - 0\n  - 0\n  - 1\n  - 0\n  - 0\n  - 0\n  - 1\n  - 0\nindices:\n  - 0\n  - 1\n  - 2\n",
+        )
+        .expect("a triangle");
+        let mut large = small.clone();
+        let vertices = ludion_renderer::max_mesh_vertices() as usize + 1;
+        large.positions = vec![0.0; vertices * 3];
+        let level = |doc: &MeshDocument| LevelSource {
+            rel: "m1.mesh.yaml".to_string(),
+            doc: doc.clone(),
+            hash: 0,
+            screen_size: 0.5,
+        };
+        let named = |found: Vec<Diagnostic>, subject: &str| {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].code, code::MESH_TOO_LARGE);
+            assert!(
+                found[0].message.starts_with(subject),
+                "{}",
+                found[0].message
+            );
+        };
+        assert!(over_limit("m.mesh.yaml", &small, &[level(&small)]).is_empty());
+        named(
+            over_limit("m.mesh.yaml", &large, &[level(&small)]),
+            "`m.mesh.yaml`",
+        );
+        named(
+            over_limit("m.mesh.yaml", &small, &[level(&large)]),
+            "level 1 of `m.mesh.yaml` (`m1.mesh.yaml`)",
+        );
     }
 }

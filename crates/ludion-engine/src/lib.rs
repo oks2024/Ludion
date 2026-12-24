@@ -100,6 +100,7 @@ pub mod manifest;
 mod melee;
 mod mesh_asset;
 mod mesh_check;
+mod mesh_limit;
 pub mod model_sheet;
 mod motor;
 mod motor_lean;
@@ -213,7 +214,7 @@ pub use anim_graph::{AnimEdge, AnimGate, AnimGraph, AnimState};
 pub use animation_events::{AnimationEvents, ClipEvent, animation_events};
 pub use assembly_mesh::{
     AssemblyData, AssemblyGroundData, AssemblyIkData, AssemblyIkKind, AssemblyPartData,
-    MeshedAssemblyDocuments, load as load_assembly,
+    MeshedAssemblyDocuments, assembly_over_limit, load as load_assembly,
     load_meshed_documents as load_assembly_meshed_documents, mesh_assembly,
 };
 pub use attack_places::attack_places_step;
@@ -530,7 +531,9 @@ pub use trace::{
 };
 pub use transition::{RESIDUE_MAX_RECORDS_PER_SCENE, RESIDUE_MAX_SCENES, SceneSwitch, SwitchTo};
 pub use views_sheet::views_sheet;
-pub use voxel_mesh::{VoxelMeshStats, voxel_empty_lod_levels, voxel_mesh_stats};
+pub use voxel_mesh::{
+    VoxelMeshStats, over_limit as voxel_over_limit, voxel_empty_lod_levels, voxel_mesh_stats,
+};
 pub use voxel_sheet::{GiSheetOutcome, VoxelSheetOutcome, render_gi_sheet, render_voxel_sheet};
 
 // Re-exported so the CLI's `dump-graph` gets the real frame-graph JSON without depending on

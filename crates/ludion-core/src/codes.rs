@@ -2704,6 +2704,9 @@ pub mod code {
     /// entities.
     pub const SCENE_BASE_RELOAD_UNSAVED: DiagnosticCode = DiagnosticCode::new("L1859");
 
+    /// `L1860` — a mesh holds more vertices or indices than one GPU buffer.
+    pub const MESH_TOO_LARGE: DiagnosticCode = DiagnosticCode::new("L1860");
+
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
     /// stand where they are with status `unassigned`.
     pub const FORMATION_UNASSIGNED: DiagnosticCode = DiagnosticCode::new("L4400");
@@ -16264,6 +16267,25 @@ Fix: `scene.save` the scene, then reload the base again (save it again or send `
 `scene.load` the scene to discard the edits and pick up the base.",
     },
     CodeEntry {
+        code: code::MESH_TOO_LARGE,
+        severity: Severity::Error,
+        title: "a mesh is larger than one GPU buffer",
+        explanation: "\
+A mesh is uploaded as one vertex buffer and one index buffer, and each has a fixed size limit.
+This one exceeds it: the message gives the file, the vertex and index counts and both limits.
+
+What counts is faces, not cells. A greedy mesher merges neighbouring faces of one colour, so a large
+solid model is a few quads, while a model with single-cell gaps or alternating colours keeps nearly
+every face of every cell. Each level of detail and each assembly part is its own mesh.
+
+The model has no picture until the file is repaired, and a scene that names it draws no frame.
+A mesh handed straight to the renderer (a host that builds its own scene) draws nothing for that
+mesh or level instead; it is reported once, and the rest of the scene draws.
+
+Fix: split the model into several smaller ones. For a voxel model, also fill single-cell gaps and use
+fewer alternating colours, so faces merge.",
+    },
+    CodeEntry {
         code: code::TERRAIN_DUPLICATE,
         severity: Severity::Error,
         title: "more than one Terrain in a scene",
@@ -17093,6 +17115,7 @@ mod tests {
         code::SCENE_BASE_INHERITED_REFERENCE,
         code::SCENE_BASE_RELOAD_RECORDING,
         code::SCENE_BASE_RELOAD_UNSAVED,
+        code::MESH_TOO_LARGE,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,

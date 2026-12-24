@@ -140,6 +140,82 @@ fn over_budget_voxel_warns_but_succeeds() {
     assert!(stdout.contains("OK"), "stdout was: {stdout}");
 }
 
+/// The `slices` of a 64³ checkerboard of `A`, which meshes to more than one GPU buffer holds.
+fn checkerboard_slices() -> String {
+    let mut slices = String::from("slices:\n");
+    for y in 0..64 {
+        slices.push_str("  -\n");
+        for z in 0..64 {
+            let row: String = (0..64)
+                .map(|x| if (x + y + z) % 2 == 0 { 'A' } else { '.' })
+                .collect();
+            slices.push_str(&format!("    - \"{row}\"\n"));
+        }
+    }
+    slices
+}
+
+/// A model meshing to more than one GPU buffer holds fails the check before it is meshed.
+#[test]
+fn oversized_voxel_mesh_fails_the_check() {
+    let mut source = String::from(
+        "format: 1\nkind: voxel\nsize:\n  - 64\n  - 64\n  - 64\npalette:\n  A:\n    color:\n      \
+         - 0.8\n      - 0.8\n      - 0.8\n      - 1.0\n",
+    );
+    source.push_str(&checkerboard_slices());
+    let path = std::env::temp_dir().join(format!(
+        "ludion-check-scene-oversized-{}.voxel.yaml",
+        std::process::id()
+    ));
+    std::fs::write(&path, &source).expect("failed to write the temp fixture");
+
+    let output = run_check_scene(&path);
+    let _ = std::fs::remove_file(&path);
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[L1860]"), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("ludion-check-scene-oversized"),
+        "stderr was: {stderr}"
+    );
+}
+
+/// A bare assembly fails the check on a part that no GPU buffer holds, naming the part and its file.
+#[test]
+fn oversized_assembly_part_fails_the_check() {
+    let dir = std::env::temp_dir().join(format!(
+        "ludion-check-scene-oversized-part-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    let path = dir.join("a.assembly.yaml");
+    std::fs::write(
+        &path,
+        "format: 1\nkind: assembly\nname: a\nsize:\n  - 64\n  - 64\n  - 64\npalette:\n  A:\n    \
+         color:\n      - 0.8\n      - 0.8\n      - 0.8\n      - 1.0\nparts:\n  - name: body\n    \
+         file: parts/body.part.yaml\n    place:\n      - 0\n      - 0\n      - 0\n",
+    )
+    .expect("failed to write the temp fixture");
+    let part = format!(
+        "format: 1\nkind: part\nsize:\n  - 64\n  - 64\n  - 64\n{}",
+        checkerboard_slices()
+    );
+    std::fs::write(dir.join("parts/body.part.yaml"), part)
+        .expect("failed to write the temp fixture");
+
+    let output = run_check_scene(&path);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[L1860]"), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("part `body` (`parts/body.part.yaml`)"),
+        "stderr was: {stderr}"
+    );
+}
+
 /// The three authoring views compose against the committed statue (odd width 9, so it has a centre
 /// column): all print between the validation and the closing `OK`, and the model checks clean.
 #[test]

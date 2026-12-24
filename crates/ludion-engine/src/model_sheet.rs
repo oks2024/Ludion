@@ -7103,6 +7103,36 @@ entities:
         dir
     }
 
+    /// A sheet draws nothing for an assembly with a part no buffer holds: the refusal is the answer,
+    /// ahead of any GPU work.
+    #[test]
+    fn a_sheet_of_an_assembly_with_a_part_no_buffer_holds_is_refused() {
+        let dir = stage_scratch("oversized-part");
+        write_file(
+            &dir,
+            "a.assembly.yaml",
+            "format: 1\nkind: assembly\nname: a\nsize:\n  - 64\n  - 64\n  - 64\npalette:\n  A:\n    color:\n      - 1.0\n      - 0.0\n      - 0.0\n      - 1.0\nparts:\n  - name: body\n    file: parts/body.part.yaml\n    place:\n      - 0\n      - 0\n      - 0\n",
+        );
+        write_file(
+            &dir,
+            "parts/body.part.yaml",
+            &crate::voxel_mesh::cube_64_text(true, |sum| sum.is_multiple_of(2)),
+        );
+        let model = dir.join("a.assembly.yaml");
+        let models = [model.as_path()];
+        let faults = render_model_sheet(&ModelSheetRequest::new(&models, 900, 600))
+            .expect_err("the sheet is refused");
+        assert_eq!(faults[0].code, code::MESH_TOO_LARGE, "{faults:?}");
+        assert!(
+            faults[0]
+                .message
+                .contains("part `body` (`parts/body.part.yaml`)"),
+            "{}",
+            faults[0].message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Two models whose parts sit at `../parts/arm.part.yaml` used to share one staged
     /// `lineup/parts/arm.part.yaml` — the second write won, and both rendered the same arm. The
     /// oracle is the arm width each fixture authors (1 and 2).

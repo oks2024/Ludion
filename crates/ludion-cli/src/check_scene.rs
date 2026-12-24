@@ -625,6 +625,11 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
         Ok(voxel) => voxel,
         Err(diagnostics) => return reporter.fail(diagnostics),
     };
+    let subject = format!("`{}`", reporter.path.display());
+    let oversize = ludion_engine::voxel_over_limit(&subject, &voxel);
+    if !oversize.is_empty() {
+        return reporter.fail(oversize);
+    }
     if let Some(warning) = ludion_scene::voxel_budget_warning(&voxel) {
         reporter.warn(warning);
     }
@@ -1498,6 +1503,13 @@ fn run_assembly(mut reporter: Reporter, views: &VoxelViews) -> ExitCode {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
 
+    let oversize = ludion_engine::assembly_over_limit(
+        ludion_assets::AssetRoot::local_document_unconfined(root),
+        &rel,
+    );
+    if !oversize.is_empty() {
+        return reporter.fail(oversize);
+    }
     let (data, assembly, parts) = match ludion_engine::load_assembly_meshed_documents(
         ludion_assets::AssetRoot::local_document_unconfined(root),
         &rel,

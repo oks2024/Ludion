@@ -248,7 +248,10 @@ pub fn load(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
 ) -> Result<AssemblyData, Vec<Diagnostic>> {
-    load_with_sources(root, rel).map(|(data, _)| data)
+    // No draw limit here: sim code loads through this, and one must never change what a tick reads.
+    let (assembly, parts, hash, mut sources) = load_documents(root, rel)?;
+    let clips = read_clips(root, rel, &assembly, &mut sources)?;
+    Ok(mesh_assembly(&assembly, &parts, &clips, hash))
 }
 
 /// [`load`], additionally reporting **every file it read** — the assembly document first, then each
@@ -257,13 +260,59 @@ pub fn load(
 /// set: a watcher reports the file that changed, and only something holding this list can tell which
 /// assemblies were meshed out of it (see [`crate::asset_cache`]). Because a clip file is on the list,
 /// editing a clip re-reads the assembly exactly as editing a part does.
+///
+/// # Errors
+/// [`load`]'s, and `L1860` for each part that meshes to more than one GPU buffer holds.
 pub(crate) fn load_with_sources(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
 ) -> Result<(AssemblyData, SourceFiles), Vec<Diagnostic>> {
     let (assembly, parts, hash, mut sources) = load_documents(root, rel)?;
     let clips = read_clips(root, rel, &assembly, &mut sources)?;
+    let oversize = over_limit(rel, &assembly, &parts);
+    if !oversize.is_empty() {
+        return Err(oversize);
+    }
     Ok((mesh_assembly(&assembly, &parts, &clips, hash), sources))
+}
+
+/// The `L1860` of each part of the assembly at `rel` that no GPU buffer holds, found without meshing.
+/// `parts` is aligned with [`AssemblyDocument::parts`].
+pub(crate) fn over_limit(
+    rel: &str,
+    assembly: &AssemblyDocument,
+    parts: &[PartDocument],
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (index, (entry, part)) in assembly.parts.iter().zip(parts).enumerate() {
+        let mut filled = 0_u64;
+        part.for_each_cell(|_, _, _, glyph| filled += u64::from(glyph.is_some()));
+        // Decided before the part is composed, so an ordinary one builds and copies nothing.
+        if crate::voxel_mesh::could_exceed_limit(filled) {
+            let subject = format!(
+                "part `{}` (`{}`)",
+                entry.name,
+                ludion_core::paths::sibling(rel, &entry.file)
+            );
+            let voxel = ludion_scene::assembly_part_voxel(assembly, index, part);
+            found.extend(crate::voxel_mesh::counted_over_limit(&subject, &voxel));
+        }
+    }
+    found
+}
+
+/// [`over_limit`] of the assembly document at `root`/`rel`, for a caller about to mesh it. A file
+/// that cannot be read or validated yields nothing: the load that follows reports it.
+///
+/// ```
+/// let root = ludion_assets::AssetRoot::content(std::path::Path::new("."));
+/// assert!(ludion_engine::assembly_over_limit(root, "missing.assembly.yaml").is_empty());
+/// ```
+pub fn assembly_over_limit(root: ludion_assets::AssetRoot<'_>, rel: &str) -> Vec<Diagnostic> {
+    load_documents(root, rel).map_or_else(
+        |_| Vec::new(),
+        |(assembly, parts, ..)| over_limit(rel, &assembly, &parts),
+    )
 }
 
 /// Reads, parses, and validates every clip the assembly binds, in the document's own (short-name

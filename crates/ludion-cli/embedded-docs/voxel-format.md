@@ -79,6 +79,9 @@ slices:
 renderer after greedy merging — the number `budget_exempt:` should be decided on, since `L1115`
 counts cells and a flat wall of them collapses into one quad.
 
+The hard limit counts those faces, not cells: one model, level or part holds at most about 2.39 M
+vertices (599,186 quads), and a larger one is refused with `L1860`. Split it into several models.
+
 ### Orientation — the one thing to get right
 
 The grid axes are fixed, and getting them right is the whole game:
