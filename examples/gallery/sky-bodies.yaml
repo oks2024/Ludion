@@ -7,7 +7,7 @@
 # standing in front of the sky. The bodies are pure functions of the view direction:
 #   ludion render --scene examples/gallery/sky-bodies.yaml --width 1920 --height 1080 --out sky.png
 format: 1
-name: sky-bodies - an eclipsed sun, a lit planet and moons behind broken cloud
+name: "sky-bodies - an eclipsed sun, a lit planet and moons behind broken cloud"
 entities:
   - name: camera
     components:
