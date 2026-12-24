@@ -169,6 +169,31 @@ pub(crate) fn create_new_atomic(dest: &Path, body: &[u8]) -> std::io::Result<()>
     linked
 }
 
+/// Replaces `dest` with `body` through a temp sibling, so `dest` is never half-written. A failure
+/// leaves `dest` as it was and removes the temp.
+pub(crate) fn replace_atomic(dest: &Path, body: &[u8]) -> std::io::Result<()> {
+    replace_atomic_with(
+        dest,
+        body,
+        |tmp, body| std::fs::write(tmp, body),
+        |tmp, dest| std::fs::rename(tmp, dest),
+    )
+}
+
+fn replace_atomic_with(
+    dest: &Path,
+    body: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let tmp = temp_sibling(dest);
+    write(&tmp, body)
+        .and_then(|()| rename(&tmp, dest))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
 #[tauri::command]
 pub fn add_stage_scenes(project: String) -> Result<Vec<String>, String> {
     add_stage_scenes_from(
@@ -398,5 +423,43 @@ mod tests {
                 "`{file}` still has a `{{{{` placeholder"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_replace_leaves_no_temp_and_keeps_the_target() {
+        use std::io::{Error, ErrorKind};
+        let dir = std::env::temp_dir().join(format!("ludion-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("f.txt");
+        std::fs::write(&dest, "old").unwrap();
+        let entries = || std::fs::read_dir(&dir).unwrap().count();
+
+        // A write that fails part way, as a full disk does.
+        let err = replace_atomic_with(
+            &dest,
+            b"new",
+            |tmp, body| {
+                std::fs::write(tmp, &body[..1])?;
+                Err(Error::new(ErrorKind::StorageFull, "disk full"))
+            },
+            |_, _| unreachable!("renamed after a failed write"),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "disk full");
+        assert_eq!(entries(), 1);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+
+        let err = replace_atomic_with(
+            &dest,
+            b"new",
+            |tmp, body| std::fs::write(tmp, body),
+            |_, _| Err(Error::new(ErrorKind::PermissionDenied, "locked")),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "locked");
+        assert_eq!(entries(), 1);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

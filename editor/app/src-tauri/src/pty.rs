@@ -570,13 +570,7 @@ pub fn write_editor_context(cwd: String, json: String) -> Result<(), String> {
     let dir = Path::new(&cwd).join(".ludion");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let target = dir.join("editor-context.json");
-    let tmp = crate::project::temp_sibling(&target);
-    std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })?;
-    Ok(())
+    crate::project::replace_atomic(&target, json.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Read a UTF-8 text file for the frontend. Deliberately dumb: the drawer uses it to
@@ -649,12 +643,7 @@ pub fn write_editor_file(
         })?;
         return file_mtime_ms(target).map(|mtime_ms| FileStat { mtime_ms });
     }
-    let tmp = crate::project::temp_sibling(target);
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })?;
+    crate::project::replace_atomic(target, text.as_bytes()).map_err(|e| e.to_string())?;
     file_mtime_ms(target).map(|mtime_ms| FileStat { mtime_ms })
 }
 

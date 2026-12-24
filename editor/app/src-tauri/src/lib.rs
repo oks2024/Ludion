@@ -3,6 +3,7 @@ mod confine;
 mod files;
 // `gen` is a reserved keyword in Rust 2024, so the module spells out what it drives.
 mod generation;
+mod menu;
 mod project;
 mod pty;
 mod stage;
@@ -21,7 +22,12 @@ const CHILD_EXIT_GRACE: Duration = Duration::from_secs(5);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Only macOS: elsewhere a menu would add a menu bar to the window.
+    if cfg!(target_os = "macos") {
+        builder = builder.menu(menu::build).on_menu_event(menu::on_event);
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -78,4 +84,29 @@ pub fn run() {
                 app.state::<pty::AppPtyRegistry>().shutdown(PTY_EXIT_GRACE);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    /// A close listener in the webview holds the window open until it calls `destroy`.
+    #[test]
+    fn the_main_window_may_be_closed_and_destroyed_from_the_front_end() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let granted = |name: &str| {
+            capability["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == name)
+        };
+        // `core:default` carries the event listen and unlisten permissions.
+        for name in [
+            "core:default",
+            "core:window:allow-close",
+            "core:window:allow-destroy",
+        ] {
+            assert!(granted(name), "missing permission {name}");
+        }
+    }
 }
