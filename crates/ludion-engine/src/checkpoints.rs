@@ -16,10 +16,9 @@ use std::sync::Arc;
 
 use ludion_core::codes::code;
 use ludion_core::collections::StableSet;
-use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::{FrameIndex, GameClock};
-use ludion_protocol::event::{Event, LogEvent, SceneChangeKind, SceneChangedData};
+use ludion_protocol::event::{Event, SceneChangeKind, SceneChangedData};
 use ludion_protocol::hash::WireHash;
 use ludion_protocol::restore::RestoreEntry;
 use schemars::JsonSchema;
@@ -1155,8 +1154,7 @@ impl Engine {
                     .with_help(
                         "the file is kept; `discard_file` removes it, and `load_file` backs it up",
                     );
-                    console::error_line(&diagnostic);
-                    self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
+                    self.announce(diagnostic);
                     (Some(refused.kind), refused.header)
                 }
             };
@@ -1371,8 +1369,7 @@ impl Engine {
     /// Reports an `L4208`/`L4209` on both sinks (stderr and the `log` channel) and keeps it as the
     /// last disk error.
     fn report_disk(&mut self, diagnostic: Diagnostic, refusal: Option<RefusalKind>) {
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.announce(diagnostic.clone());
         // The disk state is the live run's: a playback reports, but leaves it as it found it.
         if !self.is_playback()
             && let Some(state) = self.checkpoints.as_mut()

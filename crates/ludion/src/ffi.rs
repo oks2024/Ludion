@@ -40,8 +40,8 @@
 //! its verdict to the console; a foreign argument only warns. The same build binds the wire listener
 //! on loopback `9411`, as [`launch`](crate::launch) does. An argv mode, a wire `engine.shutdown` or a
 //! failed boot ends the engine while the app stays alive: `ludion_ended` is how a host learns that
-//! and stops. A fatal render fault (a lost device, a dead surface) counts too: `ludion_ended`
-//! prints it once, and `ludion_stop` then returns 1.
+//! and stops. A fatal render fault (a lost device, a dead surface) counts too: the engine prints
+//! it, `ludion_ended` turns true, and `ludion_stop` then returns 1.
 //!
 //! Only UIKit is named as a surface kind: every other shell uses the Rust API.
 //!
@@ -485,7 +485,7 @@ fn transition_queued(result: Result<(), Diagnostic>) -> bool {
 }
 
 /// Whether the engine has ended on its own — an argv mode finished, a wire `engine.shutdown`, a
-/// failed boot, a fatal render fault (a lost device, a dead surface; printed once and then
+/// failed boot, a fatal render fault (a lost device, a dead surface; printed by the engine and
 /// reported by [`ludion_stop`] as a failure); `false` for a null handle or a live engine. The
 /// handle still needs [`ludion_stop`].
 ///
@@ -500,8 +500,7 @@ pub unsafe extern "C" fn ludion_ended(handle: *mut LudionEmbed) -> bool {
     if embed.faulted.load(Ordering::Relaxed) {
         return true;
     }
-    if let Ok(fault) = embed.engine.render_fault().try_recv() {
-        console::error_line(&fault);
+    if embed.engine.render_fault().try_recv().is_ok() {
         embed.faulted.store(true, Ordering::Relaxed);
         return true;
     }
@@ -627,7 +626,7 @@ pub unsafe extern "C" fn ludion_stop(handle: *mut LudionEmbed) -> i32 {
 
 #[cfg(test)]
 #[allow(clippy::undocumented_unsafe_blocks)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::embed::test_game::{builder, content_root};
     use ludion_engine::QualitySetting;
@@ -718,13 +717,12 @@ mod tests {
         }
     }
 
-    /// A fatal render fault ends the engine for a native host: `ludion_ended` turns true and
-    /// `ludion_stop` reports failure.
+    /// Polls `embedded` through the C surface until `ludion_ended` turns true, then stops it, which
+    /// reports the failure.
     #[cfg(feature = "wire")]
-    #[test]
-    fn a_render_fault_ends_the_engine_for_a_native_host() {
+    pub(crate) fn poll_until_ended(embedded: Embedded) {
         let handle = Box::into_raw(Box::new(LudionEmbed {
-            engine: crate::embed::test_game::start_faulted("ffi-faulted"),
+            engine: embedded,
             labels: vec![],
             faulted: AtomicBool::new(false),
         }));
@@ -735,6 +733,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(unsafe { ludion_stop(handle) }, 1);
+    }
+
+    /// A fatal render fault ends the engine for a native host: `ludion_ended` turns true and
+    /// `ludion_stop` reports failure.
+    #[cfg(feature = "wire")]
+    #[test]
+    fn a_render_fault_ends_the_engine_for_a_native_host() {
+        poll_until_ended(crate::embed::test_game::start_faulted("ffi-faulted"));
     }
 
     fn step_hash(embed: &Embedded) -> WireHash {

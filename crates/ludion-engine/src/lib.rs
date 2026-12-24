@@ -165,6 +165,7 @@ mod render_view;
 mod replay;
 mod replay_compat;
 mod replay_playback;
+mod reported;
 mod residue_store;
 pub mod restore_observer;
 mod root_motion;
@@ -473,6 +474,7 @@ pub use replay_playback::{
     PlaybackControls, PlaybackInput, PlaybackOutcome, PlaybackSpeed, ReplayEntry, ReplayPlayback,
     ReplayPlaybackConfig,
 };
+pub use reported::{ReportedDiagnostic, ReportedDiagnostics};
 pub use residue_store::ResidueStore;
 pub use root_motion::{RootMotion, root_motion_delta};
 pub use rumble::{Rumble, RumbleEffect};

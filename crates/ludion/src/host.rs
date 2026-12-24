@@ -135,8 +135,8 @@ pub fn host_scene(engine: Engine, addr: &str, opts: HostOptions) -> ExitCode {
 /// ending on its own — a failed boot, a wire or in-process `engine.shutdown` — then stops it and
 /// returns its exit code. The one wait every headless shell shares; it installs the process's Ctrl-C
 /// handler, so a host calls it at most once. A `supervisor` message ([`stdin_closed`], or a channel
-/// that never fires) stops it the same way. A fatal render fault (a lost device, a dead surface)
-/// is printed once and stops it with a failure exit code.
+/// that never fires) stops it the same way. A fatal render fault (a lost device, a dead surface),
+/// which the engine has printed, stops it with a failure exit code.
 #[cfg(any(feature = "wire", not(feature = "window"), test))]
 pub(crate) fn host_until_stopped(
     embedded: Embedded,
@@ -155,22 +155,15 @@ pub(crate) fn host_until(
 ) -> ExitCode {
     let ended = embedded.ended();
     let render_fault = embedded.render_fault();
-    let fault = crossbeam_channel::select! {
-        recv(ctrl_c) -> _ => None,
-        recv(ended) -> _ => None,
-        recv(supervisor) -> _ => None,
+    let faulted = crossbeam_channel::select! {
+        recv(ctrl_c) -> _ => false,
+        recv(ended) -> _ => false,
+        recv(supervisor) -> _ => false,
         // `Err` means the engine dropped its sender: the host is ending, like `ended`.
-        recv(render_fault) -> fault => fault.ok(),
+        recv(render_fault) -> fault => fault.is_ok(),
     };
-    if let Some(diagnostic) = &fault {
-        console::error_line(diagnostic);
-    }
     let code = embedded.stop();
-    if fault.is_some() {
-        ExitCode::FAILURE
-    } else {
-        code
-    }
+    if faulted { ExitCode::FAILURE } else { code }
 }
 
 /// Fires once the process's stdin reaches EOF — the supervising process holding the write end died

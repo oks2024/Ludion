@@ -73,6 +73,7 @@ mod dump_graph_snapshot;
 mod egress;
 mod extract;
 mod far_extent_scene;
+mod fault_stderr;
 mod font_draw;
 mod font_layout_parity;
 mod font_reload;

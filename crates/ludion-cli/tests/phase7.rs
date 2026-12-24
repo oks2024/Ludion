@@ -131,6 +131,27 @@ fn wait_line(
     }
 }
 
+/// Waits, for at most 10 s, for the end of the output of a `dev` that has been killed. On Windows the
+/// game inherits dev's stdout pipe, so the stream ends only once the game, which stops in order
+/// after dev is gone, has exited: the test does not end while a game still runs.
+fn wait_for_end_of_output(lines: &Receiver<String>) {
+    let mut polls = 100;
+    loop {
+        match lines.recv_timeout(Duration::from_millis(100)) {
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                polls -= 1;
+                assert!(
+                    polls > 0,
+                    "a game process is still running 10 s after `ludion dev` ended: it, or another \
+                     process dev started, still holds dev's output open"
+                );
+            }
+        }
+    }
+}
+
 /// Overwrites the scaffold's `PLAYER_SPEED` constant (in `src/components.rs`) — a real code change
 /// that recompiles. Mirrors
 /// `tests/dev.rs`'s helper of the same name.
@@ -278,6 +299,7 @@ fn dev_loop_time_meets_the_five_second_exit_criterion() {
     drop(client);
     let _ = dev.kill();
     let _ = dev.wait();
+    wait_for_end_of_output(&lines);
     let _ = std::io::stdout().flush();
 
     // The exit criterion is asserted only in release — see the module docs on why this mirrors

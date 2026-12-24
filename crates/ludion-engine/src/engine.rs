@@ -96,6 +96,7 @@ use crate::replay_playback::{
     ActivePlayback, PlaybackControls, PlaybackHook, PlaybackInput, PlaybackOutcome, PlaybackPlan,
     PlaybackSpeed, ReplayEntry, ReplayPlayback, ReplayPlaybackState, SavedHost,
 };
+use crate::reported::{FirstPrint, ReportedDiagnostics};
 use crate::restore_observer::{RestoreObserver, RestorePhase};
 use crate::run_recording::{
     ActiveRun, RUN_RECORDING_LOG_CAPACITY, RunRecording, RunRecordingEntry, RunRecordingRequest,
@@ -599,6 +600,9 @@ pub struct Engine {
     render_fault_notify: Option<crossbeam_channel::Sender<Diagnostic>>,
     /// A fault the live loop absorbs on its next pass; see [`Engine::queue_render_fault`].
     queued_render_fault: Option<Diagnostic>,
+    /// Set for good by [`run_live`](crate::live::run_live): the one host whose system panics the
+    /// engine prints.
+    live_host: bool,
     /// An optional one-directional sender to the playback sink, wired by a host
     /// ([`set_audio_sender`](Engine::set_audio_sender)). Each drained message is forwarded here for
     /// playback; `None` for a headless/test engine, which still fills the [`audio_log`](Engine::audio_log).
@@ -840,6 +844,9 @@ struct SessionState {
     /// (an empty set when the text is not inline or does not parse — every record then reads as
     /// code-spawned, which respawns, the answer that never loses state).
     authored_names: Option<StableSet<String>>,
+    /// What the engine reported in the loaded world, and which faults are already on stderr.
+    /// Cleared with the other logs when a world is loaded or restored.
+    reported: ReportedDiagnostics,
 }
 
 impl SessionState {
@@ -855,6 +862,7 @@ impl SessionState {
         self.last_transition_error = None;
         self.last_transition_report = None;
         self.last_system_panic = None;
+        self.reported.clear();
     }
 
     /// A fresh session — drop every log, the doc-reload set **and** the scene residue. The
@@ -1116,6 +1124,7 @@ impl Engine {
             shutdown_notify: None,
             render_fault_notify: None,
             queued_render_fault: None,
+            live_host: false,
             audio_sender: None,
             audible_emitters: StableMap::new(),
             audio_zones: ZoneState::default(),
@@ -2328,7 +2337,7 @@ impl Engine {
     }
 
     /// The frame-boundary drains every tick primitive performs after the driver advances: the caught
-    /// system panic — which short-circuits the rest, see
+    /// system panic — which short-circuits the rest but for what was already reported, see
     /// [`drain_system_panic`](Engine::drain_system_panic) — then the game's own reported
     /// [`Diagnostics`](crate::Diagnostics), audio, profile saves, run-save requests, a requested residue clear, a
     /// requested quit, and a pending scene switch. Returns whether a panic short-circuited the
@@ -2433,14 +2442,90 @@ impl Engine {
             _ => return,
         };
         for diagnostic in reported {
-            console::error_line(&diagnostic);
+            self.announce(diagnostic);
+        }
+    }
+
+    /// Reports `diagnostic`: stderr, the `log` channel and the session's list. Each caller keeps
+    /// its own rule for saying a thing once; a fault that repeats by itself goes through
+    /// [`announce_fault`](Engine::announce_fault).
+    pub(crate) fn announce(&mut self, diagnostic: Diagnostic) {
+        console::error_line(&diagnostic);
+        self.deliver(diagnostic, true, true);
+    }
+
+    /// Reports a fault that can repeat: on stderr only if `stderr` and the latch has not seen
+    /// `key` since the world was loaded (see [`ReportedDiagnostics::first_print`]), on the `log`
+    /// channel if `event`. It is listed with every event, and also when stderr sees it for the
+    /// first time.
+    pub(crate) fn announce_fault(
+        &mut self,
+        key: &str,
+        diagnostic: Diagnostic,
+        event: bool,
+        stderr: bool,
+    ) {
+        let mut first = false;
+        if stderr {
+            match self.session.reported.first_print(key, diagnostic.code) {
+                FirstPrint::Yes => {
+                    first = true;
+                    console::error_line(&diagnostic);
+                }
+                FirstPrint::LastLine => console::error_line(
+                    "further render failures are not shown on stderr until a scene is loaded; the \
+                     log channel still carries them",
+                ),
+                FirstPrint::No => {}
+            }
+        }
+        self.deliver(diagnostic, event, event || first);
+    }
+
+    /// The `log` channel and the session's list; printing is the two callers' own.
+    fn deliver(&mut self, diagnostic: Diagnostic, event: bool, listed: bool) {
+        if listed {
+            self.session.reported.add(diagnostic.clone());
+        }
+        if event {
             self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
         }
     }
 
-    /// Takes the `L4007` diagnostic the driver holds for a caught system panic, adds an `Error` log
-    /// event, and pauses. Returns whether one was found, so the tick's remaining frame-boundary work is
-    /// skipped.
+    /// What the engine has reported since the current world was loaded or restored.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let engine = ludion_engine::Engine::new();
+    /// assert!(engine.reported_diagnostics().entries().is_empty());
+    /// ```
+    pub fn reported_diagnostics(&self) -> &ReportedDiagnostics {
+        &self.session.reported
+    }
+
+    /// Marks the engine as run by the live loop, which prints a system panic itself. A caller that
+    /// drives ticks takes the panic instead ([`take_system_panic`](Engine::take_system_panic)).
+    pub(crate) fn set_live_host(&mut self) {
+        self.live_host = true;
+    }
+
+    /// Takes the reported list and the latch out of the session, for a restore that rewinds the
+    /// same world; [`put_reported`](Engine::put_reported) gives them back.
+    pub(crate) fn take_reported(&mut self) -> ReportedDiagnostics {
+        std::mem::take(&mut self.session.reported)
+    }
+
+    pub(crate) fn put_reported(&mut self, reported: ReportedDiagnostics) {
+        self.session.reported = reported;
+    }
+
+    /// Takes the `L4007` diagnostic the driver holds for a caught system panic, reports it and
+    /// pauses. Returns whether one was found, so the tick's remaining frame-boundary work is
+    /// skipped. What systems reported before the panic goes out first: it is the likely cause.
+    ///
+    /// Only a live host's own run prints the panic: whoever else drives ticks takes it and says
+    /// it, and a playback reproducing a recorded panic is not a failure.
     ///
     /// The skip is the point. Those drains read the world the panic left half-written, and one of
     /// them — [`drain_scene_switch`](Engine::drain_scene_switch) — rebuilds it outright, which would
@@ -2453,7 +2538,14 @@ impl Engine {
         let Some(diagnostic) = self.driver.take_system_panic() else {
             return false;
         };
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.emit_pending_diagnostics();
+        // The message names its tick, which would make every repeat a new fault to the latch.
+        let tick = self.frame().as_u64().saturating_sub(1);
+        let key = diagnostic
+            .message
+            .replacen(&format!(" on frame {tick}"), "", 1);
+        let stderr = self.live_host && !self.is_playback();
+        self.announce_fault(&key, diagnostic.clone(), true, stderr);
         self.session.last_system_panic = Some(diagnostic);
         self.driver.pause();
         true
@@ -3348,8 +3440,7 @@ impl Engine {
             Diagnostic::new(ludion_core::codes::code::PROFILE_SAVE_FAILED, message).with_help(help);
         // Both sinks, once per failed save — a save is an explicit game request, so there is no
         // per-frame flood to latch against (the `drain_diagnostics` pair).
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.announce(diagnostic.clone());
         self.session.profile_save_error = Some(diagnostic);
     }
 
@@ -3862,8 +3953,7 @@ impl Engine {
     /// the last run-save error.
     fn report_run_save(&mut self, code: DiagnosticCode, message: String, help: &str) {
         let diagnostic = Diagnostic::new(code, message).with_help(help);
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.announce(diagnostic.clone());
         self.session.run_save_error = Some(diagnostic);
     }
 
@@ -4384,10 +4474,12 @@ impl Engine {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => self.playback_failed(
-                format!("replay `{name}` not deleted: {}: {error}", path.display()),
-                "check that the file is not open elsewhere and the directory is writable",
-            ),
+            Err(error) => {
+                self.playback_failed(
+                    format!("replay `{name}` not deleted: {}: {error}", path.display()),
+                    "check that the file is not open elsewhere and the directory is writable",
+                );
+            }
         }
     }
 
@@ -4708,6 +4800,7 @@ impl Engine {
         self.driver
             .world_mut()
             .remove_resource::<ludion_sim::actions::Actions>();
+        let mut return_failure = None;
         match self.load_scene_with_profile(return_text.clone(), &return_to, profile_text.clone()) {
             Ok(_) => {
                 self.set_scene_base(resolved, return_text);
@@ -4717,10 +4810,10 @@ impl Engine {
                 let detail = errors
                     .first()
                     .map_or_else(String::new, |d| d.message.clone());
-                self.playback_failed(
+                return_failure = Some(self.playback_failed(
                     format!("return scene `{return_to}` did not load: {detail}"),
                     "the scene from before the replay was reloaded instead",
-                );
+                ));
                 if let Some(text) = fallback_text
                     && self.load_scene_with_profile(text, "", profile_text).is_ok()
                 {
@@ -4746,6 +4839,14 @@ impl Engine {
             request_id: None,
         }));
         self.driver.set_speed(speed);
+        // A load empties the list: the failure that ended the playback and a failed return load
+        // stay in it, in that order.
+        if let PlaybackOutcome::Failed { diagnostic, .. } = &outcome {
+            self.session.reported.add_unless_listed(diagnostic.clone());
+        }
+        if let Some(failure) = return_failure {
+            self.session.reported.add_unless_listed(failure);
+        }
         if let Some(state) = self.replay_playback.as_mut() {
             state.last_outcome = Some(outcome);
         }
@@ -4768,19 +4869,19 @@ impl Engine {
     }
 
     /// Reports an `L1405` and keeps it as the last playback error.
-    fn playback_failed(&mut self, message: String, help: &str) {
+    fn playback_failed(&mut self, message: String, help: &str) -> Diagnostic {
         let diagnostic = self.playback_note(message, help);
         if let Some(state) = self.replay_playback.as_mut() {
-            state.error = Some(diagnostic);
+            state.error = Some(diagnostic.clone());
         }
+        diagnostic
     }
 
     /// Reports an `L1405` on both sinks.
     fn playback_note(&mut self, message: String, help: &str) -> Diagnostic {
         let diagnostic =
             Diagnostic::new(code::REPLAY_PLAYBACK_FAILED, message).with_help(help.to_string());
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.announce(diagnostic.clone());
         diagnostic
     }
 
@@ -4824,8 +4925,7 @@ impl Engine {
     fn run_recording_failed(&mut self, message: String, help: &str) {
         let diagnostic =
             Diagnostic::new(code::RUN_RECORDING_FAILED, message).with_help(help.to_string());
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.announce(diagnostic.clone());
         if let Some(state) = self.run_recording.as_mut() {
             state.error = Some(diagnostic);
         }
@@ -5090,9 +5190,8 @@ impl Engine {
     fn report_transition(&mut self, outcome: Option<Diagnostic>) {
         let line = outcome.as_ref().map(ToString::to_string);
         if line != self.session.last_transition_report {
-            if let (Some(line), Some(diagnostic)) = (&line, &outcome) {
-                console::error_line(line);
-                self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+            if let Some(diagnostic) = &outcome {
+                self.announce(diagnostic.clone());
             }
             self.session.last_transition_report = line;
         }
@@ -5579,8 +5678,7 @@ impl Engine {
             return;
         };
         let diagnostic = Diagnostic::new(code::INPUT_BINDINGS_SAVE_FAILED, message).with_help(help);
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.announce(diagnostic.clone());
         self.input_bindings_save_error = Some(diagnostic);
     }
 
@@ -5862,8 +5960,7 @@ impl Engine {
             return;
         };
         let diagnostic = Diagnostic::new(code::SETTINGS_SAVE_FAILED, message).with_help(help);
-        console::error_line(&diagnostic);
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
+        self.announce(diagnostic);
     }
 
     /// Installs a fresh (empty) [`DebugDraw`](crate::DebugDraw) resource into the current world. Called
@@ -7029,6 +7126,10 @@ impl Engine {
     /// subscription-visible copy is the `Error` log event pushed at the same moment, which is how a
     /// wire client watching a free-running sim discovers the auto-pause; the run-state itself reads
     /// `Paused` from then on.
+    ///
+    /// Only the live loop ([`run_live`](crate::live::run_live)) prints a panic to stderr. Code that
+    /// drives ticks itself takes the panic (from here, or as the `Err` of `sim.step`) and returns
+    /// or prints it, once.
     pub fn take_system_panic(&mut self) -> Option<Diagnostic> {
         self.session.last_system_panic.take()
     }
@@ -7577,8 +7678,9 @@ impl Engine {
     }
 
     /// Arms the host channel a fatal render fault is reported on: a lost device (`L2011`) or a dead
-    /// window surface (`L2007`). The live loop stops rendering and reports the fault once, so the
-    /// host can end the session. A host installs this before the engine moves onto the sim thread.
+    /// window surface (`L2007`). The live loop stops rendering, prints the fault and reports it
+    /// once, so the host can end the session; the host does not print it. A host installs this
+    /// before the engine moves onto the sim thread.
     pub fn arm_render_fault_notify(&mut self, notify: crossbeam_channel::Sender<Diagnostic>) {
         self.render_fault_notify = Some(notify);
     }
@@ -7604,7 +7706,7 @@ impl Engine {
                 PresenterNote::Probes(resolved) => self.note_probe_resolve(&resolved),
                 PresenterNote::RefusedMeshes(refused) => self.note_refused_meshes(&refused),
                 PresenterNote::Log(diag) => {
-                    self.push_event(Event::Log(LogEvent::from_diagnostic(diag)));
+                    self.announce_fault(&diag.to_string(), diag, true, true);
                 }
                 PresenterNote::Fault(diag) => {
                     fault.get_or_insert(diag);
@@ -7614,8 +7716,8 @@ impl Engine {
         fault
     }
 
-    /// Reports a fatal render fault to an armed host. A full or closed channel is fine: the host
-    /// needs one report.
+    /// Tells an armed host of a fatal render fault, which the engine has printed. A full or
+    /// closed channel is fine: the host needs one report.
     pub(crate) fn report_render_fault(&self, fault: &Diagnostic) {
         if let Some(notify) = &self.render_fault_notify {
             let _ = notify.try_send(fault.clone());
@@ -7895,6 +7997,7 @@ impl Engine {
                         crate::camera_latch::collect(world, (width, height), scene.origin)
                     })
                     .flatten(),
+                world: self.session.reported.world(),
             });
         }
         if !readback {

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Trace = Vec<(FrameIndex, WorldHash)>;
 
@@ -191,6 +191,150 @@ fn playback_reaches_the_replay_hashes_of_the_file() {
     );
     assert_eq!(engine.frame(), FrameIndex::ZERO, "back at a fresh hub");
     assert_eq!(tally_sum(&mut engine), 0);
+}
+
+/// Panics once armed, which the recording of the replay never saw.
+static DOOMED: AtomicBool = AtomicBool::new(false);
+
+fn doom(_: &mut World, _: &SystemCtx) {
+    assert!(!DOOMED.load(Ordering::SeqCst), "doomed");
+}
+
+#[test]
+fn a_failed_playback_leaves_its_cause_in_the_list() {
+    let dir = fresh_dir("failed-cause");
+    let doomed = || game(&dir, true, None).system("doom", doom);
+    let mut engine = boot(doomed());
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("run");
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+
+    let mut engine = boot(doomed());
+    start(&mut engine, "run");
+    DOOMED.store(true, Ordering::SeqCst);
+    for _ in 0..10 {
+        if engine.playing().is_none() {
+            break;
+        }
+        engine.advance_live();
+    }
+    let Some(PlaybackOutcome::Failed { diagnostic, .. }) = outcome(&engine) else {
+        panic!("the playback fails: {:?}", outcome(&engine));
+    };
+    let entries = engine.reported_diagnostics().entries();
+    assert!(
+        entries.iter().any(|entry| entry.diagnostic == diagnostic),
+        "{entries:?}"
+    );
+}
+
+/// Records a run whose playback then panics, and starts that playback on an engine that returns to
+/// `back.yaml`, which is no scene. `scene` loads the hub first, giving the return a scene to fall
+/// back to. Runs the playback to its end and returns the engine.
+fn fail_twice(dir: &Path, scene: bool) -> Engine {
+    std::fs::write(dir.join("back.yaml"), "not a scene\n").unwrap();
+    let doomed = || game(dir, true, None).system("doom", doom);
+    let mut engine = boot(doomed());
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("run");
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+
+    let mut engine = doomed().build().expect("boots");
+    if scene {
+        engine.load_inline_scene(HUB).unwrap();
+    }
+    playback(&mut engine).play("run", "back.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"), "{:?}", outcome(&engine));
+    DOOMED.store(true, Ordering::SeqCst);
+    for _ in 0..10 {
+        if engine.playing().is_none() {
+            break;
+        }
+        engine.advance_live();
+    }
+    engine
+}
+
+/// The listed `L1405`s, oldest first: each message with how often it was listed.
+fn listed_failures(engine: &Engine) -> Vec<(String, u64)> {
+    engine
+        .reported_diagnostics()
+        .entries()
+        .iter()
+        .filter(|entry| entry.diagnostic.code.as_str() == "L1405")
+        .map(|entry| (entry.diagnostic.message.clone(), entry.times))
+        .collect()
+}
+
+/// The playback's own failure, then the failed return load, each listed once.
+fn assert_both_failures(engine: &Engine) {
+    let Some(PlaybackOutcome::Failed { diagnostic, .. }) = outcome(engine) else {
+        panic!("the playback fails: {:?}", outcome(engine));
+    };
+    let entries = engine.reported_diagnostics().entries();
+    let cause = entries
+        .iter()
+        .position(|entry| entry.diagnostic == diagnostic)
+        .unwrap_or_else(|| panic!("the cause is listed: {entries:?}"));
+    let load = entries
+        .iter()
+        .position(|entry| entry.diagnostic.message.contains("did not load"))
+        .unwrap_or_else(|| panic!("the failed return load is listed: {entries:?}"));
+    assert!(cause < load, "{entries:?}");
+    assert_eq!(
+        (entries[cause].times, entries[load].times),
+        (1, 1),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn a_return_scene_that_does_not_load_stays_in_the_list() {
+    let dir = fresh_dir("return-fails");
+    std::fs::write(dir.join("back.yaml"), "not a scene\n").unwrap();
+    record(&dir, "run", None);
+    let mut engine = boot(game(&dir, true, None));
+    playback(&mut engine).play("run", "back.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"), "{:?}", outcome(&engine));
+    engine.stop_playback();
+    let listed = listed_failures(&engine);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].0.contains("did not load"), "{listed:?}");
+    assert_eq!(listed[0].1, 1, "{listed:?}");
+}
+
+#[test]
+fn a_failed_playback_and_return_are_both_listed_in_order() {
+    assert_both_failures(&fail_twice(&fresh_dir("both-fail"), true));
+}
+
+#[test]
+fn with_no_scene_to_fall_back_to_each_failure_is_listed_once() {
+    assert_both_failures(&fail_twice(&fresh_dir("nothing-loads"), false));
 }
 
 #[test]

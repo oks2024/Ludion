@@ -1278,6 +1278,28 @@ mod wire {
     }
 
     #[test]
+    fn a_seek_keeps_what_was_reported() {
+        let mut beat = wire_boot("wire-seek-reported");
+        let player = wire_play(&mut beat, BEAT);
+        ludion_engine::diagnostics::report(
+            beat.engine.world_mut(),
+            code::SEQUENCE_UNKNOWN,
+            "cause",
+            "reported before the seek",
+        );
+        run(&mut beat.engine, step_cmd(5)).unwrap();
+        // Numbers, not `times`: the seek runs ticks again, and they may report again.
+        let listed = |engine: &Engine| -> Vec<u64> {
+            let entries = engine.reported_diagnostics().entries();
+            entries.iter().map(|entry| entry.number).collect()
+        };
+        let before = listed(&beat.engine);
+        assert!(!before.is_empty());
+        run(&mut beat.engine, seek_cmd(player, 2)).unwrap();
+        assert_eq!(listed(&beat.engine), before);
+    }
+
+    #[test]
     fn play_refuses_what_it_cannot_start_and_spawns_nothing() {
         let mut beat = wire_boot("wire-play-errors");
         let before = hash(&mut beat.engine);

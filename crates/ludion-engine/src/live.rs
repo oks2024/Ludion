@@ -60,7 +60,7 @@ use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::panic_payload_text;
-use ludion_protocol::event::{Event, LogEvent};
+use ludion_protocol::event::Event;
 use ludion_protocol::perf::MAX_CAPTURE_WALL_SECONDS;
 use ludion_protocol::{Channel, Command, EventMessage, RequestId, ResponseBody};
 use ludion_sim::{RunState, Speed};
@@ -323,6 +323,7 @@ pub fn run_live(
     egress: Option<EgressChannels>,
 ) -> Result<(), Diagnostic> {
     shutdown.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
+    engine.set_live_host();
     live_loop(&mut engine, intake, &shutdown, egress);
     // The engine (wgpu, a recording's flush) drops after this store, so a stop that hangs there is
     // reported as winding down rather than as "between steps".
@@ -959,8 +960,8 @@ fn discard_undeliverable_events(engine: &mut Engine, has_transport: bool) {
 /// windowed host with nobody subscribed pays no sim-side render and no readback at all.
 ///
 /// A lost device (`L2011`) or a dead window surface (`L2007`) latches the same no-render state and
-/// is reported once to an armed host ([`Engine::arm_render_fault_notify`]), which ends the session;
-/// the sim never ends itself.
+/// is printed here, then reported once to an armed host ([`Engine::arm_render_fault_notify`]),
+/// which ends the session; the sim never ends itself.
 ///
 /// Any render failure but a missing GPU — a missing texture (`L1101`), a bad extract — is *loud*:
 /// the diagnostic is rendered into an error-level [`Event::Log`] pushed to the event outbox, so any
@@ -1102,9 +1103,10 @@ fn absorb_render_failure(engine: &mut Engine, state: &mut EgressState, diag: Dia
     // A lost device (`L2011`) or a dead window surface (`L2007`) never recovers: latch no-render so
     // the dead GPU is not re-extracted every pass, and tell an armed host once. The session keeps
     // simulating; ending it is the window host's call, never the sim thread's.
-    if diag.code == code::RENDER_DEVICE_LOST || diag.code == code::WINDOW_PRESENTATION_UNAVAILABLE {
+    let fatal =
+        diag.code == code::RENDER_DEVICE_LOST || diag.code == code::WINDOW_PRESENTATION_UNAVAILABLE;
+    if fatal {
         state.gpu_unavailable = true;
-        engine.report_render_fault(&diag);
     }
     // Any failure but a missing adapter (a missing texture `L1101`, a bad extract, a readback error
     // `L2005`, and the fatal faults above): surface it loudly on the `log` channel rather than
@@ -1112,8 +1114,15 @@ fn absorb_render_failure(engine: &mut Engine, state: &mut EgressState, diag: Dia
     // pass, and a frozen stream should not become a flood of log spam. The frame stays dirty, and
     // the disk retry is bounded by the cache's failure memo (see the `asset_cache` module docs).
     let rendered = diag.to_string();
-    if state.last_render_error.as_deref() != Some(rendered.as_str()) {
-        engine.push_event(Event::Log(LogEvent::from_diagnostic(diag)));
+    let event = state.last_render_error.as_deref() != Some(rendered.as_str());
+    // The stderr latch is asked on every failing pass: after a load `last_render_error` can still
+    // hold this failure, and the new world must print it.
+    engine.announce_fault(&rendered, diag.clone(), event, true);
+    // After the print: a host told of the fault may end the process at once.
+    if fatal {
+        engine.report_render_fault(&diag);
+    }
+    if event {
         state.last_render_error = Some(rendered);
     }
 }
@@ -1822,6 +1831,22 @@ mod tests {
         observe_frames_epoch(&mut state, next);
         absorb_render_failure(&mut engine, &mut state, fault(code::RENDER_DEVICE_LOST));
         assert_eq!(logs(&mut engine), 1);
+    }
+
+    #[test]
+    fn a_failure_logged_again_takes_one_place_in_the_list() {
+        let (mut state, _rx, mut engine) = absorbed(fault(code::RENDER_READBACK_FAILED));
+        state.last_render_error = None;
+        absorb_render_failure(&mut engine, &mut state, fault(code::RENDER_READBACK_FAILED));
+        let logs = engine
+            .take_events()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Log(_)))
+            .count();
+        assert_eq!(logs, 2);
+        let entries = engine.reported_diagnostics().entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].times, 2);
     }
 
     #[test]

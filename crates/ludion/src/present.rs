@@ -240,11 +240,22 @@ pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowR
         )));
         return ExitCode::FAILURE;
     }
-    if let Some(diagnostic) = fatal {
-        console::error_line(diagnostic);
-        return ExitCode::FAILURE;
+    match fatal {
+        Some(Fatal::Host(diagnostic)) => {
+            console::error_line(diagnostic);
+            ExitCode::FAILURE
+        }
+        Some(Fatal::Engine) => ExitCode::FAILURE,
+        None => stopped,
     }
-    stopped
+}
+
+/// Why the window host fails.
+enum Fatal {
+    /// A fatal render fault, which the engine has printed.
+    Engine,
+    /// The host's own (window, surface, boot), printed at teardown.
+    Host(Diagnostic),
 }
 
 /// Which host the window serves; only the title differs.
@@ -270,8 +281,8 @@ impl WindowRole {
 enum HostEvent {
     /// Ctrl-C fired: ask the host to stop.
     Stop,
-    /// The engine reported a fatal render fault: stop, and print it on exit.
-    RenderFault(Diagnostic),
+    /// The engine reported a fatal render fault, already printed: stop and fail.
+    RenderFault,
     /// The boot thread has ended, however it did: exit the loop.
     Ended,
     /// The game asked for a pointer grab mode.
@@ -313,8 +324,8 @@ struct App {
     gamepad: Option<JoinHandle<()>>,
     forwarder: Option<JoinHandle<()>>,
     waiter: Option<JoinHandle<()>>,
-    /// Set when a fatal error ends the loop; printed by [`host_windowed`].
-    fatal: Option<Diagnostic>,
+    /// Set when a fatal error ends the loop; [`host_windowed`] reports it.
+    fatal: Option<Fatal>,
     /// Armed by the first stop request, for `stop_grace`.
     stop_timer: StopTimer,
     stop_grace: Duration,
@@ -578,11 +589,9 @@ impl App {
         }
     }
 
-    /// Records a fatal diagnostic; the first one wins.
+    /// Records a failure of the host's own; the first failure wins.
     fn record_fatal(&mut self, diagnostic: Diagnostic) {
-        if self.fatal.is_none() {
-            self.fatal = Some(diagnostic);
-        }
+        self.fatal.get_or_insert(Fatal::Host(diagnostic));
     }
 
     /// Routes a device event to the forwarder channel through the shared router, stamped with its
@@ -675,8 +684,8 @@ impl ApplicationHandler<HostEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: HostEvent) {
         match event {
             HostEvent::Stop => self.request_stop(),
-            HostEvent::RenderFault(diagnostic) => {
-                self.record_fatal(diagnostic);
+            HostEvent::RenderFault => {
+                self.fatal.get_or_insert(Fatal::Engine);
                 self.request_stop();
             }
             HostEvent::Ended => event_loop.exit(),
@@ -862,7 +871,7 @@ fn spawn_input_forwarder(
 }
 
 /// The waiter thread: forward Ctrl-C to the loop as a stop request, a fatal render fault as a
-/// stop with its diagnostic, and the host ending — for any reason: the stop, a wire
+/// failing stop, and the host ending — for any reason: the stop, a wire
 /// `engine.shutdown`, a failed boot — as its exit; or end quietly when the loop tore down first
 /// (signaled over `internal_stop`).
 fn spawn_waiter_thread(
@@ -882,7 +891,7 @@ fn spawn_waiter_thread(
             crossbeam_channel::select! {
                 recv(ctrl_c) -> _ => { let _ = proxy.send_event(HostEvent::Stop); }
                 recv(render_fault) -> fault => match fault {
-                    Ok(fault) => { let _ = proxy.send_event(HostEvent::RenderFault(fault)); }
+                    Ok(_) => { let _ = proxy.send_event(HostEvent::RenderFault); }
                     // The engine dropped its sender; `ended` follows. A disconnected receiver
                     // would fire every pass, so swap it for one that never does.
                     Err(_) => render_fault = crossbeam_channel::never(),

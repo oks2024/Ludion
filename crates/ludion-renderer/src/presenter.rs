@@ -102,6 +102,8 @@ pub struct PresentPacket {
     /// Re-resolves the tick's camera with fresher look, when the host built one; the presenter does
     /// not read it.
     pub camera_latch: Option<Arc<dyn CameraLatch>>,
+    /// Counts the worlds the host has loaded: a failure reported in one is news again in the next.
+    pub world: u64,
 }
 
 /// What the presenter sends back to the sim thread.
@@ -269,6 +271,7 @@ fn run_loop(
     let mut dead = false;
     let mut last_probes = ProbeResolve::default();
     let mut last_error: Option<String> = None;
+    let mut world = 0;
     let mut skipped = false;
     loop {
         let (packet, covers_from, reloads) = {
@@ -290,6 +293,12 @@ fn run_loop(
         if dead {
             wait(shared, IDLE_WAIT);
             continue;
+        }
+        if let Some(packet) = &packet
+            && packet.world != world
+        {
+            world = packet.world;
+            last_error = None;
         }
         let mut new_tick = false;
         if let Some(packet) = packet
@@ -862,6 +871,7 @@ mod tests {
             tick: None,
             blend: None,
             camera_latch: None,
+            world: 0,
         }
     }
 
@@ -1282,6 +1292,43 @@ mod tests {
         );
         drop(gate_tx);
         drop(presenter);
+    }
+
+    #[test]
+    fn a_failure_is_noted_once_in_each_loaded_world() {
+        struct Failing(Arc<Mutex<Log>>);
+        impl PresentBackend for Failing {
+            fn render(&mut self, packet: &PresentPacket) -> Result<(), Diagnostic> {
+                self.0.lock().unwrap().renders.push(packet.frame.0);
+                Err(Diagnostic::new(code::RENDER_READBACK_FAILED, "failing"))
+            }
+            fn present(&mut self) -> Result<PresentOutcome, Diagnostic> {
+                Ok(PresentOutcome::Presented)
+            }
+            fn probe_resolve(&self) -> Option<ProbeResolve> {
+                None
+            }
+            fn reload_shader(&mut self, _: &str, _: String) -> Result<u64, Diagnostic> {
+                Ok(0)
+            }
+            fn idle(&self) -> bool {
+                false
+            }
+        }
+        let log = Arc::new(Mutex::new(Log::default()));
+        let presenter = Presenter::spawn(Box::new(Failing(Arc::clone(&log))), None);
+        // The last packet only shows that the one before it has been reported.
+        for (renders, world) in [(1, 0), (2, 0), (3, 1), (4, 1)] {
+            presenter.publish(PresentPacket {
+                world,
+                ..packet(renders as u64)
+            });
+            until("the packet rendered", || {
+                log.lock().unwrap().renders.len() == renders
+            });
+        }
+        let notes = presenter.take_notes();
+        assert_eq!(notes.len(), 2, "one for each world: {notes:?}");
     }
 
     #[test]

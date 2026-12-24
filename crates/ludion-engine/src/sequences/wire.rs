@@ -149,7 +149,11 @@ impl Engine {
             .as_mut()
             .map(|state| (std::mem::take(&mut state.slots), state.last_restore.take()));
         let scene_path = self.current_scene_path().map(str::to_string);
+        // The same world rewound, often many times a second while scrubbing: what was reported of
+        // it stays.
+        let reported = self.take_reported();
         let restored = self.restore_from_value(&stash.snapshot);
+        self.put_reported(reported);
         self.sequence_seek = Some(stash);
         if slots.is_some() {
             self.install_checkpoints(StoreRow::Replace(slots));

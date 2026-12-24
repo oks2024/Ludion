@@ -1836,7 +1836,7 @@ mod tests {
         assert_eq!(embedded.stop(), ExitCode::FAILURE);
     }
 
-    /// The headless host prints a fatal render fault and ends with a failure exit code.
+    /// The headless host ends on a fatal render fault with a failure exit code.
     #[cfg(feature = "wire")]
     #[test]
     fn a_headless_host_ends_on_a_render_fault() {
@@ -1854,6 +1854,204 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the host ends on the fault");
         assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    /// A fatal render fault reaches stderr exactly once whatever the host does with the fault
+    /// channel: one that never reads it (the public API has no way to), [`crate::host::host_until`]
+    /// and a native host polling `ludion_ended`.
+    #[cfg(feature = "wire")]
+    #[test]
+    fn a_fatal_render_fault_is_printed_once() {
+        for host in ["public", "headless", "native"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "embed::tests::faulted_host_child",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(FAULTED_CHILD, host)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut pipe = child.stderr.take().unwrap();
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+                let _ = tx.send(text);
+            });
+            let stderr = rx.recv_timeout(Duration::from_secs(60));
+            // A child that has closed its stderr is exiting; one that has not is stuck.
+            if stderr.is_err() {
+                let _ = child.kill();
+            }
+            let status = child.wait().unwrap();
+            let stderr = stderr.expect("the child ends");
+            assert!(status.success(), "{host}: {stderr}");
+            assert_eq!(
+                stderr.matches("error[L2011]").count(),
+                1,
+                "{host}: {stderr}"
+            );
+        }
+    }
+
+    #[cfg(feature = "wire")]
+    const FAULTED_CHILD: &str = "LUDION_FAULTED_HOST_CHILD";
+
+    #[cfg(feature = "wire")]
+    #[test]
+    #[ignore = "the child process of `a_fatal_render_fault_is_printed_once`"]
+    fn faulted_host_child() {
+        let Ok(host) = std::env::var(FAULTED_CHILD) else {
+            return;
+        };
+        let embedded = start_faulted(&format!("faulted-{host}-child"));
+        match host.as_str() {
+            "public" => {
+                // The loop absorbs the queued fault before it answers the second command.
+                for _ in 0..2 {
+                    embedded.request(Command::SimHash).expect("the sim answers");
+                }
+                embedded.stop();
+            }
+            "headless" => {
+                let code = crate::host::host_until(
+                    embedded,
+                    crossbeam_channel::never(),
+                    crossbeam_channel::never(),
+                );
+                assert_eq!(code, ExitCode::FAILURE);
+            }
+            _ => crate::ffi::tests::poll_until_ended(embedded),
+        }
+    }
+
+    #[cfg(feature = "wire")]
+    const ORPHANED_CHILD: &str = "LUDION_ORPHANED_HOST_CHILD";
+    #[cfg(feature = "wire")]
+    const CHATTER: &str = "a new diagnostic on every tick";
+
+    #[cfg(feature = "wire")]
+    fn chatter(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
+        let tick = ctx.frame.as_u64().to_string();
+        ludion_engine::diagnostics::report(world, code::PROFILE_SAVE_FAILED, tick, CHATTER);
+    }
+
+    /// A supervised host whose supervisor dies, all three of its streams closed, ends by itself,
+    /// running, paused or in the middle of printing.
+    // The wall clock only bounds and reports the test's waits.
+    #[allow(clippy::disallowed_methods)]
+    #[cfg(feature = "wire")]
+    #[test]
+    fn a_supervised_host_ends_when_its_supervisor_dies() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        use std::time::Instant;
+
+        for case in ["running", "paused", "printing"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "embed::tests::orphaned_host_child",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(ORPHANED_CHILD, case)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+            let (up_tx, up) = crossbeam_channel::bounded(1);
+            // Owns the read ends and drops them once the host is up.
+            let reader = std::thread::spawn(move || {
+                let listening = stdout
+                    .by_ref()
+                    .map_while(Result::ok)
+                    .any(|line| line.contains("listening on"));
+                let printing = case != "printing"
+                    || stderr
+                        .by_ref()
+                        .map_while(Result::ok)
+                        .filter(|line| line.contains(CHATTER))
+                        .nth(20)
+                        .is_some();
+                drop((stdout, stderr));
+                let _ = up_tx.send(listening && printing);
+            });
+            let came_up = up.recv_timeout(Duration::from_secs(60));
+            if came_up != Ok(true) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{case}: the host did not come up: {came_up:?}");
+            }
+            reader.join().unwrap();
+
+            drop(stdin);
+            let closed = Instant::now();
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if closed.elapsed() > Duration::from_secs(10) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{case}: the host was still running after 10 s");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            eprintln!("{case}: the host ended after {:?}", closed.elapsed());
+            assert_eq!(status.code(), Some(0), "{case}");
+        }
+    }
+
+    #[cfg(feature = "wire")]
+    #[test]
+    #[ignore = "the child process of `a_supervised_host_ends_when_its_supervisor_dies`"]
+    fn orphaned_host_child() {
+        let Ok(case) = std::env::var(ORPHANED_CHILD) else {
+            return;
+        };
+        let content = content_root(&format!("orphaned-{case}"));
+        let scene = content.join("scenes/main.yaml");
+        let builder = if case == "printing" {
+            builder().system("chatter", chatter)
+        } else {
+            builder()
+        };
+        let engine = builder
+            .load_scene_file(&scene)
+            .unwrap_or_else(|d| panic!("{d}"));
+        let embedded = Embedded::start_from(
+            Source::Built {
+                engine,
+                scene,
+                record_path: None,
+            },
+            None,
+            StartOptions {
+                paused: case == "paused",
+                listen: Some("127.0.0.1:0".to_string()),
+                ..StartOptions::default()
+            },
+        )
+        .unwrap_or_else(|d| panic!("{d}"));
+        let code = crate::host::host_until(
+            embedded,
+            crossbeam_channel::never(),
+            crate::host::stdin_closed(),
+        );
+        // Not through the test harness, whose own output has no reader by now.
+        std::process::exit(if code == ExitCode::SUCCESS { 0 } else { 1 });
     }
 
     /// `StartOptions::scene` stands in for the builder's default scene, resolved against the content

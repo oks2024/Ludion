@@ -45,8 +45,11 @@ the logged-error latch, so a reconnecting client is told why the stream is dead.
 also reported once to an armed host (`Engine::arm_render_fault_notify`), which ends a windowed or
 headless game; the sim never ends itself (`Engine::queue_render_fault` is the test seam that raises
 one). Every failure but a missing adapter becomes a deduplicated error-level `Event::Log` on the
-`log` channel — logged once per distinct failure text, reset by a success or a *different* failure —
-so a frozen frame stream says why instead of going quiet.
+`log` channel — the event is logged once per distinct failure text, reset by a success or a
+*different* failure — so a frozen frame stream says why instead of going quiet. The same failure
+reaches stderr through the latch below, so one that comes and goes prints once. The engine prints a
+fatal fault on every host, before it tells an armed one; no host prints it again. The presenter
+keeps its own last error, cleared when a packet carries a new `world` count.
 
 **A panicking game system auto-pauses instead of killing the host** (`L4007`). `ludion-ecs` owns the
 unwind boundary that leaves a `SystemPanic` resource in the world; this crate owns the drain, and its
@@ -56,10 +59,27 @@ unwind boundary that leaves a `SystemPanic` resource in the world; this crate ow
 `take_system_panic`, and pauses the driver — then **skips the other frame-boundary drains
 deliberately**, because those read a world the panic left half-written, `drain_scene_switch` would
 rebuild it outright, and the recorder would keyframe it. The world is left exactly as the panic left
-it, because that shape is the evidence. Three discovery paths, one report: `sim.step` answers with the
-diagnostic rather than an Ack (`take_system_panic` is single-taker, so a later step never re-reports a
-stale panic), a `log` subscriber gets the event, and the frame stamp stops advancing. Everything that
-does not tick still answers.
+it, because that shape is the evidence. What systems had already reported goes out ahead of the panic,
+since it is the likely cause; nothing else is read from the world. Four discovery paths, one report:
+`sim.step` answers with the diagnostic rather than an Ack (`take_system_panic` is single-taker, so a
+later step never re-reports a stale panic), a `log` subscriber gets the event, stderr gets the line,
+and the frame stamp stops advancing. Everything that does not tick still answers.
+
+Only `run_live` prints the panic, and not while a replay plays in place (a recorded panic is no
+failure; an unexpected one ends the playback as `L1405`, which quotes it). Code that drives ticks
+itself takes the panic (`take_system_panic`, or the `Err` of `sim.step`) and returns or prints it,
+once.
+
+**One way out for a diagnostic.** The engine's runtime reports go through `Engine::announce` (stderr,
+`log` event, session list); a fault that repeats by itself (a panic, a render failure) goes through
+`announce_fault`, which puts a stderr latch in front, keyed on the text without a panic's frame
+number. It holds two sets of 64: render failures, past which it says once that no more are shown,
+and panics with fatal render faults, which a full set still prints. `Engine::reported_diagnostics`
+reads the list: the first 256 distinct diagnostics, each with a number that never restarts and a
+`times` count; `omitted() > 0` means later ones are not shown. List and latch are cleared when a
+world is loaded or restored (`scene.load`, `engine.restore`, a run-save resume, a playback's start and
+return), and kept across a scene switch or restart, a checkpoint restore and `sequence.seek`. After a
+playback's return load, its failure's cause and a return scene that did not load are listed again.
 
 **A panicking command handler answers `L4016` and the loop keeps serving.** `reply()` wraps
 `engine.execute` in `catch_unwind`; the same policy as `L4007` applies, via `Engine::command_panicked`:
