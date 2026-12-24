@@ -2290,6 +2290,7 @@ impl Engine {
     ///
     /// Under playback, a [`TickObserver`] or the armed live profiler it falls back to an unobserved
     /// `advance_live`: the observer then sees no system.
+    #[must_use = "a tick that did not run, or one that panicked and paused the sim, must not pass for progress"]
     pub(crate) fn advance_live_observed(
         &mut self,
         observer: &mut dyn ludion_ecs::ScheduleObserver,
@@ -2632,6 +2633,7 @@ impl Engine {
     /// the resulting [`WorldHash`](Engine::world_hash) — is bit-identical to
     /// [`advance_live`](Engine::advance_live)'s with no observer (the profile driver's determinism
     /// test asserts exactly this).
+    #[must_use = "a tick that did not run, or one that panicked and paused the sim, must not pass for progress"]
     pub(crate) fn advance_observed(
         &mut self,
         observer: &mut dyn ludion_ecs::ScheduleObserver,

@@ -152,9 +152,10 @@ pub fn profile_scene(
 /// engine-registered ones. The [`ScheduleObserver`] seam and median statistics stay single-sourced here.
 ///
 /// # Errors
-/// A `Vec<Diagnostic>`: `L1101`/`L2101`… if the world cannot be extracted, `L2004`/`L2005` for a GPU
-/// device/readback failure (a *missing* adapter, `L2003`, is handled gracefully — the sim section is
-/// still measured and the GPU section reports `available: false`).
+/// A `Vec<Diagnostic>`: `L4007` if a system panics, `L4023` for a paused sim, `L1101`/`L2101`… if
+/// the world cannot be extracted, `L2004`/`L2005` for a GPU device/readback failure (a *missing*
+/// adapter, `L2003`, is handled gracefully — the sim section is still measured and the GPU section
+/// reports `available: false`).
 ///
 /// # Example
 /// ```no_run
@@ -226,7 +227,7 @@ pub fn profile_engine_with(
         ]);
     }
     let load = measure_load(engine)?;
-    let (sim, samples, sections) = profile_sim(engine, frames, warmup);
+    let (sim, samples, sections) = profile_sim(engine, frames, warmup).map_err(|d| vec![d])?;
     let cluster = profile_cluster(engine, frames, warmup).map_err(|d| vec![d])?;
     let local_shadows = profile_local_shadows(engine).map_err(|d| vec![d])?;
     let sun_cascades = profile_sun_cascades(engine).map_err(|d| vec![d])?;
@@ -648,27 +649,23 @@ fn measure_sequential(engine: &mut Engine) -> [Duration; 3] {
 /// sequential, and frame-total medians alongside the raw per-frame columns those medians were taken
 /// over — the [`ProfileSamples`] a `--perfetto` export needs, so the offline driver can build a
 /// timeline without an `--attach`.
-// Sanctioned wall-clock site: the frame-total `Instant::now` here measures observation only and
-// never feeds a tick (see the module docs).
-#[allow(clippy::disallowed_methods)]
+///
+/// # Errors
+/// `L4007` as soon as a system panics, warm-up included; `L4023` for a paused sim.
 fn profile_sim(
     engine: &mut Engine,
     frames: u64,
     warmup: u64,
-) -> (SimProfile, ProfileSamples, SimSections) {
+) -> Result<(SimProfile, ProfileSamples, SimSections), Diagnostic> {
     let mut observer = TimingObserver::default();
 
     for _ in 0..warmup {
         observer.reset();
-        engine.advance_observed(&mut observer);
+        let ran = engine.advance_observed(&mut observer);
+        require_tick(engine, ran)?;
         // Warmed too: the first extract pays every asset cache miss in the scene.
         let _ = measure_sequential(engine);
     }
-
-    let mut systems = SystemColumns::default();
-    let mut per_sequential: [Vec<Duration>; SEQUENTIAL_NAMES.len()] = Default::default();
-    let mut frame_totals: Vec<Duration> = Vec::new();
-    let mut frame_indices: Vec<u64> = Vec::new();
 
     // The measured extracts only; the caller's observer, if any, is put back below.
     let clock = ExtractClock::default();
@@ -676,30 +673,84 @@ fn profile_sim(
     engine.set_extract_observer(Some(Box::new(clock.clone())));
     engine.set_checkpoint_timing(true);
 
-    for _ in 0..frames {
-        observer.reset();
-        let start = Instant::now();
-        engine.advance_observed(&mut observer);
-        frame_totals.push(start.elapsed());
-        let frame = engine.frame().as_u64();
-        frame_indices.push(frame);
-
-        for (samples, elapsed) in per_sequential.iter_mut().zip(measure_sequential(engine)) {
-            samples.push(elapsed);
-        }
-        clock.finish_extract();
-
-        systems.push(frame, &observer.frame);
-    }
+    let measured = measure_sim_window(engine, frames, &mut observer, &clock);
 
     engine.set_extract_observer(previous);
     let checkpoints = reduce_checkpoints(&engine.take_checkpoint_samples());
     engine.set_checkpoint_timing(false);
+    let SimWindow {
+        systems,
+        per_sequential,
+        frame_totals,
+        frame_indices,
+    } = measured?;
     // Extract is index 1 of `SEQUENTIAL_NAMES`.
     let mut sections = clock.into_profiles(&per_sequential[1]);
     sections.checkpoints = checkpoints;
     let (sim, samples) = reduce_sim(systems, per_sequential, frame_totals, frame_indices);
-    (sim, samples, sections)
+    Ok((sim, samples, sections))
+}
+
+/// The raw columns of [`profile_sim`]'s measured ticks.
+#[derive(Default)]
+struct SimWindow {
+    systems: SystemColumns,
+    per_sequential: [Vec<Duration>; SEQUENTIAL_NAMES.len()],
+    frame_totals: Vec<Duration>,
+    frame_indices: Vec<u64>,
+}
+
+/// [`profile_sim`]'s measured loop. It returns early on a panic, so what [`profile_sim`] arms on the
+/// engine is disarmed there.
+// Sanctioned wall-clock site: the frame-total `Instant::now` here measures observation only and
+// never feeds a tick (see the module docs).
+#[allow(clippy::disallowed_methods)]
+fn measure_sim_window(
+    engine: &mut Engine,
+    frames: u64,
+    observer: &mut TimingObserver,
+    clock: &ExtractClock,
+) -> Result<SimWindow, Diagnostic> {
+    let mut window = SimWindow::default();
+    for _ in 0..frames {
+        observer.reset();
+        let start = Instant::now();
+        let ran = engine.advance_observed(observer);
+        window.frame_totals.push(start.elapsed());
+        // Before `measure_sequential`, whose `sim.step` would take the panic.
+        require_tick(engine, ran)?;
+        let frame = engine.frame().as_u64();
+        window.frame_indices.push(frame);
+
+        for (samples, elapsed) in window
+            .per_sequential
+            .iter_mut()
+            .zip(measure_sequential(engine))
+        {
+            samples.push(elapsed);
+        }
+        clock.finish_extract();
+
+        window.systems.push(frame, &observer.frame);
+    }
+    Ok(window)
+}
+
+/// Ends a profile that would time a stopped world, given whether the tick `ran`: after a panic
+/// (`L4007`, the sim paused on a half-written world), or at a tick that did not run (`L4023`: the
+/// sim is paused, and whoever stepped it may already have taken the panic).
+fn require_tick(engine: &mut Engine, ran: bool) -> Result<(), Diagnostic> {
+    if let Some(panic) = engine.take_system_panic() {
+        Err(panic)
+    } else if ran {
+        Ok(())
+    } else {
+        Err(Diagnostic::new(
+            code::PROFILE_CAPTURE_CANNOT_CLOSE,
+            "the sim is paused: the tick did not run, and a profile cannot measure a stopped world",
+        )
+        .with_help("resume with `sim.resume`, or load the scene again if a system panicked"))
+    }
 }
 
 /// The report sections [`profile_sim`] fills beside the sim columns: the extract walk's, and the
@@ -1494,7 +1545,8 @@ fn profile_gpu(
 /// engine ends 8 ticks past the measured window.
 ///
 /// # Errors
-/// `L1101`/`L2101`… if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
+/// `L4007` if a system panics on one of its ticks, `L4023` if one does not run, `L1101`/`L2101`…
+/// if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
 /// `L2011` if the device is lost while a frame is awaited.
 ///
 /// # Example
@@ -1591,9 +1643,10 @@ fn measure_whole_frame(
         observer.reset();
         clock.reset();
         let tick_start = Instant::now();
-        engine.advance_live_observed(&mut observer);
+        let ran = engine.advance_live_observed(&mut observer);
         let tick_end = Instant::now();
         let tick = tick_end - tick_start;
+        require_tick(engine, ran)?;
         let frame = engine.frame();
         let start = Instant::now();
         let scene = engine
@@ -1691,7 +1744,8 @@ fn run_cull_tail(
     let mut samples = Vec::new();
     for _ in 0..CULL_TAIL_FRAMES {
         observer.reset();
-        engine.advance_live_observed(&mut observer);
+        let ran = engine.advance_live_observed(&mut observer);
+        require_tick(engine, ran)?;
         let frame = engine.frame();
         let scene = engine
             .extract_render_scene(width, height)
@@ -2987,11 +3041,84 @@ mod tests {
             .unwrap()
     }
 
+    /// A counter game, capturing at frame 5 and restoring at frame 8, whose last system panics on
+    /// the tick that starts at frame `doom`.
+    fn doomed_engine(doom: u64) -> Engine {
+        let mut engine = Engine::builder()
+            .checkpoints(crate::CheckpointConfig { max_slots: 2 })
+            .components(|reg| reg.register::<Counter>("Counter"))
+            .system("bump", bump)
+            .system("director", |world, ctx| {
+                let checkpoints = world.resource_mut::<crate::Checkpoints>().unwrap();
+                match ctx.frame.as_u64() {
+                    5 => checkpoints.capture("a"),
+                    8 => checkpoints.restore("a"),
+                    _ => {}
+                }
+            })
+            .system("doomed", move |_, ctx| {
+                assert!(ctx.frame.as_u64() != doom, "doomed");
+            })
+            .build()
+            .unwrap();
+        engine.load_inline_scene(SCENE).unwrap();
+        engine
+    }
+
+    fn assert_profile_fails_on_the_panic(engine: &mut Engine) {
+        let diagnostics = profile_engine(engine, "doomed".to_string(), 12, 2)
+            .expect_err("a run that panicked is not a clean run");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, code::SYSTEM_PANICKED);
+    }
+
+    #[test]
+    fn a_panic_in_the_warmup_fails_the_profile() {
+        assert_profile_fails_on_the_panic(&mut doomed_engine(1));
+    }
+
+    #[test]
+    fn a_panic_in_the_measured_window_fails_the_profile() {
+        assert_profile_fails_on_the_panic(&mut doomed_engine(6));
+    }
+
+    #[test]
+    fn a_failed_profile_puts_the_observer_back_and_disarms_checkpoint_timing() {
+        #[derive(Clone, Default)]
+        struct Counting(Arc<Mutex<u32>>);
+        impl ExtractObserver for Counting {
+            fn begin(&mut self, _phase: ExtractPhase) {
+                *self.0.lock().unwrap() += 1;
+            }
+            fn end(&mut self, _phase: ExtractPhase) {}
+        }
+        let mut engine = doomed_engine(6);
+        let counting = Counting::default();
+        engine.set_extract_observer(Some(Box::new(counting.clone())));
+        assert_profile_fails_on_the_panic(&mut engine);
+
+        let after_profile = *counting.0.lock().unwrap();
+        let _ = measure_sequential(&mut engine);
+        assert!(
+            *counting.0.lock().unwrap() > after_profile,
+            "the caller's observer is back"
+        );
+        // The restore at frame 8 is still ahead.
+        engine.driver_mut().resume();
+        for _ in 0..4 {
+            engine.advance_live();
+        }
+        assert!(
+            engine.take_checkpoint_samples().is_empty(),
+            "checkpoint timing is off"
+        );
+    }
+
     #[test]
     fn profile_sim_reports_checkpoint_timings_over_the_measured_window() {
         let mut engine = checkpointing_engine();
         engine.load_inline_scene(SCENE).unwrap();
-        let (_, _, sections) = profile_sim(&mut engine, 12, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 12, 1).unwrap();
         let timings = sections
             .checkpoints
             .expect("the window captured and restored")
@@ -3029,7 +3156,7 @@ mod tests {
     fn profile_sim_has_no_checkpoint_section_without_a_store() {
         let mut engine = counter_engine();
         engine.load_inline_scene(SCENE).unwrap();
-        let (_, _, sections) = profile_sim(&mut engine, 3, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 3, 1).unwrap();
         assert!(sections.checkpoints.is_none());
     }
 
@@ -3085,7 +3212,7 @@ mod tests {
         let mut observer = TimingObserver::default();
         for _ in 0..50 {
             observer.reset();
-            observed.advance_observed(&mut observer);
+            assert!(observed.advance_observed(&mut observer));
         }
         let observed_hash = observed.world_hash().unwrap();
 
@@ -3111,7 +3238,7 @@ mod tests {
         let mut observer = TimingObserver::default();
         for _ in 0..50 {
             observer.reset();
-            observed.advance_live_observed(&mut observer);
+            assert!(observed.advance_live_observed(&mut observer));
         }
         let observed_hash = observed.world_hash().unwrap();
 
@@ -3615,7 +3742,7 @@ entities:
 
         let mut profiled = counter_engine();
         profiled.load_inline_scene(SCENE).unwrap();
-        let (sim, samples, _) = profile_sim(&mut profiled, 40, 10);
+        let (sim, samples, _) = profile_sim(&mut profiled, 40, 10).unwrap();
 
         assert_eq!(
             plain_hash,
@@ -3636,7 +3763,7 @@ entities:
     fn profiled_run_reports_the_sequential_section() {
         let mut engine = counter_engine();
         engine.load_inline_scene(SCENE).unwrap();
-        let (sim, _samples, _) = profile_sim(&mut engine, 8, 1);
+        let (sim, _samples, _) = profile_sim(&mut engine, 8, 1).unwrap();
 
         let names: Vec<&str> = sim.sequential.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, SEQUENTIAL_NAMES);
@@ -3793,7 +3920,7 @@ entities:
         // here (see `profile_engine`'s end-to-end use); this is the sim-side driver unit.
         let mut engine = counter_engine();
         engine.load_inline_scene(SCENE).unwrap();
-        let (sim, samples, _) = profile_sim(&mut engine, 4, 1);
+        let (sim, samples, _) = profile_sim(&mut engine, 4, 1).unwrap();
         let names: Vec<&str> = sim.systems.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["path_follow", "bump", "camera_rig"]);
         assert!(sim.frame_total_median_ms >= 0.0);
@@ -3812,7 +3939,7 @@ entities:
         engine
             .load_inline_scene(&source)
             .expect("the committed gallery scene validates");
-        let (sim, _samples, _) = profile_sim(&mut engine, 3, 1);
+        let (sim, _samples, _) = profile_sim(&mut engine, 3, 1).unwrap();
         let names: Vec<&str> = sim.systems.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -3864,7 +3991,7 @@ entities:
     #[test]
     fn profile_sim_reports_the_skin_section_for_a_skinned_scene() {
         let mut engine = skinned_engine();
-        let (_, _, sections) = profile_sim(&mut engine, 3, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 3, 1).unwrap();
         let skin = sections
             .skin
             .expect("a scene with skinned instances reports a skin section");
@@ -3893,7 +4020,7 @@ entities:
         let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery");
         let mut engine = Engine::with_project_root(&gallery);
         engine.load_inline_scene(ONE_ASSEMBLY).unwrap();
-        let (_, _, sections) = profile_sim(&mut engine, 3, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 3, 1).unwrap();
         let assembly = sections
             .assembly
             .expect("a scene with a posed assembly reports an assembly section");
@@ -3908,7 +4035,7 @@ entities:
     #[test]
     fn profile_sim_has_no_assembly_section_without_assemblies() {
         let mut engine = skinned_engine();
-        let (_, _, sections) = profile_sim(&mut engine, 3, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 3, 1).unwrap();
         assert!(sections.assembly.is_none());
     }
 
@@ -3916,14 +4043,14 @@ entities:
     fn profile_sim_has_no_skin_section_without_skins() {
         let mut engine = counter_engine();
         engine.load_inline_scene(SCENE).unwrap();
-        let (_, _, sections) = profile_sim(&mut engine, 3, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 3, 1).unwrap();
         assert!(sections.skin.is_none());
     }
 
     #[test]
     fn profile_sim_reports_every_extract_phase_in_walk_order() {
         let mut engine = skinned_engine();
-        let (_, _, sections) = profile_sim(&mut engine, 3, 1);
+        let (_, _, sections) = profile_sim(&mut engine, 3, 1).unwrap();
         let extract = sections
             .extract
             .expect("a measured extract reports a phase table");
@@ -3933,6 +4060,20 @@ entities:
         assert_eq!(names, expected);
         assert_eq!(names.len(), 11);
         assert!(extract.outside_median_ms >= 0.0);
+    }
+
+    #[test]
+    fn profile_sim_refuses_a_paused_sim_and_times_a_running_one() {
+        let mut engine = counter_engine();
+        engine.load_inline_scene(SCENE).unwrap();
+        profile_sim(&mut engine, 3, 1).expect("a running sim profiles");
+        engine.execute(ludion_protocol::Command::SimPause).unwrap();
+        for warmup in [1, 0] {
+            let Err(error) = profile_sim(&mut engine, 3, warmup) else {
+                panic!("a paused sim was profiled after {warmup} warm-up ticks");
+            };
+            assert_eq!(error.code, code::PROFILE_CAPTURE_CANNOT_CLOSE);
+        }
     }
 
     #[test]
@@ -3948,10 +4089,10 @@ entities:
         let mut engine = skinned_engine();
         let counting = Counting::default();
         engine.set_extract_observer(Some(Box::new(counting.clone())));
-        let _ = profile_sim(&mut engine, 2, 1);
+        let _ = profile_sim(&mut engine, 2, 1).unwrap();
         // It sees the warmup extracts, then sits out the measured ones.
         let after_profile = *counting.0.lock().unwrap();
-        let _ = profile_sim(&mut engine, 2, 0);
+        let _ = profile_sim(&mut engine, 2, 0).unwrap();
         assert_eq!(*counting.0.lock().unwrap(), after_profile);
         let _ = measure_sequential(&mut engine);
         assert!(
@@ -3990,7 +4131,7 @@ entities:
             .unwrap();
         engine.load_inline_scene(SCENE).unwrap();
 
-        let (sim, samples, _) = profile_sim(&mut engine, 6, 1);
+        let (sim, samples, _) = profile_sim(&mut engine, 6, 1).unwrap();
 
         assert_eq!(samples.frames.len(), 6);
         // Ascending and contiguous: the driver's own tick counter, one tick per measured frame.

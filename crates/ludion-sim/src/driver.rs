@@ -353,6 +353,7 @@ impl SimDriver {
     /// `WorldHash` afterward — is bit-identical to the one [`advance`](SimDriver::advance) performs
     /// with no observer attached. This is the sim-side seam the profile driver (in `ludion-engine`,
     /// where the wall clock lives) measures through; this crate stays clock-free.
+    #[must_use = "a tick that did not run, or one that panicked and paused the sim, must not pass for progress"]
     pub fn advance_observed(&mut self, observer: &mut dyn ScheduleObserver) -> bool {
         self.advance_inner(Watch::Observer(observer))
     }

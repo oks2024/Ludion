@@ -54,8 +54,8 @@ use serde_json::Value;
 use crate::builder::EngineBuilder;
 use crate::engine::Engine;
 use crate::replay::{
-    DriveHook, Keyframes, PlainDrive, ReplayAction, drive_actions_with, prepare_replay,
-    require_monotonic_frames, total_frames,
+    DriveHook, Keyframes, PlainDrive, ReplayAction, ReproducedPanics, drive_actions_with,
+    prepare_replay, require_monotonic_frames, total_frames,
 };
 
 /// How many differing entities a report renders in full before summarizing the rest. A divergence
@@ -443,6 +443,8 @@ pub struct KeyframeDriftReport {
     pub verified: usize,
     /// The first keyframe that did not reproduce, if any.
     pub divergence: Option<KeyframeDivergence>,
+    /// The recorded system panics the drive reproduced before it stopped.
+    pub reproduced_panics: ReproducedPanics,
 }
 
 impl KeyframeDriftReport {
@@ -474,8 +476,8 @@ impl fmt::Display for KeyframeDriftReport {
         let Some(divergence) = &self.divergence else {
             return write!(
                 f,
-                "keyframe check clean: all {} recorded keyframe(s) reproduced exactly",
-                self.keyframes
+                "keyframe check clean: all {} recorded keyframe(s) reproduced exactly{}",
+                self.keyframes, self.reproduced_panics
             );
         };
         writeln!(
@@ -545,6 +547,7 @@ pub fn verify_replay_keyframes(
     let mut check = KeyframeCheck {
         verified: 0,
         divergence: None,
+        reproduced_panics: ReproducedPanics::default(),
     };
     // The keyframes are the oracle, and the verify rides the one drive loop so it steps exactly as a
     // plain replay does.
@@ -554,6 +557,7 @@ pub fn verify_replay_keyframes(
         keyframes,
         verified: check.verified,
         divergence: check.divergence,
+        reproduced_panics: check.reproduced_panics,
     })
 }
 
@@ -562,9 +566,14 @@ pub fn verify_replay_keyframes(
 struct KeyframeCheck {
     verified: usize,
     divergence: Option<KeyframeDivergence>,
+    reproduced_panics: ReproducedPanics,
 }
 
 impl DriveHook for KeyframeCheck {
+    fn reproduced_panic(&mut self, frame: FrameIndex, diagnostic: &Diagnostic) {
+        self.reproduced_panics.record(frame, diagnostic);
+    }
+
     fn keyframe(
         &mut self,
         engine: &Engine,

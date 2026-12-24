@@ -41,7 +41,7 @@
 //! measures whatever the attached host is actually running, release or debug -- the same caveat
 //! applies to comparing its numbers against a budget calibrated a different way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -52,6 +52,33 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::{ProfileOptions, ProfileReport, RenderScale, warmup_for};
 use ludion_protocol::perf::{MAX_CAPTURE_WALL_SECONDS, ProfileCaptureParams};
 use ludion_protocol::{Command, ResponseBody};
+
+/// The report files a run has been asked to write and has not written yet. Dropped after a failed
+/// run's own error is printed, it says of each one already on disk that it is an earlier run's: the
+/// file is left as it was, and must not pass for this run's result.
+#[derive(Default)]
+pub struct UnwrittenReports(Vec<PathBuf>);
+
+impl UnwrittenReports {
+    pub fn new(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self(paths.into_iter().collect())
+    }
+
+    fn written(&mut self, path: &Path) {
+        self.0.retain(|unwritten| unwritten != path);
+    }
+}
+
+impl Drop for UnwrittenReports {
+    fn drop(&mut self) {
+        for path in self.0.iter().filter(|path| path.is_file()) {
+            eprintln!(
+                "no report was written to `{}`; the file there is from an earlier run",
+                path.display()
+            );
+        }
+    }
+}
 
 /// Runs `ludion profile --scene <FILE> ...` -- the offline driver.
 ///
@@ -69,6 +96,7 @@ pub fn run(
     perfetto_out: Option<&Path>,
     quality: ludion_engine::QualitySetting,
     whole_frame: bool,
+    unwritten: &mut UnwrittenReports,
 ) -> ExitCode {
     let scale = match scale.map(RenderScale::new).transpose() {
         Ok(scale) => scale,
@@ -95,7 +123,7 @@ pub fn run(
         }
     };
 
-    finish(&report, json_out, check, perfetto_out)
+    finish(&report, json_out, check, perfetto_out, unwritten)
 }
 
 /// Runs `ludion profile --attach <ws-url> ...` -- the live driver.
@@ -116,6 +144,7 @@ pub fn run_attach(
     json_out: Option<&Path>,
     check: Option<&Path>,
     perfetto_out: Option<&Path>,
+    unwritten: &mut UnwrittenReports,
 ) -> ExitCode {
     let mut client = match Client::connect(url) {
         Ok(client) => client,
@@ -150,7 +179,7 @@ pub fn run_attach(
         }
     };
 
-    finish(&report, json_out, check, perfetto_out)
+    finish(&report, json_out, check, perfetto_out, unwritten)
 }
 
 /// The call timeout for an attach capture: the longest wall-clock window the host accepts
@@ -173,6 +202,7 @@ fn finish(
     json_out: Option<&Path>,
     check: Option<&Path>,
     perfetto_out: Option<&Path>,
+    unwritten: &mut UnwrittenReports,
 ) -> ExitCode {
     // The report -> JSON text and the budget-check flow are single-sourced in the `ludion` facade
     // (shared with `ludion::run --profile`); `--json <out>` writing the text to a file instead of
@@ -190,6 +220,7 @@ fn finish(
                 );
                 return ExitCode::FAILURE;
             }
+            unwritten.written(path);
             eprintln!(
                 "{}: wrote profile ({} frames)",
                 path.display(),
@@ -214,6 +245,7 @@ fn finish(
                     );
                     return ExitCode::FAILURE;
                 }
+                unwritten.written(path);
                 eprintln!("{}: wrote Perfetto trace", path.display());
             }
             Err(message) => {

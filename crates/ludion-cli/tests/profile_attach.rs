@@ -345,3 +345,111 @@ fn attach_alone_is_a_valid_combination_and_fails_at_connect_time_not_parse_time(
         "a connect-time failure must not read as a clap usage error: {stderr}"
     );
 }
+
+/// The line a failed run prints for a report file an earlier run left at a named path.
+fn stale_line(path: &std::path::Path) -> String {
+    format!(
+        "no report was written to `{}`; the file there is from an earlier run",
+        path.display()
+    )
+}
+
+/// A report file from "an earlier run", and what must still hold of it afterwards.
+fn old_report(name: &str) -> (PathBuf, std::time::SystemTime) {
+    let path = out_path(name);
+    std::fs::write(&path, "old").expect("write the old report");
+    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+    (path, written)
+}
+
+fn assert_untouched((path, written): &(PathBuf, std::time::SystemTime)) {
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
+    assert_eq!(
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+        *written
+    );
+}
+
+#[test]
+fn profile_that_fails_says_an_old_report_file_is_from_an_earlier_run() {
+    let missing = out_path("profile_stale_no_such_scene.yaml");
+    let missing = missing.to_str().unwrap();
+    // Offline, then attached to a port nothing listens on.
+    for (case, source) in [
+        ("offline", ["--scene", missing]),
+        ("attach", ["--attach", "ws://127.0.0.1:1"]),
+    ] {
+        let json = old_report(&format!("profile_stale_{case}.json"));
+        let perfetto = old_report(&format!("profile_stale_{case}.trace.json"));
+        let mut args = vec!["profile"];
+        args.extend(source);
+        args.extend(["--json", json.0.to_str().unwrap()]);
+        args.extend(["--perfetto", perfetto.0.to_str().unwrap()]);
+        let output = run_ludion(&args);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(output.stdout.is_empty(), "{stderr}");
+        for report in [&json, &perfetto] {
+            assert_eq!(
+                stderr.matches(&stale_line(&report.0)).count(),
+                1,
+                "{stderr}"
+            );
+            assert_untouched(report);
+        }
+    }
+}
+
+#[test]
+fn profile_that_fails_with_no_old_report_file_says_nothing_about_one() {
+    let missing = out_path("profile_stale_no_such_scene.yaml");
+    let json = out_path("profile_stale_absent.json");
+    let _ = std::fs::remove_file(&json);
+    let output = run_ludion(&[
+        "profile",
+        "--scene",
+        missing.to_str().unwrap(),
+        "--json",
+        json.to_str().unwrap(),
+    ]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("earlier run"), "{stderr}");
+    assert!(!json.exists());
+}
+
+/// The run itself succeeds, then `--json` cannot be written, so the trace never is either. No GPU:
+/// wgpu is asked for a backend that offers no adapter.
+#[test]
+fn profile_whose_report_cannot_be_written_names_the_old_trace() {
+    let scene = out_path("profile_stale_scene.yaml");
+    std::fs::write(&scene, SCENE).unwrap();
+    // A file where the report's folder belongs.
+    let blocker = out_path("profile_stale_blocker");
+    std::fs::write(&blocker, "a file").unwrap();
+    let json = blocker.join("report.json");
+    let perfetto = old_report("profile_stale_unwritten.trace.json");
+
+    let output = ProcCommand::new(env!("CARGO_BIN_EXE_ludion"))
+        .args(["profile", "--frames", "2", "--scene"])
+        .arg(&scene)
+        .arg("--json")
+        .arg(&json)
+        .arg("--perfetto")
+        .arg(&perfetto.0)
+        .env("WGPU_BACKEND", "noop")
+        .output()
+        .expect("failed to run the ludion binary");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr.matches(&stale_line(&perfetto.0)).count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&stale_line(&json)), "{stderr}");
+    assert_untouched(&perfetto);
+}

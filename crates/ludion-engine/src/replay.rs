@@ -13,6 +13,7 @@
 //! the alignment points a keyframe verifier compares at. Seeks use `ludion-protocol`'s [`ReplayReader::seek`].
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::ops::ControlFlow;
 use std::path::Path;
 
@@ -139,6 +140,10 @@ pub(crate) trait DriveHook {
         Ok(true)
     }
 
+    /// Called when a tick reproduced the system panic the recording marks on it, with the `L4007`
+    /// it raised.
+    fn reproduced_panic(&mut self, _frame: FrameIndex, _diagnostic: &Diagnostic) {}
+
     /// Performs one tick. Returning `false` ends the drive after it. The default is the single
     /// `sim.step` a replay drives with.
     fn tick(&mut self, engine: &mut Engine) -> Result<bool, Diagnostic> {
@@ -232,12 +237,13 @@ impl ActionCursor {
                         Some(frame) => Err(panic_not_reproduced(frame)),
                         None => Ok(Advance::Ticked),
                     },
-                    Err(diagnostic)
-                        if expected.is_some() && diagnostic.code == code::SYSTEM_PANICKED =>
-                    {
-                        Ok(Advance::Ticked)
-                    }
-                    Err(diagnostic) => Err(diagnostic),
+                    Err(diagnostic) => match expected {
+                        Some(frame) if diagnostic.code == code::SYSTEM_PANICKED => {
+                            hook.reproduced_panic(frame, &diagnostic);
+                            Ok(Advance::Ticked)
+                        }
+                        _ => Err(diagnostic),
+                    },
                 };
             }
             let Some(action) = self.actions.next() else {
@@ -472,6 +478,65 @@ pub struct ReplayFramesRequest {
     pub debug: crate::DebugCategories,
 }
 
+/// How many frames [`ReproducedPanics`] names.
+const NAMED_PANICS: usize = 16;
+
+/// The system panics a recording marks that a drive reproduced: such a replay is faithful, and the
+/// session it shows is not a clean one.
+///
+/// It displays as a clause to append to a verdict line, empty when nothing panicked.
+///
+/// # Example
+/// ```
+/// let none = ludion_engine::ReproducedPanics::default();
+/// assert_eq!(format!("verified{none}"), "verified");
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct ReproducedPanics {
+    /// The frames whose tick panicked, in drive order: the first 16.
+    pub frames: Vec<FrameIndex>,
+    /// How many ticks panicked, those past the named frames included.
+    pub total: u64,
+    /// The `L4007` of the first.
+    pub first: Option<Diagnostic>,
+}
+
+impl ReproducedPanics {
+    pub(crate) fn record(&mut self, frame: FrameIndex, diagnostic: &Diagnostic) {
+        if self.frames.len() < NAMED_PANICS {
+            self.frames.push(frame);
+        }
+        self.total += 1;
+        self.first.get_or_insert_with(|| diagnostic.clone());
+    }
+}
+
+impl fmt::Display for ReproducedPanics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(first) = &self.first else {
+            return Ok(());
+        };
+        let plural = if self.total == 1 { "" } else { "s" };
+        let at = if self.total == 1 { "frame" } else { "frames" };
+        write!(
+            f,
+            "; {} recorded system panic{plural} reproduced, at {at} ",
+            self.total
+        )?;
+        for (index, frame) in self.frames.iter().enumerate() {
+            let separator = if index == 0 { "" } else { ", " };
+            write!(f, "{separator}{}", frame.as_u64())?;
+        }
+        let unnamed = self.total - self.frames.len() as u64;
+        if unnamed > 0 {
+            write!(f, " and {unnamed} more")?;
+        }
+        // The verdict is one line; a panic message may be several.
+        let message: Vec<&str> = first.message.split_whitespace().collect();
+        write!(f, ": {}", message.join(" "))
+    }
+}
+
 /// What [`replay_render_frames`] did: the frames it rendered and the debug categories that drew.
 #[derive(Clone, Debug, Default)]
 pub struct ReplayFramesOutcome {
@@ -480,6 +545,8 @@ pub struct ReplayFramesOutcome {
     /// The categories that drew on any rendered frame, whether enabled or not — sorted and
     /// de-duplicated, the input `DebugCategories::summary` expects.
     pub debug_drawn: Vec<&'static str>,
+    /// The recorded system panics the drive reproduced, up to the frame it stopped at.
+    pub reproduced_panics: ReproducedPanics,
 }
 
 /// The resolved (non-optional) window a [`ReplayFramesRequest`] drives against, plus its resolution.
@@ -571,6 +638,7 @@ where
         rendered: 0,
         last_rendered: None,
         drawn: Vec::new(),
+        reproduced_panics: ReproducedPanics::default(),
     };
     drive_actions_with(&mut engine, actions, &mut hook)?;
     let mut debug_drawn = hook.drawn;
@@ -579,6 +647,7 @@ where
     Ok(ReplayFramesOutcome {
         rendered: hook.rendered,
         debug_drawn,
+        reproduced_panics: hook.reproduced_panics,
     })
 }
 
@@ -779,9 +848,14 @@ struct RenderHook<'a, 'b> {
     rendered: u64,
     last_rendered: Option<u64>,
     drawn: Vec<&'static str>,
+    reproduced_panics: ReproducedPanics,
 }
 
 impl DriveHook for RenderHook<'_, '_> {
+    fn reproduced_panic(&mut self, frame: FrameIndex, diagnostic: &Diagnostic) {
+        self.reproduced_panics.record(frame, diagnostic);
+    }
+
     fn settled(&mut self, engine: &mut Engine) -> Result<bool, Diagnostic> {
         let frame = engine.frame().as_u64();
         if frame > self.window.to {
@@ -1676,6 +1750,22 @@ entities:
         assert!(
             live.windows(2).any(|pair| pair[0].1 != pair[1].1),
             "the trace moves"
+        );
+    }
+
+    #[test]
+    fn a_long_list_of_reproduced_panics_is_cut_and_stays_one_line() {
+        let panic = Diagnostic::new(code::SYSTEM_PANICKED, "first line\n  second line");
+        let mut panics = ReproducedPanics::default();
+        for frame in 1..=56 {
+            panics.record(FrameIndex::new(frame), &panic);
+        }
+        assert_eq!(panics.total, 56);
+        assert_eq!(panics.frames.len(), 16);
+        assert_eq!(
+            panics.to_string(),
+            "; 56 recorded system panics reproduced, at frames 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, \
+             12, 13, 14, 15, 16 and 40 more: first line second line"
         );
     }
 

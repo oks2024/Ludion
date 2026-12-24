@@ -36,7 +36,8 @@ within 5 s is reported as `L4022` and the host exits non-zero. Peers attach to t
   extent, fullscreen and cursor: `ludion docs desktop-window`.
 - **`--profile <N>`** does not host at all: it drives the scene headless for a warmup then `N`
   measured frames **with your game's own systems running**, prints one `ProfileReport` JSON (median
-  per-system sim time, per-pass GPU time, and the sim frame total), and exits. This is the in-process
+  per-system sim time, per-pass GPU time, and the sim frame total), and exits. A system that panics
+  during the run, warm-up included, ends it with `L4007` and exit 1: no report, no budget verdict. This is the in-process
   twin of `ludion profile` — the CLI links no game code, so only this path can time *your* systems by
   name. Add **`--profile-check <BUDGET.toml>`** to gate on a budget (an optional `threads` worker count and `quality` preset, `full` when absent, each refused on mismatch with `L4020`; an optional `frame_total_ms`, a
   `[systems]` table, a `[passes]` table and a `[views]` table (a `RenderView`'s GPU span, keyed by its name) of millisecond ceilings, plus `load_total_ms` for the

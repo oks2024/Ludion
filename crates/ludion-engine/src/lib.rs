@@ -466,8 +466,8 @@ pub use render_size::{
     resolve_startup_render_size,
 };
 pub use replay::{
-    ReplayFramesOutcome, ReplayFramesRequest, drive_hashes, replay_hashes, replay_hashes_with,
-    replay_render_frames, replay_with,
+    ReplayFramesOutcome, ReplayFramesRequest, ReproducedPanics, drive_hashes, replay_hashes,
+    replay_hashes_with, replay_render_frames, replay_with,
 };
 pub use replay_compat::replay_content_hash;
 pub use replay_playback::{

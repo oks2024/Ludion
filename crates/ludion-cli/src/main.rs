@@ -2436,6 +2436,14 @@ fn main() -> std::process::ExitCode {
         return exit;
     }
 
+    // Held from here so a run refused by a setting below says it too.
+    let mut unwritten_reports = match &cli.command {
+        Command::Profile { json, perfetto, .. } => {
+            profile::UnwrittenReports::new(json.iter().chain(perfetto).cloned())
+        }
+        _ => profile::UnwrittenReports::default(),
+    };
+
     // Resolved once, before any verb that reads a knob runs (`knob_free` answers the rest first),
     // so every verb that drives a sim — `serve`, `render`, `test`, `replay`, `sim-hash`, `profile`
     // — gets the same worker count from the same precedence chain: `--threads`, else
@@ -2807,6 +2815,7 @@ fn main() -> std::process::ExitCode {
                 json.as_deref(),
                 check.as_deref(),
                 perfetto.as_deref(),
+                &mut unwritten_reports,
             ),
             None => {
                 let scene = scene.expect("clap requires --scene unless --attach is given");
@@ -2820,6 +2829,7 @@ fn main() -> std::process::ExitCode {
                     perfetto.as_deref(),
                     quality,
                     whole_frame,
+                    &mut unwritten_reports,
                 )
             }
         },

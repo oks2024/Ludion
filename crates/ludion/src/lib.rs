@@ -1201,12 +1201,13 @@ fn run_replay_frames(
         Ok(outcome) => {
             // allow-print: the render summary is the command's result
             println!(
-                "rendered {} frame(s) → {}{}",
+                "rendered {} frame(s) → {}{}{}",
                 outcome.rendered,
                 out_dir.display(),
                 debug
                     .summary(&outcome.debug_drawn)
-                    .map_or_else(String::new, |clause| format!(" ({clause})"))
+                    .map_or_else(String::new, |clause| format!(" ({clause})")),
+                outcome.reproduced_panics
             );
             let _ = std::io::stdout().flush();
             ExitCode::SUCCESS

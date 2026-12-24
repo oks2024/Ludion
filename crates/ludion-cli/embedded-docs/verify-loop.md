@@ -96,7 +96,8 @@ adapter, a red is environment until it is re-run on the reference box; on it, a 
 
 **Verify a committed replay before you re-record it.** `cargo run -p <game> -- --replay-verify <FILE>`
 re-drives a committed `.lrp` through your own builder and checks live state against every keyframe the
-recording embedded, including the one written when the recording stopped. Clean exits 0; a divergence prints `L3024` — the frame, the entities, the
+recording embedded, including the one written when the recording stopped. Clean exits 0, and the clean
+line names any recorded system panic it reproduced (its frame and the first message); a divergence prints `L3024` — the frame, the entities, the
 components that drifted — and exits non-zero. **Run it before blessing a re-recorded `.lrp`:** after an
 intentional gameplay change a committed replay's keyframes describe code that no longer exists, and
 re-recording is a rubber stamp unless something names what moved. It takes its scene from the replay
