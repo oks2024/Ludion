@@ -31,6 +31,7 @@
 //! `(0, 1]`, `width`/`height` above 0, and every key must be the stem of a scene in `<dir>`.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -324,10 +325,14 @@ impl SuiteTestResult {
 
 /// Runs (or blesses) every discovered test, in order. Never stops early: one test's hard failure
 /// does not prevent the rest of the suite from running, so a caller sees every failure in one pass.
+/// Writes `running <name>` to stderr before each test, so a process that dies mid-suite names the
+/// scene it was on.
 pub fn run_suite(tests: &[DiscoveredTest], out_dir: &Path, bless: bool) -> Vec<SuiteTestResult> {
     tests
         .iter()
         .map(|discovered| {
+            // Not `eprintln!`: a closed stderr must not panic the suite.
+            let _ = writeln!(std::io::stderr().lock(), "running {}", discovered.name);
             let outcome = if bless {
                 discovered.test.bless()
             } else {

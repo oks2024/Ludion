@@ -20,11 +20,16 @@ fn gallery_dir() -> PathBuf {
 /// Every bless here writes into a scratch `goldens/<os>/`, so the reference-adapter guard
 /// (`L2206`) is opted out — these tests must pass on any GPU.
 fn run_ludion(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ludion"))
-        .args(args)
-        .env("LUDION_BLESS_ANY_ADAPTER", "1")
-        .output()
-        .expect("failed to run the ludion binary")
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ludion"));
+    command.args(args).env("LUDION_BLESS_ANY_ADAPTER", "1");
+    // A parent may have turned Windows crash reports off, and children inherit that.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_DEFAULT_ERROR_MODE: u32 = 0x0400_0000;
+        command.creation_flags(CREATE_DEFAULT_ERROR_MODE);
+    }
+    command.output().expect("failed to run the ludion binary")
 }
 
 /// A child failure report: the exit status (code, or the signal/NTSTATUS a crash leaves) and the
@@ -173,7 +178,11 @@ fn needs_gpu_filter_narrows_the_suite() {
 
     let output = run_ludion(&["test", "--dir", dir_str, "--filter", "sprites"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("sprites:"), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("sprites:"),
+        "{}",
+        child_failure("filtered run printed no verdict", &output)
+    );
     assert!(!stdout.contains("lights:"), "stdout was: {stdout}");
     assert!(!stdout.contains("meshes:"), "stdout was: {stdout}");
 }
@@ -320,7 +329,40 @@ fn needs_gpu_model_document_participates_in_discovery_bless_and_pass() {
     let filtered_stdout = String::from_utf8_lossy(&filtered.stdout);
     assert!(
         filtered_stdout.contains("tiny.voxel:"),
-        "filter must match the model doc stem: {filtered_stdout}"
+        "{}",
+        child_failure("filter must match the model doc stem", &filtered)
+    );
+}
+
+/// Each scene is named on stderr before it runs; stdout keeps only the verdicts.
+#[test]
+fn each_scene_is_named_on_stderr_before_it_runs() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ludion_test_cmd_running_lines");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Malformed, so each scene fails at load, before any GPU work.
+    for name in ["b.yaml", "a.yaml"] {
+        std::fs::write(dir.join(name), "format: 1\nentities: nope\n").unwrap();
+    }
+    let output = run_ludion(&["test", "--dir", dir.to_str().unwrap()]);
+    if skip_unpinned(&output, "each_scene_is_named_on_stderr_before_it_runs") {
+        return;
+    }
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let running: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("running "))
+        .collect();
+    assert_eq!(
+        running,
+        ["running a", "running b"],
+        "{}",
+        child_failure("scene lines", &output)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.lines().any(|line| line.starts_with("running ")),
+        "stdout was: {stdout}"
     );
 }
 
