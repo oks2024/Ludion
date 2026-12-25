@@ -7,9 +7,10 @@ use ludion_protocol::command::{AssetReloadParams, EngineRestoreParams, SimStepPa
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 struct Weapon {
@@ -54,11 +55,8 @@ fn singleton_game(root: &Path) -> EngineBuilder {
         .project_root(root)
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-doctext-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("doctext-{name}"))
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {

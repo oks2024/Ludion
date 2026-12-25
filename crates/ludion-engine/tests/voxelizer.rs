@@ -4,6 +4,7 @@
 //! These build a `World` directly from the built-in component types (the `extract.rs` house style)
 //! and never touch a GPU — the voxelizer is pure CPU, and nothing it produces reaches a pixel.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -112,9 +113,8 @@ slices:
 
 /// A scratch project root holding the fixture voxel models: `lamp` (palette authors a material),
 /// `plain` (palette authors colors only), `row` (two glyphs), `block` (a solid 2 x 2 x 2).
-fn project_with_voxel_model(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-voxelizer-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project_with_voxel_model(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("voxelizer-{tag}"));
     std::fs::create_dir_all(dir.join("voxels")).unwrap();
     std::fs::write(dir.join("voxels/lamp.voxel.yaml"), VOXEL_EMISSIVE_CELL).unwrap();
     std::fs::write(dir.join("voxels/plain.voxel.yaml"), VOXEL_PLAIN_CELL).unwrap();
@@ -249,8 +249,6 @@ fn extract_with_a_gi_volume_is_deterministic() {
         grid.occupancy.iter().any(|&filled| filled),
         "the scene's geometry must fill something"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Two voxelizations of one scene are **bit-identical**, buffer for buffer — the mesher's
@@ -302,8 +300,6 @@ fn voxelizing_the_same_scene_twice_is_bit_identical() {
         grid_bits(&second),
         "the voxelizer must be a pure function of the world, bit for bit"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// FNV-1a over a grid's raw bits — a stable fingerprint for pinning a grid value.
@@ -369,8 +365,6 @@ fn a_scene_without_asset_meshes_keeps_its_pinned_grid() {
         1_635_338_734_726_045_416,
         "pinned grid fingerprint"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One axis-aligned cube fills **exactly** the cells whose centers lie inside its world box — the
@@ -509,8 +503,6 @@ fn a_voxel_model_deposits_its_palette_under_the_instance_tint() {
         grid.emissive[index], 3.0,
         "the palette authors a material, so the palette's emissive is what renders and what bakes"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **Voxelize what renders.** A voxel model whose palette authors *no* material renders its
@@ -554,8 +546,6 @@ fn a_voxel_model_with_no_authored_material_deposits_the_components_emissive() {
         grid.emissive[index], 4.0,
         "with no authored material the component's emissive is what renders, so it is what bakes"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **The last-writer rule, pinned across instances.** Two unit cubes of different colors share every
@@ -650,8 +640,6 @@ fn overlapping_model_cells_keep_the_last_flat_index() {
         [0.0, 1.0, 0.0, 1.0],
         "the higher flat index (the green glyph at x = 1) is the last writer"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **The point-sampling boundary, pinned as behavior — not endorsed as good.** A voxel model is
@@ -698,8 +686,6 @@ fn a_voxel_model_coarser_than_the_cell_size_deposits_a_sparse_lattice() {
         ([4, 4, 4], 8),
         "one authored voxel per two world cells: the same block is 8 of 64 cells, a hollow shell"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An over-fine `cell_size` is `L2103` at the authored field, reported from the computed extent —
@@ -1129,9 +1115,8 @@ fn mesh_doc(positions: &[f64], indices: &[u32], emissive: Option<f64>) -> String
 }
 
 /// A scratch project root holding the given `meshes/<name>.mesh.yaml` documents.
-fn project_with_meshes(tag: &str, docs: &[(&str, String)]) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-voxelizer-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project_with_meshes(tag: &str, docs: &[(&str, String)]) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("voxelizer-{tag}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     for (name, doc) in docs {
         std::fs::write(dir.join(format!("meshes/{name}.mesh.yaml")), doc).unwrap();
@@ -1188,7 +1173,6 @@ fn a_closed_asset_cube_fills_a_shell_not_a_solid() {
         }
     }
     assert_eq!(expected, 8 * 8 * 8 - 6 * 6 * 6);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A box open at the top stays hollow: the interior is empty and so is the open face's interior.
@@ -1217,7 +1201,6 @@ fn an_open_asset_box_stays_hollow() {
     assert!(grid.occupancy[grid.index([0, 0, 0])]);
     assert!(grid.occupancy[grid.index([3, 0, 3])], "the floor is filled");
     assert!(!grid.occupancy[grid.index([3, 7, 3])], "the lid is not");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Albedo is the vertex colour (white) times the instance colour; emissive is the document's when it
@@ -1264,7 +1247,6 @@ fn an_asset_mesh_deposits_instance_colour_and_the_render_paths_emissive() {
         ([0.5, 0.25, 0.125, 1.0], 5.0),
         "authored emissive"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The asset-mesh grid is bit-identical across runs and thread counts.
@@ -1293,7 +1275,6 @@ fn an_asset_mesh_grid_is_bit_identical_across_runs_and_threads() {
     let eight = ludion_core::par::with_threads(8, build);
     assert_eq!(one, first);
     assert_eq!(eight, first);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A lattice past the derived probe cap but under the old four-million ceiling is `L2105` at the
@@ -1339,15 +1320,11 @@ fn a_lattice_past_the_derived_probe_cap_is_l2105_not_a_gpu_error() {
 }
 
 /// Writes `entities` (already-indented YAML list items) as a scratch scene and returns its path.
-fn dump_scene(tag: &str, entities: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-voxelizer-dump-{tag}-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+fn dump_scene(tag: &str, entities: &str) -> Scratched<std::path::PathBuf> {
+    let dir = ScratchDir::new(&format!("voxelizer-dump-{tag}"));
     let path = dir.join("scene.yaml");
     std::fs::write(&path, format!("format: 1\nentities:\n{entities}")).unwrap();
-    path
+    dir.holding(path)
 }
 
 const DUMP_GI_AND_CAMERA: &str = concat!(
@@ -1440,7 +1417,7 @@ fn a_gi_volume_with_no_mesh_dumps_l2111_naming_the_empty_scene() {
 }
 
 /// A scene file in a scratch project holding one `alpha_mode: mask` mesh next to `extra` entities.
-fn cutout_scene(tag: &str, extra: &str) -> std::path::PathBuf {
+fn cutout_scene(tag: &str, extra: &str) -> Scratched<std::path::PathBuf> {
     let scene = dump_scene(
         tag,
         &format!(

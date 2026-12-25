@@ -12,6 +12,7 @@
 //!
 //! Runs over a scratch copy of the gallery mannequin in the system temp directory.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -116,10 +117,8 @@ fn gallery() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
 }
 
-pub(crate) fn fixture_project(name: &str, character: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-blend-spaces-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(crate) fn fixture_project(name: &str, character: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("blend-spaces-{name}"));
     for sub in ["characters", "meshes", "clips"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -195,11 +194,12 @@ fn there_and_back(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
     }
 }
 
-fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (Engine, PathBuf) {
+fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (Scratched<Engine>, PathBuf) {
     let root = fixture_project(name, CHARACTER);
     let mut engine = game(&root, driver).build().expect("the game builds");
     engine.load_inline_scene(text).expect("the scene loads");
-    (engine, root)
+    let path = root.path().to_path_buf();
+    (root.holding(engine), path)
 }
 
 fn step(engine: &mut Engine, ticks: u64) {

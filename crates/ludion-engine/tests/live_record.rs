@@ -13,6 +13,7 @@ use ludion_protocol::Command;
 use ludion_protocol::command::InputInjectParams;
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_sim::{InputState, Key, WorldHash};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -73,7 +74,8 @@ fn inject(engine: &mut Engine, event: serde_json::Value) -> (FrameIndex, WorldHa
 
 #[test]
 fn live_free_running_recording_replays_to_the_live_worldhash_trace() {
-    let path = std::env::temp_dir().join(format!("ludion-live-record-{}.lrp", std::process::id()));
+    let dir = ScratchDir::new("live-record");
+    let path = dir.join("live.lrp");
 
     let mut engine = game().build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
@@ -111,7 +113,7 @@ fn live_free_running_recording_replays_to_the_live_worldhash_trace() {
     // The recording replays to the identical per-frame trace — the guarantee the old ~1-frame live
     // recording could not make.
     let bytes = std::fs::read(&path).unwrap();
-    let replayed = replay_hashes_with(game(), &bytes, std::env::temp_dir()).unwrap();
+    let replayed = replay_hashes_with(game(), &bytes, &dir).unwrap();
     assert!(
         replayed.len() > 1,
         "the replay advanced past frame 0 (the bug produced a ~1-frame trace): {} frames",
@@ -129,7 +131,8 @@ fn dropping_a_recording_engine_flushes_the_trailing_ticks() {
     // `run_live` on shutdown and the owned `Engine` goes out of scope, with no explicit
     // `stop_recording`. The `Drop` impl must flush the batched trailing free-run ticks (and the sink),
     // or the tail of the session — everything since the last keyframe — is silently lost.
-    let path = std::env::temp_dir().join(format!("ludion-live-drop-{}.lrp", std::process::id()));
+    let dir = ScratchDir::new("live-drop");
+    let path = dir.join("live.lrp");
 
     let live = {
         let mut engine = game().build().unwrap();
@@ -158,7 +161,7 @@ fn dropping_a_recording_engine_flushes_the_trailing_ticks() {
         })
         .collect();
     assert_eq!(keyframes, [0, 12], "the drop writes the closing keyframe");
-    let replayed = replay_hashes_with(game(), &bytes, std::env::temp_dir()).unwrap();
+    let replayed = replay_hashes_with(game(), &bytes, &dir).unwrap();
     assert_eq!(
         replayed.len(),
         live.len(),

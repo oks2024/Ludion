@@ -1,6 +1,7 @@
 //! The runtime font reporter (`Plan/font-assets.md` decision 8): a `font` naming a face the table
 //! lacks is reported `L1254` once per name, and a scene without `font` reports nothing.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,10 +13,8 @@ use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::{Channel, Command};
 
-fn root(tag: &str, table: bool) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-fonts-engine-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str, table: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("fonts-engine-{tag}"));
     std::fs::create_dir_all(dir.join("fonts")).expect("a temp content root");
     if table {
         let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");

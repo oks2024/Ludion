@@ -22,7 +22,8 @@
 //!
 //! The wall-clock spans are observation-only and never feed sim state.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -191,20 +192,15 @@ fn river_valley() -> Fixture {
     }
 }
 
-/// A scratch copy of a fixture, the project root the bake cache writes under; removed on drop.
-struct Scratch(PathBuf);
+/// A scratch copy of a fixture, the project root the bake cache writes under.
+struct Scratch(ScratchDir);
 
 impl Scratch {
     fn new(fixture: &Fixture) -> Self {
         let from = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(fixture.scene_dir);
-        let dir = std::env::temp_dir().join(format!(
-            "ludion-terrain-nav-{}-{}",
-            std::process::id(),
-            fixture.name
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = ScratchDir::new(&format!("terrain-nav-{}", fixture.name));
         for file in std::iter::once(&fixture.scene_file).chain(fixture.terrain_files) {
             let to = dir.join(file);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -227,15 +223,9 @@ impl Scratch {
     /// The fixture's scene in an engine rooted here; nothing has ticked yet.
     fn load(&self, fixture: &Fixture, builder: EngineBuilder) -> Engine {
         let scene = std::fs::read_to_string(self.0.join(fixture.scene_file)).unwrap();
-        let mut engine = builder.project_root(self.0.clone()).build().expect("boots");
+        let mut engine = builder.project_root(self.0.path()).build().expect("boots");
         engine.load_inline_scene(&scene).expect("loads");
         engine
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

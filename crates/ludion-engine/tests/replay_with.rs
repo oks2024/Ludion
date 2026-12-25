@@ -1,6 +1,7 @@
 //! `replay_with`: the public replay entry point that hands back the driven engine and calls an
 //! observer at every settled frame.
 
+use ludion_testkit::ScratchDir;
 use std::ops::ControlFlow;
 
 use ludion_core::time::FrameIndex;
@@ -66,10 +67,8 @@ fn mover_x(engine: &mut Engine) -> f32 {
 
 /// Records a session (hold `W` for 4 of 7 ticks); returns the live engine, its trace and the bytes.
 fn record(name: &str) -> (Engine, Vec<(FrameIndex, WorldHash)>, Vec<u8>) {
-    let path = std::env::temp_dir().join(format!(
-        "ludion-replay-with-{}-{name}.lrp",
-        std::process::id()
-    ));
+    let dir = ScratchDir::new(&format!("replay-with-{name}"));
+    let path = dir.join("session.lrp");
     let mut engine = game().build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
     engine
@@ -82,7 +81,6 @@ fn record(name: &str) -> (Engine, Vec<(FrameIndex, WorldHash)>, Vec<u8>) {
     .unwrap();
     engine.stop_recording().unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
     (engine, trace, bytes)
 }
 
@@ -91,10 +89,9 @@ fn a_replay_hands_back_the_driven_engine() {
     let (mut live, trace, bytes) = record("engine");
     assert_eq!(mover_x(&mut live), 4.0);
 
-    let mut replayed = replay_with(game(), &bytes, std::env::temp_dir(), |_, _| {
-        Ok(ControlFlow::Continue(()))
-    })
-    .unwrap();
+    let root = ScratchDir::new("replay-with-root");
+    let mut replayed =
+        replay_with(game(), &bytes, &*root, |_, _| Ok(ControlFlow::Continue(()))).unwrap();
 
     assert_eq!(mover_x(&mut replayed), 4.0);
     assert_eq!(replayed.frame(), live.frame());
@@ -105,13 +102,18 @@ fn a_replay_hands_back_the_driven_engine() {
 fn the_observer_sees_every_settled_frame_and_matches_the_hash_trace() {
     let (_, _, bytes) = record("observer");
     let mut seen = Vec::new();
-    replay_with(game(), &bytes, std::env::temp_dir(), |engine, frame| {
-        seen.push((frame, engine.world_hash()?));
-        Ok(ControlFlow::Continue(()))
-    })
+    replay_with(
+        game(),
+        &bytes,
+        &*ScratchDir::new("replay-with-root"),
+        |engine, frame| {
+            seen.push((frame, engine.world_hash()?));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
     .unwrap();
 
-    let hashes = replay_hashes_with(game(), &bytes, std::env::temp_dir()).unwrap();
+    let hashes = replay_hashes_with(game(), &bytes, &*ScratchDir::new("replay-with-root")).unwrap();
     assert_eq!(seen, hashes);
     assert_eq!(seen.len(), 8, "frames 0..=7");
 }
@@ -120,7 +122,8 @@ fn the_observer_sees_every_settled_frame_and_matches_the_hash_trace() {
 fn break_stops_the_drive_at_that_frame() {
     let (_, _, bytes) = record("break");
     let mut calls = 0;
-    let engine = replay_with(game(), &bytes, std::env::temp_dir(), |_, frame| {
+    let root = ScratchDir::new("replay-with-root");
+    let engine = replay_with(game(), &bytes, &*root, |_, frame| {
         calls += 1;
         Ok(if frame.as_u64() == 3 {
             ControlFlow::Break(())

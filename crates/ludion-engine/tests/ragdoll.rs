@@ -4,7 +4,8 @@
 //! cleanly, and — jointed and dropped into a `physics: {space: free}` scene — falls as one rigid
 //! figure, deterministically.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
@@ -157,11 +158,8 @@ tracks:
           - 30.0
 ";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-ragdoll-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("ragdoll-{name}"))
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {
@@ -171,7 +169,7 @@ fn write(root: &Path, rel: &str, contents: &str) {
 }
 
 /// Writes the assembly, its two part files, and its clip into a fresh project directory.
-fn fixture_project(name: &str) -> PathBuf {
+fn fixture_project(name: &str) -> ScratchDir {
     let root = fresh_dir(name);
     write(&root, ASSEMBLY_REL, ASSEMBLY);
     write(&root, "models/parts/torso.part.yaml", TORSO);
@@ -326,8 +324,6 @@ fn switch_spawns_parts_in_authored_order_and_strips_the_root() {
             "{name}'s joint kind"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // --- (b) Parity with extract, at rest and mid-clip --------------------------------------------------
@@ -408,8 +404,6 @@ fn switch_matches_extracts_pose_at_rest_and_mid_clip() {
         for (index, (&before, &after)) in pre.iter().zip(&post).enumerate() {
             assert_mat4_close(before, after, 1e-4, &format!("{label} part {index}"));
         }
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -462,8 +456,6 @@ fn switch_places_parts_at_the_blended_pose_mid_crossfade() {
     for (index, (&before, &after)) in pre.iter().zip(&post).enumerate() {
         assert_mat4_close(before, after, 1e-4, &format!("crossfade part {index}"));
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // --- (c) Scale 2 doubles points and anchor; non-uniform scale refuses -------------------------------
@@ -528,8 +520,6 @@ fn scale_two_doubles_collider_points_and_joint_anchor() {
             "joint anchor does not double: {anchor1:?} -> {anchor2:?}"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -570,8 +560,6 @@ fn non_uniform_scale_refuses_and_leaves_the_world_unchanged() {
         get::<Mesh>(&world, figure).is_some(),
         "the root keeps its Mesh — the switch mutated nothing"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A uniform but non-positive scale must be
@@ -617,8 +605,6 @@ fn a_zero_or_negative_uniform_scale_refuses_and_leaves_the_world_unchanged() {
             "the root keeps its Mesh — the switch mutated nothing"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A scale whose cubed volume overflows `f32` gives a part an infinite mass; the switch refuses
@@ -662,8 +648,6 @@ fn a_scale_that_overflows_a_part_mass_refuses_and_leaves_the_world_unchanged() {
     );
     assert_eq!(world.entity_count(), before, "nothing is spawned");
     assert!(get::<Mesh>(&world, figure).is_some());
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // --- (d) A non-assembly entity is refused ------------------------------------------------------------
@@ -686,8 +670,6 @@ fn a_non_assembly_entity_is_refused() {
     )
     .expect_err("a non-assembly Mesh is refused");
     assert_eq!(error.code.as_str(), "L3036");
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // --- (e) Falls jointed, deterministically, in a `physics: {space: free}` scene ---------------------
@@ -724,7 +706,7 @@ fn run_fall(name: &str) -> (Vec<u64>, [f32; 3]) {
     let data = assembly_data(&root);
 
     let mut engine = Engine::builder()
-        .project_root(root.clone())
+        .project_root(&*root)
         .build()
         .expect("boots");
     engine
@@ -762,7 +744,6 @@ fn run_fall(name: &str) -> (Vec<u64>, [f32; 3]) {
     }
 
     let torso = get::<Transform>(engine.world(), spawned[0]).expect("the torso is alive");
-    let _ = std::fs::remove_dir_all(&root);
     (hashes, torso.translation)
 }
 

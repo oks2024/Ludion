@@ -2,7 +2,7 @@
 //! validation and the `Channel` serde. Every test builds from `doc_text` documents on a fresh temp
 //! root.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -61,28 +61,26 @@ lines:
     )
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-subtitles-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("subtitles-{name}"))
 }
 
-fn builder(name: &str, doc: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
+fn builder(name: &str, doc: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder()
+        .project_root(dir.path())
         .dialogue(DialogueConfig::default())
         .system("dialogue_update", dialogue_update)
         .query::<(&DialogueLine,)>()
         .query::<(&DialogueControl,)>()
         .doc_text("strings/en.yaml", STRINGS_EN)
-        .doc_text("dialogue/main.yaml", doc)
+        .doc_text("dialogue/main.yaml", doc);
+    dir.holding(builder)
 }
 
-fn boot(name: &str, scene: &str, extra: &str) -> Engine {
-    let mut engine = builder(name, &dialogue_doc(extra, "guard"))
-        .build()
-        .expect("the bank is valid");
+fn boot(name: &str, scene: &str, extra: &str) -> Scratched<Engine> {
+    let mut engine =
+        builder(name, &dialogue_doc(extra, "guard")).map(|b| b.build().expect("the bank is valid"));
     engine.load_inline_scene(scene).unwrap();
     engine
 }
@@ -171,7 +169,8 @@ fn a_bad_subtitle_range_is_l1717() {
         ("negative", "    subtitle_range: -2.0\n", "guard"),
         ("radio", "    subtitle_range: 4.0\n", "operator"),
     ] {
-        let result = builder(name, &dialogue_doc(extra, speaker)).build();
+        let (builder, _dir) = builder(name, &dialogue_doc(extra, speaker)).into_parts();
+        let result = builder.build();
         let message = match result {
             Ok(_) => panic!("{name}: the build should have failed"),
             Err(error) => format!("{error:?}"),

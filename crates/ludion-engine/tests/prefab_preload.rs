@@ -4,7 +4,8 @@
 //! the list, and a recording replays. The ignored probe prices the first spawn of a heavy skinned
 //! prefab with and without it.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::codes::code;
@@ -87,12 +88,8 @@ fn write_rig(dir: &Path) {
     std::fs::write(dir.join(MESH_PATH), ludion_scene::emit_mesh(&doc)).unwrap();
 }
 
-fn fixture_root(tag: &str, bone: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-prefab-preload-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_root(tag: &str, bone: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-preload-{tag}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     std::fs::create_dir_all(dir.join("prefabs")).unwrap();
     write_rig(&dir);
@@ -134,7 +131,6 @@ fn a_preloaded_first_spawn_reads_no_file() {
         refused.iter().any(|d| d.code == code::PREFAB_UNRESOLVED),
         "{refused:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -161,7 +157,6 @@ fn a_missing_preload_path_fails_the_load_and_leaves_the_world() {
         before,
         "the previous world stands"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -177,7 +172,6 @@ fn an_invalid_preloaded_prefab_fails_the_load_with_its_own_code() {
             .any(|d| d.code == code::SKIN_BONE_UNKNOWN_BONE),
         "{errors:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -187,7 +181,6 @@ fn preload_does_not_move_the_hash() {
     with.load_inline_scene(&scene(&[PREFAB_PATH])).unwrap();
     without.load_inline_scene(&scene(&[])).unwrap();
     assert_eq!(with.world_hash().unwrap(), without.world_hash().unwrap());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn switcher(world: &mut World, ctx: &SystemCtx) {
@@ -207,7 +200,7 @@ fn a_district_switch_warms_its_preloads() {
     let root = fixture_root("switch", "child");
     std::fs::write(root.join("district.yaml"), scene(&[PREFAB_PATH])).unwrap();
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .system("switcher", switcher)
         .build()
         .unwrap();
@@ -232,7 +225,7 @@ fn a_district_switch_warms_its_preloads() {
     )
     .unwrap();
     let mut engine = Engine::builder()
-        .project_root(&bad)
+        .project_root(&*bad)
         .system("switcher", switcher)
         .build()
         .unwrap();
@@ -248,8 +241,6 @@ fn a_district_switch_warms_its_preloads() {
         3,
         "the refused switch leaves the sim running"
     );
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&bad);
 }
 
 #[test]
@@ -273,7 +264,6 @@ fn scene_save_keeps_the_preload_list() {
         saved.contains(&format!("preload:\n  - {PREFAB_PATH}\n")),
         "{saved}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[derive(Clone, Default)]
@@ -325,7 +315,6 @@ fn a_preloading_scene_replays_from_a_deleted_prefab_file() {
         replay_hashes_with(game(&root), &bytes, &root).unwrap(),
         live
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// First and second `spawn_prefab` of a heavy skinned prefab, with and without `preload:`. Run with
@@ -414,5 +403,4 @@ fn first_spawn_cost_with_and_without_preload() {
             "preload={preload}: load {load_ms:.2} ms, first spawn {first:.2} ms, second spawn {second:.2} ms"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -19,6 +19,7 @@ use ludion_physics::{
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::Velocity;
+use ludion_testkit::{ScratchDir, Scratched};
 
 type Hook = Arc<dyn Fn(&mut World, &SystemCtx) + Send + Sync>;
 
@@ -142,20 +143,18 @@ fn drive(forward: f32, yaw: f32) -> Hook {
     })
 }
 
-fn booted_with(label: &str, text: &str, systems: Vec<(&'static str, Hook)>) -> Engine {
-    let dir = std::env::temp_dir().join(format!("ludion-lean-{}-{label}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut builder = Engine::builder().project_root(dir);
+fn booted_with(label: &str, text: &str, systems: Vec<(&'static str, Hook)>) -> Scratched<Engine> {
+    let dir = ScratchDir::new(&format!("lean-{label}"));
+    let mut builder = Engine::builder().project_root(dir.path());
     for (name, hook) in systems {
         builder = builder.system(name, move |world, ctx| hook(world, ctx));
     }
     let mut engine = builder.build().expect("boots");
     engine.load_inline_scene(text).unwrap();
-    engine
+    dir.holding(engine)
 }
 
-fn booted(label: &str, rig: &Rig, hook: Hook) -> Engine {
+fn booted(label: &str, rig: &Rig, hook: Hook) -> Scratched<Engine> {
     booted_with(label, &rig.scene(), vec![("drive", hook)])
 }
 

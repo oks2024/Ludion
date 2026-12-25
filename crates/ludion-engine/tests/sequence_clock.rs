@@ -5,6 +5,7 @@
 //!
 //! Runs over a scratch copy of the gallery's `voxels/` directory in the system temp directory.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::ids::EntityId;
@@ -131,12 +132,8 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-sequence-clock-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("sequence-clock-{name}"));
     copy_dir(&gallery().join("voxels"), &dir.join("voxels"));
     std::fs::write(dir.join("lift.path.yaml"), LIFT).unwrap();
     dir
@@ -277,7 +274,6 @@ fn a_bound_actor_moves_exactly_as_an_unheld_run() {
         held[PLAY_AT + 20].pose,
         "the actor animates during the hold"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -301,7 +297,6 @@ fn unbound_entities_freeze_through_the_hold() {
             .all(|pair| pair[0].twin != pair[1].twin),
         "an unheld run moves it every tick"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -325,7 +320,6 @@ fn the_bound_component_lives_from_start_to_the_tick_after_the_end() {
         unheld.iter().all(|r| r.bound == [false; 3]),
         "a non-holding beat never binds"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -374,7 +368,6 @@ fn release_shifts_every_listed_stamp_by_the_lead() {
         before.fade_started.as_u64() - after.fade_started.as_u64(),
         lead
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn snapshot_of(engine: &mut Engine) -> Value {
@@ -414,7 +407,6 @@ fn a_restore_mid_bind_reproduces_the_hashes() {
             "tick {tick} after the restore"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -430,5 +422,4 @@ fn a_world_that_never_binds_hashes_like_one_without_sequences() {
             .collect::<Vec<_>>()
     };
     assert_eq!(trace(true), trace(false));
-    let _ = std::fs::remove_dir_all(&root);
 }

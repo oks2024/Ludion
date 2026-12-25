@@ -8,8 +8,8 @@ use ludion_engine::{Engine, EngineBuilder, Transform, TransformHierarchy, move_c
 use ludion_physics::{CharacterMotor, CharacterMotorState};
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
-use std::path::PathBuf;
 
 const TICKS: usize = 120;
 const SNAPSHOT_AT: usize = 50;
@@ -61,14 +61,8 @@ entities:
         height: 0.9
 ";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-character-motor-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("character-motor-{name}"))
 }
 
 /// Walks the scene's one motor toward the wall; the first tick has no physics world yet and the
@@ -82,10 +76,12 @@ fn walk(world: &mut World, _ctx: &SystemCtx) {
     let _ = move_character(world, hero, [0.05, -0.1, 0.02]);
 }
 
-fn game(name: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
-        .system("walk", walk)
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder()
+        .project_root(dir.path())
+        .system("walk", walk);
+    dir.holding(builder)
 }
 
 fn advance_trace(engine: &mut Engine, n: usize) -> Vec<u64> {
@@ -98,14 +94,14 @@ fn advance_trace(engine: &mut Engine, n: usize) -> Vec<u64> {
 }
 
 fn run(name: &str) -> Vec<u64> {
-    let mut engine = game(name).build().expect("boots");
+    let mut engine = game(name).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(SCENE).unwrap();
     advance_trace(&mut engine, TICKS)
 }
 
 #[test]
 fn the_motor_walks_and_lands_under_a_game_system() {
-    let mut engine = game("walks").build().expect("boots");
+    let mut engine = game("walks").map(|b| b.build().expect("boots"));
     engine.load_inline_scene(SCENE).unwrap();
     advance_trace(&mut engine, TICKS);
     let (grounded, ground) = engine
@@ -123,7 +119,7 @@ fn the_trace_survives_a_snapshot_restore_mid_run() {
     let distinct: std::collections::BTreeSet<u64> = reference.iter().copied().collect();
     assert!(distinct.len() > 30, "a flat trace proves nothing");
 
-    let mut first = game("first").build().expect("boots");
+    let mut first = game("first").map(|b| b.build().expect("boots"));
     first.load_inline_scene(SCENE).unwrap();
     assert_eq!(
         advance_trace(&mut first, SNAPSHOT_AT),
@@ -135,7 +131,7 @@ fn the_trace_survives_a_snapshot_restore_mid_run() {
     };
     assert!(document.get("physics").and_then(Value::as_str).is_some());
 
-    let mut resumed = game("resumed").build().expect("boots");
+    let mut resumed = game("resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(SCENE).unwrap();
     match resumed
         .execute(Command::EngineRestore(EngineRestoreParams {
@@ -188,10 +184,11 @@ fn walk_bare(world: &mut World, _ctx: &SystemCtx) {
 
 #[test]
 fn the_motor_debug_draw_is_hash_neutral() {
-    let mut drawn = game("drawn").build().expect("boots");
+    let mut drawn = game("drawn").map(|b| b.build().expect("boots"));
     drawn.load_inline_scene(SCENE).unwrap();
+    let bare_dir = fresh_dir("bare");
     let mut bare = Engine::builder()
-        .project_root(fresh_dir("bare"))
+        .project_root(bare_dir.path())
         .system("walk", walk_bare)
         .build()
         .expect("boots");

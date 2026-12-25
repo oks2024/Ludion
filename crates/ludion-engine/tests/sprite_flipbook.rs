@@ -18,8 +18,9 @@
 //! `extract_at` — over a fixture atlas written to a temp directory, because the atlas pair on disk is
 //! what a flipbook name resolves against.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::{Engine, QualityParams, extract_at};
@@ -182,12 +183,8 @@ fn doc() -> AtlasDocument {
 }
 
 /// A fresh project directory unique to this process + `label`, carrying the fixture atlas pair.
-pub(crate) fn fixture_project(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-sprite-flipbook-{label}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(crate) fn fixture_project(label: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("sprite-flipbook-{label}"));
     std::fs::create_dir_all(dir.join("art")).unwrap();
 
     let rgba: Vec<u8> = (0..ATLAS_WIDTH * ATLAS_HEIGHT * 4)
@@ -275,8 +272,6 @@ fn extracting_an_animated_run_changes_neither_its_hashes_nor_its_recording() {
         quiet_bytes, drawn_bytes,
         "extracting a flipbook frame must not write a byte into the recording"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The evaluator half: a looping clip walks its three regions, one clip frame per 15 ticks, and each
@@ -314,8 +309,6 @@ fn a_mid_clip_time_moves_the_frame() {
             "a sprite with no `Animation` is the same quad at every time"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A one-shot clamps: far past its last clip frame it still draws that frame — the region the
@@ -335,8 +328,6 @@ fn a_one_shot_clip_holds_its_last_frame() {
         assert_eq!(held.right, last.right);
         assert_eq!(held.up, last.up);
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `hold: [1, 2, 1]` stretches the middle frame over two clip frames: the one-shot shows it from
@@ -369,8 +360,6 @@ fn hold_counts_stretch_a_frame() {
         held,
         "the un-held clip over the same frames has already moved on"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// One sprite playing the one-frame-per-tick `f60` flipbook with `hold: 5`.
@@ -393,7 +382,7 @@ entities:
 #[test]
 fn a_hold_steps_the_flipbook_on_a_global_grid() {
     let root = fixture_project("hold-grid");
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(&*root);
     engine.load_inline_scene(HOLD_SCENE).expect("scene loads");
     let at = |tick: u64| {
         let sprites = extract_at(
@@ -416,7 +405,6 @@ fn a_hold_steps_the_flipbook_on_a_global_grid() {
     let next = at(15);
     assert_ne!(next, held, "tick 15 turns over");
     assert_eq!(next.uv, region_uv(15));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A clip name the atlas binds no flipbook to is a silent degrade to the authored frame —
@@ -435,8 +423,6 @@ fn an_unbound_clip_name_shows_the_authored_frame() {
             "an unbound clip draws the authored frame at tick {tick}"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `speed: 0.0` freezes a clip on its first frame — the authored one here, forever.
@@ -452,8 +438,6 @@ fn a_speed_of_zero_freezes_the_first_frame() {
             "a frozen clip never leaves its first frame (tick {tick})"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The uv rect of the region `frames[index % 3]` names, over the fixture image.
@@ -499,7 +483,6 @@ fn flipbook_frames_are_exact_on_every_tick() {
     for tick in 0..=300 {
         assert_rates_at(&engine, tick, tick, 60);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A `set_clip_speed` anchor keeps the boundary exact: from tick 62 at half speed the clip has counted
@@ -517,5 +500,4 @@ fn an_anchored_flipbook_is_exact_across_set_speed() {
     for tick in 62..=362 {
         assert_rates_at(&engine, tick, tick + 62, 120);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }

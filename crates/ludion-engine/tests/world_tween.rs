@@ -15,6 +15,7 @@ use ludion_engine::{
 use ludion_protocol::Command;
 use ludion_protocol::command::SimStepParams;
 use ludion_renderer::{MeshInstance, MeshShape, SpriteInstance};
+use ludion_testkit::ScratchDir;
 use serde_json::json;
 
 const SCENE: &str = "\
@@ -482,9 +483,8 @@ fn a_track_with_nothing_to_apply_to_reports_once() {
     assert_eq!(reports("emissive", true, false), 0);
 }
 
-fn scratch(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-tween-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn scratch(name: &str, files: &[(&str, &str)]) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("tween-{name}"));
     for (rel, text) in files {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -559,7 +559,6 @@ fn emissive_on_a_mesh_with_its_own_material_reports() {
             usize::from(authored)
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -587,7 +586,6 @@ fn a_color_track_tints_every_part_of_an_assembly() {
         assert_eq!(mesh_bits(instance), sampled_bits(&tween, 30.0));
     }
     assert_eq!(reported(&engine, code::TWEEN_FIELD_UNSUPPORTED), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

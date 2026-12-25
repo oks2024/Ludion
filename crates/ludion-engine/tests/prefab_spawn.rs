@@ -3,7 +3,8 @@
 //! `asset.reload` refreshes a held prefab while refusing a bad edit. Everything goes through the
 //! public surface over a prefab file written to a temp root.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_components::{Animation, ParticleEmitter};
 use ludion_core::ids::EntityId;
@@ -106,11 +107,8 @@ fn spawner(world: &mut World, ctx: &SystemCtx) {
     world.insert_resource(Spawned(vec![first, second]));
 }
 
-fn fixture_root(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-prefab-spawn-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-spawn-{tag}"));
     std::fs::write(dir.join(PATH), PREFAB).unwrap();
     dir
 }
@@ -196,7 +194,6 @@ fn a_system_spawns_two_copies_that_each_own_their_references() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -220,7 +217,6 @@ fn each_instances_effects_run_on_its_own_playhead() {
         let animation = world.get::<Animation>(ids[1]).unwrap().unwrap();
         assert_eq!(animation.clock, own);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -247,7 +243,6 @@ fn a_spawn_moves_the_hash_and_a_fresh_engine_reproduces_it() {
     advance(&mut a, 4);
     advance(&mut b, 4);
     assert_eq!(a.world_hash().unwrap(), b.world_hash().unwrap());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -277,7 +272,6 @@ fn prefab_instance_survives_snapshot_and_restore() {
         .unwrap()
         .unwrap();
     assert_eq!(instance.root, ids[0]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -312,7 +306,6 @@ fn asset_reload_refreshes_a_held_prefab_and_keeps_it_on_a_bad_edit() {
 
     // An unrelated path and a missing file are no-ops.
     assert_eq!(reload(&mut engine, "other.prefab.yaml"), Ok(Vec::new()));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A lint in a prefab body (`L1209`, an atlas sprite crossfading) is reported by `check-scene` on
@@ -339,5 +332,4 @@ fn a_prefab_with_an_atlas_crossfade_lint_still_spawns() {
         .expect("a lint must not refuse the spawn");
     assert_eq!(ids.len(), 1);
     assert!(reload(&mut engine, "fader.prefab.yaml").is_ok());
-    let _ = std::fs::remove_dir_all(&root);
 }

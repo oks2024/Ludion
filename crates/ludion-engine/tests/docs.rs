@@ -6,9 +6,10 @@
 use ludion_engine::{DocStore, Engine, EngineBuilder};
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A tiny game data-doc type: `kind: weapon`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -19,11 +20,8 @@ struct Weapon {
 
 /// A fresh, empty temp directory unique to this process + `name` (removed first, so a re-run starts
 /// clean). The content root a builder is pointed at.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-docs-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("docs-{name}"))
 }
 
 /// Writes `contents` to `root`/`rel`, creating parent directories.
@@ -636,7 +634,7 @@ fn zero_registered_kinds_does_not_walk() {
     write(&dir, "junk.yaml", "format: 1\nkind: wepon\n");
 
     let engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(dir.path())
         .build()
         .expect("a game with no doc kinds ignores every doc — no walk, no IO");
     assert!(
@@ -660,7 +658,7 @@ fn an_engine_owned_kind_skips_a_foreign_kind_instead_of_failing() {
 
     let engine = Engine::builder()
         .patterns()
-        .project_root(&dir)
+        .project_root(dir.path())
         .build()
         .expect("a foreign kind is skipped, not a boot failure, when no game kind is registered");
 
@@ -725,7 +723,7 @@ fn a_game_registered_kind_restores_the_l1119_failure() {
         Engine::builder()
             .patterns()
             .doc_kind::<Weapon>("weapon")
-            .project_root(&dir),
+            .project_root(dir.path()),
     );
     assert_eq!(err.code.as_str(), "L1119");
     assert!(err.message.contains("weapons/oops.yaml"), "{}", err.message);
@@ -744,7 +742,7 @@ fn a_doc_type_with_a_top_level_kind_field_is_refused_at_build() {
     let diagnostic = build_err(
         Engine::builder()
             .doc_kind::<Tagged>("weapon")
-            .project_root(&dir),
+            .project_root(dir.path()),
     );
     assert_eq!(diagnostic.code.as_str(), "L1257");
     assert!(

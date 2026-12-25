@@ -176,7 +176,8 @@ fn a_live_write_takes_the_world_before_a_same_frame_restore() {
             (40, Act::LoadFile("now")),
         ]),
     ));
-    let mut control = boot(game(&fresh_dir("file-order-control"), 4, script(&[])));
+    let control_dir = fresh_dir("file-order-control");
+    let mut control = boot(game(&control_dir, 4, script(&[])));
     let expected = trace(&mut control, 21)[20];
     let all = trace(&mut engine, 41);
     assert_eq!(all[20], all[5], "the restore ran");

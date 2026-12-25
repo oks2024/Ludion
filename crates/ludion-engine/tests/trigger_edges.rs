@@ -6,6 +6,7 @@ use ludion_engine::{Engine, EngineBuilder, drive_hashes, replay_hashes_with};
 use ludion_protocol::command::{EngineRestoreParams, InputInjectParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{GamepadButton, InputState};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,8 +89,8 @@ fn snapshot_of(engine: &mut Engine) -> Value {
 
 #[test]
 fn trigger_edges_feed_the_hash_and_replay_identically() {
-    let path =
-        std::env::temp_dir().join(format!("ludion-trigger-edges-{}.lrp", std::process::id()));
+    let dir = ScratchDir::new("trigger-edges");
+    let path = dir.join("session.lrp");
     let mut engine = game().build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
     engine
@@ -103,11 +104,11 @@ fn trigger_edges_feed_the_hash_and_replay_identically() {
     let trace = drive_hashes(&mut engine, commands).unwrap();
     engine.stop_recording().unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
 
     assert_eq!(shots(&mut engine), (2, 2));
 
-    let replayed = replay_hashes_with(game(), &bytes, std::env::temp_dir()).unwrap();
+    let replayed =
+        replay_hashes_with(game(), &bytes, &*ScratchDir::new("trigger-edges-root")).unwrap();
     assert_eq!(replayed, trace);
 }
 

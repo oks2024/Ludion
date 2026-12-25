@@ -1,16 +1,16 @@
 //! Fonts by name, past extract (`Plan/font-assets.md` W3): the GPU draw of a baked face's atlas
 //! (SDF and bitmap). Skips without an adapter.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_engine::ui::resolve_ui_text;
 use ludion_engine::{FontLibrary, FrameSize, render_scene};
 
 const VIEWPORT: (u32, u32) = (960, 540);
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-font-draw-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("font-draw-{tag}"));
     std::fs::create_dir_all(dir.join("fonts")).unwrap();
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
     for file in [

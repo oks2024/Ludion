@@ -1,7 +1,8 @@
 //! `prefab.despawn` over the command layer: every part goes (including unparented second roots),
 //! refusals change nothing, and the contrast with `entity.destroy` on a root.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_engine::Engine;
@@ -40,10 +41,8 @@ const MAP: &str = "format: 1\nkind: map\nname: crypt\nkit: ossuary.kit.yaml\ncel
 const SCENE: &str =
     "format: 1\nseed: 3\nentities:\n  - name: camera\n    components:\n      Transform: {}\n";
 
-fn root(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-despawn-wire-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("despawn-wire-{tag}"));
     std::fs::create_dir_all(dir.join("rooms")).unwrap();
     std::fs::write(dir.join(PATH), PAIR).unwrap();
     std::fs::write(dir.join("rooms/ossuary.kit.yaml"), KIT).unwrap();
@@ -109,7 +108,6 @@ fn despawn_removes_every_part_including_a_second_unparented_root() {
         assert!(!engine.world().is_alive(*id));
     }
     assert_eq!(count(&mut engine), before);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -128,7 +126,6 @@ fn entity_destroy_on_the_root_leaks_the_unparented_second_root() {
         "the child goes with its parent"
     );
     assert!(engine.world().is_alive(ids[1]), "the second root survives");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -151,7 +148,6 @@ fn despawn_removes_a_map_room() {
     let removed = despawn(&mut engine, ids[0]).unwrap();
     assert_eq!(removed.len(), ids.len());
     assert_eq!(count(&mut engine), before);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -182,5 +178,4 @@ fn refusals_change_nothing() {
         assert_eq!(engine.world_hash().unwrap(), hash, "{label}");
         assert_eq!(count(&mut engine), before, "{label}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }

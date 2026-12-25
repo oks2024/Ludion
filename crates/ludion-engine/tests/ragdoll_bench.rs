@@ -26,6 +26,7 @@
 //! derive from indices and the tick. Wall-clock reads live only inside `profile_engine`. The phase
 //! `WorldHash`es at 1 and 8 threads are asserted equal.
 
+use ludion_testkit::ScratchDir;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -404,9 +405,7 @@ fn ragdoll_bench_scene_switches() {
 
 #[test]
 fn platform_budget_skips_absent_and_reads_present() {
-    let dir = std::env::temp_dir().join(format!("ludion-ragdoll-budget-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("ragdoll-budget");
     assert!(platform_budget(&dir, "macos", "ragdoll-stress").is_none());
     assert!(platform_budget(&dir, "windows", "ragdoll-stress").is_none());
     std::fs::write(
@@ -418,7 +417,6 @@ fn platform_budget_skips_absent_and_reads_present() {
         platform_budget(&dir, "macos", "ragdoll-stress").expect("the present file is read");
     assert_eq!(budget.threads, Some(8));
     assert!(platform_budget(&dir, "windows", "ragdoll-stress").is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

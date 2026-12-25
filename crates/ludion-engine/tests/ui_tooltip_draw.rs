@@ -2,7 +2,8 @@
 //! visible box of its element, the order it draws in, and how it blends. Pixels are asserted on what
 //! extract emits.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::time::{SimTime, TickRate};
@@ -423,9 +424,8 @@ fn a_clear_background_draws_no_box_unless_it_has_an_outline() {
     ));
 }
 
-fn face_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-tooltip-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn face_root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("tooltip-{tag}"));
     std::fs::create_dir_all(dir.join("fonts")).unwrap();
     std::fs::create_dir_all(dir.join("strings")).unwrap();
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
@@ -457,7 +457,7 @@ fn face_root(tag: &str) -> PathBuf {
 fn the_locale_picks_the_face_of_the_tooltip() {
     let root = face_root("face");
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .localization()
         .build()
         .expect("the tables are valid");

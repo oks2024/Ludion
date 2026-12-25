@@ -2,7 +2,8 @@
 //! inline `prefab_text` record, so a spawn/despawn/spawn session reproduces its hash trace from a
 //! checkout where the prefab file has since changed or vanished, and a replay never falls back to disk.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::ids::EntityId;
@@ -136,11 +137,8 @@ fn spawner(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn root(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-prefab-replay-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-replay-{tag}"));
     std::fs::write(dir.join(PATH), V1).unwrap();
     dir
 }
@@ -234,7 +232,6 @@ fn a_spawn_despawn_spawn_session_replays_from_a_changed_and_a_deleted_prefab() {
     assert_eq!(replay(&root, &bytes), live, "a changed prefab file");
     std::fs::remove_file(root.join(PATH)).unwrap();
     assert_eq!(replay(&root, &bytes), live, "a deleted prefab file");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -274,7 +271,6 @@ fn a_reload_is_recorded_and_the_later_spawn_replays_the_new_text() {
     let spawned = engine.world().resource::<Spawned>().unwrap();
     assert_eq!(spawned.0[0].len(), 2);
     assert_eq!(spawned.0[1].len(), 3);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -290,7 +286,6 @@ fn arming_after_the_first_read_is_refused_and_records_nothing() {
     assert_eq!(refused.code.as_str(), "L3047");
     assert!(!engine.is_recording());
     assert!(sink.bytes().is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -315,7 +310,6 @@ fn a_recording_without_its_prefab_record_is_refused_not_read_from_disk() {
         replayed[1], live[1],
         "the traces agree until the spawn frame"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Steps `ticks` ticks one at a time, extending `trace` with each `(frame, hash)`.
@@ -381,7 +375,6 @@ fn a_spawn_after_a_rebuild_with_the_file_gone_replays_as_refused() {
     let bytes = sink.bytes();
 
     assert_eq!(replay(&root, &bytes), trace);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -412,14 +405,13 @@ fn a_restore_rewinding_past_a_read_replays_the_text_read_after_it() {
     assert_eq!(replay(&root, &bytes), trace, "the file as recorded");
     std::fs::write(root.join(PATH), V3).unwrap();
     assert_eq!(replay(&root, &bytes), trace, "a changed file");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_same_frame_reload_between_two_wire_spawns_replays_in_order() {
     let root = root("same-frame");
     let sink = SharedSink::default();
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     let mut trace = start(&mut engine);
     engine.set_recording(sink.clone()).unwrap();
     run_ticks(&mut engine, 2, &mut trace);
@@ -448,7 +440,6 @@ fn a_same_frame_reload_between_two_wire_spawns_replays_in_order() {
     assert_eq!(bare(&root), trace);
     std::fs::remove_file(root.join(PATH)).unwrap();
     assert_eq!(bare(&root), trace);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Spawns once, at frame 3.
@@ -464,7 +455,7 @@ fn a_free_run_read_mid_batch_is_stamped_at_its_tick() {
     let sink = SharedSink::default();
     let mut engine = Engine::builder()
         .system("spawn_at_three", spawn_at_three)
-        .project_root(&root)
+        .project_root(&*root)
         .build()
         .unwrap();
     let mut trace = start(&mut engine);
@@ -485,19 +476,18 @@ fn a_free_run_read_mid_batch_is_stamped_at_its_tick() {
     let replayed = replay_hashes_with(
         Engine::builder()
             .system("spawn_at_three", spawn_at_three)
-            .project_root(&root),
+            .project_root(&*root),
         &bytes,
         &root,
     )
     .unwrap();
     assert_eq!(replayed, trace);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_reload_through_a_dotted_path_refreshes_the_held_prefab() {
     let root = root("dotted");
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
     assert_eq!(wire_spawn(&mut engine, "./crate.prefab.yaml", "a").len(), 2);
 
@@ -512,7 +502,6 @@ fn a_reload_through_a_dotted_path_refreshes_the_held_prefab() {
         other => panic!("unexpected reply {other:?}"),
     }
     assert_eq!(wire_spawn(&mut engine, PATH, "b").len(), 3);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const OUTER: &str = "\
@@ -586,7 +575,6 @@ fn a_nested_spawn_records_both_texts_and_replays_from_deleted_files() {
         replay_hashes_with(game(&root), &bytes, &root).unwrap(),
         live
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // --- Scene-load reads and nested reloads -------------------------------------------------------
@@ -666,7 +654,7 @@ entities:
 ";
 
 /// A root holding the nesting prefab pair and the instance scene files.
-fn nested_root(tag: &str) -> PathBuf {
+fn nested_root(tag: &str) -> ScratchDir {
     let root = root(tag);
     std::fs::write(root.join("outer.prefab.yaml"), OUTER).unwrap();
     std::fs::write(root.join("inner.prefab.yaml"), INNER).unwrap();
@@ -707,7 +695,7 @@ fn assert_replays_without_the_prefab_files(root: &Path, bytes: &[u8], live: &Tra
 fn a_scene_load_of_an_instance_scene_records_its_reads_in_the_new_epoch() {
     let root = nested_root("load-reads");
     let sink = SharedSink::default();
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     let mut trace = start(&mut engine);
     engine.set_recording(sink.clone()).unwrap();
     run_ticks(&mut engine, 2, &mut trace);
@@ -730,14 +718,13 @@ fn a_scene_load_of_an_instance_scene_records_its_reads_in_the_new_epoch() {
     assert_eq!(texts, want, "both reads follow the scene load");
 
     assert_replays_without_the_prefab_files(&root, &bytes, &trace);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_header_scene_with_instances_replays_from_deleted_prefab_files() {
     let root = nested_root("header");
     let sink = SharedSink::default();
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     engine.load_inline_scene(INSTANCE_SCENE).unwrap();
     let mut trace = vec![(engine.frame(), engine.world_hash().unwrap())];
     engine.set_recording(sink.clone()).unwrap();
@@ -750,7 +737,6 @@ fn a_header_scene_with_instances_replays_from_deleted_prefab_files() {
     assert!(texts.iter().all(|(frame, _)| *frame == FrameIndex::ZERO));
 
     assert_replays_without_the_prefab_files(&root, &bytes, &trace);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Requests a switch to `next.yaml` on frame 2, carrying nothing.
@@ -768,7 +754,7 @@ fn a_district_switch_into_instances_replays_from_deleted_prefab_files() {
     let sink = SharedSink::default();
     let mut engine = Engine::builder()
         .system("switch_at_two", switch_at_two)
-        .project_root(&root)
+        .project_root(&*root)
         .build()
         .unwrap();
     let mut trace = start(&mut engine);
@@ -796,7 +782,6 @@ fn a_district_switch_into_instances_replays_from_deleted_prefab_files() {
     std::fs::remove_file(root.join("outer.prefab.yaml")).unwrap();
     std::fs::remove_file(root.join("inner.prefab.yaml")).unwrap();
     assert_eq!(replayed(&root), trace, "deleted prefab files");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Spawns the outer prefab at frames 2 and 6, named `first` and `second`.
@@ -833,7 +818,7 @@ fn reloading_a_nested_prefab_refreshes_the_outer_live_and_in_replay() {
     let sink = SharedSink::default();
     let mut engine = Engine::builder()
         .system("twice_spawner", twice_spawner)
-        .project_root(&root)
+        .project_root(&*root)
         .build()
         .unwrap();
     let mut trace = start(&mut engine);
@@ -860,7 +845,6 @@ fn reloading_a_nested_prefab_refreshes_the_outer_live_and_in_replay() {
     std::fs::remove_file(root.join("outer.prefab.yaml")).unwrap();
     std::fs::remove_file(root.join("inner.prefab.yaml")).unwrap();
     assert_eq!(replayed(&root), trace, "both prefab files deleted");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -869,7 +853,7 @@ fn arming_after_a_reload_relogs_the_text_the_load_read_then_the_reload() {
     let sink = SharedSink::default();
     let mut engine = Engine::builder()
         .system("twice_spawner", twice_spawner)
-        .project_root(&root)
+        .project_root(&*root)
         .build()
         .unwrap();
     engine.load_inline_scene(INSTANCE_SCENE).unwrap();
@@ -896,7 +880,6 @@ fn arming_after_a_reload_relogs_the_text_the_load_read_then_the_reload() {
     std::fs::remove_file(root.join("outer.prefab.yaml")).unwrap();
     std::fs::remove_file(root.join("inner.prefab.yaml")).unwrap();
     assert_eq!(replayed(&root), trace, "both prefab files deleted");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -905,7 +888,7 @@ fn a_nested_edit_that_breaks_the_outer_is_refused_naming_it() {
     std::fs::write(root.join("outer.prefab.yaml"), OUTER_OVERRIDING).unwrap();
     let mut engine = Engine::builder()
         .system("twice_spawner", twice_spawner)
-        .project_root(&root)
+        .project_root(&*root)
         .build()
         .unwrap();
     engine.load_inline_scene(SCENE).unwrap();
@@ -929,7 +912,6 @@ fn a_nested_edit_that_breaks_the_outer_is_refused_naming_it() {
         [0.0, 0.0, 4.0],
         "a later spawn still composes the old inner"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// What a scripted tick asks for.
@@ -985,16 +967,17 @@ fn scripted(root: &Path, script: &[(u64, Act)], outcomes: &Outcomes) -> EngineBu
 
 /// A recording of the scripted game, and the live side of it.
 struct Session {
-    root: PathBuf,
     script: Vec<(u64, Act)>,
     engine: Engine,
     outcomes: Outcomes,
     sink: SharedSink,
     trace: Trace,
+    // Declared last, so dropped after the engine.
+    root: ScratchDir,
 }
 
 impl Session {
-    fn new(root: PathBuf, scene: &str, script: &[(u64, Act)]) -> Self {
+    fn new(root: ScratchDir, scene: &str, script: &[(u64, Act)]) -> Self {
         let outcomes = Outcomes::default();
         let sink = SharedSink::default();
         let mut engine = scripted(&root, script, &outcomes).build().unwrap();
@@ -1033,7 +1016,6 @@ impl Session {
         let builder = scripted(&self.root, &self.script, &Outcomes::default());
         let replayed = replay_hashes_with(builder, &self.sink.bytes(), &self.root).unwrap();
         assert_eq!(replayed, self.trace);
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -1132,7 +1114,7 @@ const ROOM_KIT: &str =
     "format: 1\nkind: map-kit\nname: k\ntiles:\n  \".\":\n    - name: floor\n      shape: cube\n";
 const ROOM_MAP: &str = "format: 1\nkind: map\nname: crypt\nkit: room.kit.yaml\ncell_size: 2.0\norigin:\n  - 0.0\n  - 0.0\nrows:\n  - \"..\"\n";
 
-fn room_root(tag: &str, kit: &str) -> PathBuf {
+fn room_root(tag: &str, kit: &str) -> ScratchDir {
     let dir = root(tag);
     std::fs::write(dir.join("room.kit.yaml"), kit).unwrap();
     std::fs::write(dir.join("crypt.map.yaml"), ROOM_MAP).unwrap();
@@ -1278,7 +1260,7 @@ fn a_wire_restore_keeps_a_text_not_yet_recorded() {
 
 /// Spawns a user of the absent `inner.prefab.yaml`, restores, creates the file, spawns again, reloads
 /// the file and spawns once more: only the last one succeeds.
-fn recovers_through_a_reload(dir: PathBuf, act: Act, gone: &[&str]) {
+fn recovers_through_a_reload(dir: ScratchDir, act: Act, gone: &[&str]) {
     let script = [
         (1, Act::Capture),
         (2, act),

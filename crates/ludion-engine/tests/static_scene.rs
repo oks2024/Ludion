@@ -16,6 +16,7 @@ use ludion_engine::{Diagnostics, Engine};
 use ludion_protocol::Command;
 use ludion_protocol::command::{AssetReloadParams, ComponentSetParams};
 use ludion_renderer::{BlendData, RenderScene};
+use ludion_testkit::{ScratchDir, Scratched};
 
 use std::sync::{Arc, Mutex};
 
@@ -403,14 +404,13 @@ fn a_quiet_static_scene_reports_nothing_and_stays_put() {
 
 #[test]
 fn reloading_a_held_static_asset_re_places_it() {
-    let root = std::env::temp_dir().join(format!("ludion-static-scene-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new("static-scene");
     std::fs::create_dir_all(root.join("meshes")).unwrap();
     let source = std::fs::read_to_string(gallery().join(CRYSTAL)).unwrap();
     let path = root.join("meshes/a.mesh.yaml");
     std::fs::write(&path, &source).unwrap();
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .build()
         .expect("boots");
     let text = format!(
@@ -431,7 +431,6 @@ fn reloading_a_held_static_asset_re_places_it() {
         before.mesh_assets[0], after.mesh_assets[0],
         "the new geometry is drawn"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -699,10 +698,8 @@ fn a_static_under_a_socket_takes_the_dynamic_path() {
     );
 }
 
-fn hinge_project(name: &str) -> std::path::PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-static-hinge-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn hinge_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("static-hinge-{name}"));
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/import-node-clips/expected");
     for file in [
@@ -720,7 +717,7 @@ fn hinge_project(name: &str) -> std::path::PathBuf {
     dir
 }
 
-fn hinge_engine(name: &str, base_overrides: &str) -> Engine {
+fn hinge_engine(name: &str, base_overrides: &str) -> Scratched<Engine> {
     let text = format!(
         "{HEAD}  - name: door
     prefab: hinge/model.prefab.yaml
@@ -732,12 +729,13 @@ fn hinge_engine(name: &str, base_overrides: &str) -> Engine {
         Static: {{}}
 "
     );
+    let dir = hinge_project(name);
     let mut engine = Engine::builder()
-        .project_root(hinge_project(name))
+        .project_root(&*dir)
         .build()
         .expect("boots");
     engine.load_inline_scene(&text).expect("the scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn part(engine: &Engine, wanted: &str) -> EntityId {

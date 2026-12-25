@@ -19,9 +19,9 @@ use ludion_engine::{Engine, EngineBuilder};
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::Plane;
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 /// Ticks the uninterrupted reference run covers.
 const TICKS: usize = 200;
@@ -32,20 +32,16 @@ const MIN_DISTINCT: usize = 150;
 
 /// An empty project root, so the engine's content walk finds nothing and the scene is the whole
 /// input. One per test name, wiped on entry, so a re-run never inherits a previous one.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-physics-snapshot-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("physics-snapshot-{name}"))
 }
 
 /// A bare-engine builder on a fresh project root; physics is the scene's own `physics:` block, not
 /// a builder opt-in.
-fn game(name: &str) -> EngineBuilder {
-    Engine::builder().project_root(fresh_dir(name))
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder().project_root(&*dir);
+    dir.holding(builder)
 }
 
 /// A static floor plus `bodies` unit boxes in a jittered lattice above it, high enough that the
@@ -153,7 +149,7 @@ fn advance_trace(engine: &mut Engine, n: usize) -> Vec<u64> {
 fn a_restored_physics_session_reproduces_the_uninterrupted_trace() {
     let text = scene(30, "free");
 
-    let mut uninterrupted = game("uninterrupted").build().expect("boots");
+    let mut uninterrupted = game("uninterrupted").map(|b| b.build().expect("boots"));
     uninterrupted.load_inline_scene(&text).unwrap();
     let reference = advance_trace(&mut uninterrupted, TICKS);
 
@@ -167,7 +163,7 @@ fn a_restored_physics_session_reproduces_the_uninterrupted_trace() {
         distinct.len()
     );
 
-    let mut snapshotted = game("snapshotted").build().expect("boots");
+    let mut snapshotted = game("snapshotted").map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_half = advance_trace(&mut snapshotted, SNAPSHOT_AT);
     assert_eq!(
@@ -184,7 +180,7 @@ fn a_restored_physics_session_reproduces_the_uninterrupted_trace() {
 
     // A third engine, built fresh and loaded from the same scene, so the restore is the only thing
     // carrying the solver's state across — not a world that happens to still hold it.
-    let mut resumed = game("resumed").build().expect("boots");
+    let mut resumed = game("resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -217,7 +213,7 @@ fn a_restored_physics_session_reproduces_the_uninterrupted_trace() {
 
 #[test]
 fn a_scene_with_no_rigid_bodies_carries_no_physics_field() {
-    let mut engine = game("no-bodies").build().expect("boots");
+    let mut engine = game("no-bodies").map(|b| b.build().expect("boots"));
     // A `circle`/`static` collider is the 2D tier: physics claims neither a 2D shape nor a
     // non-rigid body, so nothing is ever created and the resource never appears — even though the
     // scene's own `physics:` block installs the triple, proving it idle rather than absent.
@@ -246,9 +242,10 @@ fn a_scene_with_no_rigid_bodies_carries_no_physics_field() {
 #[test]
 fn planar_space_locks_the_off_plane_axis_through_the_mirror() {
     let text = scene(1, "planar");
+    let dir = fresh_dir("planar");
     let mut engine = Engine::builder()
         .plane(Plane::Xz)
-        .project_root(fresh_dir("planar"))
+        .project_root(&*dir)
         .build()
         .expect("boots");
     engine.load_inline_scene(&text).unwrap();
@@ -284,14 +281,14 @@ fn crate_height(engine: &Engine) -> f32 {
 #[test]
 fn capture_restore_capture_is_byte_identical() {
     let text = scene(12, "free");
-    let mut engine = game("round-trip").build().expect("boots");
+    let mut engine = game("round-trip").map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&text).unwrap();
     for _ in 0..40 {
         engine.advance_live();
     }
     let first = snapshot_of(&mut engine);
 
-    let mut restored = game("round-trip-b").build().expect("boots");
+    let mut restored = game("round-trip-b").map(|b| b.build().expect("boots"));
     restored.load_inline_scene(&text).unwrap();
     restore(&mut restored, first.clone());
     let second = snapshot_of(&mut restored);
@@ -308,7 +305,7 @@ fn capture_restore_capture_is_byte_identical() {
 #[test]
 fn a_corrupt_physics_blob_is_reported_as_l3033() {
     let text = scene(8, "free");
-    let mut engine = game("corrupt").build().expect("boots");
+    let mut engine = game("corrupt").map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&text).unwrap();
     for _ in 0..20 {
         engine.advance_live();
@@ -316,7 +313,7 @@ fn a_corrupt_physics_blob_is_reported_as_l3033() {
     let mut document = snapshot_of(&mut engine);
     document["physics"] = Value::String("not base64 at all !!!".to_string());
 
-    let mut target = game("corrupt-target").build().expect("boots");
+    let mut target = game("corrupt-target").map(|b| b.build().expect("boots"));
     target.load_inline_scene(&text).unwrap();
     let diagnostic = target
         .execute(Command::EngineRestore(EngineRestoreParams {
@@ -386,11 +383,9 @@ fn push_motors(world: &mut ludion_ecs::World, _ctx: &ludion_ecs::SystemCtx) {
     let _ = ludion_engine::move_character(world, motors[0], [0.1, -0.1, 0.0]);
 }
 
-fn motor_pair(name: &str) -> Engine {
-    let mut engine = game(name)
-        .system("push_motors", push_motors)
-        .build()
-        .expect("boots");
+fn motor_pair(name: &str) -> Scratched<Engine> {
+    let mut engine =
+        game(name).map(|b| b.system("push_motors", push_motors).build().expect("boots"));
     engine.load_inline_scene(MOTOR_PAIR).unwrap();
     engine
 }
@@ -469,7 +464,7 @@ entities:
 /// surface lookup before its first physics write.
 #[test]
 fn declared_surfaces_survive_a_snapshot_and_restore() {
-    let mut first = game("surfaces-first").build().expect("boots");
+    let mut first = game("surfaces-first").map(|b| b.build().expect("boots"));
     first.load_inline_scene(SURFACE_FLOOR).unwrap();
     for _ in 0..3 {
         first.advance_live();
@@ -481,7 +476,7 @@ fn declared_surfaces_survive_a_snapshot_and_restore() {
     );
     assert_eq!(document["scene_physics"]["default_surface"], "concrete");
 
-    let mut resumed = game("surfaces-resumed").build().expect("boots");
+    let mut resumed = game("surfaces-resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(SURFACE_FLOOR).unwrap();
     restore(&mut resumed, document);
     let floor = resumed

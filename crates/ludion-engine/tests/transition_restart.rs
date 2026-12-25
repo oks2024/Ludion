@@ -15,10 +15,11 @@ use ludion_protocol::command::{
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 // --- Components -------------------------------------------------------------------------------
@@ -283,13 +284,8 @@ fn spawn_late(world: &mut World, ctx: &SystemCtx) {
 
 type Trace = Vec<(FrameIndex, WorldHash)>;
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-transition-restart-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("transition-restart-{name}"));
     std::fs::write(dir.join("next.yaml"), NEXT).unwrap();
     std::fs::write(dir.join(PREFAB), V1).unwrap();
     dir
@@ -654,10 +650,8 @@ fn arrived_by_restart_lasts_one_tick_and_rides_a_snapshot() {
 
     let on_arrival = snapshot_of(&mut engine);
     assert_eq!(on_arrival["arrived_by_restart"], json!(true));
-    let mut restored = booted(
-        &fresh_dir("flag-restored"),
-        restarter::<NEVER, NEVER, NEVER, false>,
-    );
+    let restored_dir = fresh_dir("flag-restored");
+    let mut restored = booted(&restored_dir, restarter::<NEVER, NEVER, NEVER, false>);
     restore(&mut restored, on_arrival);
     assert!(arrived(&restored), "the snapshot carries the fact");
     tick(&mut restored);
@@ -836,7 +830,7 @@ fn yard_run(
     restart: fn(&mut World, &SystemCtx),
     spawn: fn(&mut World, &SystemCtx),
     edit: impl FnOnce(&mut Engine, &Path),
-) -> (PathBuf, Engine, Trace, Vec<u8>) {
+) -> (ScratchDir, Engine, Trace, Vec<u8>) {
     let dir = fresh_dir(name);
     let sink = SharedSink::default();
     let mut engine = game(&dir, restart).system("spawn", spawn).build().unwrap();

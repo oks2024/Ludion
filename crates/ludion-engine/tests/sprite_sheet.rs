@@ -6,6 +6,7 @@
 //! show the arithmetic beside each one, so a layout change fails here loudly rather than silently
 //! moving a ruler an author is counting texels with.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_engine::{SpriteSheetRequest, SpriteSteps, render_atlas_sheet, render_sprite_sheet};
@@ -88,12 +89,8 @@ effects:
       - 1.0
 ";
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-spritesheet-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the temp directory is creatable");
-    dir
+fn temp_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("spritesheet-{name}"))
 }
 
 fn write_sprite(dir: &Path) -> PathBuf {

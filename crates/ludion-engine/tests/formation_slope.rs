@@ -1,8 +1,8 @@
 //! An arrived block turns about its route anchor on a grade long enough that its rear ranks stand
 //! more than one nav step above or below its front.
 
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::par;
@@ -52,23 +52,6 @@ heights:
 const START: [f32; 2] = [0.5, -20.0];
 const GOAL: [f32; 2] = [0.5, 20.0];
 
-/// A scratch directory, removed on drop so a failing test leaves nothing behind.
-struct Scratch(PathBuf);
-
-impl Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A 2 × 129 16-bit grey PNG whose row `r` holds `r / 128` of full scale.
 fn ramp_png() -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -87,13 +70,11 @@ fn ramp_png() -> Vec<u8> {
     bytes
 }
 
-fn fixture(name: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ludion-grade-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fixture(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("grade-{name}"));
     std::fs::write(dir.join("grade.terrain.yaml"), TERRAIN).unwrap();
     std::fs::write(dir.join("grade.png"), ramp_png()).unwrap();
-    Scratch(dir)
+    dir
 }
 
 fn bake(dir: &Path) -> HeightGrid {

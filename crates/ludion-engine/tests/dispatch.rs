@@ -4,6 +4,7 @@
 //! These exercise the parity gate and handlers with **no GPU** (screenshot/timings determinism lives
 //! in `gpu_dispatch.rs`, which graceful-skips on adapterless machines).
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,10 +34,9 @@ use serde_json::{Value, json};
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh temp directory to use as a project root (for file-based commands).
-fn temp_project() -> PathBuf {
+fn temp_project() -> ScratchDir {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("ludion-engine-dispatch-{}-{n}", std::process::id()));
+    let dir = ScratchDir::new(&format!("engine-dispatch-{n}"));
     // nextest runs each test in its own process, so `{pid}-{n}` recurs once the OS recycles a pid:
     // a stale directory from an earlier run (an `out.yaml` file, say) must not leak into this one.
     let _ = std::fs::remove_dir_all(&dir);
@@ -255,7 +255,7 @@ fn scene_load_check_save() {
     let scene = "format: 1\nentities:\n  - components:\n      Transform:\n        translation:\n          - 1.0\n          - 0.0\n          - 0.0\n";
     std::fs::write(root.join("level.yaml"), scene).unwrap();
 
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
 
     // scene.check — valid.
     match ok(
@@ -327,7 +327,7 @@ fn scene_round_trips_byte_identically() {
                   \x20     PointLight:\n\
                   \x20       intensity: 2.0\n";
 
-    let mut e1 = Engine::with_project_root(&root);
+    let mut e1 = Engine::with_project_root(root.path());
     e1.load_inline_scene(source).unwrap();
     ok(
         &mut e1,
@@ -352,7 +352,7 @@ fn scene_round_trips_byte_identically() {
     );
 
     // Byte-identity: reloading the canonical form and re-saving reproduces it exactly.
-    let mut e2 = Engine::with_project_root(&root);
+    let mut e2 = Engine::with_project_root(root.path());
     e2.load_inline_scene(&canonical).unwrap();
     ok(
         &mut e2,
@@ -414,7 +414,7 @@ fn name_declared_as_a_component_block_is_l1016() {
         "format: 1\nentities:\n  - components:\n      Name: hero\n",
     )
     .unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     match ok(
         &mut engine,
         Command::SceneCheck(SceneCheckParams {
@@ -533,7 +533,7 @@ fn spawn_without_name_carries_no_name_component() {
 #[test]
 fn destroy_cascades_and_a_dangling_parent_save_is_l1018() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nentities: []\n")
         .unwrap();
@@ -840,7 +840,7 @@ fn destroy_returns_the_subtree_parent_first_and_the_undo_rebuilds_it() {
 #[test]
 fn parent_index_remaps_across_a_destroy_and_survives_reload() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nseed: 5\nentities: []\n")
         .unwrap();
@@ -877,7 +877,7 @@ fn parent_index_remaps_across_a_destroy_and_survives_reload() {
     );
 
     // Reload and confirm the hierarchy is intact: C (document position 1) parents B (position 0).
-    let mut reloaded = Engine::with_project_root(&root);
+    let mut reloaded = Engine::with_project_root(root.path());
     reloaded.load_inline_scene(&saved).unwrap();
     let ids: Vec<EntityId> = reloaded.world().entities().collect();
     assert_eq!(ids.len(), 2);
@@ -912,7 +912,7 @@ fn parent_index_remaps_across_a_destroy_and_survives_reload() {
 #[test]
 fn scene_check_reports_a_missing_mesh_document() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     std::fs::write(
         root.join("rock.yaml"),
         "format: 1
@@ -1008,7 +1008,7 @@ fn check_scene_validates_parent_references() {
 #[test]
 fn joint_refs_remap_across_a_destroy_and_survive_reload() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nseed: 5\nentities: []\n")
         .unwrap();
@@ -1037,7 +1037,7 @@ fn joint_refs_remap_across_a_destroy_and_survive_reload() {
     assert!(saved.contains("Joint:"), "saved scene: {saved}");
 
     // Reload and confirm D's `a`/`b` still resolve to A and B at their reloaded document positions.
-    let mut reloaded = Engine::with_project_root(&root);
+    let mut reloaded = Engine::with_project_root(root.path());
     reloaded.load_inline_scene(&saved).unwrap();
     let ids: Vec<EntityId> = reloaded.world().entities().collect();
     assert_eq!(ids.len(), 3, "A, B, D survive; C was destroyed");
@@ -1070,7 +1070,7 @@ fn joint_refs_remap_across_a_destroy_and_survive_reload() {
 #[test]
 fn optional_entity_refs_remap_and_null_out_on_save() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene(
             "format: 1
@@ -1403,7 +1403,7 @@ fn a_required_collection_ref_naming_a_despawned_entity_is_l1018_on_save() {
 #[test]
 fn a_joint_naming_a_despawned_entity_is_l1018_on_save() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nentities: []\n")
         .unwrap();
@@ -1434,7 +1434,7 @@ fn a_joint_naming_a_despawned_entity_is_l1018_on_save() {
 #[test]
 fn a_parent_cycle_is_l1018_on_save() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene(
             "format: 1
@@ -1515,7 +1515,7 @@ fn save_err_message(engine: &mut Engine) -> String {
 #[test]
 fn a_pattern_player_targeting_its_carrier_is_l1018_on_save() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nentities: []\n")
         .unwrap();
@@ -1536,7 +1536,7 @@ fn a_pattern_player_targeting_its_carrier_is_l1018_on_save() {
 #[test]
 fn a_parent_naming_its_carrier_is_l1018_on_save() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nentities: []\n")
         .unwrap();
@@ -1556,7 +1556,7 @@ fn a_parent_naming_its_carrier_is_l1018_on_save() {
 #[test]
 fn a_volley_sourced_by_its_carrier_saves_and_round_trips() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nentities: []\n")
         .unwrap();
@@ -1576,7 +1576,8 @@ fn a_volley_sourced_by_its_carrier_saves_and_round_trips() {
 
 #[test]
 fn scene_load_missing_file_is_l1015() {
-    let mut engine = Engine::with_project_root(temp_project());
+    let root = temp_project();
+    let mut engine = Engine::with_project_root(root.path());
     assert_eq!(
         err_code(
             &mut engine,
@@ -1604,12 +1605,12 @@ fn load_cmd(path: &str) -> Command {
 }
 
 /// A root with `a.yaml` on disk and an engine that loaded it.
-fn loaded_root() -> (PathBuf, Engine) {
+fn loaded_root() -> (PathBuf, Scratched<Engine>) {
     let root = temp_project();
     std::fs::write(root.join("a.yaml"), EMPTY_SCENE).unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     ok(&mut engine, load_cmd("a.yaml"));
-    (root, engine)
+    (root.path().to_path_buf(), root.holding(engine))
 }
 
 #[test]
@@ -1646,7 +1647,7 @@ fn scene_save_over_a_file_never_loaded_is_a_conflict() {
     let root = temp_project();
     let theirs = "format: 1\nseed: 9\nentities: []\n";
     std::fs::write(root.join("other.yaml"), theirs).unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
     assert_eq!(
         err_code(&mut engine, save_cmd("other.yaml", false)),
@@ -1662,7 +1663,7 @@ fn scene_save_over_a_file_never_loaded_is_a_conflict() {
 fn scene_save_over_identical_bytes_or_a_missing_file_passes() {
     let root = temp_project();
     std::fs::write(root.join("same.yaml"), EMPTY_SCENE).unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
     ok(&mut engine, save_cmd("same.yaml", false));
     ok(&mut engine, save_cmd("fresh.yaml", false));
@@ -1679,7 +1680,7 @@ fn scene_save_refuses_a_generated_destination_even_with_force() {
         "format: 1\ngenerated_from: maps/x.map.yaml\nentities: []\n",
     )
     .unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
     for force in [false, true] {
         assert_eq!(err_code(&mut engine, save_cmd("gen.yaml", force)), "L1267");
@@ -1696,7 +1697,7 @@ fn scene_save_refuses_a_kind_document_destination_even_with_force() {
     let root = temp_project();
     let prefab = "format: 1\nkind: prefab\nname: p\nentities: []\n";
     std::fs::write(root.join("p.yaml"), prefab).unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
     for force in [false, true] {
         let error = dispatch(&mut engine, save_cmd("p.yaml", force)).unwrap_err();
@@ -1712,7 +1713,7 @@ fn scene_save_refuses_a_kind_document_destination_even_with_force() {
 #[test]
 fn scene_save_writes_and_reports_what_the_checker_finds() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
     let parent = spawn_named(&mut engine, "parent");
     let rigid = spawn_with(&mut engine, "rigid", "Collider", RIGID_BOX());
@@ -1745,7 +1746,7 @@ fn a_failed_scene_load_leaves_the_save_base_alone() {
 fn scene_save_onto_a_directory_is_output_io() {
     let root = temp_project();
     std::fs::create_dir_all(root.join("out.yaml")).unwrap();
-    let mut engine = Engine::with_project_root(root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene(
             "format: 1
@@ -1775,7 +1776,7 @@ fn scene_check_reports_invalid_without_erroring() {
         "format: 1\nentities:\n  - components:\n      Nonsense: {}\n",
     )
     .unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     match ok(
         &mut engine,
         Command::SceneCheck(SceneCheckParams {
@@ -2625,7 +2626,7 @@ fn stream_subscribe_validates_max_fps() {
 fn asset_reload_ignores_uncached_paths() {
     let root = temp_project();
     std::fs::write(root.join("thing.bin"), b"payload").unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
 
     // Membership, not mere presence, gates a reload now (Plan/phase-7 decision 5): with nothing
     // rendered, the CPU asset cache is empty, so a reload is a cheap no-op — no event, no error, an
@@ -2681,9 +2682,10 @@ fn engine_describe_carries_components_and_schema_hash() {
 /// form and the engine's validation read one truth.
 #[test]
 fn engine_describe_carries_registered_doc_kind_schemas() {
+    let root = temp_project();
     let mut engine = Engine::builder()
         .patterns()
-        .project_root(temp_project())
+        .project_root(root.path())
         .build()
         .unwrap();
     engine
@@ -3514,7 +3516,7 @@ fn a_recorded_reparent_replays_to_the_same_hash_sequence() {
 fn l1018_wording_is_pinned() {
     let fresh = || {
         let root = temp_project();
-        let mut engine = Engine::with_project_root(&root);
+        let mut engine = Engine::with_project_root(root.path());
         engine
             .load_inline_scene("format: 1\nentities: []\n")
             .unwrap();
@@ -3592,7 +3594,7 @@ fn a_required_reference_missing_from_the_serialized_value_is_l0007_on_save() {
     let root = temp_project();
     let mut engine = Engine::builder()
         .components(|r| r.register::<Skipped>("Skipped"))
-        .project_root(&root)
+        .project_root(root.path())
         .build()
         .unwrap();
     engine
@@ -3652,7 +3654,7 @@ fn a_dangling_reference_saves_null_only_where_the_field_is_nullable() {
             r.register::<Wrapped>("Wrapped")?;
             r.register::<Hold>("Hold")
         })
-        .project_root(&root)
+        .project_root(root.path())
         .build()
         .unwrap();
     engine
@@ -4014,7 +4016,7 @@ fn spawned_presentation(engine: &mut Engine, components: &[(&str, Value)]) -> En
 #[test]
 fn a_presentation_spawn_is_never_hashed_and_saves_as_presentation() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene("format: 1\nseed: 7\nentities: []\n")
         .unwrap();

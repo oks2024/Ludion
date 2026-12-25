@@ -5,6 +5,7 @@
 //! (rendering the same scene twice yields byte-identical pixels) and the non-triviality guard
 //! (a gallery render is not a single flat color — catches all-black regressions without goldens).
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::diagnostics::Diagnostic;
@@ -187,30 +188,23 @@ fn needs_gpu_the_bloom_pyramid_is_deterministic_and_reaches_the_image() {
     );
 }
 
-/// A scratch scene file, removed on drop — including when a mid-test assertion panics — so a failed
-/// run never leaves a stray fixture behind.
-struct TempScene(PathBuf);
+/// A scratch scene file, removed on drop unless the test fails.
+struct TempScene {
+    _dir: ScratchDir,
+    path: PathBuf,
+}
 
 impl TempScene {
-    /// Writes `source` to a fresh path under the OS temp directory tagged with `tag` and this
-    /// process's id (parallel test runs cannot collide), owning its cleanup.
+    /// Writes `source` into a fresh scratch folder named after `tag`.
     fn write(tag: &str, source: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "ludion-gpu-render-{tag}-{}.yaml",
-            std::process::id()
-        ));
+        let dir = ScratchDir::new(&format!("gpu-render-{tag}"));
+        let path = dir.join("scene.yaml");
         std::fs::write(&path, source).expect("temp scene writes");
-        TempScene(path)
+        TempScene { _dir: dir, path }
     }
 
     fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempScene {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        &self.path
     }
 }
 
@@ -779,15 +773,12 @@ fn needs_gpu_gallery_scenes_render_non_trivial_images() {
 // ---------------------------------------------------------------------------------------------
 
 /// A scratch project directory under the OS temp dir, with `meshes/skin-mannequin.mesh.yaml`
-/// copied in from the gallery fixture — removed (recursively) on drop, including on a mid-test
-/// panic.
-struct TempProject(PathBuf);
+/// copied in from the gallery fixture — removed on drop unless the test fails.
+struct TempProject(ScratchDir);
 
 impl TempProject {
     fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("ludion-gpu-render-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = ScratchDir::new(&format!("gpu-render-{tag}"));
         std::fs::create_dir_all(dir.join("meshes")).expect("the temp project dir creates");
         std::fs::copy(
             gallery("meshes/skin-mannequin.mesh.yaml"),
@@ -802,12 +793,6 @@ impl TempProject {
         let path = self.0.join("scene.yaml");
         std::fs::write(&path, source).expect("the scene fixture writes");
         path
-    }
-}
-
-impl Drop for TempProject {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1118,7 +1103,7 @@ fn needs_gpu_a_replay_renders_debug_lines_without_moving_its_hashes() {
 
     let project = TempProject::new("debug-draw-replay");
     let mut live = probe_game()
-        .project_root(&project.0)
+        .project_root(project.0.path())
         .build()
         .expect("the probe game builds");
     live.load_inline_scene(&probe_scene(false))
@@ -1264,12 +1249,7 @@ fn write_flat_png(path: &Path, w: u32, h: u32, texel: [u8; 4]) {
 /// normalized, it blackens the floor.
 #[test]
 fn needs_gpu_a_multiply_decal_over_half_covered_normal_mapped_paint_keeps_full_strength() {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-gpu-render-decal-norm-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch dir creates");
+    let dir = ScratchDir::new("gpu-render-decal-norm");
     write_flat_png(&dir.join("half.png"), 4, 4, [255, 255, 255, 128]);
     write_flat_png(&dir.join("solid.png"), 4, 4, [255, 255, 255, 255]);
     write_flat_png(&dir.join("tilt.png"), 4, 4, [253, 128, 150, 255]);
@@ -1478,8 +1458,7 @@ const VISIBILITY_TREE: &str = r#"  - name: tree
 /// sun) is byte-identical to the frame with the tree despawned; shown, the same tree changes the frame.
 #[test]
 fn needs_gpu_a_hidden_tree_renders_exactly_like_a_despawned_one() {
-    let dir = std::env::temp_dir().join(format!("ludion-visibility-proof-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("visibility-proof");
     let render = |name: &str, visible: Option<bool>| {
         let path = dir.join(name);
         let mut doc = VISIBILITY_BASE.to_string();
@@ -1554,9 +1533,7 @@ entities:
 /// one.
 #[test]
 fn needs_gpu_a_camera_offset_renders_like_a_hand_moved_camera() {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-camera-offset-proof-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("camera-offset-proof");
     let render = |name: &str, document: String| {
         let path = dir.join(name);
         std::fs::write(&path, document).unwrap();

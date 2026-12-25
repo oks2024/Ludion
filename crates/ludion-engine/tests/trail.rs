@@ -15,6 +15,7 @@ use ludion_engine::{
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
 use ludion_renderer::TrailRibbon;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -243,7 +244,6 @@ fn rings_are_identical_at_1_and_8_threads() {
                 let root = mannequin_project(&format!("threads-{n}"));
                 let mut engine = mannequin_engine(&root);
                 run(&mut engine, 8);
-                let _ = std::fs::remove_dir_all(&root);
                 ring(&engine)
             })
         })
@@ -261,9 +261,8 @@ fn gallery() -> PathBuf {
 }
 
 /// A scratch copy of the gallery mannequin.
-fn mannequin_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-trail-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn mannequin_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("trail-{name}"));
     for sub in ["characters", "meshes", "clips"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -354,7 +353,6 @@ fn a_socket_on_a_playing_clip_samples_the_melee_pose() {
     }
     let samples = ring(&engine);
     assert_ne!(samples[0].tip, samples[5].tip, "the clip moves the socket");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn strips(engine: &mut Engine) -> Vec<ludion_renderer::TrailStrip> {

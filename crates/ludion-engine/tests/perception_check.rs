@@ -1,6 +1,7 @@
 //! Static `L1572` checks (`Plan/perception.md` Wave 5): layer, class and noise-kind typos found
 //! without a tick, agreeing with what the runtime reports, silent on a clean scene and on the gallery.
 
+use ludion_testkit::ScratchDir;
 use std::path::PathBuf;
 
 use ludion_core::codes::code;
@@ -138,7 +139,7 @@ fn class_and_kind_typos_need_the_config_and_are_silent_without_it() {
         "the layer pass has no names to check"
     );
     assert!(
-        scene_engine_diagnostics(&std::env::temp_dir(), &typos)
+        scene_engine_diagnostics(&ScratchDir::new("perception-layers"), &typos)
             .iter()
             .all(|d| d.code != code::PERCEPTION_NAME_UNKNOWN),
         "the engine pass has no config"
@@ -163,7 +164,7 @@ fn the_engine_pass_reports_layer_typos() {
         blocked_by: &["wal"],
         ..Default::default()
     }));
-    let found = scene_engine_diagnostics(&std::env::temp_dir(), &typos);
+    let found = scene_engine_diagnostics(&ScratchDir::new("perception-layers"), &typos);
     assert_eq!(
         found
             .iter()
@@ -265,8 +266,7 @@ fn check_over_the_wire(engine: &mut Engine, root: &std::path::Path, yaml: &str) 
 
 #[test]
 fn scene_check_reports_class_typos_only_on_a_perception_configured_engine() {
-    let root = std::env::temp_dir().join(format!("ludion-perception-check-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = ScratchDir::new("perception-check");
     let yaml = scene(&Names {
         class: Some("plyer"),
         ..Default::default()
@@ -279,7 +279,7 @@ fn scene_check_reports_class_typos_only_on_a_perception_configured_engine() {
     };
 
     let mut configured = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .perception(config())
         .build()
         .unwrap();
@@ -288,9 +288,8 @@ fn scene_check_reports_class_typos_only_on_a_perception_configured_engine() {
         1
     );
 
-    let mut plain = Engine::with_project_root(&root);
+    let mut plain = Engine::with_project_root(&*root);
     assert_eq!(count(&check_over_the_wire(&mut plain, &root, &yaml)), 0);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]

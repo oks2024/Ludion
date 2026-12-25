@@ -16,6 +16,7 @@
 //! Everything goes through the ordinary public surface: an inline scene, `Engine`, `drive_hashes`,
 //! `extract_at`.
 
+use ludion_testkit::ScratchDir;
 use std::path::PathBuf;
 
 use ludion_core::par;
@@ -113,11 +114,8 @@ fn particles_at(engine: &Engine, tick: u64) -> Vec<ParticleInstance> {
 }
 
 /// A fresh, process-unique temp directory for the two recordings.
-fn recording_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-particles-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp directory");
-    dir
+fn recording_dir() -> ScratchDir {
+    ScratchDir::new("particles")
 }
 
 /// The sim half of decision 1, both ways at once: the per-frame `WorldHash` trace and the recorded
@@ -170,8 +168,6 @@ fn extracting_particles_changes_neither_the_hashes_nor_the_recording() {
         quiet_bytes, drawn_bytes,
         "extracting particles must not write a byte into the recording"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The evaluator half: the same world extracted at three sim times shows three different pictures,

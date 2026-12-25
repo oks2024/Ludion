@@ -6,7 +6,8 @@
 //! resting turned 15° about +Z, mask `forearm` = `lower` and its descendants, blend `sway` =
 //! `swing` at 0 and `reach` at 1), copied into a temp project with a few constant clips added.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
@@ -43,12 +44,8 @@ fn constant_clip(name: &str, tracks: &[(&str, f32, Option<[f32; 3]>)]) -> String
 
 /// A fresh project carrying the arm under `arm/`, with the extra clips bound. `strip` removes the
 /// prefab's `masks:` and `blends:`.
-fn fixture_project(name: &str, strip: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-prefab-layers-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str, strip: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-layers-{name}"));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/prefabs/arm");
     let clips = dir.join("arm/clips");
     std::fs::create_dir_all(&clips).unwrap();
@@ -197,8 +194,6 @@ fn declared_masks_and_blends_leave_a_plain_clip_bit_identical() {
             assert_eq!(x.normal_matrix, y.normal_matrix, "tick {tick}");
         }
     }
-    let _ = std::fs::remove_dir_all(&keyed);
-    let _ = std::fs::remove_dir_all(&stripped);
 }
 
 #[test]
@@ -223,7 +218,6 @@ fn an_override_layer_takes_the_masked_parts_only() {
         !local(&posed, 0, UPPER).abs_diff_eq(local(&posed, 1, UPPER), 1e-3),
         "the layer clip does turn `upper`"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -244,7 +238,6 @@ fn an_additive_layer_adds_its_delta_from_the_parts_rest() {
         "{offset:?}"
     );
     assert_same_local(&posed, 1, 2, LOWER, "a layer at the rest adds nothing");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -261,7 +254,6 @@ fn a_reference_clip_cancels_an_identical_layer() {
     ]);
     let posed = posed_at(&engine_with(&root, &text), 18);
     assert_same_local(&posed, 0, 1, LOWER, "ten measured from ten");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -297,7 +289,6 @@ fn a_blend_at_a_points_param_plays_that_clip() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -330,7 +321,6 @@ fn a_placed_instance_layers_relative_to_its_placement() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Layers need no base `Animation`, as on an assembly.
@@ -345,7 +335,6 @@ fn layers_alone_pose_the_parts_over_their_rest() {
     let posed = posed_at(&engine_with(&root, &text), 18);
     assert_same_local(&posed, 0, 1, LOWER, "the layer poses over the rest");
     assert_same_local(&posed, 0, 2, UPPER, "an unkeyed part rests");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -368,7 +357,6 @@ fn an_unknown_mask_clip_or_reference_leaves_the_base_pose() {
     for part in UPPER..PARTS {
         assert_eq!(local(&posed, 0, part), local(&posed, 1, part), "{part}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -420,7 +408,6 @@ fn extracting_a_layered_prefab_run_changes_neither_its_hashes_nor_its_recording(
     assert_eq!(quiet_trace.len(), 60);
     assert_eq!(quiet_trace, drawn_trace);
     assert_eq!(quiet_bytes, drawn_bytes);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // --- The `BlendClock` and events --------------------------------------------------------------
@@ -428,7 +415,7 @@ fn extracting_a_layered_prefab_run_changes_neither_its_hashes_nor_its_recording(
 /// [`fixture_project`] plus what the clock and event proofs need: `swing` fires `step` and `reach`
 /// fires `grab`, each a quarter in; `slow` is `swing` stretched to three seconds with no events, and
 /// the blend `gait` runs from `swing` at 0 to `slow` at 1, so only its params change the cadence.
-fn clock_project(name: &str) -> PathBuf {
+fn clock_project(name: &str) -> ScratchDir {
     let dir = fixture_project(name, false);
     let clips = dir.join("arm/clips");
     let read = |clip: &str| {
@@ -582,7 +569,6 @@ fn a_blend_gets_a_clock_and_a_plain_clip_none() {
         .expect("switches");
     step(&mut engine, 2);
     assert!(clock_of(&engine, blended).is_none(), "the blend is gone");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Switches `gait` from the fast point to the slow one at frame 240.
@@ -614,7 +600,6 @@ fn a_param_change_keeps_a_clocked_pose_continuous() {
     let (clocked, stateless) = (jump(true), jump(false));
     assert!(clocked < 0.06, "the clock carries the phase: {clocked}");
     assert!(stateless > 0.2, "the stateless phase jumps: {stateless}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -645,7 +630,6 @@ fn a_base_blend_fires_the_dominant_points_events() {
             "{mine:?}"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -685,7 +669,6 @@ fn event_layers_fire_on_a_based_and_a_baseless_prefab_root() {
             "{id}"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -720,7 +703,6 @@ fn registering_blend_clocks_moves_no_hash_without_a_prefab_blend() {
     let (clocked, unclocked) = (run(true), run(false));
     assert_eq!(clocked.len(), 120);
     assert_eq!(clocked, unclocked);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Writes `params = [tick / 120, 0]` (0 to 1 over 120 ticks, then held).
@@ -776,5 +758,4 @@ fn a_restored_prefab_blend_resumes_the_same_phase() {
     engine.world_mut().remove_resource::<EventLog>();
     step(&mut engine, 100);
     assert_eq!(outcome(&engine), want);
-    let _ = std::fs::remove_dir_all(&root);
 }

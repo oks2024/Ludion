@@ -2,8 +2,8 @@
 //! popups live in the presentation range. They are drawn, bounded, snapshotted and restored, and
 //! nothing about them moves a hash, a keyframe verdict or a sim id.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::codes::code;
@@ -54,12 +54,8 @@ entities:
 ";
 
 /// Scratch project root: an empty directory per test name, wiped on entry.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-presentation-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("presentation-{name}"))
 }
 
 fn ball(world: &mut World) -> EntityId {
@@ -123,23 +119,24 @@ fn popups(world: &mut World, ctx: &ludion_ecs::SystemCtx) {
     }
 }
 
-fn game(with_popups: bool) -> EngineBuilder {
+fn game(with_popups: bool) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(if with_popups { "with" } else { "without" });
     let builder = Engine::builder()
-        .project_root(fresh_dir(if with_popups { "with" } else { "without" }))
+        .project_root(&*dir)
         .components(|r| {
             r.register::<Score>("Score")?;
             r.register::<Popup>("Popup")
         })
         .system("score", score);
-    if with_popups {
+    dir.holding(if with_popups {
         builder.presentation_system("popups", popups)
     } else {
         builder
-    }
+    })
 }
 
-fn loaded(with_popups: bool) -> Engine {
-    let mut engine = game(with_popups).build().unwrap();
+fn loaded(with_popups: bool) -> Scratched<Engine> {
+    let mut engine = game(with_popups).map(|b| b.build().unwrap());
     engine.load_inline_scene(SCENE).unwrap();
     engine.set_render_size(256, 256);
     engine
@@ -188,9 +185,9 @@ impl Write for SharedSink {
 }
 
 /// Records `ticks` single-tick steps of the popups game; returns the `.lrp` bytes and the live end.
-fn record(ticks: u64) -> (Vec<u8>, Engine) {
+fn record(ticks: u64) -> (Vec<u8>, Scratched<Engine>) {
     let sink = SharedSink::default();
-    let mut engine = game(true).build().unwrap();
+    let mut engine = game(true).map(|b| b.build().unwrap());
     engine.load_inline_scene(SCENE).unwrap();
     engine.set_recording(sink.clone()).unwrap();
     for _ in 0..ticks {
@@ -233,11 +230,14 @@ fn replay_and_keyframe_verify_compare_sim_only() {
     let (bytes, engine) = record(2 * KEYFRAME_INTERVAL + 1);
     let mut engine = engine;
     let live = (engine.frame(), engine.world_hash().unwrap());
-    let replayed = replay_hashes_with(game(true), &bytes, std::env::temp_dir()).unwrap();
+    let (builder, _dir) = game(true).into_parts();
+    let replayed =
+        replay_hashes_with(builder, &bytes, &*ScratchDir::new("presentation-replay")).unwrap();
     assert_eq!(replayed.last(), Some(&live));
 
     for with_popups in [true, false] {
-        let report = verify_replay_keyframes(game(with_popups), &bytes, ".").unwrap();
+        let (builder, _dir) = game(with_popups).into_parts();
+        let report = verify_replay_keyframes(builder, &bytes, ".").unwrap();
         assert!(report.is_clean(), "with_popups={with_popups}:\n{report}");
         assert!(report.keyframes >= 3, "{}", report.keyframes);
     }
@@ -393,8 +393,9 @@ fn trespass(world: &mut World, _ctx: &ludion_ecs::SystemCtx) {
 /// (g) The L0028 refusal names the entity by its `Name` and the system.
 #[test]
 fn a_presentation_write_to_sim_state_names_the_entity_and_the_system() {
+    let dir = fresh_dir("trespass");
     let mut engine = Engine::builder()
-        .project_root(fresh_dir("trespass"))
+        .project_root(&*dir)
         .components(|r| r.register::<Score>("Score"))
         .presentation_system("popups", trespass)
         .build()
@@ -574,9 +575,13 @@ fn pry(world: &mut World, _ctx: &ludion_ecs::SystemCtx) {
 }
 
 /// The popups game plus `extra`, in its own scratch dir so tests can run side by side.
-fn popups_game(name: &str, extra: impl FnOnce(EngineBuilder) -> EngineBuilder) -> Engine {
+fn popups_game(
+    name: &str,
+    extra: impl FnOnce(EngineBuilder) -> EngineBuilder,
+) -> Scratched<Engine> {
+    let dir = fresh_dir(name);
     let builder = Engine::builder()
-        .project_root(fresh_dir(name))
+        .project_root(&*dir)
         .components(|r| {
             r.register::<Score>("Score")?;
             r.register::<Popup>("Popup")
@@ -586,7 +591,7 @@ fn popups_game(name: &str, extra: impl FnOnce(EngineBuilder) -> EngineBuilder) -
     let mut engine = extra(builder).build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
     engine.set_render_size(256, 256);
-    engine
+    dir.holding(engine)
 }
 
 /// The `L0028` keys the engine has reported this session. The latch is what prints a line, so one

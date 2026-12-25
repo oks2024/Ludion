@@ -3,7 +3,7 @@
 //! a figure-eight past a wall; it passes through its own body, the body still meets the wall, and
 //! the run is identical across thread counts and a snapshot/restore mid-walk.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::{atan2, sin_cos};
@@ -41,11 +41,8 @@ struct Row {
     text: String,
 }
 
-fn fixture_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-body-carry-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
-    dir
+fn fixture_root(tag: &str) -> ScratchDir {
+    ScratchDir::new(&format!("body-carry-{tag}"))
 }
 
 /// A block-style number sequence under a key at `indent` spaces: scenes forbid non-empty flow style.
@@ -306,10 +303,12 @@ fn walk(world: &mut World, ctx: &SystemCtx) {
     world.resource_mut::<Walk>().unwrap().0.push(row);
 }
 
-fn game(tag: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fixture_root(tag))
-        .system("walk", walk)
+fn game(tag: &str) -> Scratched<EngineBuilder> {
+    let dir = fixture_root(tag);
+    let builder = Engine::builder()
+        .project_root(dir.path())
+        .system("walk", walk);
+    dir.holding(builder)
 }
 
 fn rows(engine: &Engine) -> &[Row] {
@@ -334,7 +333,7 @@ fn trace(engine: &mut Engine, ticks: usize) -> Vec<u64> {
 }
 
 fn full_run(tag: &str) -> (Vec<u64>, Vec<String>) {
-    let mut engine = game(tag).build().expect("boots");
+    let mut engine = game(tag).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&scene()).unwrap();
     let hashes = trace(&mut engine, TICKS as usize);
     (hashes, texts(&engine))
@@ -342,7 +341,7 @@ fn full_run(tag: &str) -> (Vec<u64>, Vec<String>) {
 
 #[test]
 fn the_carrier_walks_through_its_body_and_the_body_still_meets_the_wall() {
-    let mut engine = game("walk").build().expect("boots");
+    let mut engine = game("walk").map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&scene()).unwrap();
     trace(&mut engine, TICKS as usize);
     let rows = rows(&engine);
@@ -414,7 +413,7 @@ fn the_carry_survives_a_snapshot_restore_mid_walk() {
     let distinct: std::collections::BTreeSet<u64> = reference.iter().copied().collect();
     assert!(distinct.len() > 300, "a flat trace proves nothing");
 
-    let mut first = game("first").build().expect("boots");
+    let mut first = game("first").map(|b| b.build().expect("boots"));
     first.load_inline_scene(&scene()).unwrap();
     assert_eq!(trace(&mut first, SNAPSHOT_AT), reference[..SNAPSHOT_AT]);
     let document = match first.execute(Command::EngineSnapshot).unwrap().body {
@@ -423,7 +422,7 @@ fn the_carry_survives_a_snapshot_restore_mid_walk() {
     };
     let taken = texts(&first).len();
 
-    let mut resumed = game("resumed").build().expect("boots");
+    let mut resumed = game("resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&scene()).unwrap();
     match resumed
         .execute(Command::EngineRestore(EngineRestoreParams {

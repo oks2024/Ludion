@@ -3,6 +3,7 @@
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_testkit::ScratchDir;
 
 /// Every diagnostic `check-scene` reports for `components` on one entity, from the scene parse or the
 /// engine pass.
@@ -568,9 +569,8 @@ fn without_a_layout_on_the_group_nothing_moves() {
 }
 
 /// A project with the gallery's Inter face as `body`, as `font_draw.rs` builds one.
-fn font_project() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-ui-layout-fonts-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn font_project() -> ScratchDir {
+    let dir = ScratchDir::new("ui-layout-fonts");
     std::fs::create_dir_all(dir.join("fonts")).unwrap();
     let gallery =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
@@ -641,7 +641,6 @@ fn a_text_child_is_measured_with_the_face_extract_draws_it_in() {
         boxes(&ui),
         [[0.0, 0.0, first[0].max(second[0]), first[1] + second[1]]]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- `UiSlot` order and a child naming two groups (`Plan/ui-panels.md` L6) ---

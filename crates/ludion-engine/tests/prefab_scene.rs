@@ -2,8 +2,9 @@
 //! named, provenance-carrying parts, nested instances compose their placements, and the wire
 //! `scene.check` expands too. Everything runs over a prefab tree written to a per-test temp root.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Parent, World};
@@ -111,11 +112,8 @@ entities:
     prefab: turret.prefab.yaml
 ";
 
-fn root(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-prefab-scene-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-scene-{tag}"));
     for (file, text) in [
         ("pair.prefab.yaml", PAIR),
         ("barrel.prefab.yaml", BARREL),
@@ -202,7 +200,6 @@ fn a_scene_with_instances_loads_named_parts_with_provenance() {
         root_id,
         "a scene entity's reference to an instance entry lands on its first part"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -218,7 +215,6 @@ fn placements_compose_and_overrides_apply() {
     near(at(world, &ids, "pair-2/arm"), [11.0, 1.0, 0.0]);
     near(at(world, &ids, "turret-1/barrel/tube"), [0.0, 2.0, 0.0]);
     near(at(world, &ids, "turret-1/barrel/muzzle"), [0.0, 2.5, 0.0]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -247,13 +243,12 @@ fn the_wire_scene_check_expands_and_reports_a_bad_override() {
             && d.path.as_deref() == Some("/entities/0/overrides/arn")),
         "{diagnostics:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn spawn_prefab_expands_a_nested_instance() {
     let root = root("spawn");
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     engine
         .load_inline_scene(
             "format: 1\nentities:\n  - name: camera\n    components:\n      Transform: {}\n",
@@ -291,13 +286,12 @@ fn spawn_prefab_expands_a_nested_instance() {
     );
     near(at(world, &found, "t/barrel/tube"), [3.0, 2.0, 0.0]);
     near(at(world, &found, "t/barrel/muzzle"), [3.0, 2.5, 0.0]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_nested_prefab_uses_the_text_the_library_already_holds() {
     let root = root("held");
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     spawn_prefab(engine.world_mut(), "barrel.prefab.yaml", None, None, false).expect("spawns");
     let edited = format!("{BARREL}  - name: cap\n    components:\n      Transform: {{}}\n");
     std::fs::write(root.join("barrel.prefab.yaml"), edited).unwrap();
@@ -308,7 +302,6 @@ fn a_nested_prefab_uses_the_text_the_library_already_holds() {
         3,
         "base plus the two parts of the first-read barrel"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const CAM: &str = "\
@@ -350,10 +343,9 @@ fn a_singleton_in_an_expanded_instance_is_l1229_at_the_entry() {
     assert_eq!(l1229_entries(&errors), ["/entities/0", "/entities/1"]);
     assert!(errors[0].message.contains("eye"), "{}", errors[0].message);
 
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(&*root).build().unwrap();
     let errors = engine.load_inline_scene(TWO_CAMS).unwrap_err();
     assert_eq!(l1229_entries(&errors), ["/entities/0", "/entities/1"]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -368,5 +360,4 @@ fn an_override_adding_a_singleton_is_l1229() {
     .unwrap();
     let errors = ludion_engine::expand_scene(&root, &registry, &scene).unwrap_err();
     assert_eq!(l1229_entries(&errors), ["/entities/0"]);
-    let _ = std::fs::remove_dir_all(&root);
 }

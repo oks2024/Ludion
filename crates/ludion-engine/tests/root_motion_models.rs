@@ -11,7 +11,8 @@
 //!
 //! The fixtures are scratch projects; the skinned mesh is the gallery mannequin's.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
@@ -52,12 +53,8 @@ fn write(root: &Path, rel: &str, contents: &str) {
 /// The skinned assembly (`lunge`, the same clip as `dash` at speed 2, and the 1D blend `stride`),
 /// a one-voxel assembly with a looped `walk`, a two-part prefab with a one-shot `lunge`, and the
 /// beat that binds an actor.
-fn project(name: &str, with_root: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-root-motion-models-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str, with_root: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("root-motion-models-{name}"));
     let root = |travel: f64| with_root.then_some(travel);
 
     let mesh = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -316,7 +313,6 @@ fn a_skinned_root_clip_sums_to_the_authored_travel_times_the_scale() {
     let mut engine = build(&root, &text, true);
     step(&mut engine, 90);
     close(travelled(&engine, ids(&engine)[0]), -8.0 * 3.0, "z");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -336,7 +332,6 @@ fn a_skinned_binding_speed_of_two_arrives_in_half_the_time() {
     step(&mut engine, 60);
     close(travelled(&engine, all[0]), -8.0, "speed 1 arrives later");
     close(travelled(&engine, all[1]), -8.0, "speed 2 clamps");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -356,7 +351,6 @@ fn a_skinned_blend_sums_weight_times_phase_times_cycle_travel() {
     let expected = phase * (0.75 * -8.0 + 0.25 * -4.0);
     let z = travelled(&engine, id);
     assert!((z - expected).abs() < 1e-5, "{z} vs {expected}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -370,7 +364,6 @@ fn a_prefab_root_sums_its_travel_and_a_part_reads_none() {
     let part = records(&engine, all[1]);
     assert_eq!(part.len(), 90, "the part is read every tick");
     assert!(part.iter().all(|(_, rm)| rm.is_none()), "{part:?}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -412,7 +405,6 @@ fn a_sequence_bound_actor_travels_while_the_world_is_held() {
         );
     }
     assert!(frozen.iter().all(|z| *z == 0.0), "{frozen:?}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn trace_of(
@@ -446,9 +438,7 @@ fn unconsumed_skinned_and_prefab_root_tracks_do_not_move_the_hash() {
     let run = |name: &str, with_root: bool| {
         let root = project(name, with_root);
         let mut engine = build(&root, &text, false);
-        let trace = trace_of(&mut engine, 45);
-        let _ = std::fs::remove_dir_all(root);
-        trace
+        trace_of(&mut engine, 45)
     };
     let (with_root, without) = (run("inert-with", true), run("inert-without", false));
     assert_eq!(with_root.len(), 45);
@@ -481,7 +471,6 @@ fn a_skinned_blend_matches_at_1_and_8_threads() {
                         (*id, *tick, delta.map(f32::to_bits))
                     })
                     .collect();
-                let _ = std::fs::remove_dir_all(root);
                 (trace, bits)
             })
         })

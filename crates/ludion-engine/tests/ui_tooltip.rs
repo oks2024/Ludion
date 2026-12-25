@@ -2,6 +2,7 @@
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_testkit::ScratchDir;
 
 fn diagnostics(components: &str) -> Vec<Diagnostic> {
     let text = format!("format: 1\nentities:\n  - components:\n{components}");
@@ -218,16 +219,14 @@ fn a_panel_beside_a_text_or_a_key_is_l1637() {
 
 #[test]
 fn two_instances_of_a_prefab_each_name_their_own_panel() {
-    let dir = std::env::temp_dir().join(format!("ludion-tooltip-prefab-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+    let dir = ScratchDir::new("tooltip-prefab");
     let prefab = format!(
         "format: 1\nkind: prefab\nname: card\nentities:\n  - name: slot\n    components:\n{}  - name: card\n    components:\n{HIDDEN}",
         element(1)
     );
     std::fs::write(dir.join("card.prefab.yaml"), prefab).unwrap();
     let mut engine = ludion_engine::Engine::builder()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("the game builds");
     engine
@@ -248,5 +247,4 @@ fn two_instances_of_a_prefab_each_name_their_own_panel() {
             .unwrap();
         assert_eq!(tooltip.panel, Some(copy[1]));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

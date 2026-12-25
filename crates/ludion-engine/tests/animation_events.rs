@@ -4,6 +4,7 @@
 //! crossfade. Everything goes through the public surface — a scene document, `EngineBuilder`, the
 //! ordinary sim step — over a fixture project written to a temp directory.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -287,10 +288,8 @@ fn write(root: &Path, rel: &str, contents: &str) {
 
 /// A fresh project under the system temp dir: the assembly fixture plus the gallery mannequin and
 /// its clips, with the `fast` character.
-fn fixture_project(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-anim-events-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("anim-events-{name}"));
     write(&dir, "models/fixture.assembly.yaml", ASSEMBLY);
     write(
         &dir,
@@ -316,11 +315,11 @@ fn fixture_project(name: &str) -> PathBuf {
     dir
 }
 
-fn engine_with(name: &str, scene: &str) -> Engine {
+fn engine_with(name: &str, scene: &str) -> Scratched<Engine> {
     let dir = fixture_project(name);
     let mut engine = game(&dir).build().expect("the game builds");
     engine.load_inline_scene(scene).expect("the scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn step(ticks: u64) -> Command {
@@ -444,7 +443,8 @@ fn the_event_log_and_hashes_are_identical_at_every_thread_count() {
 }
 
 /// The `log`-channel lines a live session emits over `ticks` ticks (`patterns.rs`'s `log_lines`).
-fn log_lines(mut engine: Engine, ticks: u64) -> Vec<LogEvent> {
+fn log_lines(engine: Scratched<Engine>, ticks: u64) -> Vec<LogEvent> {
+    let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");
@@ -511,7 +511,7 @@ fn a_character_whose_model_fails_to_load_latches_l1210_once() {
         .load_inline_scene(SWING_SCENE)
         .expect("the scene loads");
     write(&dir, "models/fixture.assembly.yaml", "format: 1\nkind: [\n");
-    let reported: Vec<LogEvent> = log_lines(engine, 20)
+    let reported: Vec<LogEvent> = log_lines(dir.holding(engine), 20)
         .into_iter()
         .filter(|line| code_is(line, "L1210"))
         .collect();
@@ -641,13 +641,14 @@ fn built(
     scene: &str,
     early: Option<Driver>,
     late: Option<Driver>,
-) -> (Engine, PathBuf) {
+) -> (Scratched<Engine>, PathBuf) {
     let dir = fixture_project(name);
     let mut engine = game_around(&dir, early, late)
         .build()
         .expect("the game builds");
     engine.load_inline_scene(scene).expect("the scene loads");
-    (engine, dir)
+    let path = dir.path().to_path_buf();
+    (dir.holding(engine), path)
 }
 
 fn fires_of(log: &[(u64, ClipEvent)], clip: &str, name: &str) -> Vec<u64> {
@@ -1009,9 +1010,7 @@ fn set_speed_during_a_hold_neither_skips_nor_repeats() {
 /// fires its implicit `end` once, on the root, at its 1 s mark.
 #[test]
 fn a_prefab_root_fires_end_for_its_one_shot_clip() {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-anim-events-{}-prefab", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("anim-events-prefab");
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/import-node-clips/expected");
     for file in [

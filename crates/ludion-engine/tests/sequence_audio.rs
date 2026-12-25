@@ -5,7 +5,7 @@ use ludion_core::audio::{AudioMessage, Bus};
 use ludion_core::ids::EntityId;
 use ludion_engine::sequences::{self, SequenceEvent, SequenceHandle, SequenceTrack};
 use ludion_engine::{Engine, SequenceEvents, Transform};
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 const AUDIO_STEP: u32 = 6;
 
@@ -28,10 +28,8 @@ fn wav(frames: usize) -> Vec<u8> {
     wav
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-seq-audio-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("seq-audio-{name}"));
     std::fs::write(dir.join("long.wav"), wav(176_400)).unwrap();
     dir
 }
@@ -44,9 +42,10 @@ fn doc(length: u32, tracks: &str) -> String {
     )
 }
 
-fn engine(name: &str, text: &str) -> (Engine, EntityId) {
+fn engine(name: &str, text: &str) -> (Scratched<Engine>, EntityId) {
+    let dir = fresh_dir(name);
     let mut engine = Engine::builder()
-        .project_root(fresh_dir(name))
+        .project_root(&*dir)
         .sequences()
         .doc_text(KEY, text)
         .build()
@@ -61,7 +60,7 @@ fn engine(name: &str, text: &str) -> (Engine, EntityId) {
         .world_mut()
         .insert(actor, Transform::default())
         .unwrap();
-    (engine, actor)
+    (dir.holding(engine), actor)
 }
 
 fn play(engine: &mut Engine, actor: EntityId) -> SequenceHandle {

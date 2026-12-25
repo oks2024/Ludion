@@ -30,6 +30,7 @@
 //! same trick on the *static* side (`bounce: 0.0` vs `bounce: 1.0`, quality held at `FULL`) so both
 //! halves of the energy comparison are measured the same way.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -112,18 +113,13 @@ fn skip_or_renderer(name: &str) -> Option<Renderer> {
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A scratch directory, unique per instance, removed on drop (including when a mid-test assertion
-/// panics).
-struct Fixture(PathBuf);
+/// A scratch directory, unique per instance, removed on drop unless the test fails.
+struct Fixture(ScratchDir);
 
 impl Fixture {
     fn new(tag: &str) -> Self {
         let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "ludion-gi-dynamic-{tag}-{}-{n}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("create fixture directory");
+        let dir = ScratchDir::new(&format!("gi-dynamic-{tag}-{n}"));
         Fixture(dir)
     }
 
@@ -131,12 +127,6 @@ impl Fixture {
         let path = self.0.join(name);
         std::fs::write(&path, source).expect("write fixture scene");
         path
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

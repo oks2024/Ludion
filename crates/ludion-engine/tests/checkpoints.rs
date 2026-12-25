@@ -31,6 +31,7 @@ use ludion_protocol::response::{CheckpointRefusal, CheckpointRestore};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{InputState, Key, WorldHash};
 use ludion_spatial::spatial3d;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -328,11 +329,8 @@ pub(super) fn boot(builder: EngineBuilder) -> Engine {
     engine
 }
 
-pub(super) fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-checkpoints-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+pub(super) fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("checkpoints-{name}"));
     std::fs::write(dir.join("next.yaml"), NEXT).unwrap();
     dir
 }

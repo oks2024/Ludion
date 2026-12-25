@@ -15,6 +15,7 @@
 //!
 //! The fixture is a humanoid-ish assembly in a scratch directory.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -193,12 +194,8 @@ fn write(root: &Path, rel: &str, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
-pub(crate) fn project(name: &str, assembly: &str, events: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-assembly-blends-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(crate) fn project(name: &str, assembly: &str, events: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("assembly-blends-{name}"));
     write(&dir, ASSEMBLY_REL, assembly);
     write(
         &dir,
@@ -302,11 +299,12 @@ fn there_and_back(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
     }
 }
 
-fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (Engine, PathBuf) {
+fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (Scratched<Engine>, PathBuf) {
     let root = project(name, &assembly(BLENDS), true);
     let mut engine = game(&root, driver).build().expect("the game builds");
     engine.load_inline_scene(text).expect("the scene loads");
-    (engine, root)
+    let path = root.path().to_path_buf();
+    (root.holding(engine), path)
 }
 
 fn step(engine: &mut Engine, ticks: u64) {

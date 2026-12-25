@@ -3,7 +3,8 @@
 //! however the body fell; the zero is `Joint.zero` that survives a snapshot; the default
 //! options are `switch_to_ragdoll` exactly; and the switch samples a layered assembly's drawn pose.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
@@ -126,10 +127,8 @@ tracks:
 /// The switch instant: mid-clip, the arm 40 degrees past rest.
 const MID_CLIP: u64 = 30;
 
-fn fixture_project(name: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("ludion-ragdoll-rest-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn fixture_project(name: &str) -> ScratchDir {
+    let root = ScratchDir::new(&format!("ragdoll-rest-{name}"));
     for (rel, text) in [
         (ASSEMBLY_REL, ASSEMBLY),
         ("models/parts/torso.part.yaml", TORSO),
@@ -221,7 +220,8 @@ struct Run {
     engine: Engine,
     spawned: Vec<EntityId>,
     hashes: Vec<u64>,
-    root: PathBuf,
+    // Held for the engine.
+    _root: ScratchDir,
 }
 
 fn run(name: &str, opts: Option<RagdollSwitch>, tick: u64, motor: bool, ticks: usize) -> Run {
@@ -241,7 +241,7 @@ fn run(name: &str, opts: Option<RagdollSwitch>, tick: u64, motor: bool, ticks: u
         engine,
         spawned,
         hashes,
-        root,
+        _root: root,
     }
 }
 
@@ -277,9 +277,6 @@ fn default_options_are_switch_to_ragdoll_exactly() {
         assert!(get::<Joint>(with.engine.world(), b).is_none_or(|j| j.zero.is_none()));
     }
     assert_eq!(plain.hashes, with.hashes, "the fall hash sequence differs");
-    for r in [plain, with] {
-        let _ = std::fs::remove_dir_all(r.root);
-    }
 }
 
 #[test]
@@ -290,7 +287,6 @@ fn a_rest_switch_sets_a_zero_on_each_joint_only() {
         get::<Joint>(r.engine.world(), r.spawned[1]).and_then(|j| j.zero),
         Some([0.0, 0.0, 0.0, 1.0])
     );
-    let _ = std::fs::remove_dir_all(r.root);
 }
 
 #[test]
@@ -301,7 +297,6 @@ fn a_mid_clip_rest_switch_drives_the_hinge_back_to_rest() {
         angle.abs() <= 3.0,
         "the arm settled at {angle} degrees, expected about 0"
     );
-    let _ = std::fs::remove_dir_all(r.root);
 }
 
 #[test]
@@ -312,7 +307,6 @@ fn a_mid_clip_switch_pose_switch_holds_the_clip_angle() {
         (angle - 40.0).abs() <= 3.0,
         "the arm held {angle} degrees, expected about 40"
     );
-    let _ = std::fs::remove_dir_all(r.root);
 }
 
 /// A named pose is measured from the rig rest zero: 20 degrees whether the figure fell from the
@@ -346,9 +340,7 @@ fn a_joint_pose_gives_the_same_angle_from_a_mid_clip_and_a_rest_switch() {
             )
             .unwrap();
         advance(&mut engine, 300);
-        let angle = hinge_degrees(engine.world(), &spawned);
-        let _ = std::fs::remove_dir_all(root);
-        angle
+        hinge_degrees(engine.world(), &spawned)
     };
     let mid = settle("pose-mid", MID_CLIP);
     let at_rest = settle("pose-rest", 0);
@@ -401,9 +393,6 @@ fn a_snapshot_mid_fall_keeps_the_zeros_and_the_hash_sequence() {
         angle.abs() <= 8.0,
         "the restored arm is heading to rest: {angle}"
     );
-    for dir in [full.root, head.root, root] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }
 
 #[test]
@@ -413,7 +402,6 @@ fn the_rest_fall_is_identical_at_1_2_8_threads() {
         .map(|n| {
             ludion_core::par::with_threads(n, || {
                 let r = run(&format!("threads-{n}"), rest(), MID_CLIP, true, 90);
-                let _ = std::fs::remove_dir_all(&r.root);
                 r.hashes
             })
         })
@@ -472,6 +460,5 @@ fn a_layered_assembly_switches_at_the_drawn_pose() {
                 "{label} part {index}: {a:?} vs {b:?}"
             );
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

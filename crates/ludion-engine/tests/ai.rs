@@ -10,6 +10,7 @@ use ludion_engine::{
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::InputScript;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -486,11 +487,8 @@ fn scouts(root: &std::path::Path) -> Engine {
     engine
 }
 
-fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-ai-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("ai-{name}"))
 }
 
 /// (squad, scout-a, scout-b) by their components.
@@ -623,7 +621,7 @@ fn snapshot_restore_keeps_the_inbox_ref_and_the_roster() {
         other => panic!("expected a snapshot, got {other:?}"),
     };
     let mut restored = Engine::builder()
-        .project_root(&root)
+        .project_root(root.path())
         .components(register_machine::<Scout>)
         .build()
         .expect("boots");

@@ -8,6 +8,7 @@ use ludion_engine::{Engine, Name, Transform, move_character};
 use ludion_physics::CharacterMotor;
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 
 const TICKS: u64 = 70;
 const CANDIDATES: usize = 6;
@@ -155,20 +156,16 @@ fn walk(world: &mut World, ctx: &SystemCtx) {
 
 struct Seed(u64);
 
-fn booted(seed: u64) -> Engine {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-own-children-restore-{}-{seed}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+fn booted(seed: u64) -> Scratched<Engine> {
+    let dir = ScratchDir::new("own-children-restore");
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(dir.path())
         .system("walk", walk)
         .build()
         .expect("boots");
     engine.load_inline_scene(&scene()).expect("loads");
     engine.world_mut().insert_resource(Seed(seed));
-    engine
+    dir.holding(engine)
 }
 
 /// One tick, then the edit made after its physics pass. Returns the hero's feet bits and the hash.
@@ -232,14 +229,13 @@ fn a_child_despawned_before_the_snapshot_is_looked_through_after_the_restore() {
     };
     // No `walk` edits: `Seed` is absent, so only this test touches the world.
     let idle = || {
-        let dir = std::env::temp_dir().join(format!(
-            "ludion-own-children-despawned-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut engine = Engine::builder().project_root(dir).build().expect("boots");
+        let dir = ScratchDir::new("own-children-despawned");
+        let mut engine = Engine::builder()
+            .project_root(dir.path())
+            .build()
+            .expect("boots");
         engine.load_inline_scene(&scene()).expect("loads");
-        engine
+        dir.holding(engine)
     };
     let mut live = idle();
     live.advance_live();

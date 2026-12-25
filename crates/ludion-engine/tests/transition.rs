@@ -10,10 +10,11 @@ use ludion_core::ids::EntityId;
 use ludion_core::rng::DeterministicRng;
 use ludion_ecs::{Parent, SystemCtx, World};
 use ludion_engine::{AudioQueue, Engine, EngineBuilder, Profile, SceneSwitch};
+use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A required entity reference, for the carry remap.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
@@ -235,10 +236,8 @@ fn switch_with_dead_carry(world: &mut World, ctx: &SystemCtx) {
 
 // --- Harness ----------------------------------------------------------------------------------
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-transition-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("transition-{name}"));
     // Every district-switch test resolves target districts under the project root.
     std::fs::write(dir.join("next.yaml"), NEXT).unwrap();
     std::fs::write(dir.join("bad.yaml"), BAD).unwrap();
@@ -655,7 +654,10 @@ fn switch_to_missing_collider_mesh(world: &mut World, ctx: &SystemCtx) {
 /// The control's twin of [`switch_to_missing_collider_mesh`]: same system name and slot, no request.
 fn never_switch(_world: &mut World, _ctx: &SystemCtx) {}
 
-fn run_with_switch_system(name: &str, system: fn(&mut World, &SystemCtx)) -> (Engine, u64) {
+fn run_with_switch_system(
+    name: &str,
+    system: fn(&mut World, &SystemCtx),
+) -> (Scratched<Engine>, u64) {
     let dir = fresh_dir(name);
     std::fs::write(dir.join("no-mesh.yaml"), NO_MESH_DISTRICT).unwrap();
     let mut engine = base_game(&dir)
@@ -667,7 +669,7 @@ fn run_with_switch_system(name: &str, system: fn(&mut World, &SystemCtx)) -> (En
         engine.advance_live();
     }
     let hash = engine.world_hash().expect("the world hashes").as_u64();
-    (engine, hash)
+    (dir.holding(engine), hash)
 }
 
 #[test]

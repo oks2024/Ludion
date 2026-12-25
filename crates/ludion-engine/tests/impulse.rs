@@ -16,9 +16,9 @@ use ludion_protocol::command::{
 use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::{Channel, Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const TICKS: usize = 200;
@@ -27,17 +27,16 @@ const SNAPSHOT_AT: usize = 61;
 const MIN_DISTINCT: usize = 100;
 const THREAD_COUNTS: [usize; 3] = [1, 2, 8];
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-impulse-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("impulse-{name}"))
 }
 
-fn game(name: &str, system: fn(&mut World, &SystemCtx)) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
-        .system("fire", system)
+fn game(name: &str, system: fn(&mut World, &SystemCtx)) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder()
+        .project_root(dir.path())
+        .system("fire", system);
+    dir.holding(builder)
 }
 
 /// A static floor (document position 0) and eight rigid boxes above it, block style — the only
@@ -115,7 +114,7 @@ fn restore(engine: &mut Engine, snapshot: Value) {
 fn a_restored_blasted_scene_reproduces_the_uninterrupted_trace() {
     let text = scene();
 
-    let mut uninterrupted = game("uninterrupted", fire).build().expect("boots");
+    let mut uninterrupted = game("uninterrupted", fire).map(|b| b.build().expect("boots"));
     uninterrupted.load_inline_scene(&text).unwrap();
     let reference = traced(&mut uninterrupted, TICKS);
     let distinct: BTreeSet<u64> = reference.iter().copied().collect();
@@ -126,7 +125,7 @@ fn a_restored_blasted_scene_reproduces_the_uninterrupted_trace() {
         distinct.len()
     );
 
-    let mut snapshotted = game("snapshotted", fire).build().expect("boots");
+    let mut snapshotted = game("snapshotted", fire).map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_half = traced(&mut snapshotted, SNAPSHOT_AT);
     assert_eq!(
@@ -145,7 +144,7 @@ fn a_restored_blasted_scene_reproduces_the_uninterrupted_trace() {
     );
     let document = snapshot_of(&mut snapshotted);
 
-    let mut resumed = game("resumed", fire).build().expect("boots");
+    let mut resumed = game("resumed", fire).map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -169,9 +168,7 @@ fn a_restored_blasted_scene_reproduces_the_uninterrupted_trace() {
 }
 
 fn thread_trace(threads: usize) -> Vec<u64> {
-    let mut engine = game(&format!("threads-{threads}"), fire)
-        .build()
-        .expect("boots");
+    let mut engine = game(&format!("threads-{threads}"), fire).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&scene()).unwrap();
     traced(&mut engine, TICKS)
 }
@@ -205,7 +202,8 @@ fn shove_the_floor(world: &mut World, _ctx: &SystemCtx) {
 
 /// The `log`-channel lines observed after `ticks` steps of a live engine — the public seam onto
 /// `Diagnostics`. Mirrors `physics_scene.rs`'s `log_lines_after`.
-fn log_lines_after(mut engine: Engine, ticks: u32) -> Vec<LogEvent> {
+fn log_lines_after(engine: Scratched<Engine>, ticks: u32) -> Vec<LogEvent> {
+    let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");
@@ -258,9 +256,7 @@ fn log_lines_after(mut engine: Engine, ticks: u32) -> Vec<LogEvent> {
 /// An impulse on a static body is dropped: one `L3038` across ten ticks, naming the entity.
 #[test]
 fn an_impulse_on_a_static_body_reports_l3038_once() {
-    let mut engine = game("static-target", shove_the_floor)
-        .build()
-        .expect("boots");
+    let mut engine = game("static-target", shove_the_floor).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&scene()).unwrap();
 
     let lines = log_lines_after(engine, 10);

@@ -1,7 +1,7 @@
 //! A sequence camera key holds the rig against camera zones until its `restore`, which hands the
 //! camera back to the zone the target stands in (`ludion docs sequences`, `Plan/sequencer.md` d35).
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::ids::EntityId;
 use ludion_engine::sequences;
@@ -36,19 +36,16 @@ fn beat(restore_at: u32) -> String {
 
 const KEY: &str = "sequences/zone.yaml";
 
-fn boot(tag: &str, restore_at: u32) -> Engine {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("ludion-seq-zone-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn boot(tag: &str, restore_at: u32) -> Scratched<Engine> {
+    let dir = ScratchDir::new(&format!("seq-zone-{tag}"));
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(&*dir)
         .sequences()
         .doc_text(KEY, &beat(restore_at))
         .build()
         .expect("the game builds");
     engine.load_inline_scene(&scene()).expect("the scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn named(engine: &Engine, wanted: &str) -> EntityId {

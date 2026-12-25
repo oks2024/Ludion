@@ -2,7 +2,8 @@
 //! the drawn ground, the physics heightfield, the surface cells, the water depth and the nav, and
 //! the result equals a cold load of the edited files.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::{ScratchDir, Scratched};
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -95,14 +96,8 @@ fn heights_png(tilt: u32) -> Vec<u8> {
     gray16(33, |x, z| ((x * 1500 + z * tilt * 700) % 60000) as u16)
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-terrain-reload-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("terrain-reload-{name}"))
 }
 
 fn write_version(dir: &Path, noise: f32, level: f32, tilt: u32) {
@@ -469,14 +464,14 @@ fn write_mask(dir: &Path) {
     std::fs::write(dir.join("mask.png"), gray16(33, |x, _| (x * 1900) as u16)).unwrap();
 }
 
-fn cold_masked(name: &str) -> Engine {
+fn cold_masked(name: &str) -> Scratched<Engine> {
     let dir = fresh_dir(name);
     write_version(&dir, 0.4, 3.0, 1);
     write_mask(&dir);
     std::fs::write(dir.join(SOURCE), masked_document()).unwrap();
     let mut cold = engine(&dir);
     tick(&mut cold, 6);
-    cold
+    dir.holding(cold)
 }
 
 #[test]

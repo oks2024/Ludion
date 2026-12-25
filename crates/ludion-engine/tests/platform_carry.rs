@@ -3,7 +3,7 @@
 //! counts and an `engine.snapshot` / `engine.restore` mid-ride. A game system calls
 //! `ludion_engine::move_character` after the engine has posed the platforms.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::math::atan2;
 use ludion_core::par;
@@ -53,13 +53,8 @@ struct Row {
     report: String,
 }
 
-fn fixture_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-platform-carry-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("platform-carry-{tag}"));
     std::fs::write(dir.join("ring.path.yaml"), RING).unwrap();
     dir
 }
@@ -150,15 +145,17 @@ fn walk(world: &mut World, _ctx: &SystemCtx) {
     world.resource_mut::<Ride>().unwrap().0.push(row);
 }
 
-fn game(tag: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fixture_root(tag))
+fn game(tag: &str) -> Scratched<EngineBuilder> {
+    let dir = fixture_root(tag);
+    let builder = Engine::builder()
+        .project_root(&*dir)
         .system("drive", drive)
-        .system("walk", walk)
+        .system("walk", walk);
+    dir.holding(builder)
 }
 
-fn ride(tag: &str, scene: &str) -> Engine {
-    let mut engine = game(tag).build().expect("the game builds");
+fn ride(tag: &str, scene: &str) -> Scratched<Engine> {
+    let mut engine = game(tag).map(|b| b.build().expect("the game builds"));
     engine.load_inline_scene(scene).expect("the scene loads");
     for _ in 0..TICKS {
         engine.advance_live();
@@ -267,7 +264,7 @@ fn reports(engine: &Engine) -> Vec<String> {
 }
 
 fn full_run(tag: &str) -> (Vec<u64>, Vec<String>) {
-    let mut engine = game(tag).build().expect("boots");
+    let mut engine = game(tag).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&path_scene()).unwrap();
     let hashes = trace(&mut engine, TICKS as usize);
     (hashes, reports(&engine))
@@ -294,7 +291,7 @@ fn the_ride_survives_a_snapshot_restore_mid_ride() {
     let distinct: std::collections::BTreeSet<u64> = reference.iter().copied().collect();
     assert!(distinct.len() > 300, "a flat trace proves nothing");
 
-    let mut first = game("first").build().expect("boots");
+    let mut first = game("first").map(|b| b.build().expect("boots"));
     first.load_inline_scene(&path_scene()).unwrap();
     assert_eq!(trace(&mut first, SNAPSHOT_AT), reference[..SNAPSHOT_AT]);
     let document = match first.execute(Command::EngineSnapshot).unwrap().body {
@@ -303,7 +300,7 @@ fn the_ride_survives_a_snapshot_restore_mid_ride() {
     };
     let taken = reports(&first).len();
 
-    let mut resumed = game("resumed").build().expect("boots");
+    let mut resumed = game("resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&path_scene()).unwrap();
     match resumed
         .execute(Command::EngineRestore(EngineRestoreParams {
@@ -345,11 +342,12 @@ fn content_trace(engine: &mut Engine, ticks: usize) -> Vec<(CharacterMotorState,
         .collect()
 }
 
-fn checkpointing(tag: &str) -> Engine {
-    let mut engine = game(tag)
-        .checkpoints(CheckpointConfig::default())
-        .build()
-        .expect("boots");
+fn checkpointing(tag: &str) -> Scratched<Engine> {
+    let mut engine = game(tag).map(|b| {
+        b.checkpoints(CheckpointConfig::default())
+            .build()
+            .expect("boots")
+    });
     engine.load_inline_scene(&path_scene()).unwrap();
     engine
 }
@@ -405,11 +403,12 @@ fn shove(world: &mut World, ctx: &SystemCtx) {
 /// The restore raises the clock's `held`, which must not read as a freeze into the first tick.
 #[test]
 fn a_knockback_in_flight_does_not_stall_after_a_checkpoint_restore() {
-    let mut engine = game("shoved")
-        .system("shove", shove)
-        .checkpoints(CheckpointConfig::default())
-        .build()
-        .expect("boots");
+    let mut engine = game("shoved").map(|b| {
+        b.system("shove", shove)
+            .checkpoints(CheckpointConfig::default())
+            .build()
+            .expect("boots")
+    });
     engine.load_inline_scene(&path_scene()).unwrap();
     trace(&mut engine, 62);
     engine
@@ -433,11 +432,12 @@ fn late_move(engine: &mut Engine) {
 #[test]
 fn a_move_after_the_write_survives_a_restore() {
     let shoved = |tag: &str| {
-        let mut engine = game(tag)
-            .system("shove", shove)
-            .checkpoints(CheckpointConfig::default())
-            .build()
-            .expect("boots");
+        let mut engine = game(tag).map(|b| {
+            b.system("shove", shove)
+                .checkpoints(CheckpointConfig::default())
+                .build()
+                .expect("boots")
+        });
         engine.load_inline_scene(&path_scene()).unwrap();
         engine
     };

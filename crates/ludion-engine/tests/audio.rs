@@ -9,6 +9,7 @@ use ludion_engine::{
     AudioCategory, AudioDistance, AudioEvent, AudioLogEntry, AudioMessage, AudioPan, AudioQueue,
     Engine, LoopId, VoiceFilter, VoiceSpatial,
 };
+use ludion_testkit::{ScratchDir, Scratched};
 
 const SCENE: &str = "format: 1\nentities:\n  - components:\n      Transform:\n        translation:\n          - 1.0\n          - 2.0\n          - 3.0\n";
 
@@ -1414,23 +1415,22 @@ fn wav(frames: usize) -> Vec<u8> {
 
 /// A scratch project root unique to this process and `name`, holding `long.wav` (4 s, 240 ticks at
 /// 60 Hz) and `short.wav` (0.5 s, 30 ticks).
-fn voice_root(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-voices-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn voice_root(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("voices-{name}"));
     std::fs::write(dir.join("long.wav"), wav(176_400)).unwrap();
     std::fs::write(dir.join("short.wav"), wav(22_050)).unwrap();
     dir
 }
 
-fn voice_engine(name: &str, pan: AudioPan) -> Engine {
+fn voice_engine(name: &str, pan: AudioPan) -> Scratched<Engine> {
+    let dir = voice_root(name);
     let mut engine = Engine::builder()
-        .project_root(voice_root(name))
+        .project_root(dir.path())
         .audio_pan(pan)
         .build()
         .expect("engine builds");
     engine.load_inline_scene(VOICE_SCENE).expect("scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn play_voice(engine: &mut Engine, entity: EntityId, sound: &str) -> ludion_engine::VoiceId {
@@ -1655,14 +1655,15 @@ fn voice_logs_are_reproducible() {
 /// `10^(-9/20)`, the default rule's depth.
 const DUCK_9: f32 = 0.354_813_4;
 
-fn duck_engine(name: &str) -> Engine {
+fn duck_engine(name: &str) -> Scratched<Engine> {
+    let dir = voice_root(name);
     let mut engine = Engine::builder()
-        .project_root(voice_root(name))
+        .project_root(dir.path())
         .audio_duck(ludion_engine::DuckRule::default())
         .build()
         .expect("engine builds");
     engine.load_inline_scene(VOICE_SCENE).expect("scene loads");
-    engine
+    dir.holding(engine)
 }
 
 /// Every `Duck` in the log: frame, bus, gain, fade.
@@ -1874,7 +1875,7 @@ fn a_game_without_a_rule_never_ducks() {
 /// Two identical runs produce identical logs, and a rule never moves the `WorldHash`.
 #[test]
 fn ducking_is_reproducible_and_never_hashed() {
-    fn script(mut engine: Engine) -> (Vec<AudioLogEntry>, Vec<u64>) {
+    fn script(mut engine: Scratched<Engine>) -> (Vec<AudioLogEntry>, Vec<u64>) {
         let mut hashes = Vec::new();
         for tick in 0..50 {
             if tick == 3 {

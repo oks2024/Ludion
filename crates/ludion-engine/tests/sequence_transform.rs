@@ -10,8 +10,8 @@ use ludion_engine::sequences::{self, SequenceEvent, SequenceHandle, SequenceTrac
 use ludion_engine::{Diagnostics, Engine, SequenceEvents, Transform};
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
-use std::path::PathBuf;
 
 const SEQ: &str = "sequences/t.yaml";
 const PATH: &str = "paths/walk.path.yaml";
@@ -31,12 +31,8 @@ points:
     - -10.0
 ";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-sequence-transform-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("sequence-transform-{name}"));
     std::fs::create_dir_all(dir.join("paths")).unwrap();
     std::fs::write(dir.join(PATH), WALK).unwrap();
     dir
@@ -58,7 +54,7 @@ tracks:
 }
 
 struct Stage {
-    engine: Engine,
+    engine: Scratched<Engine>,
     hero: EntityId,
     door: EntityId,
     walker: EntityId,
@@ -73,8 +69,9 @@ fn at(translation: [f32; 3], yaw: f32) -> Transform {
 }
 
 fn stage(name: &str, sequence: &str) -> Stage {
+    let dir = fresh_dir(name);
     let mut engine = Engine::builder()
-        .project_root(fresh_dir(name))
+        .project_root(&*dir)
         .sequences()
         .doc_text(SEQ, sequence)
         .build()
@@ -88,7 +85,7 @@ fn stage(name: &str, sequence: &str) -> Stage {
     world.insert(door, at([10.0, 0.0, 0.0], 90.0)).unwrap();
     world.insert(walker, at([0.0; 3], 0.0)).unwrap();
     Stage {
-        engine,
+        engine: dir.holding(engine),
         hero,
         door,
         walker,

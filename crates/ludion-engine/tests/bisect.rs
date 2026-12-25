@@ -4,6 +4,7 @@
 //! The synthetic game here is deliberately two systems over two components, so a change confined to
 //! one system is localizable to one component — the shape a real divergence has, minus the noise.
 
+use ludion_testkit::ScratchDir;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -317,13 +318,11 @@ fn a_run_configuration_scope_wraps_every_drive() {
 /// bisector refuses the replay up front (`L3021`) instead of probing the wrong one.
 #[test]
 fn a_scene_load_after_a_tick_is_refused_by_the_localizer() {
-    let dir = std::env::temp_dir().join(format!("ludion-bisect-load-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("bisect-load");
     std::fs::write(dir.join("again.yaml"), SCENE).unwrap();
 
     let sink = SharedSink::default();
-    let mut engine = game(scale_v1).project_root(&dir).build().unwrap();
+    let mut engine = game(scale_v1).project_root(dir.path()).build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
     engine.set_recording(sink.clone()).unwrap();
     for command in [

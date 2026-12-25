@@ -16,9 +16,10 @@ use ludion_protocol::command::{AssetReloadParams, SimStepParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The `weapon` doc: one tunable number.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -68,11 +69,8 @@ fn game(root: &Path) -> EngineBuilder {
 }
 
 /// A fresh, empty temp directory unique to this process + `name`.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-docreload-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("docreload-{name}"))
 }
 
 /// Writes `contents` to `root`/`rel`, creating parent directories.
@@ -526,7 +524,7 @@ fn presentation_sees_a_refusal_and_then_its_clearing() {
 fn a_sim_system_reading_the_refusals_is_stopped() {
     let dir = fresh_dir("sim-read");
     let mut engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(dir.path())
         .system("peek", |world, _| {
             let _ = ludion_engine::reload_refusals(world);
         })

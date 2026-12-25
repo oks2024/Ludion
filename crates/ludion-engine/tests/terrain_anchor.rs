@@ -2,8 +2,8 @@
 //! and the route anchor still stands on the ground, takes a goal set at it, and replans from where
 //! it is.
 
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -59,29 +59,10 @@ const CAP: u64 = 1200;
 const START: [f32; 2] = [-50.0, 0.0];
 const GOAL: [f32; 2] = [50.0, 0.0];
 
-/// A scratch directory, removed on drop so a failing test leaves nothing behind.
-struct Scratch(PathBuf);
-
-impl Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn fixture(name: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ludion-anchor-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fixture(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("anchor-{name}"));
     std::fs::write(dir.join("hill.terrain.yaml"), TERRAIN).unwrap();
-    Scratch(dir)
+    dir
 }
 
 fn bake() -> HeightGrid {
@@ -164,7 +145,7 @@ fn sink_allowed(grid: &HeightGrid, x: f32, z: f32) -> f32 {
 }
 
 /// A unit on its first route, with the fixture proven to bite: a leg passes well under the hill.
-fn marching(name: &str) -> (Scratch, Engine, HeightGrid, EntityId) {
+fn marching(name: &str) -> (ScratchDir, Engine, HeightGrid, EntityId) {
     let dir = fixture(name);
     let grid = bake();
     let mut engine = loaded(&dir);

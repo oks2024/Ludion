@@ -8,7 +8,8 @@
 //! (loop, head only), `wave` (`loop: false`, so `end` fires) and `carry` (loop, arm), plus an
 //! `arm_only` mask for the layer.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::{FrameIndex, SimTime, TickRate};
@@ -183,9 +184,8 @@ fn clip(name: &str, looping: bool, target: &str, to: [f64; 3]) -> String {
     )
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-anim-graph-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("anim-graph-{name}"));
     write(&dir, "models/humanoid.assembly.yaml", ASSEMBLY);
     write(
         &dir,

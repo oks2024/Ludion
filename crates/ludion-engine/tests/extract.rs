@@ -3,6 +3,7 @@
 //! These build a `World` directly from the built-in component types (avoiding YAML flow-collection
 //! rules in test strings) and exercise `extract` with no GPU.
 
+use ludion_testkit::ScratchDir;
 use std::path::Path;
 
 use std::collections::BTreeMap;
@@ -298,8 +299,7 @@ fn empty_tilemap_renders_nothing() {
 /// are byte-equal, `mesh_assets` order included — the extract-determinism criterion for asset meshes.
 #[test]
 fn asset_meshes_dedup_and_extract_deterministically() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-mesh-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-mesh");
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     std::fs::write(
         dir.join("meshes/tri.mesh.yaml"),
@@ -358,8 +358,7 @@ fn asset_meshes_dedup_and_extract_deterministically() {
 fn skinned_instances_extract_with_offset_rest_palettes() {
     use ludion_scene::{JointRest, MeshDocument as SceneMeshDocument, MeshJoint, MeshSkin};
 
-    let dir = std::env::temp_dir().join(format!("ludion-extract-skin-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-skin");
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
 
     let mut identity = [0.0; 16];
@@ -462,9 +461,7 @@ fn skinned_instances_extract_with_offset_rest_palettes() {
 /// `Mesh` component's asset field (the texture-error style, for meshes).
 #[test]
 fn missing_asset_mesh_is_l1101_at_the_mesh_component() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-missmesh-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-missmesh");
 
     let mut world = World::new();
     let e = world.spawn();
@@ -516,8 +513,7 @@ slices:
 /// hash" at the mesh-asset seam voxel models share.
 #[test]
 fn voxel_meshes_dedup_and_extract_deterministically() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-voxel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-voxel");
     std::fs::create_dir_all(dir.join("voxels")).unwrap();
     std::fs::write(dir.join("voxels/v.voxel.yaml"), VOXEL_ONE_CELL).unwrap();
 
@@ -567,8 +563,7 @@ fn voxel_meshes_dedup_and_extract_deterministically() {
 /// the voxel path. Here the row uses glyph `Z`, which names no palette entry → `L1114`.
 #[test]
 fn broken_voxel_doc_surfaces_at_the_mesh_component() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-badvoxel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-badvoxel");
     std::fs::create_dir_all(dir.join("voxels")).unwrap();
     std::fs::write(
         dir.join("voxels/bad.voxel.yaml"),
@@ -612,8 +607,7 @@ fn broken_voxel_doc_surfaces_at_the_mesh_component() {
 /// names no palette glyph → `L1157`.
 #[test]
 fn broken_sculpt_doc_surfaces_at_the_mesh_component() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-badsculpt-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-badsculpt");
     std::fs::create_dir_all(dir.join("sculpts")).unwrap();
     std::fs::write(
         dir.join("sculpts/bad.sculpt.yaml"),
@@ -660,9 +654,7 @@ fn broken_sculpt_doc_surfaces_at_the_mesh_component() {
 /// `Mesh` component's `voxel` field.
 #[test]
 fn missing_voxel_doc_is_l1101_at_the_mesh_component() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-missvoxel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-missvoxel");
 
     let mut world = World::new();
     let e = world.spawn();
@@ -730,9 +722,8 @@ fn part_source(size: [u32; 3], row: &str) -> String {
 }
 
 /// Writes [`TWO_PART_ASSEMBLY`] and its two part files into a fresh directory, returning it.
-fn assembly_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn assembly_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("extract-{name}"));
     std::fs::create_dir_all(dir.join("models/parts")).unwrap();
     std::fs::write(dir.join("models/fixture.assembly.yaml"), TWO_PART_ASSEMBLY).unwrap();
     std::fs::write(
@@ -938,9 +929,7 @@ fn broken_assembly_part_surfaces_at_the_mesh_component() {
 /// `Mesh` component's `assembly` field.
 #[test]
 fn missing_assembly_is_l1101_at_the_mesh_component() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-missasm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-missasm");
 
     let mut world = World::new();
     let e = world.spawn();
@@ -1111,12 +1100,7 @@ fn unknown_assembly_part_is_l1185_at_its_pointer() {
 /// `assembly_part/assembly` field rather than the whole-assembly `assembly` one.
 #[test]
 fn missing_assembly_part_document_is_l1101_at_its_pointer() {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-extract-missassemblypart-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-missassemblypart");
 
     let mut world = World::new();
     let e = world.spawn();
@@ -1397,8 +1381,7 @@ fn transform_on_a_ui_entity_is_ignored() {
 /// existing texture cache/dedup rather than a parallel one.
 #[test]
 fn ui_rect_texture_dedups_against_a_sprite_using_the_same_path() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-ui-tex-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-ui-tex");
     std::fs::create_dir_all(dir.join("textures")).unwrap();
     let png = ludion_assets::encode_png(1, 1, &[255, 0, 0, 255]).unwrap();
     std::fs::write(dir.join("textures/icon.png"), png).unwrap();
@@ -1444,10 +1427,7 @@ fn ui_rect_texture_dedups_against_a_sprite_using_the_same_path() {
 /// (the sprite/mesh texture-error style, for UI).
 #[test]
 fn missing_ui_rect_texture_is_l1101_at_the_ui_rect_component() {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-extract-ui-misstex-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-ui-misstex");
 
     let mut world = World::new();
     let e = world.spawn();
@@ -2005,9 +1985,7 @@ fn absent_environment_and_fade_are_the_defaults() {
 /// the error path — this pins that it still reads exactly as the eager form did.
 #[test]
 fn missing_tilemap_cell_texture_is_l1101_at_the_escaped_legend_entry() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-tilecell-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-tilecell");
 
     let mut legend = BTreeMap::new();
     legend.insert(
@@ -2047,8 +2025,7 @@ fn missing_tilemap_cell_texture_is_l1101_at_the_escaped_legend_entry() {
 /// shared budget under that rule, outside it under plain Levenshtein.
 #[test]
 fn missing_texture_suggests_a_transposed_filename() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-suggest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-suggest");
     std::fs::create_dir_all(dir.join("tiles")).unwrap();
     std::fs::write(dir.join("tiles/grass.png"), b"not really a png").unwrap();
 
@@ -2081,8 +2058,7 @@ fn missing_texture_suggests_a_transposed_filename() {
 /// nearest-filename suggestion, even with a similarly named sibling.
 #[test]
 fn a_truncated_png_keeps_the_loaders_help_and_suggests_nothing() {
-    let dir = std::env::temp_dir().join(format!("ludion-extract-truncated-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-truncated");
     std::fs::create_dir_all(dir.join("art")).unwrap();
     let mut truncated = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     truncated.extend_from_slice(&[0, 0, 0]);
@@ -3252,10 +3228,8 @@ fn flipping_a_clamping_sprite_still_mirrors_its_rect() {
 
 /// A scratch content root whose `fonts.yaml` maps `body` to the gallery's Inter (SDF) and `pixel` to
 /// Silkscreen (bitmap); the faces are copied at test time.
-fn font_root(tag: &str) -> std::path::PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-extract-font-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn font_root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("extract-font-{tag}"));
     std::fs::create_dir_all(dir.join("fonts")).unwrap();
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
     for file in [
@@ -3834,8 +3808,7 @@ fn decals_extract_in_layer_then_descending_id_order() {
 fn decal_receivers_follow_the_skin_and_the_hierarchy() {
     use ludion_scene::{JointRest, MeshDocument as SceneMeshDocument, MeshJoint, MeshSkin};
 
-    let dir = std::env::temp_dir().join(format!("ludion-extract-decal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-decal");
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     let mut identity = [0.0; 16];
     for i in 0..4 {
@@ -3917,9 +3890,7 @@ fn decal_map(path: &str, wrap: MapWrap, scale: f32) -> Option<DecalMap> {
 /// map stays empty.
 #[test]
 fn decal_maps_resolve_with_wrap_and_normal_scale() {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-extract-decal-maps-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-decal-maps");
     std::fs::create_dir_all(dir.join("decals")).unwrap();
     let png = ludion_assets::encode_png(1, 1, &[255, 0, 0, 255]).unwrap();
     std::fs::write(dir.join("decals/c.png"), &png).unwrap();
@@ -3953,10 +3924,7 @@ fn decal_maps_resolve_with_wrap_and_normal_scale() {
 /// A decal naming a missing PNG is an `L1101` at the decal's map path.
 #[test]
 fn a_missing_decal_map_is_l1101_at_the_map_path() {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-extract-decal-miss-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("extract-decal-miss");
 
     let mut world = World::new();
     decal_entity(
@@ -3984,11 +3952,7 @@ fn a_missing_decal_map_is_l1101_at_the_map_path() {
 /// load rebases it, so the engine's own extract finds the PNG.
 #[test]
 fn a_prefab_decal_map_is_rebased_through_the_scene_load() {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-extract-decal-prefab-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-decal-prefab");
     std::fs::create_dir_all(dir.join("props")).unwrap();
     let png = ludion_assets::encode_png(1, 1, &[255, 0, 0, 255]).unwrap();
     std::fs::write(dir.join("props/stain.png"), png).unwrap();
@@ -4192,8 +4156,7 @@ fn a_skinned_instance_carries_its_rim() {
     use ludion_engine::components::Rim;
     use ludion_scene::{JointRest, MeshDocument as SceneMeshDocument, MeshJoint, MeshSkin};
 
-    let dir = std::env::temp_dir().join(format!("ludion-extract-skinrim-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-skinrim");
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     let mut identity = [0.0; 16];
     for i in 0..4 {
@@ -4375,8 +4338,7 @@ fn sprite_and_emitter_medium_reach_their_instances() {
 fn a_skinned_instance_carries_its_medium() {
     use ludion_scene::{JointRest, MeshDocument as SceneMeshDocument, MeshJoint, MeshSkin};
 
-    let dir = std::env::temp_dir().join(format!("ludion-extract-skinmed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("extract-skinmed");
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     let mut identity = [0.0; 16];
     for i in 0..4 {
@@ -4446,12 +4408,10 @@ fn doc_rim_lane_of(
 ) -> [f32; 4] {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-extract-docrim-{}-{}",
-        std::process::id(),
+    let dir = ScratchDir::new(&format!(
+        "extract-docrim-{}",
         N.fetch_add(1, Ordering::Relaxed)
     ));
-    let _ = std::fs::remove_dir_all(&dir);
     for (rel, text) in files {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4625,7 +4585,7 @@ fn a_skinned_mesh_documents_rim_reaches_the_instance() {
 }
 
 /// A font root whose `pixel` face (Silkscreen, ASCII only) falls back to `body` (Inter).
-fn chained_font_root(tag: &str) -> std::path::PathBuf {
+fn chained_font_root(tag: &str) -> ScratchDir {
     let dir = font_root(tag);
     std::fs::write(
         dir.join("fonts.yaml"),

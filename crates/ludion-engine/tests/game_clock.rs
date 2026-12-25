@@ -15,8 +15,9 @@
 //!   frozen at the same gameplay time; a clock that holds nothing is omitted from the document, so
 //!   every snapshot that existed before the field is byte-identical.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::time::{GameClock, Q16_PER_TICK, SimTime, TickRate};
 use ludion_ecs::{SystemCtx, World};
@@ -159,9 +160,8 @@ fn atlas() -> AtlasDocument {
 }
 
 /// A content root unique to this process + `tag`, carrying the pattern document and the atlas pair.
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-game-clock-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("game-clock-{tag}"));
     std::fs::create_dir_all(dir.join("patterns")).expect("a temp content root");
     std::fs::create_dir_all(dir.join("art")).expect("a temp art directory");
     std::fs::write(dir.join("patterns/storm.yaml"), STORM).unwrap();
@@ -427,7 +427,7 @@ fn an_invalid_scale_reports_once_and_changes_nothing() {
     let dir = root("invalid_scale");
     let mut engine = Engine::builder()
         .system("bad_scale", bad_scale)
-        .project_root(&dir)
+        .project_root(dir.path())
         .build()
         .expect("the documents validate");
     engine.load_inline_scene(SCENE).expect("the scene loads");
@@ -458,7 +458,7 @@ fn a_scaled_snapshot_round_trips() {
     let build = || {
         let mut engine = Engine::builder()
             .system("slow", slow)
-            .project_root(&dir)
+            .project_root(dir.path())
             .build()
             .expect("the documents validate");
         engine.load_inline_scene(SCENE).expect("the scene loads");
@@ -502,7 +502,7 @@ fn a_held_or_scaled_clock_moves_the_world_hash_and_an_identity_clock_does_not() 
     let dir = root("hash_term");
     type Run = fn(&mut World, &SystemCtx);
     let build = |system: Option<(&'static str, Run)>| {
-        let mut builder = Engine::builder().project_root(&dir);
+        let mut builder = Engine::builder().project_root(dir.path());
         if let Some((name, run)) = system {
             builder = builder.system(name, run);
         }

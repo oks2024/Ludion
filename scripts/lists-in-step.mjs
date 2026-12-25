@@ -47,6 +47,9 @@
 //   doc-citations  every `ludion docs <t>` / `ludion devdocs <t>` in `docs/`, `dev-docs/` and crate
 //             sources names a topic in the right root (`docs/` vs `dev-docs/`), across a line wrap;
 //             `scripts/doc-citations.mjs` holds it.
+//   scratch   no file under `crates/ludion-engine/tests/` takes the system temp folder itself, so
+//             that what a test makes there is removed (`ludion_testkit::ScratchDir`). `SCRATCH_EXEMPT`
+//             names the exceptions; an entry that no longer needs naming fails too, so it only shrinks.
 //
 // Every violation is reported, not just the first.
 //
@@ -482,6 +485,27 @@ function checkHeader() {
   return { errors, count: rust.constants.size + rust.functions.size + rust.structs.size };
 }
 
+// ── scratch ──────────────────────────────────────────────────────────────────
+
+const ENGINE_TESTS = 'crates/ludion-engine/tests';
+const SCRATCH_EXEMPT = new Map([
+  // It lists the temp folder to see that the engine left no staging folder there; it makes nothing.
+  [`${ENGINE_TESTS}/model_sheet.rs`, 'reads the temp folder'],
+]);
+const TEMP_DIR_USE = /\benv::temp_dir\b|\benv::\{[^}]*\btemp_dir\b/;
+
+function checkScratch() {
+  const sources = rustSources().filter(([file]) => file.startsWith(`${ENGINE_TESTS}/`));
+  const users = new Set(sources.filter(([, text]) => TEMP_DIR_USE.test(text.replace(/\/\/.*$/gm, ''))).map(([file]) => file));
+  const errors = [...users]
+    .filter((file) => !SCRATCH_EXEMPT.has(file))
+    .map((file) => `scratch: ${file} calls temp_dir() itself, so what it makes stays on the machine — use \`ludion_testkit::ScratchDir\``);
+  for (const file of SCRATCH_EXEMPT.keys()) {
+    if (!users.has(file)) errors.push(`scratch: ${file} no longer calls temp_dir() — delete its line from SCRATCH_EXEMPT in scripts/lists-in-step.mjs`);
+  }
+  return { errors, count: sources.length };
+}
+
 // ── main ─────────────────────────────────────────────────────────────────────
 
 // A no-adapter skip that bypasses `ludion_core::require_gpu` passes on a lane that must gate images.
@@ -626,10 +650,11 @@ const requireGpu = checkRequireGpu();
 const bless = checkBless();
 const crateAllow = checkCrateAllows();
 const proptest = checkProptest();
-const errors = [...workspace.orphans, ...nextest.errors, ...requireGpu.errors, ...bless.errors, ...crateAllow.errors, ...proptest.errors, ...header.errors, ...clippy.errors, ...crateGraph.errors, ...manifests.errors, ...docCitations.errors];
+const scratch = checkScratch();
+const errors = [...workspace.orphans, ...nextest.errors, ...requireGpu.errors, ...bless.errors, ...crateAllow.errors, ...proptest.errors, ...scratch.errors, ...header.errors, ...clippy.errors, ...crateGraph.errors, ...manifests.errors, ...docCitations.errors];
 
 if (errors.length === 0) {
-  console.log(`lists-in-step: OK (nextest ${nextest.count} tests scanned, c-header ${header.count} items, clippy ${clippy.count} files, crate-graph ${crateGraph.count} packages, manifests ${manifests.count} files, doc-citations ${docCitations.count} citations, require-gpu ${requireGpu.count} files, bless ${bless.count} files, crate-allow ${crateAllow.count} files, proptest ${proptest.count} blocks)`);
+  console.log(`lists-in-step: OK (nextest ${nextest.count} tests scanned, c-header ${header.count} items, clippy ${clippy.count} files, crate-graph ${crateGraph.count} packages, manifests ${manifests.count} files, doc-citations ${docCitations.count} citations, require-gpu ${requireGpu.count} files, bless ${bless.count} files, crate-allow ${crateAllow.count} files, proptest ${proptest.count} blocks, scratch ${scratch.count} files)`);
   process.exit(0);
 }
 console.error(`lists-in-step: ${errors.length} list(s) out of step`);

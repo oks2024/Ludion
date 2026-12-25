@@ -2,6 +2,7 @@
 //! channel reports the tick's `MoveReport`, the `sensors` channel reports the enter, and two runs
 //! write the same bytes.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::path::{Path, PathBuf};
 
 use ludion_ecs::{SystemCtx, World};
@@ -80,12 +81,11 @@ fn walk(world: &mut World, _ctx: &SystemCtx) {
     }
 }
 
-fn scene_file() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-trace-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn scene_file() -> Scratched<PathBuf> {
+    let dir = ScratchDir::new("trace");
     let path = dir.join("scene.yaml");
     std::fs::write(&path, SCENE).unwrap();
-    path
+    dir.holding(path)
 }
 
 fn game() -> EngineBuilder {

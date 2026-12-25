@@ -11,7 +11,8 @@
 //! The fixture is the humanoid-ish assembly of `assembly_blends.rs`, copied: its single-voxel parts
 //! have the bounds the switch takes a part's center from.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat3, Mat4, Quat, Vec3};
@@ -157,12 +158,8 @@ fn write(root: &Path, rel: &str, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
-fn project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-ragdoll-velocity-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("ragdoll-velocity-{name}"));
     write(&dir, ASSEMBLY_REL, ASSEMBLY);
     write(
         &dir,
@@ -232,9 +229,9 @@ fn freeze(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (Engine, PathBuf) {
+fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (ScratchDir, Engine) {
     let root = project(name);
-    let mut builder = Engine::builder().project_root(&root);
+    let mut builder = Engine::builder().project_root(&*root);
     if let Some(driver) = driver {
         builder = builder
             .system("driver", driver)
@@ -251,7 +248,7 @@ fn engine_for(name: &str, text: &str, driver: Option<Driver>) -> (Engine, PathBu
         .build()
         .expect("the game builds");
     engine.load_inline_scene(text).expect("the scene loads");
-    (engine, root)
+    (root, engine)
 }
 
 fn step(engine: &mut Engine, ticks: u64) {
@@ -381,7 +378,7 @@ fn magnitude(motion: &[([f64; 3], [f64; 3])]) -> f64 {
 /// Steps to `tick - 1` and `tick`, switches at `tick` with `part_velocity`, and checks every part's
 /// spawn velocity against the drawn one-tick difference.
 fn check_drawn_difference(label: &str, text: &str, driver: Option<Driver>, tick: u64) {
-    let (mut engine, root) = engine_for(label, text, driver);
+    let (root, mut engine) = engine_for(label, text, driver);
     let data = data(&root);
     step(&mut engine, tick - 1);
     let before = matrices_at(&engine, tick - 1);
@@ -402,7 +399,6 @@ fn check_drawn_difference(label: &str, text: &str, driver: Option<Driver>, tick:
         close(&format!("{label} part {i} linear"), v.linear, want[i].0);
         close(&format!("{label} part {i} angular"), v.angular, want[i].1);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const WALK: &str = "        clip: walk\n";
@@ -445,7 +441,7 @@ fn a_time_scaled_switch_reads_the_drawn_pose_in_gameplay_time() {
     let root = project("scaled");
     let mut engine = {
         let mut engine = Engine::builder()
-            .project_root(&root)
+            .project_root(&*root)
             .system("slow", slow)
             .build()
             .expect("builds");
@@ -490,7 +486,6 @@ fn a_time_scaled_switch_reads_the_drawn_pose_in_gameplay_time() {
         close(&format!("scaled part {i} linear"), v.linear, want[i].0);
         close(&format!("scaled part {i} angular"), v.angular, want[i].1);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A hold freezes gameplay time: the drawn pose is static, and the switch still reads the latent
@@ -498,15 +493,15 @@ fn a_time_scaled_switch_reads_the_drawn_pose_in_gameplay_time() {
 /// `docs/game-clock.md` - so the parts fall on regardless.)
 #[test]
 fn a_held_switch_keeps_the_latent_velocity() {
-    let (mut held, root_a) = {
+    let (root_a, mut held) = {
         let root = project("held");
         let mut engine = Engine::builder()
-            .project_root(&root)
+            .project_root(&*root)
             .system("freeze", freeze)
             .build()
             .expect("builds");
         engine.load_inline_scene(&scene(WALK, "")).unwrap();
-        (engine, root)
+        (root, engine)
     };
     let data = data(&root_a);
     step(&mut held, 40);
@@ -524,29 +519,25 @@ fn a_held_switch_keeps_the_latent_velocity() {
         .expect("a valid switch");
     let held_velocity = velocities(held.world(), &spawned);
 
-    let (mut free, root_b) = engine_for("unheld", &scene(WALK, ""), None);
+    let (_root_b, mut free) = engine_for("unheld", &scene(WALK, ""), None);
     step(&mut free, g);
     let entity = figure(&free);
     let spawned_free =
         switch_to_ragdoll_with(free.world_mut(), entity, &data, at(g), with_velocity())
             .expect("a valid switch");
     assert_eq!(held_velocity, velocities(free.world(), &spawned_free));
-
-    for root in [root_a, root_b] {
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[test]
 fn a_rest_figure_gets_the_same_velocity_with_or_without_the_flag() {
-    let (mut engine, root) = engine_for("rest", &scene("", ""), None);
+    let (root, mut engine) = engine_for("rest", &scene("", ""), None);
     let data = data(&root);
     step(&mut engine, 20);
     let entity = figure(&engine);
     let flagged =
         switch_to_ragdoll_with(engine.world_mut(), entity, &data, at(20), with_velocity())
             .expect("a valid switch");
-    let (mut plain, root_b) = engine_for("rest-plain", &scene("", ""), None);
+    let (_root_b, mut plain) = engine_for("rest-plain", &scene("", ""), None);
     step(&mut plain, 20);
     let entity = figure(&plain);
     let unflagged =
@@ -555,16 +546,13 @@ fn a_rest_figure_gets_the_same_velocity_with_or_without_the_flag() {
         velocities(engine.world(), &flagged),
         velocities(plain.world(), &unflagged)
     );
-    for root in [root, root_b] {
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[test]
 fn the_default_switch_velocity_is_switch_to_ragdoll_bit_for_bit() {
     let text = scene(LOCOMOTION, "");
-    let (mut a, root_a) = engine_for("default-a", &text, None);
-    let (mut b, root_b) = engine_for("default-b", &text, None);
+    let (root_a, mut a) = engine_for("default-a", &text, None);
+    let (_root_b, mut b) = engine_for("default-b", &text, None);
     let data = data(&root_a);
     step(&mut a, 20);
     step(&mut b, 20);
@@ -586,7 +574,7 @@ fn the_default_switch_velocity_is_switch_to_ragdoll_bit_for_bit() {
         bits(velocities(b.world(), &with))
     );
     // And the flag really does change a posed figure.
-    let (mut c, root_c) = engine_for("default-c", &text, None);
+    let (_root_c, mut c) = engine_for("default-c", &text, None);
     step(&mut c, 20);
     let ec = figure(&c);
     let flagged =
@@ -595,9 +583,6 @@ fn the_default_switch_velocity_is_switch_to_ragdoll_bit_for_bit() {
         bits(velocities(a.world(), &plain)),
         bits(velocities(c.world(), &flagged))
     );
-    for root in [root_a, root_b, root_c] {
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[test]
@@ -606,21 +591,19 @@ fn a_part_velocity_fall_is_identical_at_1_2_8_threads() {
         .into_iter()
         .map(|n| {
             ludion_core::par::with_threads(n, || {
-                let (mut engine, root) =
+                let (root, mut engine) =
                     engine_for(&format!("threads-{n}"), &scene(LOCOMOTION, ""), None);
                 let data = data(&root);
                 step(&mut engine, 20);
                 let entity = figure(&engine);
                 switch_to_ragdoll_with(engine.world_mut(), entity, &data, at(20), with_velocity())
                     .expect("a valid switch");
-                let hashes = (0..90)
+                (0..90)
                     .map(|_| {
                         engine.advance_live();
                         engine.world_hash().unwrap().as_u64()
                     })
-                    .collect();
-                let _ = std::fs::remove_dir_all(&root);
-                hashes
+                    .collect()
             })
         })
         .collect();

@@ -254,11 +254,12 @@ fn on_whole_ticks_a_playhead_draws_what_the_game_clock_draws() {
     );
     let skin = blend_spaces::fixture_project("playhead-ticks", blend_spaces::CHARACTER);
     let flipbook = sprite_flipbook::fixture_project("playhead-ticks");
+    let (assembly, skin, flipbook): (&Path, &Path, &Path) = (&assembly, &skin, &flipbook);
     let cases = [
-        (&assembly, assembly_blends::scene(CROSSFADE)),
-        (&assembly, assembly_blends::scene("        clip: walk\n")),
-        (&skin, blend_spaces::scene(CROSSFADE)),
-        (&flipbook, sprite_flipbook::SCENE.to_string()),
+        (assembly, assembly_blends::scene(CROSSFADE)),
+        (assembly, assembly_blends::scene("        clip: walk\n")),
+        (skin, blend_spaces::scene(CROSSFADE)),
+        (flipbook, sprite_flipbook::SCENE.to_string()),
     ];
     for (root, scene) in &cases {
         for tick in [0, 1, 37, 130, 150] {
@@ -326,7 +327,9 @@ fn hold(world: &mut World, _: &SystemCtx) {
 fn a_real_clip_keeps_moving_through_a_hold_that_freezes_a_game_one() {
     let root = sprite_flipbook::fixture_project("playhead-hold-clock");
     let moved = |clock: PlaybackClock| {
-        let builder = Engine::builder().project_root(&root).system("hold", hold);
+        let builder = Engine::builder()
+            .project_root(root.path())
+            .system("hold", hold);
         let mut engine = load(builder, &presentation(sprite_flipbook::SCENE), 0.0);
         set_clocks(&mut engine, clock);
         step(&mut engine, 30);
@@ -601,7 +604,7 @@ fn a_blend_of_root_clips_off_the_game_clock_warns() {
 fn a_sim_read_of_a_skin_off_the_game_clock_is_the_rest_pose() {
     let root = blend_spaces::fixture_project("playhead-probe", blend_spaces::CHARACTER);
     let probe = |animation: &str| {
-        let mut engine = Engine::with_project_root(&root);
+        let mut engine = Engine::with_project_root(root.path());
         engine
             .load_inline_scene(&blend_spaces::scene(animation))
             .unwrap();

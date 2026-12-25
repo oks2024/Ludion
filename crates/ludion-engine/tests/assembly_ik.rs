@@ -8,7 +8,8 @@
 //!
 //! The fixture is a torso with a head and a two-part arm hanging down `-Y`, in a scratch directory.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
@@ -123,10 +124,8 @@ const TARGET: [f32; 3] = [0.6, 1.9, 0.9];
 /// The entity's own translation, which the world target adds to.
 const BASE: [f32; 3] = [5.0, 0.0, 0.0];
 
-fn fixture_project(name: &str, ik: bool) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-assembly-ik-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str, ik: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("assembly-ik-{name}"));
     let assembly = if ik {
         format!("{ASSEMBLY}{IK}")
     } else {

@@ -11,7 +11,8 @@
 //! the recording as a `DocReload`; a player naming an unloaded document degrades with one `L2108`
 //! instead of crashing; and a game on `Plane::Xy` lays its bullets in XY.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -86,9 +87,8 @@ entities:
 /// Every document is authored in **block** style: the content walk skips a flow-style mapping or
 /// sequence, so a `{ a: 1 }` document would load as nothing and every assertion below would pass
 /// vacuously.
-fn root(tag: &str, docs: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-patterns-it-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str, docs: &[(&str, &str)]) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("patterns-it-{tag}"));
     std::fs::create_dir_all(dir.join("patterns")).expect("a temp content root");
     for (name, body) in docs {
         std::fs::write(dir.join("patterns").join(format!("{name}.yaml")), body).unwrap();
@@ -107,7 +107,7 @@ fn game(root: &Path) -> EngineBuilder {
 }
 
 /// An engine over a fresh content root with `scene` loaded.
-fn playing(tag: &str, docs: &[(&str, &str)], scene: &str) -> (PathBuf, Engine) {
+fn playing(tag: &str, docs: &[(&str, &str)], scene: &str) -> (ScratchDir, Engine) {
     let dir = root(tag, docs);
     let mut engine = game(&dir).build().expect("the pattern documents validate");
     engine.load_inline_scene(scene).expect("the scene loads");
@@ -180,7 +180,7 @@ fn sprites_at(engine: &Engine, frame: u64) -> Vec<SpriteInstance> {
 
 /// The frames on which a volley appeared, over the first `frames` ticks.
 fn fire_frames(tag: &str, docs: &[(&str, &str)], frames: u64) -> Vec<u64> {
-    let (dir, mut engine) = playing(tag, docs, SCENE);
+    let (_dir, mut engine) = playing(tag, docs, SCENE);
     let mut fired = Vec::new();
     for frame in 0..frames {
         let before = volleys(&engine).len();
@@ -189,7 +189,6 @@ fn fire_frames(tag: &str, docs: &[(&str, &str)], frames: u64) -> Vec<u64> {
             fired.push(frame);
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     fired
 }
 
@@ -318,13 +317,12 @@ fn a_played_timeline_fires_on_the_frames_it_names() {
     );
 
     // The played document owns the bullet kind, not the host that reached it.
-    let (dir, mut engine) = playing("play-owner", &[("probe", PLAY_HOST), ("leaf", LEAF)], SCENE);
+    let (_dir, mut engine) = playing("play-owner", &[("probe", PLAY_HOST), ("leaf", LEAF)], SCENE);
     advance(&mut engine, 12);
     let out = volleys(&engine);
     assert_eq!(out.len(), 1, "{out:?}");
     assert_eq!(out[0].0.pattern, "patterns/leaf.yaml");
     assert_eq!(out[0].0.bullet, "spark");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- The census ------------------------------------------------------------------------------
@@ -343,7 +341,7 @@ fn expected_census(frame: u64) -> usize {
 /// renderer draws exactly the bullets the sim counts.
 #[test]
 fn the_census_of_a_storm_matches_its_closed_form() {
-    let (dir, mut engine) = playing("census", &[("probe", STORM)], SCENE);
+    let (_dir, mut engine) = playing("census", &[("probe", STORM)], SCENE);
     for frame in 0..=130u64 {
         advance(&mut engine, 1);
         assert_eq!(
@@ -364,7 +362,6 @@ fn the_census_of_a_storm_matches_its_closed_form() {
         750,
         "the saturated field is 30 volleys of 25"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- The query -------------------------------------------------------------------------------
@@ -373,7 +370,7 @@ fn the_census_of_a_storm_matches_its_closed_form() {
 /// that bullet out of both the query and the draw.
 #[test]
 fn a_hit_is_found_where_the_bullet_is_drawn_and_a_kill_bit_removes_both() {
-    let (dir, mut engine) = playing("hits", &[("probe", CROSS)], SCENE);
+    let (_dir, mut engine) = playing("hits", &[("probe", CROSS)], SCENE);
     advance(&mut engine, 61); // frames 0..60: the volley fired on 0, so it is one second old at 60
     let now = SimTime::from_ticks(60, TICK);
     let kind = bullet_kind(&engine, PROBE, "pellet");
@@ -412,7 +409,6 @@ fn a_hit_is_found_where_the_bullet_is_drawn_and_a_kill_bit_removes_both() {
         3,
         "a killed bullet is still drawn"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `bullet_position` takes a plain `&Transform` origin and returns a plain `[f32; 3]` — no `glam`
@@ -420,7 +416,7 @@ fn a_hit_is_found_where_the_bullet_is_drawn_and_a_kill_bit_removes_both() {
 /// and the draw share: bullet 0 of the same ring, one second in, sits at `x = 2`.
 #[test]
 fn bullet_position_matches_the_closed_form_a_hit_test_would_use() {
-    let (dir, mut engine) = playing("position", &[("probe", CROSS)], SCENE);
+    let (_dir, mut engine) = playing("position", &[("probe", CROSS)], SCENE);
     advance(&mut engine, 61); // frames 0..60: the volley fired on 0, so it is one second old at 60
     let now = SimTime::from_ticks(60, TICK);
     let kind = bullet_kind(&engine, PROBE, "pellet");
@@ -431,7 +427,6 @@ fn bullet_position_matches_the_closed_form_a_hit_test_would_use() {
         (at[0] - 2.0).abs() < 1e-4 && at[1].abs() < 1e-4 && at[2].abs() < 1e-4,
         "bullet 0 at {at:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- The sim is untouched --------------------------------------------------------------------
@@ -481,14 +476,13 @@ fn extracting_bullets_changes_neither_the_hashes_nor_the_recording() {
         quiet_bytes, drawn_bytes,
         "extracting bullets must not write a byte into the recording"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `extract` over a world holding live volleys is a deterministic function of `(world, now)` — the
 /// `extract_is_deterministic` claim with bullets in the frame.
 #[test]
 fn extracting_a_volley_field_is_deterministic() {
-    let (dir, mut engine) = playing("determinism", &[("probe", STORM)], SCENE);
+    let (_dir, mut engine) = playing("determinism", &[("probe", STORM)], SCENE);
     advance(&mut engine, 30);
     let a = sprites_at(&engine, 29);
     let b = sprites_at(&engine, 29);
@@ -497,7 +491,6 @@ fn extracting_a_volley_field_is_deterministic() {
         a, b,
         "the same world at the same instant draws the same set"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Hot reload ------------------------------------------------------------------------------
@@ -558,7 +551,6 @@ fn reloading_a_pattern_document_reshapes_the_live_field() {
         })
         .collect();
     assert_eq!(reloads, vec!["pattern".to_string()], "one recorded reload");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Degradation -----------------------------------------------------------------------------
@@ -618,7 +610,7 @@ fn log_lines(mut engine: Engine, ticks: u64) -> Vec<LogEvent> {
 /// exactly once however long the run lasts.
 #[test]
 fn a_missing_pattern_document_degrades_with_one_l2108() {
-    let (dir, mut engine) = playing("missing", &[("probe", CADENCE)], MISSING_SCENE);
+    let (_dir, mut engine) = playing("missing", &[("probe", CADENCE)], MISSING_SCENE);
     advance(&mut engine, 30);
     assert_eq!(
         volleys(&engine).len(),
@@ -627,7 +619,7 @@ fn a_missing_pattern_document_degrades_with_one_l2108() {
     );
     assert_eq!(engine.frame().as_u64(), 30, "the frames advanced anyway");
 
-    let (_, live) = playing("missing-log", &[("probe", CADENCE)], MISSING_SCENE);
+    let (_dir, live) = playing("missing-log", &[("probe", CADENCE)], MISSING_SCENE);
     let reported: Vec<LogEvent> = log_lines(live, 20)
         .into_iter()
         .filter(|line| code_is(line, "L2108"))
@@ -642,7 +634,6 @@ fn a_missing_pattern_document_degrades_with_one_l2108() {
         "the line names the document: {}",
         reported[0].message
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- A pattern system that never ran ----------------------------------------------------------
@@ -661,18 +652,22 @@ fn l1394(lines: &[LogEvent]) -> Vec<&LogEvent> {
 }
 
 /// An engine over `docs` with the given game systems registered and `scene` loaded.
-fn with_systems(tag: &str, scene: &str, build: fn(EngineBuilder) -> EngineBuilder) -> Engine {
+fn with_systems(
+    tag: &str,
+    scene: &str,
+    build: fn(EngineBuilder) -> EngineBuilder,
+) -> (ScratchDir, Engine) {
     let dir = root(tag, &[("probe", CADENCE)]);
-    let mut engine = build(Engine::builder().patterns().project_root(&dir))
+    let mut engine = build(Engine::builder().patterns().project_root(&*dir))
         .build()
         .expect("the pattern documents validate");
     engine.load_inline_scene(scene).expect("the scene loads");
-    engine
+    (dir, engine)
 }
 
 #[test]
 fn a_player_without_play_patterns_warns_once() {
-    let engine = with_systems("unrun", SCENE, |b| b.system("idle", idle));
+    let (_dir, engine) = with_systems("unrun", SCENE, |b| b.system("idle", idle));
     let lines = log_lines(engine, 20);
     let warned = l1394(&lines);
     assert_eq!(warned.len(), 1, "once over 20 ticks: {warned:?}");
@@ -685,7 +680,7 @@ fn a_player_without_play_patterns_warns_once() {
 
 #[test]
 fn volleys_without_advance_volleys_warn_once() {
-    let engine = with_systems("no-advance", SCENE, |b| {
+    let (_dir, engine) = with_systems("no-advance", SCENE, |b| {
         b.system("play_patterns", play_patterns)
     });
     let lines = log_lines(engine, 30);
@@ -708,7 +703,7 @@ fn pattern_systems_in_the_presentation_phase_do_not_panic_on_their_marker() {
         .patterns()
         .presentation_system("play_patterns", play_patterns)
         .presentation_system("advance_volleys", advance_volleys)
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("the pattern documents validate");
     engine.load_inline_scene(BARE).expect("the scene loads");
@@ -723,7 +718,7 @@ fn pattern_systems_in_the_presentation_phase_do_not_panic_on_their_marker() {
 
 #[test]
 fn registered_pattern_systems_never_warn_across_a_restore() {
-    let (_, mut engine) = playing("ran", &[("probe", CADENCE)], SCENE);
+    let (_dir, mut engine) = playing("ran", &[("probe", CADENCE)], SCENE);
     advance(&mut engine, 12);
     let snapshot = match engine.execute(Command::EngineSnapshot).unwrap().body {
         ResponseBody::Snapshot { snapshot } => snapshot,
@@ -738,24 +733,24 @@ fn registered_pattern_systems_never_warn_across_a_restore() {
 
 #[test]
 fn a_paused_correct_game_warns_neither_unticked_nor_after_its_first_step() {
-    let (_, engine) = playing("paused", &[("probe", CADENCE)], SCENE);
+    let (_dir, engine) = playing("paused", &[("probe", CADENCE)], SCENE);
     let lines = log_lines(engine, 0);
     assert!(l1394(&lines).is_empty(), "no tick, no check: {lines:?}");
-    let (_, engine) = playing("paused-step", &[("probe", CADENCE)], SCENE);
+    let (_dir, engine) = playing("paused-step", &[("probe", CADENCE)], SCENE);
     let lines = log_lines(engine, 1);
     assert!(l1394(&lines).is_empty(), "{:?}", l1394(&lines));
 }
 
 #[test]
 fn a_wrapper_that_calls_the_pattern_systems_never_warns() {
-    let engine = with_systems("wrapped", SCENE, |b| b.system("wrapped", wrapped));
+    let (_dir, engine) = with_systems("wrapped", SCENE, |b| b.system("wrapped", wrapped));
     let lines = log_lines(engine, 10);
     assert!(l1394(&lines).is_empty(), "{:?}", l1394(&lines));
 }
 
 #[test]
 fn a_world_without_game_systems_never_warns() {
-    let engine = with_systems("bare", SCENE, |b| b);
+    let (_dir, engine) = with_systems("bare", SCENE, |b| b);
     let lines = log_lines(engine, 10);
     assert!(l1394(&lines).is_empty(), "{:?}", l1394(&lines));
 }
@@ -777,7 +772,7 @@ entities:
         pattern: \"\"
         started: 0
 ";
-    let engine = with_systems("empty", EMPTY, |b| b.system("idle", idle));
+    let (_dir, engine) = with_systems("empty", EMPTY, |b| b.system("idle", idle));
     let lines = log_lines(engine, 10);
     assert!(l1394(&lines).is_empty(), "{:?}", l1394(&lines));
 }
@@ -807,7 +802,6 @@ fn a_bullet_follows_the_games_plane() {
         "no Xy bullet may leave the plane: {:?}",
         drawn.iter().map(|s| s.center).collect::<Vec<_>>()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Whether a log record carries the diagnostic `code` (the structured field, not the rendered text).

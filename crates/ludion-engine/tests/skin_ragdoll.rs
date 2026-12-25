@@ -2,7 +2,8 @@
 //! skin's velocity, the skin sheds its animation and collider, every refusal leaves the world
 //! untouched, and a switch from a sim system is deterministic.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -15,10 +16,8 @@ use ludion_spatial::{Collider, Velocity};
 
 const PARTS: &str = "parts.prefab.yaml";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-skin-ragdoll-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("skin-ragdoll-{name}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     dir
 }
@@ -67,7 +66,7 @@ fn write_rig(dir: &Path, file: &str) {
 }
 
 /// A fixture root with two identical rigs and the plain parts prefab.
-fn fixture(name: &str) -> PathBuf {
+fn fixture(name: &str) -> ScratchDir {
     let dir = fresh_dir(name);
     write_rig(&dir, "rig.mesh.yaml");
     write_rig(&dir, "other.mesh.yaml");
@@ -428,7 +427,7 @@ fn switcher(world: &mut World, ctx: &SystemCtx) {
 fn trace(tag: &str) -> Vec<String> {
     let dir = fixture(tag);
     let mut engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(&*dir)
         .system("switcher", switcher)
         .build()
         .expect("the game builds");

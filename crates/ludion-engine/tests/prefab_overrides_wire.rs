@@ -1,7 +1,8 @@
 //! `prefab.overrides` over the command layer: what `scene.save` would write for each instance, read
 //! without recording, hashing or changing anything.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::codes::code;
@@ -112,13 +113,8 @@ entities:
       - tip
 ";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-prefab-overrides-wire-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-overrides-wire-{tag}"));
     std::fs::write(dir.join("pair.prefab.yaml"), PAIR).unwrap();
     dir
 }
@@ -211,7 +207,6 @@ fn a_loaded_entry_reads_back_as_its_overrides_and_removals() {
         first.overrides.keys().collect::<Vec<_>>()
     );
     assert_eq!(entry("pair-2").removed, second.removed);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -256,7 +251,6 @@ fn an_untouched_rotated_spawn_has_no_overrides_and_edits_show() {
         json!({"translation": [8.0, 0.0, 0.0]}),
     );
     assert!(read_one(&mut engine).placement_differs);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -269,7 +263,6 @@ fn an_unnamed_spawn_reads_as_unnamed_and_empty() {
     assert_eq!(read[0].name, None);
     assert!(read[0].overrides.is_empty() && read[0].removed.is_empty());
     assert!(!read[0].placement_differs && read[0].diagnostic.is_none());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -308,7 +301,6 @@ fn a_refused_instance_carries_its_own_diagnostic_and_the_call_succeeds() {
         refusal.message, saved.message,
         "the read speaks the save's words"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -342,7 +334,6 @@ fn a_scoped_refusal_names_an_unnamed_entity_as_the_save_does() {
         "{}",
         refusal.message
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -361,7 +352,6 @@ fn a_cross_instance_reference_is_blamed_on_the_instance_that_holds_it() {
     let saved = engine.scene_text().unwrap_err();
     assert_eq!(refusal.message, saved.message);
     assert!(read[1].diagnostic.is_none() && read[1].overrides.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -377,7 +367,6 @@ fn an_unreadable_prefab_refuses_only_its_instance() {
     assert!(read[0].diagnostic.is_none());
     let refusal = read[1].diagnostic.as_ref().expect("pair-2 is refused");
     assert_eq!(refusal.code, code::PREFAB_UNRESOLVED);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -402,7 +391,6 @@ fn an_instance_hung_on_a_plain_entity_reads_clean() {
     assert!(read.iter().all(|held| held.diagnostic.is_none()));
     assert_eq!(read[0].overrides["base"], ["/Parent"]);
     assert!(read[1].overrides.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -425,7 +413,6 @@ fn instances_are_named_by_any_part_and_a_plain_entity_is_refused() {
 
     let error = read(&mut engine, Some(vec![ids["x"]])).unwrap_err();
     assert_eq!(error.code, code::PREFAB_NOT_INSTANCE);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn revert(engine: &mut Engine, instance: EntityId, pointer: &str) {
@@ -455,7 +442,6 @@ fn a_gained_component_reads_as_one_revertable_pointer() {
     revert(&mut engine, ids["pair-1/base"], "/base/PointLight");
     let first = read(&mut engine, None).unwrap().remove(0);
     assert!(first.overrides.is_empty(), "{:?}", first.overrides);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -480,7 +466,6 @@ fn a_root_transform_override_is_listed_and_revert_leaves_it() {
     assert_eq!(refusal.code.as_str(), "L1238", "{}", refusal.message);
     let first = read(&mut engine, None).unwrap().remove(0);
     assert_eq!(first.overrides["base"], ["/Transform/translation"]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -506,7 +491,6 @@ fn root_parts_are_the_prefabs_not_the_live_trees() {
         engine.world_mut().get::<Parent>(tip).unwrap().unwrap().0,
         arm
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -518,7 +502,6 @@ fn a_nested_prefabs_roots_include_the_inner_root() {
     let mut engine = loaded(&root, scene);
     let first = read(&mut engine, None).unwrap().remove(0);
     assert_eq!(first.root_parts, ["base", "barrel/tube"]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const TAGGED: &str = "\
@@ -558,7 +541,6 @@ fn a_transform_gained_by_a_part_reads_as_one_revertable_pointer() {
     revert(&mut engine, ids["b-1/tag"], "/tag/Transform");
     let first = read(&mut engine, None).unwrap().remove(0);
     assert!(first.overrides.is_empty(), "{:?}", first.overrides);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[derive(Clone, Default)]
@@ -612,7 +594,6 @@ fn the_read_is_unhashed_and_unrecorded() {
             .count()
     };
     assert_eq!(texts(true), texts(false), "the read records no prefab text");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `prefab.overrides` on a vigil-sized scene (50 instances beside 3000 plain entities), the OK case and
@@ -657,5 +638,4 @@ fn cost_of_the_read_on_a_vigil_sized_scene() {
         .insert(ids["plain-0"], Parent(ids["pair-49/arm"]))
         .unwrap();
     println!("prefab.overrides, refused: {:.2} ms", timed(&mut engine));
-    let _ = std::fs::remove_dir_all(&root);
 }

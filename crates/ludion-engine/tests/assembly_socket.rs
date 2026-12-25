@@ -6,6 +6,7 @@
 //!
 //! Runs over a scratch copy of the gallery's `voxels/` directory in the system temp directory.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -147,12 +148,8 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-assembly-socket-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("assembly-socket-{name}"));
     copy_dir(&gallery().join("voxels"), &dir.join("voxels"));
     dir
 }
@@ -380,7 +377,7 @@ fn load_diagnostics_name_the_part() {
 
     let clean = scene(PART, PLAIN, "", "");
     assert!(parent_joint_diagnostics(&root, &clean).is_empty());
-    Engine::with_project_root(&root)
+    Engine::with_project_root(root.path())
         .load_inline_scene(&clean)
         .expect("an assembly part socket loads");
 
@@ -402,7 +399,7 @@ fn load_diagnostics_name_the_part() {
             .is_some_and(|h| h.contains("lower-arm-r")),
         "the help names the nearest part: {unknown:?}"
     );
-    let errors = Engine::with_project_root(&root)
+    let errors = Engine::with_project_root(root.path())
         .load_inline_scene(&typo)
         .expect_err("an unknown part fails to load");
     assert!(

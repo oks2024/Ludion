@@ -2,6 +2,7 @@
 //! round-trip, extract equivalence with hand-placed parented meshes, legend asset errors, presentation
 //! hash-invisibility and the wire `component.set` rejection path.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -17,9 +18,8 @@ const TRI: &str = "format: 1\nkind: mesh\npositions:\n  - 0.0\n  - 0.0\n  - 0.0\
                    - 0.0\n  - 0.0\n  - 1.0\n  - 0.0\nindices:\n  - 0\n  - 1\n  - 2\n";
 
 /// Scratch project root with `meshes/tri.mesh.yaml`, one directory per test name.
-fn project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-mesh-grid-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("mesh-grid-{name}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     std::fs::write(dir.join("meshes/tri.mesh.yaml"), TRI).unwrap();
     dir
@@ -304,9 +304,7 @@ fn a_grid_extracts_like_the_equivalent_parented_entities() {
 
 #[test]
 fn a_missing_legend_asset_is_l1101_at_the_legend_entry() {
-    let dir = std::env::temp_dir().join(format!("ludion-mesh-grid-{}-missing", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("mesh-grid-missing");
 
     let mut world = World::new();
     let grid = world.spawn();
@@ -343,7 +341,7 @@ fn a_presentation_grid_draws_and_does_not_move_the_hash() {
                 MeshGrid:\n        legend:\n          a:\n            shape:\n              asset: \
                 meshes/tri.mesh.yaml\n        rows:\n          - \"aa\"\n          - \"a \"\n";
     let load = |source: &str| {
-        let mut engine = Engine::builder().project_root(&dir).build().unwrap();
+        let mut engine = Engine::builder().project_root(dir.path()).build().unwrap();
         engine.load_inline_scene(source).unwrap();
         engine
     };

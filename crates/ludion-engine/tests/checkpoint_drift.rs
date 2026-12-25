@@ -15,10 +15,11 @@ use ludion_engine::{
 };
 use ludion_projectiles::ProjectileDesc;
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 struct GearV1 {
@@ -154,7 +155,7 @@ const CONTINUE: &str = "save/checkpoint.json";
 const NAMED: &str = "save/checkpoints/one.json";
 
 /// `build` writes the Continue file (slot `a`) and the named live file `one`, then quits.
-fn write_saves(label: &str, build: Build) -> PathBuf {
+fn write_saves(label: &str, build: Build) -> ScratchDir {
     let dir = fresh_dir(label);
     let acts = [
         (5, Act::Capture("a")),
@@ -252,7 +253,7 @@ fn an_explicit_refuse_is_the_default() {
     std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
     std::fs::copy(written.join(NAMED), dir.join(NAMED)).unwrap();
     let engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(dir.path())
         .persist_profile()
         .checkpoints(CheckpointConfig { max_slots: 4 })
         .checkpoint_disk_drift(DiskDrift::Refuse)

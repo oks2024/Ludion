@@ -1,6 +1,7 @@
 //! Localization (`ludion docs localization`): `kind: strings`, `kind: locales`, the active locale
 //! and keyed `UiText`/`Text`/`UiList`/`UiRadial`/`UiTooltip`. Every test writes its docs to a fresh temp root.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -74,12 +75,8 @@ entities:
         text: World
 ";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-localization-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("localization-{name}"))
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {
@@ -89,7 +86,7 @@ fn write(root: &Path, rel: &str, contents: &str) {
 }
 
 /// A fresh root holding the English and French tables.
-fn root_with_tables(name: &str) -> PathBuf {
+fn root_with_tables(name: &str) -> ScratchDir {
     let root = fresh_dir(name);
     write(&root, "strings/en.yaml", STRINGS_EN);
     write(&root, "strings/fr.yaml", STRINGS_FR);
@@ -100,11 +97,12 @@ fn game(root: &Path) -> EngineBuilder {
     Engine::builder().project_root(root).localization()
 }
 
-fn boot(name: &str, scene: &str) -> (Engine, PathBuf) {
+fn boot(name: &str, scene: &str) -> (Scratched<Engine>, PathBuf) {
     let root = root_with_tables(name);
     let mut engine = game(&root).build().expect("the tables are valid");
     engine.load_inline_scene(scene).unwrap();
-    (engine, root)
+    let path = root.path().to_path_buf();
+    (root.holding(engine), path)
 }
 
 fn tick(engine: &mut Engine) {
@@ -314,7 +312,7 @@ fn the_locales_doc_names_the_default_and_validates() {
 #[test]
 fn keyed_text_without_the_opt_in_draws_its_text_and_warns_once() {
     let root = fresh_dir("no-opt-in");
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(root.path()).build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
     for _ in 0..3 {
         tick(&mut engine);
@@ -389,7 +387,7 @@ fn resolved_is_not_hashed() {
 #[test]
 fn unkeyed_text_hashes_the_same_with_and_without_localization() {
     let root = fresh_dir("unkeyed");
-    let mut plain = Engine::builder().project_root(&root).build().unwrap();
+    let mut plain = Engine::builder().project_root(root.path()).build().unwrap();
     plain.load_inline_scene(PLAIN_SCENE).unwrap();
     let mut localized = game(&root).build().unwrap();
     localized.load_inline_scene(PLAIN_SCENE).unwrap();
@@ -418,7 +416,7 @@ fn restore(engine: &mut Engine, snapshot: Value) {
     }
 }
 
-fn run_and_snapshot(name: &str) -> (Engine, PathBuf, Value) {
+fn run_and_snapshot(name: &str) -> (Scratched<Engine>, PathBuf, Value) {
     let (mut engine, root) = boot(name, SCENE);
     tick(&mut engine);
     localization::set_locale(engine.world_mut(), "fr");
@@ -456,7 +454,7 @@ fn two_runs_hash_alike() {
 }
 
 /// A root with the keyed `UiText` on the `body` face, whose `fr` override is the bitmap face.
-fn root_with_locale_faces(name: &str) -> PathBuf {
+fn root_with_locale_faces(name: &str) -> ScratchDir {
     let root = root_with_tables(name);
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
     for file in [
@@ -546,7 +544,7 @@ fn the_active_locale_picks_the_face_for_atlas_layout_and_hit_test() {
     assert!(!hits(&engine, [right_fr + 40.0, mid_fr]));
 }
 
-fn fonts_root(name: &str, fonts_table: &str, en_extra: &str) -> PathBuf {
+fn fonts_root(name: &str, fonts_table: &str, en_extra: &str) -> ScratchDir {
     let root = root_with_tables(name);
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
     for file in [
@@ -805,7 +803,7 @@ entities:
         ("no-opt-in-radial", radial, "AXE (authored)"),
     ] {
         let root = fresh_dir(name);
-        let mut engine = Engine::builder().project_root(&root).build().unwrap();
+        let mut engine = Engine::builder().project_root(root.path()).build().unwrap();
         engine.load_inline_scene(scene).unwrap();
         for _ in 0..3 {
             tick(&mut engine);
@@ -876,7 +874,7 @@ entities:
             detail: x3
 ";
     let root = fresh_dir("widgets-unkeyed");
-    let mut plain = Engine::builder().project_root(&root).build().unwrap();
+    let mut plain = Engine::builder().project_root(root.path()).build().unwrap();
     plain.load_inline_scene(scene).unwrap();
     let mut localized = game(&root).build().unwrap();
     localized.load_inline_scene(scene).unwrap();
@@ -1110,7 +1108,7 @@ fn clearing_a_tooltip_key_brings_the_authored_text_back() {
 #[test]
 fn a_keyed_tooltip_without_the_opt_in_shows_its_text_and_warns_once() {
     let root = fresh_dir("tooltip-no-opt-in");
-    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    let mut engine = Engine::builder().project_root(root.path()).build().unwrap();
     engine.load_inline_scene(TOOLTIP_SCENE).unwrap();
     for _ in 0..3 {
         tick(&mut engine);
@@ -1226,7 +1224,7 @@ fn drive(world: &mut World, ctx: &SystemCtx) {
     world.resource_mut::<Drive>().unwrap().results.push(result);
 }
 
-fn driven(name: &str, replace: fn(u64) -> Option<&'static str>) -> (Engine, PathBuf) {
+fn driven(name: &str, replace: fn(u64) -> Option<&'static str>) -> (Scratched<Engine>, PathBuf) {
     let root = root_with_tables(name);
     let mut engine = game(&root).system("drive", drive).build().unwrap();
     engine.load_inline_scene(CAMERA_SCENE).unwrap();
@@ -1239,7 +1237,8 @@ fn driven(name: &str, replace: fn(u64) -> Option<&'static str>) -> (Engine, Path
         ticks: 0,
         results: Vec::new(),
     });
-    (engine, root)
+    let path = root.path().to_path_buf();
+    (root.holding(engine), path)
 }
 
 /// Runs six ticks, asserting that the tooltip stays up and that each tick draws `text(tick)`;

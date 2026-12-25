@@ -8,6 +8,7 @@
 //! [`egress`]: ludion_engine::egress
 //! [`run_live`]: ludion_engine::live::run_live
 
+use ludion_testkit::ScratchDir;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -29,11 +30,9 @@ use serde_json::json;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh temp directory to hold scene files a `scene.load` reads.
-fn temp_project() -> std::path::PathBuf {
+fn temp_project() -> ScratchDir {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ludion-egress-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    ScratchDir::new(&format!("egress-{n}"))
 }
 
 /// A live [`run_live`] loop on its own thread, with handles to feed it commands and read its egress.
@@ -143,7 +142,7 @@ fn write_scene(root: &std::path::Path, name: &str) -> String {
 fn scene_load_delivers_scene_changed_events_with_per_sub_seq() {
     let root = temp_project();
     let path = write_scene(&root, "level.yaml");
-    let session = Session::start(Engine::with_project_root(&root), true);
+    let session = Session::start(Engine::with_project_root(root.path()), true);
 
     let sub = session.subscribe(Channel::SceneChanged);
 
@@ -186,7 +185,7 @@ fn scene_load_delivers_scene_changed_events_with_per_sub_seq() {
 #[test]
 fn restore_delivers_a_pathless_scene_changed_and_a_failed_restore_none() {
     let root = temp_project();
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene(
             "format: 1
@@ -236,8 +235,9 @@ entities: []
 
 #[test]
 fn a_checkpoint_restore_delivers_its_own_scene_changed_kind() {
+    let root = temp_project();
     let mut engine = Engine::builder()
-        .project_root(temp_project())
+        .project_root(root.path())
         .checkpoints(ludion_engine::CheckpointConfig::default())
         .build()
         .unwrap();
@@ -268,7 +268,7 @@ fn a_checkpoint_restore_delivers_its_own_scene_changed_kind() {
 #[test]
 fn a_save_event_names_its_kind_path_and_request_id() {
     let root = temp_project();
-    let session = Session::start(Engine::with_project_root(&root), true);
+    let session = Session::start(Engine::with_project_root(root.path()), true);
     let _sub = session.subscribe(Channel::SceneChanged);
 
     let (stamped, reply) = StampedCommand::for_request(
@@ -306,7 +306,7 @@ fn two_scene_changed_subs_get_independent_seqs() {
     // One event with two subscribers fans out to two back-to-back sends. On the old shared bounded(1)
     // egress slot the second raced the pump and could be dropped; events now ride their own unbounded
     // lane (audit finding 1.3), so both reliably arrive — which is exactly what this asserts.
-    let session = Session::start(Engine::with_project_root(&root), true);
+    let session = Session::start(Engine::with_project_root(root.path()), true);
 
     let sub_a = session.subscribe(Channel::SceneChanged);
     let sub_b = session.subscribe(Channel::SceneChanged);
@@ -335,7 +335,7 @@ fn two_scene_changed_subs_get_independent_seqs() {
 fn event_with_no_subscriber_on_its_channel_is_dropped() {
     let root = temp_project();
     let path = write_scene(&root, "level.yaml");
-    let session = Session::start(Engine::with_project_root(&root), true);
+    let session = Session::start(Engine::with_project_root(root.path()), true);
 
     // Subscribe a *different* channel; the scene.changed event has no subscriber and is dropped.
     session.subscribe(Channel::Log);
@@ -363,7 +363,7 @@ fn a_burst_of_events_arrives_with_gapless_per_subscriber_seqs() {
 
     let root = temp_project();
     let path = write_scene(&root, "level.yaml");
-    let session = Session::start(Engine::with_project_root(&root), true);
+    let session = Session::start(Engine::with_project_root(root.path()), true);
 
     let subs: Vec<SubId> = (0..SUBS)
         .map(|_| session.subscribe(Channel::SceneChanged))
@@ -462,7 +462,7 @@ fn needs_gpu_a_scene_load_still_delivers_a_frame_on_the_new_timeline() {
     }
     let root = temp_project();
     let scene = write_scene(&root, "again.yaml");
-    let mut engine = Engine::with_project_root(&root).with_render_size(160, 90);
+    let mut engine = Engine::with_project_root(root.path()).with_render_size(160, 90);
     engine
         .load_inline_scene("format: 1\nentities: []\n")
         .unwrap();
@@ -541,7 +541,7 @@ entities:
           - 1.0
           - 1.0
 ";
-    let mut engine = Engine::with_project_root(&root).with_render_size(160, 90);
+    let mut engine = Engine::with_project_root(root.path()).with_render_size(160, 90);
     engine.load_inline_scene(scene).unwrap();
     let session = Session::start(engine, true);
 

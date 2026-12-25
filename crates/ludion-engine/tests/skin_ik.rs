@@ -20,6 +20,7 @@
 //! chain is the left arm `[torso, upper_arm_l, lower_arm_l]`. The feet tests use the gallery's
 //! `mannequin-feet` assembly in place, with its `leg_l` and `leg_r` chains.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_components::{Mesh, Name, ParentJoint, Transform};
@@ -61,9 +62,8 @@ fn gallery() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
 }
 
-fn fixture_project(name: &str, ik: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-skin-ik-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str, ik: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("skin-ik-{name}"));
     std::fs::create_dir_all(dir.join("models")).unwrap();
     let assembly = if ik {
         format!("{ASSEMBLY}{IK}")
@@ -207,8 +207,6 @@ fn no_component_a_zero_weight_and_another_name_pose_like_no_ik_key() {
             }
         }
     }
-    let _ = std::fs::remove_dir_all(&with_ik);
-    let _ = std::fs::remove_dir_all(&without);
 }
 
 #[test]
@@ -242,7 +240,6 @@ fn a_point_target_lands_the_end_joint_on_it() {
             "animated {animated}"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 200 figures (2,200 joints, past the wide-pose threshold) with targets.
@@ -280,7 +277,6 @@ fn a_targeted_crowd_poses_the_same_bits_at_1_2_and_8_threads() {
         one == run(8),
         "palettes or hash differ between 1 and 8 threads"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -294,8 +290,6 @@ fn the_ik_key_does_not_move_the_world_hash() {
         engine.world_hash().unwrap()
     };
     assert_eq!(hash(&with_ik), hash(&without));
-    let _ = std::fs::remove_dir_all(&with_ik);
-    let _ = std::fs::remove_dir_all(&without);
 }
 
 const FEET: &str = "characters/mannequin-feet.assembly.yaml";

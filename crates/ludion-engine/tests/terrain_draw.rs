@@ -2,7 +2,8 @@
 //! recipe fails the frame at the scene's reference, a refused far ring degrades, and a `hierarchy`
 //! decal holding the terrain receives on it.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_assets::AssetRoot;
 use ludion_core::codes::code;
@@ -48,12 +49,8 @@ entities:
         source: ground.terrain.yaml
 ";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-terrain-draw-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("terrain-draw-{name}"))
 }
 
 fn engine(dir: &Path, document: &str) -> Engine {
@@ -148,7 +145,10 @@ fn a_rejected_terrain_draws_no_ground() {
         "      Terrain:\n",
         "        rotation:\n          - 0.0\n          - 45.0\n          - 0.0\n      Terrain:\n",
     );
-    let mut engine = Engine::builder().project_root(dir).build().expect("boots");
+    let mut engine = Engine::builder()
+        .project_root(&*dir)
+        .build()
+        .expect("boots");
     engine.load_inline_scene(&scene).expect("loads");
     engine.advance_live();
     let diagnostics = engine.world().resource::<Diagnostics>().expect("reported");
@@ -163,7 +163,7 @@ fn the_ground_casts_what_visibility_says() {
     std::fs::write(dir.join(SOURCE), DOCUMENT).unwrap();
     let casts = |scene: &str| {
         let mut engine = Engine::builder()
-            .project_root(dir.clone())
+            .project_root(&*dir)
             .build()
             .expect("boots");
         engine.load_inline_scene(scene).expect("loads");
@@ -208,7 +208,7 @@ fn a_hierarchy_decal_on_the_terrain_lists_the_ground() {
 "
     );
     let mut engine = Engine::builder()
-        .project_root(dir.clone())
+        .project_root(&*dir)
         .build()
         .expect("boots");
     engine.load_inline_scene(&scene).expect("loads");
@@ -228,13 +228,13 @@ fn a_hierarchy_decal_on_the_terrain_lists_the_ground() {
 }
 
 /// `SCENE` over two documents, re-pointed to the second at runtime and not yet ticked.
-fn repointed(name: &str, scene: &str) -> (Engine, PathBuf) {
+fn repointed(name: &str, scene: &str) -> (ScratchDir, Engine) {
     let dir = fresh_dir(name);
     std::fs::write(dir.join(SOURCE), DOCUMENT).unwrap();
     let other = DOCUMENT.replace("seed: 11", "seed: 12");
     std::fs::write(dir.join("other.terrain.yaml"), other).unwrap();
     let mut engine = Engine::builder()
-        .project_root(dir.clone())
+        .project_root(&*dir)
         .build()
         .expect("boots");
     engine.load_inline_scene(scene).expect("loads");
@@ -244,7 +244,7 @@ fn repointed(name: &str, scene: &str) -> (Engine, PathBuf) {
     let ground = engine.world().entities().nth(1).unwrap();
     let terrain = engine.world_mut().get_mut::<Terrain>(ground).unwrap();
     terrain.expect("a terrain").source = "other.terrain.yaml".to_string();
-    (engine, dir)
+    (dir, engine)
 }
 
 fn unloaded_reports(engine: &Engine) -> Vec<String> {
@@ -260,7 +260,7 @@ fn unloaded_reports(engine: &Engine) -> Vec<String> {
 
 #[test]
 fn a_terrain_the_sim_never_loaded_reports_l1851() {
-    let (mut engine, _) = repointed("unloaded", &SCENE.replace("physics:\n  space: free\n", ""));
+    let (_dir, mut engine) = repointed("unloaded", &SCENE.replace("physics:\n  space: free\n", ""));
     let (scene, _) = engine.extract_present_scene().expect("the frame draws");
     assert!(scene.terrain.is_none());
     assert_eq!(unloaded_reports(&engine), Vec::<String>::new());
@@ -277,7 +277,7 @@ fn a_terrain_the_sim_never_loaded_reports_l1851() {
 
 #[test]
 fn a_physics_scene_never_reports_l1851() {
-    let (mut engine, _) = repointed("loads", SCENE);
+    let (_dir, mut engine) = repointed("loads", SCENE);
     let (scene, _) = engine.extract_present_scene().expect("the frame draws");
     assert!(scene.terrain.is_none());
     engine.advance_live();

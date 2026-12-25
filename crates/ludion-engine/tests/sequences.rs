@@ -13,8 +13,8 @@ use ludion_engine::{
 };
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
-use std::path::PathBuf;
 
 const STRINGS: &str = "format: 1
 kind: strings
@@ -129,39 +129,50 @@ fn probe(world: &mut World, ctx: &SystemCtx) {
         .push(ctx.game_frame.as_u64());
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-sequences-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("sequences-{name}"))
 }
 
-fn bare(name: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
-        .dialogue(DialogueConfig::default())
-        .sequences()
-        .doc_text("strings/en.yaml", STRINGS)
-        .doc_text("dialogue/main.yaml", DIALOGUE)
+/// A builder whose project root is a scratch folder.
+fn rooted(name: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder().project_root(dir.path());
+    dir.holding(builder)
 }
 
-fn game(name: &str) -> EngineBuilder {
-    bare(name)
-        .system("control", control)
-        .system("dialogue_update", dialogue_update)
-        .system("probe", probe)
-        .doc_text(BEAT, &beat("game"))
-        .doc_text(BEAT_SIM, &beat("sim"))
+fn bare(name: &str) -> Scratched<EngineBuilder> {
+    rooted(name).map(|builder| {
+        builder
+            .dialogue(DialogueConfig::default())
+            .sequences()
+            .doc_text("strings/en.yaml", STRINGS)
+            .doc_text("dialogue/main.yaml", DIALOGUE)
+    })
+}
+
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    bare(name).map(|builder| {
+        builder
+            .system("control", control)
+            .system("dialogue_update", dialogue_update)
+            .system("probe", probe)
+            .doc_text(BEAT, &beat("game"))
+            .doc_text(BEAT_SIM, &beat("sim"))
+    })
+}
+
+fn build(builder: Scratched<EngineBuilder>) -> Scratched<Engine> {
+    builder.map(|builder| builder.build().expect("the docs are valid"))
 }
 
 struct Beat {
-    engine: Engine,
+    engine: Scratched<Engine>,
     cam: EntityId,
     actor: EntityId,
     panel: EntityId,
 }
 
-fn scene(mut engine: Engine) -> Beat {
+fn scene(mut engine: Scratched<Engine>) -> Beat {
     engine
         .load_inline_scene("format: 1\nseed: 1\nentities: []\n")
         .unwrap();
@@ -190,7 +201,7 @@ fn scene(mut engine: Engine) -> Beat {
 }
 
 fn boot(name: &str) -> Beat {
-    scene(game(name).build().expect("the docs are valid"))
+    scene(build(game(name)))
 }
 
 fn play(beat: &mut Beat, key: &str) -> SequenceHandle {
@@ -532,9 +543,9 @@ fn runs_hash_identically_and_an_unused_opt_in_hashes_like_none() {
         let builder = if opted_in {
             game("quiet-in")
         } else {
-            Engine::builder().project_root(fresh_dir("quiet-out"))
+            rooted("quiet-out")
         };
-        let mut engine = builder.build().unwrap();
+        let mut engine = build(builder);
         engine
             .load_inline_scene("format: 1\nseed: 1\nentities: []\n")
             .unwrap();
@@ -553,15 +564,16 @@ fn runs_hash_identically_and_an_unused_opt_in_hashes_like_none() {
     assert_eq!(quiet(true), quiet(false));
 }
 
-fn failing(builder: EngineBuilder) -> String {
+fn failing(builder: Scratched<EngineBuilder>) -> String {
+    let (builder, _dir) = builder.into_parts();
     match builder.build() {
         Ok(_) => panic!("the build should have failed"),
         Err(error) => format!("{error:?}"),
     }
 }
 
-fn with_doc(name: &str, text: &str) -> EngineBuilder {
-    bare(name).doc_text("sequences/bad.yaml", text)
+fn with_doc(name: &str, text: &str) -> Scratched<EngineBuilder> {
+    bare(name).map(|builder| builder.doc_text("sequences/bad.yaml", text))
 }
 
 #[test]
@@ -693,9 +705,7 @@ tracks:
             "expected {expected} in: {message}"
         );
     }
-    let mut ok = with_doc("doc-ok", &format!("{head}length_ticks: 9\n"))
-        .build()
-        .unwrap();
+    let mut ok = build(with_doc("doc-ok", &format!("{head}length_ticks: 9\n")));
     assert!(ok.doc_validation_warnings().is_empty());
     let _ = &mut ok;
 }
@@ -793,25 +803,26 @@ const HOLD_KEY: &str = "sequences/hold.yaml";
 const HOLD_WAIT_KEY: &str = "sequences/hold_wait.yaml";
 
 /// The W1 game plus the hold and wait documents (a dialogue doc with a 20- and a 35-tick line).
-fn game_waits(name: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
-        .dialogue(DialogueConfig::default())
-        .sequences()
-        .doc_text("strings/en.yaml", STRINGS_WAIT)
-        .doc_text("dialogue/main.yaml", DIALOGUE_WAIT)
-        .system("dialogue_update", dialogue_update)
-        .system("probe", probe)
-        .doc_text(BEAT, &beat("game"))
-        .doc_text(WAIT_SHORT, &wait_line("short"))
-        .doc_text(WAIT_LONG, &wait_line("long"))
-        .doc_text(WAIT_REL, WAIT_RELEASE)
-        .doc_text(HOLD_KEY, HOLD)
-        .doc_text(HOLD_WAIT_KEY, HOLD_WAIT)
+fn game_waits(name: &str) -> Scratched<EngineBuilder> {
+    rooted(name).map(|builder| {
+        builder
+            .dialogue(DialogueConfig::default())
+            .sequences()
+            .doc_text("strings/en.yaml", STRINGS_WAIT)
+            .doc_text("dialogue/main.yaml", DIALOGUE_WAIT)
+            .system("dialogue_update", dialogue_update)
+            .system("probe", probe)
+            .doc_text(BEAT, &beat("game"))
+            .doc_text(WAIT_SHORT, &wait_line("short"))
+            .doc_text(WAIT_LONG, &wait_line("long"))
+            .doc_text(WAIT_REL, WAIT_RELEASE)
+            .doc_text(HOLD_KEY, HOLD)
+            .doc_text(HOLD_WAIT_KEY, HOLD_WAIT)
+    })
 }
 
 fn boot_waits(name: &str) -> Beat {
-    scene(game_waits(name).build().expect("the docs are valid"))
+    scene(build(game_waits(name)))
 }
 
 fn play_bare(beat: &mut Beat, key: &str) -> SequenceHandle {
@@ -1011,9 +1022,9 @@ fn unused_hold_and_wait_documents_hash_like_no_opt_in() {
         let builder = if opted_in {
             game_waits("quiet-waits-in")
         } else {
-            Engine::builder().project_root(fresh_dir("quiet-waits-out"))
+            rooted("quiet-waits-out")
         };
-        let mut engine = builder.build().unwrap();
+        let mut engine = build(builder);
         engine
             .load_inline_scene("format: 1\nseed: 1\nentities: []\n")
             .unwrap();
@@ -1135,10 +1146,7 @@ fn system_names(engine: &mut Engine) -> Vec<String> {
 
 #[test]
 fn sequences_without_a_scheduled_update_play() {
-    let mut engine = bare("unscheduled")
-        .doc_text(BEAT, &beat("game"))
-        .build()
-        .unwrap();
+    let mut engine = build(bare("unscheduled").map(|b| b.doc_text(BEAT, &beat("game"))));
     assert_eq!(
         system_names(&mut engine)[..2],
         ["path_follow", "sequence_update"]
@@ -1152,7 +1160,8 @@ fn sequences_without_a_scheduled_update_play() {
 #[test]
 fn a_game_scheduling_sequence_update_is_refused() {
     fn noop(_: &mut World, _: &SystemCtx) {}
-    let diagnostic = bare("refused")
+    let (builder, _dir) = bare("refused").into_parts();
+    let diagnostic = builder
         .system("sequence_update", noop)
         .build()
         .err()
@@ -1170,10 +1179,7 @@ fn a_game_scheduling_sequence_update_is_refused() {
 
 #[test]
 fn a_game_without_sequences_schedules_no_sequence_update() {
-    let mut engine = Engine::builder()
-        .project_root(fresh_dir("not-opted-in"))
-        .build()
-        .unwrap();
+    let mut engine = build(rooted("not-opted-in"));
     assert!(!system_names(&mut engine).contains(&"sequence_update".to_string()));
 }
 
@@ -1194,15 +1200,13 @@ mod wire {
 
     const STUCK: &str = "sequences/stuck.yaml";
 
-    fn wire_game(name: &str) -> EngineBuilder {
-        game(name).doc_text(
-            STUCK,
-            &beat("game").replace("length_ticks: 40", "length_ticks: 40\nskippable: false"),
-        )
+    fn wire_game(name: &str) -> Scratched<EngineBuilder> {
+        let stuck = beat("game").replace("length_ticks: 40", "length_ticks: 40\nskippable: false");
+        game(name).map(|builder| builder.doc_text(STUCK, &stuck))
     }
 
     fn wire_boot(name: &str) -> Beat {
-        scene(wire_game(name).build().expect("the docs are valid"))
+        scene(build(wire_game(name)))
     }
 
     fn roles(beat: &Beat) -> BTreeMap<String, EntityId> {
@@ -1478,12 +1482,9 @@ mod wire {
 
     #[test]
     fn a_seek_keeps_the_checkpoint_slots_and_checkpoint_restores_keep_the_stash() {
-        let mut beat = scene(
-            wire_game("wire-checkpoints")
-                .checkpoints(CheckpointConfig { max_slots: 2 })
-                .build()
-                .unwrap(),
-        );
+        let builder = wire_game("wire-checkpoints")
+            .map(|builder| builder.checkpoints(CheckpointConfig { max_slots: 2 }));
+        let mut beat = scene(build(builder));
         let player = wire_play(&mut beat, BEAT);
         run(&mut beat.engine, step_cmd(5)).unwrap();
         let slot = || CheckpointNameParams { name: "a".into() };
@@ -1526,7 +1527,7 @@ entities:
     fn a_recorded_play_seek_and_skip_session_replays_to_the_same_trace() {
         let dir = fresh_dir("wire-replay");
         let sink = Sink::default();
-        let mut engine = wire_game("wire-replay-live").build().unwrap();
+        let mut engine = build(wire_game("wire-replay-live"));
         engine.load_inline_scene(NAMED).unwrap();
         engine.set_recording(sink.clone()).unwrap();
         let ids = BTreeMap::from([
@@ -1552,7 +1553,8 @@ entities:
         .unwrap();
         engine.stop_recording().unwrap();
         let bytes = sink.0.lock().unwrap().clone();
-        let replayed = replay_hashes_with(wire_game("wire-replay-again"), &bytes, &dir).unwrap();
+        let (again, _again_dir) = wire_game("wire-replay-again").into_parts();
+        let replayed = replay_hashes_with(again, &bytes, &dir).unwrap();
         assert_eq!(replayed, live);
     }
 }

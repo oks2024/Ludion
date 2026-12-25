@@ -5,7 +5,8 @@
 use ludion_engine::{Engine, EngineBuilder};
 use ludion_protocol::command::AssetReloadParams;
 use ludion_protocol::{Command, ResponseBody};
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 const MAP: &str = "\
 format: 1
@@ -22,14 +23,8 @@ actions:
 const MALFORMED: &str = "format: 1\nkind: input-bindings\nactions: [\nx: \"a\n";
 const MALFORMED_SETTINGS: &str = "format: 1\nkind: settings\naudio: [\nx: \"a\n";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-save-dir-walk-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("save-dir-walk-{name}"))
 }
 
 fn write(root: &Path, rel: &str, text: &str) {

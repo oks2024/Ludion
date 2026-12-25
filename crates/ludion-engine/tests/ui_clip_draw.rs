@@ -4,6 +4,7 @@
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::ui::ui_hit;
 use ludion_engine::{FrameSize, render_scene};
+use ludion_testkit::ScratchDir;
 
 const VIEWPORT: (u32, u32) = (960, 540);
 
@@ -80,13 +81,7 @@ fn render(
     ludion_ecs::World,
     Vec<ludion_core::ids::EntityId>,
 )> {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-ui-clip-draw-{}-{}",
-        std::process::id(),
-        scene.len()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new(&format!("ui-clip-draw-{}", scene.len()));
     let path = dir.join("scene.yaml");
     std::fs::write(&path, scene).unwrap();
     let outcome = match render_scene(&path, FrameSize::native(VIEWPORT.0, VIEWPORT.1), false) {

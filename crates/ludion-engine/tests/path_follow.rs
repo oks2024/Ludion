@@ -4,7 +4,8 @@
 //! spawned at runtime moves like an authored one). Everything goes through the public surface — a
 //! scene document, `EngineBuilder`, the ordinary sim step — over a path file written to a temp root.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::{ScratchDir, Scratched};
+use std::path::Path;
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -150,10 +151,8 @@ entities:
       Transform: {}
 ";
 
-fn fixture_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-path-follow-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("path-follow-{tag}"));
     std::fs::write(dir.join("lift.path.yaml"), LIFT).unwrap();
     dir
 }
@@ -706,7 +705,7 @@ fn record_motion(world: &mut World, ctx: &SystemCtx) {
         .push((ctx.frame.as_u64(), motion, translation));
 }
 
-fn extra_paths(tag: &str) -> PathBuf {
+fn extra_paths(tag: &str) -> ScratchDir {
     let root = fixture_root(tag);
     std::fs::write(root.join("ring.path.yaml"), RING).unwrap();
     std::fs::write(root.join("rise.path.yaml"), RISE).unwrap();
@@ -1038,7 +1037,12 @@ entities:
 }
 
 /// An engine on `scene` over the `LIFT` root plus `extra` `(file, text)` paths, `ticks` in.
-fn oriented_engine(tag: &str, extra: &[(&str, &str)], scene: &str, ticks: u64) -> Engine {
+fn oriented_engine(
+    tag: &str,
+    extra: &[(&str, &str)],
+    scene: &str,
+    ticks: u64,
+) -> Scratched<Engine> {
     let root = fixture_root(tag);
     for (file, text) in extra {
         std::fs::write(root.join(file), text).unwrap();
@@ -1046,7 +1050,7 @@ fn oriented_engine(tag: &str, extra: &[(&str, &str)], scene: &str, ticks: u64) -
     let mut engine = game(&root).build().expect("the game builds");
     engine.load_inline_scene(scene).expect("the scene loads");
     advance(&mut engine, ticks);
-    engine
+    root.holding(engine)
 }
 
 fn rotation_of(engine: &Engine, name: &str) -> [f32; 3] {
@@ -1375,13 +1379,14 @@ fn assert_restore_resumes(before: &mut Engine, resumed: &mut Engine, reference: 
     }
 }
 
-fn late_follower(tag: &str) -> Engine {
-    let mut engine = game(&fixture_root(tag))
+fn late_follower(tag: &str) -> Scratched<Engine> {
+    let dir = fixture_root(tag);
+    let mut engine = game(&dir)
         .system("spawn_follower", spawn_follower)
         .build()
         .unwrap();
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
-    engine
+    dir.holding(engine)
 }
 
 #[test]
@@ -1425,15 +1430,16 @@ fn swap_followers(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn swapping(tag: &str) -> Engine {
-    let mut engine = game(&fixture_root(tag))
+fn swapping(tag: &str) -> Scratched<Engine> {
+    let dir = fixture_root(tag);
+    let mut engine = game(&dir)
         .system("swap_followers", swap_followers)
         .build()
         .unwrap();
     engine
         .load_inline_scene(&scene("lift.path.yaml", METRE_PER_TICK, "loop", 0.0))
         .unwrap();
-    engine
+    dir.holding(engine)
 }
 
 #[test]
@@ -1465,15 +1471,13 @@ fn descend(world: &mut World, ctx: &SystemCtx) {
         .phase = 8.0 - 0.25 * frame as f32;
 }
 
-fn descending(tag: &str) -> Engine {
-    let mut engine = game(&fixture_root(tag))
-        .system("descend", descend)
-        .build()
-        .unwrap();
+fn descending(tag: &str) -> Scratched<Engine> {
+    let dir = fixture_root(tag);
+    let mut engine = game(&dir).system("descend", descend).build().unwrap();
     let scene = scene("lift.path.yaml", 0.0, "loop", 8.0)
         .replace("        phase: 8", "        orient: yaw\n        phase: 8");
     engine.load_inline_scene(&scene).unwrap();
-    engine
+    dir.holding(engine)
 }
 
 fn yaw_of(engine: &Engine) -> [f32; 3] {
@@ -1500,7 +1504,8 @@ fn a_restore_during_a_held_reverse_keeps_a_speed_zero_followers_facing() {
 
 #[test]
 fn a_world_without_a_follower_snapshots_without_follower_motions() {
-    let mut engine = game(&fixture_root("no-motions")).build().unwrap();
+    let dir = fixture_root("no-motions");
+    let mut engine = game(&dir).build().unwrap();
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
     live(&mut engine, 3);
     let snapshot = match engine.execute(Command::EngineSnapshot).unwrap().body {

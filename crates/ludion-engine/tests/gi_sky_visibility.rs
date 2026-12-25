@@ -17,6 +17,7 @@
 //! process id + a monotonic counter) — a shared temp path between two tests in one binary caused an
 //! intermittent P0 flake in `model_sheet`; this file never repeats that mistake.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,16 +58,13 @@ fn render_fixture(test: &str, scene: &Path, w: u32, h: u32) -> Option<RenderOutc
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A scratch directory, unique per instance, removed on drop (including when a mid-test assertion
-/// panics).
-struct Fixture(PathBuf);
+/// A scratch directory, unique per instance, removed on drop unless the test fails.
+struct Fixture(ScratchDir);
 
 impl Fixture {
     fn new(tag: &str) -> Self {
         let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("ludion-gi-sky-{tag}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create fixture directory");
+        let dir = ScratchDir::new(&format!("gi-sky-{tag}-{n}"));
         Fixture(dir)
     }
 
@@ -75,12 +73,6 @@ impl Fixture {
         let path = self.0.join(name);
         std::fs::write(&path, source).expect("write fixture scene");
         path
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -372,7 +364,7 @@ fn needs_gpu_the_interior_darkens_while_the_exterior_holds() {
     // Non-vacuity: the bake actually built a real probe lattice (not the 1x1x1 fallback), on both
     // authored strengths — the same grid either way, since `sky_visibility` never changes the
     // voxelization signature.
-    let count = gi_lattice(&source_off, fixture.0.as_path()).expect("the fixture bakes a lattice");
+    let count = gi_lattice(&source_off, fixture.0.path()).expect("the fixture bakes a lattice");
     assert!(
         count.iter().all(|&c| c >= 2) && count.iter().product::<u32>() > 8,
         "the probe lattice must be a real volume, not the fallback; it was {count:?}"

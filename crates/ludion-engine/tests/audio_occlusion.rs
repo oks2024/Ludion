@@ -9,6 +9,7 @@ use ludion_engine::{
     AudioCategory, AudioEvent, AudioMessage, AudioOcclusion, AudioQueue, Engine, LoopId,
 };
 use ludion_physics::QueryFilter;
+use ludion_testkit::{ScratchDir, Scratched};
 
 const CAMERA: EntityId = EntityId::new(0, 0);
 const SOURCE: EntityId = EntityId::new(1, 0);
@@ -66,22 +67,21 @@ fn wav(frames: usize) -> Vec<u8> {
 }
 
 /// A scratch project root unique to this process and `name`, holding `long.wav` (4 s).
-fn root(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-occlusion-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn root(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("occlusion-{name}"));
     std::fs::write(dir.join("long.wav"), wav(176_400)).unwrap();
     dir
 }
 
-fn occ_engine(name: &str, occlusion: Option<AudioOcclusion>, scene: &str) -> Engine {
-    let mut builder = Engine::builder().project_root(root(name));
+fn occ_engine(name: &str, occlusion: Option<AudioOcclusion>, scene: &str) -> Scratched<Engine> {
+    let dir = root(name);
+    let mut builder = Engine::builder().project_root(dir.path());
     if let Some(occlusion) = occlusion {
         builder = builder.audio_occlusion(occlusion);
     }
     let mut engine = builder.build().expect("engine builds");
     engine.load_inline_scene(scene).expect("scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn advance(engine: &mut Engine, ticks: u32) {

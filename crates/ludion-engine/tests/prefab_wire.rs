@@ -1,7 +1,8 @@
 //! `prefab.spawn` over the command layer: the reply shape, all-or-nothing refusals, and the replay
 //! gate (the text is recorded before the command, so a replay survives a changed or deleted file).
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::ids::EntityId;
@@ -102,10 +103,8 @@ entities:
       Transform: {}
 ";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-prefab-wire-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-wire-{tag}"));
     std::fs::write(dir.join(PATH), V1).unwrap();
     dir
 }
@@ -262,7 +261,6 @@ fn the_reply_lists_the_parts_in_order_with_names_placement_and_instance_links() 
     let matches = query(&mut bare, true);
     let lid = matches.iter().find(|m| m.entity == ids[1]).unwrap();
     assert_eq!(lid.world.as_ref().unwrap().translation, [1.0, 1.0, 0.0]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -285,7 +283,6 @@ fn a_refused_spawn_changes_nothing() {
         assert_eq!(engine.world_hash().unwrap(), hash, "{path}");
         assert_eq!(query(&mut engine, false).len(), count, "{path}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -309,7 +306,6 @@ fn a_spawn_despawn_spawn_session_replays_from_a_changed_and_a_deleted_prefab() {
     assert_eq!(replay(&root, &bytes), live, "a changed prefab file");
     std::fs::remove_file(root.join(PATH)).unwrap();
     assert_eq!(replay(&root, &bytes), live, "a deleted prefab file");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -337,7 +333,6 @@ fn a_paused_spawn_records_its_text_before_the_command() {
         })
         .expect("the spawn is recorded");
     assert!(text < command, "text {text} must precede command {command}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -360,5 +355,4 @@ fn a_recorded_spawn_without_its_text_diverges_instead_of_reading_disk() {
         replay_hashes_with(game(&root), &stripped, &root).expect_err("the spawn is refused");
     assert_eq!(refused.code.to_string(), "L1230");
     assert!(live.len() > 3, "the live run spawned");
-    let _ = std::fs::remove_dir_all(&root);
 }

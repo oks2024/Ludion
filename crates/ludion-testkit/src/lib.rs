@@ -23,6 +23,7 @@
 //! the test drove and on a recorded session.
 //! [`sequence::sequence_trace`] steps an engine and returns the text log of what its sequences did
 //! (keys, events, ends, waits), the sequence counterpart of [`audio`]'s stream.
+//! [`ScratchDir`] is the temporary folder a test works in; it removes itself.
 //!
 //! [`stats::image_stats`] answers the other image question — not "did this frame change?" but "does
 //! this frame carry a *defect*?", with no reference image at all: [`ImageStats`] scores quantization
@@ -76,6 +77,7 @@ pub mod driver;
 pub mod golden;
 pub mod imports;
 pub mod report;
+pub mod scratch;
 pub mod sequence;
 pub mod sim_assert;
 pub mod spelling;
@@ -95,6 +97,7 @@ pub use golden::{
 pub use image::DecodedImage;
 pub use imports::{missing_derived_imports, require_derived_imports};
 pub use report::DiffReport;
+pub use scratch::{ScratchDir, Scratched};
 pub use sim_assert::{assert_hash_sequences_match, assert_reaches, hash_sequence, run_until};
 pub use spelling::assert_saves_respell_nothing;
 pub use ssim::{Comparison, MaskedSsim, TileDiff, TileGrid, TileRect, compare, masked_ssim};

@@ -11,10 +11,11 @@ use ludion_engine::{DocStore, Engine, EngineBuilder, Profile, SceneSwitch};
 use ludion_protocol::command::{EngineRestoreParams, SceneLoadParams, SimStepParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The `weapon` doc: one tunable number.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -114,9 +115,8 @@ fn game(root: &Path) -> EngineBuilder {
         .project_root(root)
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-rebuild-tx-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("rebuild-tx-{name}"));
     std::fs::create_dir_all(dir.join("weapons")).unwrap();
     std::fs::write(dir.join(KEY), DOC_V1).unwrap();
     std::fs::write(dir.join("cellar.yaml"), CELLAR).unwrap();
@@ -128,13 +128,13 @@ fn write_doc(root: &Path, text: &str) {
 }
 
 /// A booted hub with its recording armed to an in-memory sink.
-fn booted(name: &str) -> (Engine, PathBuf, SharedSink) {
+fn booted(name: &str) -> (ScratchDir, Engine, SharedSink) {
     let dir = fresh_dir(name);
     let mut engine = game(&dir).build().expect("boots");
     engine.load_inline_scene(HUB).unwrap();
     let sink = SharedSink::default();
     engine.set_recording(sink.clone()).unwrap();
-    (engine, dir, sink)
+    (dir, engine, sink)
 }
 
 #[derive(Clone, Default)]
@@ -195,7 +195,7 @@ fn step(engine: &mut Engine, ticks: u64) {
 
 #[test]
 fn a_switch_onto_a_broken_doc_is_rejected_and_the_old_district_stays_live() {
-    let (mut engine, dir, sink) = booted("switch");
+    let (dir, mut engine, sink) = booted("switch");
     engine.advance_live(); // frame 0
     engine.advance_live(); // frame 1
     let hub_text = engine.scene_text().unwrap();
@@ -232,7 +232,7 @@ fn a_switch_onto_a_broken_doc_is_rejected_and_the_old_district_stays_live() {
 
 #[test]
 fn a_scene_load_onto_a_broken_doc_leaves_the_engine_untouched() {
-    let (mut engine, dir, _sink) = booted("load");
+    let (dir, mut engine, _sink) = booted("load");
     step(&mut engine, 1);
     let hash = engine.world_hash().unwrap();
     let seed = engine.seed();
@@ -255,7 +255,7 @@ fn a_scene_load_onto_a_broken_doc_leaves_the_engine_untouched() {
 
 #[test]
 fn a_restore_onto_a_broken_doc_leaves_the_engine_untouched() {
-    let (mut engine, dir, _sink) = booted("restore");
+    let (dir, mut engine, _sink) = booted("restore");
     step(&mut engine, 1);
     let snapshot = match engine.execute(Command::EngineSnapshot).unwrap().body {
         ResponseBody::Snapshot { snapshot } => snapshot,
@@ -278,7 +278,7 @@ fn a_restore_onto_a_broken_doc_leaves_the_engine_untouched() {
 
 #[test]
 fn a_repaired_doc_lets_the_next_switch_through() {
-    let (mut engine, dir, sink) = booted("repaired");
+    let (dir, mut engine, sink) = booted("repaired");
     engine.advance_live(); // frame 0
     engine.advance_live(); // frame 1
     write_doc(&dir, DOC_BAD);
@@ -321,7 +321,7 @@ fn keyframe_frames(bytes: &[u8]) -> Vec<u64> {
 
 #[test]
 fn a_load_that_rewinds_the_frame_keeps_the_keyframe_cadence() {
-    let (mut engine, _dir, sink) = booted("keyframes");
+    let (_dir, mut engine, sink) = booted("keyframes");
     step(&mut engine, 301); // a keyframe at frame 301, after the opening one at 0
     engine
         .execute(Command::SceneLoad(SceneLoadParams {

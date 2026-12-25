@@ -14,7 +14,8 @@
 //!
 //! The fixture is a one-cell assembly in a scratch directory.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::{GameClock, SimTime, TickRate};
@@ -82,10 +83,8 @@ const STEP_X: Keys = &[(0.0, [0.0; 3]), (1.0, [4.0, 0.0, 0.0])];
 /// The assembly with a clip per behaviour under test and three 1D blends: `stride` over two looped
 /// `$root` clips (points at 0 and 2), `mixed` over a `$root` clip and one without (0 and 2), and
 /// `still` over two without.
-pub(crate) fn project(name: &str, with_root: bool) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-root-motion-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(crate) fn project(name: &str, with_root: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("root-motion-{name}"));
     fn walk(keys: Keys<'_>, with_root: bool) -> Option<(Keys<'_>, Keys<'_>)> {
         with_root.then_some((keys, &[]))
     }
@@ -272,7 +271,7 @@ fn consume(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn build(name: &str, with_root: bool, text: &str, driver: Option<Driver>) -> (Engine, PathBuf) {
+fn build(name: &str, with_root: bool, text: &str, driver: Option<Driver>) -> (ScratchDir, Engine) {
     build_scheduled(name, with_root, text, None, true, driver)
 }
 
@@ -285,9 +284,9 @@ fn build_scheduled(
     writer: Option<Driver>,
     clocked: bool,
     driver: Option<Driver>,
-) -> (Engine, PathBuf) {
+) -> (ScratchDir, Engine) {
     let root = project(name, with_root);
-    let mut builder = Engine::builder().project_root(&root);
+    let mut builder = Engine::builder().project_root(&*root);
     if let Some(writer) = writer {
         builder = builder
             .system("writer", writer)
@@ -308,7 +307,7 @@ fn build_scheduled(
     }
     let mut engine = builder.build().expect("the game builds");
     engine.load_inline_scene(text).expect("the scene loads");
-    (engine, root)
+    (root, engine)
 }
 
 fn step(engine: &mut Engine, ticks: u64) {
@@ -338,19 +337,18 @@ fn a_one_shot_sums_to_the_authored_travel_times_the_scale() {
         "lunge",
         "        scale:\n          - 2.0\n          - 1.0\n          - 3.0\n",
     ));
-    let (mut engine, root) = build("one-shot", true, &text, Some(consume));
+    let (_root, mut engine) = build("one-shot", true, &text, Some(consume));
     step(&mut engine, 90);
     let s = seen(&engine);
     close(s.sum[0], 0.0, "x");
     close(s.sum[1], 0.0, "y is never driven");
     close(s.sum[2], -8.0 * 3.0, "z over the whole clip");
     close(s.yaw, 0.0, "no yaw authored");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_loop_over_two_and_a_half_cycles_sums_whole_cycles_plus_the_half() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "loop",
         true,
         &scene(&runner("a", "loopwalk", "")),
@@ -358,12 +356,11 @@ fn a_loop_over_two_and_a_half_cycles_sums_whole_cycles_plus_the_half() {
     );
     step(&mut engine, 76);
     close(seen(&engine).sum[2], -4.0 * 2.5, "2.5 cycles of -4");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_turn_then_walk_ends_where_the_analytic_path_does() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "turn",
         true,
         &scene(&runner("a", "turnwalk", "")),
@@ -379,7 +376,6 @@ fn a_turn_then_walk_ends_where_the_analytic_path_does() {
         std::f64::consts::FRAC_PI_2,
         "the authored 90 degrees",
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// Crossfades into `into` at game tick 10.
@@ -401,7 +397,7 @@ fn from_lunge_into_sidestep(world: &mut World, ctx: &SystemCtx) {
 
 #[test]
 fn a_fade_from_a_clip_without_root_gives_the_fade_weight_times_the_incoming_travel() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "fade-in",
         true,
         &scene(&runner("a", "idle", "")),
@@ -426,12 +422,11 @@ fn a_fade_from_a_clip_without_root_gives_the_fade_weight_times_the_incoming_trav
         }
     }
     assert_eq!(checked, 29);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_fade_between_two_root_clips_blends_both_sides() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "fade-both",
         true,
         &scene(&runner("a", "lunge", "")),
@@ -452,12 +447,11 @@ fn a_fade_between_two_root_clips_blends_both_sides() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_blend_with_root_points_reads_some() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "blend-some",
         true,
         &scene(&runner("a", "stride", "")),
@@ -471,7 +465,6 @@ fn a_blend_with_root_points_reads_some() {
         assert_eq!(rm.weight, 1.0);
     }
     assert!(s.sum[2] < -1.0, "the blend travels: {:?}", s.sum);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -479,7 +472,7 @@ fn an_unknown_clip_a_non_assembly_mesh_and_a_blend_without_root_read_none() {
     let mut entities = runner("still", "still", "");
     entities.push_str(&runner("unknown", "nope", ""));
     entities.push_str("  - name: cube\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - 0.0\n          - 0.0\n      Mesh:\n        shape: cube\n      Animation:\n        clip: lunge\n");
-    let (mut engine, root) = build("none", true, &scene(&entities), Some(consume));
+    let (_root, mut engine) = build("none", true, &scene(&entities), Some(consume));
     step(&mut engine, 10);
     let s = seen(&engine);
     assert_eq!(s.records.len(), 30, "every entity is read every tick");
@@ -488,7 +481,6 @@ fn an_unknown_clip_a_non_assembly_mesh_and_a_blend_without_root_read_none() {
         "{:?}",
         s.records
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn blend_clock(engine: &Engine) -> &BlendClock {
@@ -509,19 +501,18 @@ fn a_blend_on_one_point_sums_that_clips_travel() {
     // Two seconds are 2 cycles of `stride_a` (8 each) or 4 of `stride_b` (4 each).
     for (name, param) in [("point-a", 0.0), ("point-b", 2.0)] {
         let text = scene(&blend_runner("a", "stride", param));
-        let (mut engine, root) = build(name, true, &text, Some(consume));
+        let (_root, mut engine) = build(name, true, &text, Some(consume));
         step(&mut engine, 121);
         let z = seen(&engine).sum[2];
         // `blend_clocks` integrates the `f32` step, 5e-8 off a sixtieth.
         assert!((z - -16.0).abs() < 2e-6, "{name}: {z}");
-        let _ = std::fs::remove_dir_all(root);
     }
 }
 
 #[test]
 fn a_blend_between_points_sums_weight_times_phase_times_cycle_travel() {
     let text = scene(&blend_runner("a", "stride", 0.5));
-    let (mut engine, root) = build("mid", true, &text, Some(consume));
+    let (_root, mut engine) = build("mid", true, &text, Some(consume));
     step(&mut engine, 121);
     // The clock started at phase 0.
     let delta_phase = blend_clock(&engine).phase;
@@ -529,7 +520,6 @@ fn a_blend_between_points_sums_weight_times_phase_times_cycle_travel() {
     let expected = delta_phase * (0.75 * -8.0 + 0.25 * -4.0);
     let z = seen(&engine).sum[2];
     assert!((z - expected).abs() < 1e-6, "{z} vs {expected}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The `(prev, phase, params[0])` of every tick's clock, as the root system finds it.
@@ -573,7 +563,7 @@ fn change_params(world: &mut World, ctx: &SystemCtx) {
 #[test]
 fn a_params_change_mid_run_tiles() {
     let text = scene(&blend_runner("a", "stride", 0.0));
-    let (mut engine, root) = build_scheduled(
+    let (_root, mut engine) = build_scheduled(
         "params",
         true,
         &text,
@@ -592,13 +582,12 @@ fn a_params_change_mid_run_tiles() {
     }
     let z = seen(&engine).sum[2];
     assert!((z - expected).abs() < 1e-5, "{z} vs {expected}");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_partly_rooted_blend_weighs_only_its_root_points() {
     let text = scene(&blend_runner("a", "mixed", 0.5));
-    let (mut engine, root) = build("mixed", true, &text, Some(consume));
+    let (_root, mut engine) = build("mixed", true, &text, Some(consume));
     step(&mut engine, 61);
     let s = seen(&engine);
     for (tick, _, rm) in &s.records {
@@ -608,7 +597,6 @@ fn a_partly_rooted_blend_weighs_only_its_root_points() {
     // Only `stride_a` travels: its 8 voxels a cycle at weight 0.75.
     let expected = 0.75 * -8.0 * blend_clock(&engine).phase;
     close(s.sum[2], expected, "z");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn idle_into_stride(world: &mut World, ctx: &SystemCtx) {
@@ -625,7 +613,7 @@ fn stride_into_idle(world: &mut World, ctx: &SystemCtx) {
 
 #[test]
 fn a_fade_from_a_clip_into_a_blend_weighs_the_incoming_share() {
-    let (mut engine, root) = build_scheduled(
+    let (_root, mut engine) = build_scheduled(
         "clip-into-blend",
         true,
         &scene(&runner("a", "idle", "")),
@@ -652,12 +640,11 @@ fn a_fade_from_a_clip_into_a_blend_weighs_the_incoming_share() {
         }
     }
     assert_eq!(checked, 29);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_fade_from_a_blend_moves_the_outgoing_side_on_its_carried_phase() {
-    let (mut engine, root) = build_scheduled(
+    let (_root, mut engine) = build_scheduled(
         "blend-into-clip",
         true,
         &scene(&runner("a", "stride", "")),
@@ -687,9 +674,8 @@ fn a_fade_from_a_blend_moves_the_outgoing_side_on_its_carried_phase() {
         }
     }
     assert_eq!(checked, 29);
-    let _ = std::fs::remove_dir_all(root);
 
-    let (mut engine, root) = build_scheduled(
+    let (_root, mut engine) = build_scheduled(
         "blend-into-idle",
         true,
         &scene(&runner("a", "stride", "")),
@@ -707,18 +693,16 @@ fn a_fade_from_a_blend_moves_the_outgoing_side_on_its_carried_phase() {
             assert!(rm.is_none(), "the fade is over at tick {tick}");
         }
     }
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn without_blend_clocks_the_stateless_window_still_tiles() {
     let text = scene(&blend_runner("a", "stride", 1.0));
-    let (mut engine, root) = build_scheduled("stateless", true, &text, None, false, Some(consume));
+    let (_root, mut engine) = build_scheduled("stateless", true, &text, None, false, Some(consume));
     step(&mut engine, 121);
     assert!(seen(&engine).clock.is_none());
     // At 1.0 the shared phase runs 1.5 cycles a second at 6 voxels each.
     close(seen(&engine).sum[2], -18.0, "two seconds of the blend");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn hold_20_to_29_then_slow(world: &mut World, ctx: &SystemCtx) {
@@ -735,7 +719,7 @@ fn hold_20_to_29_then_slow(world: &mut World, ctx: &SystemCtx) {
 
 #[test]
 fn a_held_frame_reads_zero_and_a_scaled_clock_still_tiles() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "clock",
         true,
         &scene(&runner("a", "lunge", "")),
@@ -759,12 +743,11 @@ fn a_held_frame_reads_zero_and_a_scaled_clock_still_tiles() {
         -8.0,
         "held and slowed, the clip still travels its full distance once",
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn a_held_blend_reads_zero_and_a_scaled_clock_still_tiles() {
-    let (mut engine, root) = build(
+    let (_root, mut engine) = build(
         "blend-clock",
         true,
         &scene(&runner("a", "stride", "")),
@@ -787,7 +770,6 @@ fn a_held_blend_reads_zero_and_a_scaled_clock_still_tiles() {
         -8.0 * blend_clock(&engine).phase,
         "the sum follows the phase",
     );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -802,12 +784,10 @@ fn blend_sums_and_hash_traces_match_at_1_and_8_threads() {
         .into_iter()
         .map(|n| {
             ludion_core::par::with_threads(n, || {
-                let (mut engine, root) =
+                let (_root, mut engine) =
                     build(&format!("blend-threads{n}"), true, &text, Some(consume));
                 let trace = trace_of(&mut engine, 30);
-                let out = (trace, bits(seen(&engine)));
-                let _ = std::fs::remove_dir_all(root);
-                out
+                (trace, bits(seen(&engine)))
             })
         })
         .collect();
@@ -871,12 +851,10 @@ fn sums_and_hash_traces_match_at_1_and_8_threads() {
         .into_iter()
         .map(|n| {
             ludion_core::par::with_threads(n, || {
-                let (mut engine, root) =
+                let (_root, mut engine) =
                     build(&format!("threads{n}"), true, &many(40), Some(consume));
                 let trace = trace_of(&mut engine, 30);
-                let out = (trace, bits(seen(&engine)));
-                let _ = std::fs::remove_dir_all(root);
-                out
+                (trace, bits(seen(&engine)))
             })
         })
         .collect();
@@ -903,10 +881,9 @@ fn matrices_at(engine: &Engine, tick: u64) -> Vec<[u32; 16]> {
 fn an_unconsumed_root_track_moves_neither_the_matrices_nor_the_hash() {
     let text = scene(&runner("a", "turnwalk", ""));
     let run = |name: &str, with_root: bool| {
-        let (mut engine, root) = build(name, with_root, &text, None);
+        let (_root, mut engine) = build(name, with_root, &text, None);
         let trace = trace_of(&mut engine, 45);
         let matrices = matrices_at(&engine, 45);
-        let _ = std::fs::remove_dir_all(root);
         (trace, matrices)
     };
     let (with_root, without) = (run("inert-with", true), run("inert-without", false));

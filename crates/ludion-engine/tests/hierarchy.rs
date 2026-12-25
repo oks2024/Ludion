@@ -2,7 +2,7 @@
 //! world walk against a flat `f64` oracle, shear, roots staying bit-identical, and the three
 //! malformed chains degrading with one diagnostic each.
 
-use std::path::PathBuf;
+use ludion_testkit::ScratchDir;
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -260,11 +260,9 @@ fn log_lines(mut engine: Engine, ticks: u64) -> Vec<LogEvent> {
 
 #[test]
 fn malformed_chains_report_once_and_never_hang() {
-    let root: PathBuf =
-        std::env::temp_dir().join(format!("ludion-hierarchy-faults-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = ScratchDir::new("hierarchy-faults");
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(root.path())
         .system("build_faults", build_faults)
         .build()
         .expect("the game builds");

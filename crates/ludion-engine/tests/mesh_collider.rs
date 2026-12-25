@@ -15,18 +15,15 @@ use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::{Channel, Command, ResponseBody};
 use ludion_scene::MeshDocument;
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MESH: &str = "meshes/floor.mesh.yaml";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-mesh-collider-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("mesh-collider-{name}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     dir
 }
@@ -81,15 +78,16 @@ fn ball_y(engine: &Engine) -> f32 {
         .translation[1]
 }
 
-fn booted(name: &str, floor_y: f64) -> (Engine, PathBuf) {
+fn booted(name: &str, floor_y: f64) -> (Scratched<Engine>, PathBuf) {
     let dir = fresh_dir(name);
     write_floor(&dir, floor_y);
     let mut engine = Engine::builder()
-        .project_root(dir.clone())
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine.load_inline_scene(&scene()).unwrap();
-    (engine, dir)
+    let path = dir.path().to_path_buf();
+    (dir.holding(engine), path)
 }
 
 #[test]
@@ -161,7 +159,8 @@ fn a_restore_beside_an_edited_mesh_rebuilds_the_floor() {
 }
 
 /// The `log`-channel lines a live session emits over `ticks` ticks.
-fn log_lines(mut engine: Engine, ticks: u64) -> Vec<LogEvent> {
+fn log_lines(engine: Scratched<Engine>, ticks: u64) -> Vec<LogEvent> {
+    let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");
@@ -210,9 +209,12 @@ fn l1212_records(name: &str, text: Option<&str>) -> Vec<LogEvent> {
     if let Some(text) = text {
         std::fs::write(dir.join(MESH), text).unwrap();
     }
-    let mut engine = Engine::builder().project_root(dir).build().expect("boots");
+    let mut engine = Engine::builder()
+        .project_root(dir.path())
+        .build()
+        .expect("boots");
     engine.load_inline_scene(&scene()).unwrap();
-    log_lines(engine, 5)
+    log_lines(dir.holding(engine), 5)
         .into_iter()
         .filter(|line| {
             line.diagnostic
@@ -226,7 +228,7 @@ fn l1212_records(name: &str, text: Option<&str>) -> Vec<LogEvent> {
 fn a_missing_mesh_document_refuses_the_load_and_keeps_the_prior_world() {
     let dir = fresh_dir("refused");
     let mut engine = Engine::builder()
-        .project_root(dir.clone())
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine
@@ -251,7 +253,10 @@ fn a_missing_mesh_document_refuses_the_load_and_keeps_the_prior_world() {
 #[test]
 fn a_scene_without_a_physics_block_loads_with_a_missing_collider_mesh() {
     let dir = fresh_dir("no-physics");
-    let mut engine = Engine::builder().project_root(dir).build().expect("boots");
+    let mut engine = Engine::builder()
+        .project_root(dir.path())
+        .build()
+        .expect("boots");
     let text = scene().replace("physics:\n  space: free\n", "");
     engine.load_inline_scene(&text).expect("loads as before");
 }
@@ -312,7 +317,7 @@ kind: [
 }
 
 /// A tagged floor: triangle 0 (`x + z < 0`) is `concrete`, triangle 1 is `metal_grate`.
-fn tagged_scene_and_floor(name: &str) -> (Engine, PathBuf) {
+fn tagged_scene_and_floor(name: &str) -> (Scratched<Engine>, PathBuf) {
     let dir = fresh_dir(name);
     let doc = MeshDocument {
         positions: vec![
@@ -334,11 +339,12 @@ fn tagged_scene_and_floor(name: &str) -> (Engine, PathBuf) {
          - name: floor\n    components:\n      Transform: {{}}\n      Collider:\n        shape:\n          mesh:\n            path: {MESH}\n        body: static\n"
     );
     let mut engine = Engine::builder()
-        .project_root(dir.clone())
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine.load_inline_scene(&scene).unwrap();
-    (engine, dir)
+    let path = dir.path().to_path_buf();
+    (dir.holding(engine), path)
 }
 
 fn surface_names_at(engine: &Engine) -> [Option<String>; 2] {
@@ -391,6 +397,7 @@ fn a_restored_engine_answers_mesh_tags_before_its_first_step() {
 #[test]
 fn a_collider_mesh_naming_an_undeclared_surface_is_an_l1697_warning() {
     let (engine, dir) = tagged_scene_and_floor("tags-undeclared");
+    let (engine, _scratch) = engine.into_parts();
     drop(engine);
     let source = std::fs::read_to_string(dir.join(MESH))
         .unwrap()

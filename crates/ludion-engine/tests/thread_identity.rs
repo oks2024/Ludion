@@ -10,6 +10,7 @@
 //! `--full`/CI lane as the rest of the thread-identity corpus rather than the default lane. Run via
 //! `cargo nextest run -p ludion-engine -E 'binary(thread_identity)' --run-ignored ignored-only`.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::par;
@@ -282,15 +283,10 @@ fn prefab_trace(root: &Path) -> Vec<u64> {
 #[ignore = "thread-identity gate; run via check.mjs --full or CI"]
 fn prefab_spawn_hashes_are_thread_count_invariant() {
     // Written once, before any thread spawns: the three runs only read it.
-    let root = std::env::temp_dir().join(format!(
-        "ludion-thread-identity-prefab-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new("thread-identity-prefab");
     std::fs::create_dir_all(root.join("prefabs")).unwrap();
     std::fs::write(root.join(PREFAB_PATH), CHAIN_PREFAB).unwrap();
     assert_traces_invariant("the prefab spawn/despawn churn", || prefab_trace(&root));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Two `chain` instances, one shifted: the nested case.
@@ -404,11 +400,7 @@ fn instance_trace(root: &Path) -> (Vec<u64>, String) {
 #[ignore = "thread-identity gate; run via check.mjs --full or CI"]
 fn prefab_scene_hashes_are_thread_count_invariant() {
     // Written once, before any thread spawns: the three runs only read it.
-    let root = std::env::temp_dir().join(format!(
-        "ludion-thread-identity-prefab-scene-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new("thread-identity-prefab-scene");
     std::fs::create_dir_all(root.join("prefabs")).unwrap();
     std::fs::write(root.join(PREFAB_PATH), CHAIN_PREFAB).unwrap();
     std::fs::write(root.join(OUTER_PATH), OUTER_PREFAB).unwrap();
@@ -416,7 +408,6 @@ fn prefab_scene_hashes_are_thread_count_invariant() {
         "the nested prefab instances, edited, reverted and unpacked",
         || instance_trace(&root),
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The per-tick `WorldHash` trace of an engine that plays one sequence through (camera, animation,
@@ -454,11 +445,7 @@ fn sequence_trace(root: &Path) -> Vec<u64> {
 #[test]
 #[ignore = "thread-identity gate; run via check.mjs --full or CI"]
 fn sequence_hashes_are_thread_count_invariant() {
-    let root = std::env::temp_dir().join(format!(
-        "ludion-thread-identity-sequence-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new("thread-identity-sequence");
     std::fs::create_dir_all(root.join("sequences")).unwrap();
     std::fs::create_dir_all(root.join("strings")).unwrap();
     std::fs::create_dir_all(root.join("dialogue")).unwrap();
@@ -516,5 +503,4 @@ tracks:
     )
     .unwrap();
     assert_traces_invariant("a played sequence", || sequence_trace(&root));
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -12,6 +12,7 @@ use ludion_engine::{
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::profile::ProfileMigrationEntry;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -50,11 +51,8 @@ struct SaveRetypedField {
 
 /// A fresh, empty temp directory unique to this process + `name` (removed first, so a re-run starts
 /// clean). The project root a builder is pointed at.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-profile-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("profile-{name}"))
 }
 
 /// Writes `contents` to `root`/`rel`, creating parent directories.
@@ -74,7 +72,7 @@ fn boots_a_valid_file_into_the_profile() {
 
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a valid profile boots");
 
@@ -100,7 +98,7 @@ fn a_missing_file_defaults_silently_and_creates_no_save_dir() {
 
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a missing profile is not an error");
 
@@ -125,7 +123,7 @@ fn a_field_added_to_the_type_fills_from_default_and_reports_it() {
 
     let engine = Engine::builder()
         .profile::<SaveAddedField>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a drifted-but-loadable profile boots");
 
@@ -159,7 +157,7 @@ fn a_field_removed_from_the_type_is_dropped_and_reported() {
 
     let engine = Engine::builder()
         .profile::<SaveRemovedField>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a shrunk-type profile boots");
 
@@ -191,7 +189,7 @@ fn a_retyped_field_backs_up_the_original_and_defaults() {
 
     let engine = Engine::builder()
         .profile::<SaveRetypedField>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("an unloadable profile never fails the boot");
@@ -233,7 +231,7 @@ fn corrupt_yaml_backs_up_and_defaults_without_panicking() {
 
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("a corrupt profile never crashes the boot");
@@ -263,7 +261,7 @@ fn a_newer_format_backs_up_and_defaults() {
 
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("a newer-format profile never crashes the boot");
@@ -285,7 +283,7 @@ fn the_profile_survives_scene_load() {
 
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("boots");
     assert_eq!(
@@ -321,7 +319,7 @@ fn an_unloadable_save_is_left_in_place_without_persistence() {
 
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a corrupt profile never crashes the boot");
 
@@ -378,7 +376,7 @@ fn a_later_scene_load_rereads_the_save() {
 
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("boots");
     engine.load_inline_scene(EMPTY_SCENE).expect("boot load");
@@ -495,7 +493,7 @@ fn a_game_with_both_a_doc_kind_and_a_profile_boots_clean() {
     let engine = Engine::builder()
         .doc_kind::<Weapon>("weapon")
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a game registering both a doc kind and a profile boots clean");
 
@@ -527,7 +525,7 @@ fn no_profile_registered_installs_no_resource() {
     write(&dir, "save/profile.yaml", UNLOCKED_V1);
 
     let engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("a profile-free game ignores the save file");
     assert!(
@@ -570,7 +568,7 @@ fn a_save_request_produces_one_stamped_entry_and_quiet_frames_produce_none() {
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
         .system("save_on_frame_zero", save_on_frame_zero)
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("boots");
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
@@ -598,7 +596,7 @@ fn persistence_enabled_writes_canonical_idempotent_bytes_that_round_trip() {
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
         .system("save_fixed", save_fixed)
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("boots");
@@ -622,7 +620,7 @@ fn persistence_enabled_writes_canonical_idempotent_bytes_that_round_trip() {
     // A fresh boot reads the written file back to the same value (emit_doc -> open_profile round-trip).
     let engine2 = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("boots from the written profile");
     assert_eq!(
@@ -642,7 +640,7 @@ fn persistence_disabled_fills_the_log_but_writes_nothing() {
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
         .system("save_fixed", save_fixed)
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("boots");
     // Persistence NOT enabled (the default) — the replay/CI/test posture.
@@ -670,7 +668,7 @@ fn a_save_io_failure_surfaces_l1122_without_stopping_the_sim() {
         .profile::<SaveV1>()
         .profile_path("blocked/profile.yaml")
         .system("save_fixed", save_fixed)
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("boots");
@@ -765,7 +763,7 @@ fn the_sweep_follows_a_custom_profile_path() {
     Engine::builder()
         .profile::<SaveV1>()
         .profile_path("slots/one.yaml")
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("boots");
@@ -785,7 +783,7 @@ fn a_load_after_a_failed_save_reverts_to_the_disk_copy() {
         .profile::<SaveV1>()
         .profile_path("blocked/profile.yaml")
         .system("save_fixed", save_fixed)
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("boots");
@@ -829,7 +827,7 @@ fn two_identical_runs_produce_identical_save_streams() {
         let mut engine = Engine::builder()
             .profile::<SaveV1>()
             .system("save_on_frame_zero", save_on_frame_zero)
-            .project_root(&dir)
+            .project_root(&*dir)
             .build()
             .expect("boots");
         engine.load_inline_scene(EMPTY_SCENE).unwrap();
@@ -859,7 +857,7 @@ fn a_profile_type_with_a_top_level_format_field_is_refused_at_build() {
     let dir = fresh_dir("format_field");
     let Err(diagnostic) = Engine::builder()
         .profile::<SaveFormatField>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
     else {
         panic!("expected the build to fail");
@@ -1074,7 +1072,7 @@ fn a_fresh_foreign_temp_survives_a_persisting_boot() {
 
     Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("boots");
@@ -1221,7 +1219,7 @@ fn a_profile_path_that_names_a_folder_is_never_renamed() {
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
         .profile_path("save/slot")
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .expect("an unreadable save never fails the boot");
@@ -1267,7 +1265,7 @@ struct SaveAliased {
 const ARSENAL: &str = "format: 1\nkind: profile\nweapons:\n  - name: bow\n    level: 1\n  - name: axe\n    level: 2\n  - name: sling\n    level: 3\n";
 
 /// A persisting boot of `P` over `text`, with the scene loaded.
-fn boot_saved<P>(name: &str, text: &str) -> (Engine, PathBuf)
+fn boot_saved<P>(name: &str, text: &str) -> (Scratched<Engine>, PathBuf)
 where
     P: Serialize + serde::de::DeserializeOwned + JsonSchema + Default + Send + Sync + 'static,
 {
@@ -1275,12 +1273,13 @@ where
     write(&dir, "save/profile.yaml", text);
     let mut engine = Engine::builder()
         .profile::<P>()
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .build()
         .unwrap();
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
-    (engine, dir.join("save/profile.yaml"))
+    let file = dir.join("save/profile.yaml");
+    (dir.holding(engine), file)
 }
 
 fn request_save<P: Send + Sync + 'static>(engine: &mut Engine) {
@@ -1421,7 +1420,7 @@ fn watching(dir: &Path, seen: &Seen) -> EngineBuilder {
 }
 
 /// A save naming a variant the type no longer has.
-fn old_variant(name: &str) -> PathBuf {
+fn old_variant(name: &str) -> ScratchDir {
     let dir = fresh_dir(name);
     write(
         &dir,
@@ -1634,7 +1633,7 @@ fn a_host_that_keeps_no_saves_leaves_a_late_profile_alone() {
     let file = dir.join("save/profile.yaml");
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine.load_inline_scene(EMPTY_SCENE).unwrap();
@@ -1717,7 +1716,7 @@ fn two_sessions_saving_in_turn_keep_one_file_each() {
         .unwrap();
     two.load_inline_scene(EMPTY_SCENE).unwrap();
     for turn in 0..10 {
-        for (engine, base) in [(&mut one, 100), (&mut two, 200)] {
+        for (engine, base) in [(&mut *one, 100), (&mut two, 200)] {
             engine
                 .world_mut()
                 .resource_mut::<Profile<SaveV1>>()
@@ -1757,7 +1756,7 @@ fn a_start_waits_out_a_short_lock_on_the_profile() {
     let holder = hold(&file, BRIEFLY);
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(dir.path())
         .persist_profile()
         .build()
         .unwrap();
@@ -1784,7 +1783,7 @@ fn a_start_gives_up_on_a_lock_that_stays_and_leaves_the_file() {
     let holder = hold(&file, std::time::Duration::from_secs(3));
     let engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(dir.path())
         .persist_profile()
         .build()
         .unwrap();

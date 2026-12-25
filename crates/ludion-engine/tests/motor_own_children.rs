@@ -10,7 +10,8 @@ use ludion_engine::{
 };
 use ludion_physics::{CharacterMotor, CharacterMotorState, MoveConstraint};
 use ludion_scene::{JointRest, MeshDocument, MeshJoint, MeshSkin};
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 const TICKS: usize = 150;
 
@@ -130,12 +131,8 @@ fn straight(world: &mut World, _ctx: &SystemCtx) {
     let _ = move_character(world, hero, [0.0, -0.05, -0.05]);
 }
 
-fn fresh_dir(tag: &str) -> PathBuf {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("ludion-own-children-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(tag: &str) -> ScratchDir {
+    ScratchDir::new(&format!("own-children-{tag}"))
 }
 
 fn run(tag: &str, child: &str, walk: fn(&mut World, &SystemCtx)) -> Vec<([f32; 3], bool)> {
@@ -143,9 +140,9 @@ fn run(tag: &str, child: &str, walk: fn(&mut World, &SystemCtx)) -> Vec<([f32; 3
 }
 
 /// The hero's feet and grounded flag after each tick.
-fn play(dir: PathBuf, scene: &str, walk: fn(&mut World, &SystemCtx)) -> Vec<([f32; 3], bool)> {
+fn play(dir: ScratchDir, scene: &str, walk: fn(&mut World, &SystemCtx)) -> Vec<([f32; 3], bool)> {
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(dir.path())
         .system("walk", walk)
         .build()
         .expect("boots");

@@ -6,7 +6,8 @@
 //! the folded root's assembly instance matrices at the same tick, within [`TOLERANCE`]. The fixture is
 //! the humanoid-ish assembly of `ragdoll_velocity.rs`, copied.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -152,12 +153,8 @@ fn write(root: &Path, rel: &str, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
-fn project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-ragdoll-recover-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("ragdoll-recover-{name}"));
     write(&dir, ASSEMBLY_REL, ASSEMBLY);
     write(
         &dir,
@@ -214,10 +211,10 @@ entities:
 
 const WALK: &str = "        clip: walk\n";
 
-fn engine_for(name: &str, text: &str) -> (Engine, PathBuf) {
+fn engine_for(name: &str, text: &str) -> (ScratchDir, Engine) {
     let root = project(name);
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .system("blend_clocks", blend_clocks)
         .query::<(&Animation, &Mesh)>()
         .query::<(&ludion_engine::Animation, &ludion_engine::PrefabInstance)>()
@@ -228,7 +225,7 @@ fn engine_for(name: &str, text: &str) -> (Engine, PathBuf) {
         .build()
         .expect("the game builds");
     engine.load_inline_scene(text).expect("the scene loads");
-    (engine, root)
+    (root, engine)
 }
 
 fn advance(engine: &mut Engine, ticks: usize) -> Vec<u64> {
@@ -287,7 +284,8 @@ fn close(label: &str, got: &[Mat4], want: &[Mat4]) {
 /// A figure switched to a ragdoll at tick 10 and left to fall.
 struct Fall {
     engine: Engine,
-    root: PathBuf,
+    // Held for the engine.
+    _root: ScratchDir,
     figure: EntityId,
     parts: Vec<EntityId>,
     data: AssemblyData,
@@ -296,7 +294,7 @@ struct Fall {
 }
 
 fn fall(name: &str, text: &str, fall_ticks: usize) -> Fall {
-    let (mut engine, root) = engine_for(name, text);
+    let (root, mut engine) = engine_for(name, text);
     let data = data(&root);
     let figure = figure(&engine);
     advance(&mut engine, 10);
@@ -306,7 +304,7 @@ fn fall(name: &str, text: &str, fall_ticks: usize) -> Fall {
     let tick = engine.frame().as_u64();
     Fall {
         engine,
-        root,
+        _root: root,
         figure,
         parts,
         data,
@@ -335,10 +333,6 @@ impl Fall {
             .cloned()
             .expect("the root has a Transform")
     }
-
-    fn done(self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 #[test]
@@ -352,7 +346,6 @@ fn the_first_drawn_frame_is_the_last_ragdoll_frame() {
             assert!(!f.engine.world().is_alive(part), "{label}: a part survived");
         }
         close(label, &matrices_at(&f.engine, f.tick), &ragdoll);
-        f.done();
     }
 }
 
@@ -375,7 +368,6 @@ fn the_fade_ends_on_the_clip() {
     }
     f.engine.world_mut().remove::<PoseSnapshot>(id).unwrap();
     assert_eq!(matrices_at(&f.engine, late), faded, "not bit-identical");
-    f.done();
 }
 
 #[test]
@@ -393,7 +385,6 @@ fn a_hard_cut_starts_the_clip_at_once_and_keeps_no_snapshot() {
         .unwrap();
     assert_eq!(animation.clip, "walk");
     assert_eq!(animation.fade, 0.0);
-    f.done();
 }
 
 fn lowest_y(data: &AssemblyData, models: &[Mat4]) -> f32 {
@@ -458,7 +449,6 @@ fn face_up_yaw_and_feet_follow_the_placement_rule() {
         assert_eq!(f.transform().translation, landing.feet, "{label}");
         // And the figure is drawn exactly where the ragdoll lay.
         close(label, &matrices_at(&f.engine, f.tick), &ragdoll);
-        f.done();
     }
 }
 
@@ -470,7 +460,6 @@ fn the_landing_query_equals_the_switch_and_changes_nothing() {
     assert_eq!(f.engine.world_hash().unwrap(), before, "the query mutated");
     let switched = f.recover("walk", 0.3).unwrap();
     assert_eq!(query, switched);
-    f.done();
 }
 
 #[test]
@@ -487,7 +476,6 @@ fn retired_parts_fold_back_too() {
     f.recover("walk", 0.3)
         .expect("a retired ragdoll folds back");
     close("retired", &matrices_at(&f.engine, f.tick), &ragdoll);
-    f.done();
 }
 
 fn l3036(label: &str, result: Result<RagdollToAssembly, Diagnostic>) -> Diagnostic {
@@ -547,7 +535,6 @@ fn every_refusal_is_l3036_and_leaves_the_world_alone() {
     let result = call(&mut f, &[], "walk");
     l3036("a root that still has a Mesh", result);
     assert_eq!(f.engine.world_hash().unwrap(), hash, "a refusal mutated");
-    f.done();
 }
 
 /// A fold-back, then a game crossfade into `run` `offset` ticks later, drawn 10 ticks after that: it
@@ -556,7 +543,7 @@ fn crossfade_matches_a_twin(label: &str, offset: u64) {
     let text = scene(WALK, [0.0; 3], 1.0, false);
     let mut f = fall(label, &text, 20);
     f.recover("walk", 0.3).unwrap();
-    let (mut twin, twin_root) = engine_for(&format!("{label}-twin"), &text);
+    let (_twin_root, mut twin) = engine_for(&format!("{label}-twin"), &text);
     let twin_id = figure(&twin);
     let landed = f.transform();
     let animation = f
@@ -582,8 +569,6 @@ fn crossfade_matches_a_twin(label: &str, offset: u64) {
         matrices_at(&twin, g + 10),
         "{label}: the crossfade faded from the stale snapshot"
     );
-    let _ = std::fs::remove_dir_all(twin_root);
-    f.done();
 }
 
 #[test]
@@ -614,7 +599,6 @@ fn a_snapshot_for_another_fade_draws_as_no_snapshot() {
     let absent = matrices_at(&f.engine, probe);
     assert_eq!(mismatched, absent, "a stale snapshot still drew");
     assert_ne!(bound, absent, "the bound snapshot changed nothing");
-    f.done();
 }
 
 #[test]
@@ -645,7 +629,6 @@ fn a_ragdoll_switch_mid_snapshot_fade_spawns_at_the_drawn_pose_and_drops_the_sna
         &by_position(matrices_at(&f.engine, now)),
         &by_position(drawn),
     );
-    f.done();
 }
 
 fn snapshot_of(engine: &mut Engine) -> serde_json::Value {
@@ -676,10 +659,10 @@ fn recovered(name: &str, after: usize) -> (Fall, Vec<u64>) {
 
 #[test]
 fn a_snapshot_mid_fade_continues_hash_identical() {
-    let (full, full_hashes) = recovered("restore-full", 60);
+    let (_full, full_hashes) = recovered("restore-full", 60);
     let (mut head, head_hashes) = recovered("restore-head", 5);
     let snapshot = snapshot_of(&mut head.engine);
-    let (mut resumed, root) = engine_for("restore-tail", &scene(WALK, [0.0; 3], 1.0, false));
+    let (_root, mut resumed) = engine_for("restore-tail", &scene(WALK, [0.0; 3], 1.0, false));
     restore(&mut resumed, snapshot);
     assert!(
         resumed.world().has::<PoseSnapshot>(head.figure),
@@ -691,9 +674,6 @@ fn a_snapshot_mid_fade_continues_hash_identical() {
         joined, full_hashes,
         "a resumed fade differs from the uninterrupted one"
     );
-    for dir in [full.root.clone(), head.root.clone(), root] {
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }
 
 #[test]
@@ -702,8 +682,7 @@ fn the_fold_back_is_identical_at_1_2_8_threads() {
         .into_iter()
         .map(|n| {
             ludion_core::par::with_threads(n, || {
-                let (f, hashes) = recovered(&format!("threads-{n}"), 40);
-                f.done();
+                let (_f, hashes) = recovered(&format!("threads-{n}"), 40);
                 hashes
             })
         })
@@ -732,5 +711,4 @@ fn reviving_a_motor_figure_at_the_landing_leaves_its_transform_bit_identical() {
     .expect("the motor resumes");
     assert!(report.resumed, "blocked by {:?}", report.blocked_by);
     assert_eq!(f.transform(), before, "the revive moved the root");
-    f.done();
 }

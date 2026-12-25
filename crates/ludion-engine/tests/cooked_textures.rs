@@ -2,6 +2,7 @@
 //! like its PNG, an uncooked one falls back with one `L1271`, and the default reads no store. Every
 //! test needs a GPU adapter with BC7 or ASTC and graceful-skips without one.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -84,12 +85,8 @@ fn png(seed: u8, flat_blue: bool) -> Vec<u8> {
 }
 
 /// A scratch project with one `[[import]]` table over the fixture mesh and its two maps.
-fn project(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-cooked-textures-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("cooked-textures-{tag}"));
     std::fs::create_dir_all(dir.join("assets/kit/k/meshes")).unwrap();
     std::fs::create_dir_all(dir.join("assets/kit/k/textures")).unwrap();
     std::fs::write(
@@ -302,7 +299,7 @@ fn needs_gpu_default_is_source() {
     let dir = project("default");
     let engine = {
         let mut engine = Engine::builder()
-            .project_root(&dir)
+            .project_root(dir.path())
             .build()
             .expect("builds");
         engine.load_inline_scene(SCENE).expect("the scene loads");
@@ -351,7 +348,7 @@ fn needs_gpu_a_sync_mid_session_takes_effect() {
         return;
     };
     let dir = project("sync-mid");
-    let root = dir.clone();
+    let root = dir.path().to_path_buf();
     let rounds = live_logs_with(engine(&dir, TextureSource::Cooked), 2, |round, send| {
         if round == 1 {
             cook_map(&root, BASE, target, ColorSpace::Srgb, None);
@@ -384,7 +381,7 @@ fn needs_gpu_a_scene_load_retries_a_cook_fallback() {
     let dir = project("load-retry");
     std::fs::create_dir_all(dir.join("scenes")).unwrap();
     std::fs::write(dir.join("scenes/main.yaml"), SCENE).unwrap();
-    let root = dir.clone();
+    let root = dir.path().to_path_buf();
     let rounds = live_logs_with(engine(&dir, TextureSource::Cooked), 2, |round, send| {
         if round == 1 {
             cook_map(&root, BASE, target, ColorSpace::Srgb, None);
@@ -409,7 +406,7 @@ fn needs_gpu_a_scene_load_retries_a_cook_fallback() {
 }
 
 /// [`project`] with the scenes and the `[[import]]` tree inside the content root `scenes/`.
-fn project_inside_content_root(tag: &str) -> PathBuf {
+fn project_inside_content_root(tag: &str) -> ScratchDir {
     let dir = project(tag);
     std::fs::create_dir_all(dir.join("scenes/models")).unwrap();
     std::fs::rename(dir.join("assets/kit"), dir.join("scenes/models/kit")).unwrap();
@@ -515,12 +512,8 @@ layers:
 
 /// A scratch project whose `[cook]` root holds a two-layer terrain, fully cooked; returns it with the
 /// store file of the second layer's albedo.
-fn cooked_terrain(tag: &str, target: CookTarget) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-cooked-terrain-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn cooked_terrain(tag: &str, target: CookTarget) -> (ScratchDir, PathBuf) {
+    let dir = ScratchDir::new(&format!("cooked-terrain-{tag}"));
     let maps = dir.join("ground/maps");
     std::fs::create_dir_all(&maps).unwrap();
     std::fs::write(

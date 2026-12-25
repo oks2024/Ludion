@@ -4,6 +4,7 @@
 //! The instigator is the reference and moves; the target stands at `(3, 0, 2)` facing `-Z`, so the
 //! aligned instigator is 0.5 m ahead of it, at `(3, 0, 1.5)` facing `+Z` (yaw 180 degrees).
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_components::Name;
@@ -347,8 +348,7 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
 
 #[test]
 fn three_roles_fit() {
-    let root = std::env::temp_dir().join(format!("ludion-paired-fit-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new("paired-fit");
     copy_dir(&gallery().join("voxels"), &root.join("voxels"));
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/paired/three-roles.paired.yaml");
@@ -372,7 +372,6 @@ fn three_roles_fit() {
     )
     .expect("three roles resolve");
     assert_eq!(fit.roles.len(), 3, "{fit:?}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -440,8 +439,7 @@ fn a_restore_reloads_the_library_and_the_fit_is_unchanged() {
 
 #[test]
 fn six_roles_are_l4373() {
-    let root = std::env::temp_dir().join(format!("ludion-paired-six-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new("paired-six");
     copy_dir(&gallery().join("voxels"), &root.join("voxels"));
     let names = ["a", "b", "c", "d", "e", "f"];
     let mut text = String::from("format: 1\nkind: paired\nname: six-roles\nroles:\n");
@@ -463,5 +461,4 @@ fn six_roles_are_l4373() {
     let errors =
         paired_fit(engine.world(), "voxels/six-roles.paired.yaml", &cast, WARP).unwrap_err();
     assert_eq!(codes(&errors), ["L4373"], "{errors:?}");
-    let _ = std::fs::remove_dir_all(&root);
 }

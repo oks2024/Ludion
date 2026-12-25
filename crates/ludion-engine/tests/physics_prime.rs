@@ -15,7 +15,7 @@
 //! `PhysicsWorld` (a frame-0 snapshot has none, and `PrimedPhysics` is not part of one), so the first
 //! tick builds cold. A replay start loads the recorded scene, so it primes like a load.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
@@ -28,14 +28,8 @@ use serde_json::{Value, json};
 
 const TICKS: usize = 120;
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-physics-prime-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("physics-prime-{name}"))
 }
 
 /// An `f32` as a JSON number carrying its shortest decimal form, so the emitted text reads `0.3`,
@@ -292,11 +286,12 @@ fn slick_on_tick_one(world: &mut World, ctx: &SystemCtx) {
 }
 
 /// An engine rooted at a fresh directory holding `scene-a.yaml` and `scene-b.yaml`.
-fn builder(name: &str) -> (EngineBuilder, PathBuf) {
+fn builder(name: &str) -> Scratched<EngineBuilder> {
     let dir = fresh_dir(name);
     std::fs::write(dir.join("scene-a.yaml"), scene(8)).unwrap();
     std::fs::write(dir.join("scene-b.yaml"), scene(6)).unwrap();
-    (Engine::builder().project_root(&dir), dir)
+    let builder = Engine::builder().project_root(&*dir);
+    dir.holding(builder)
 }
 
 fn loaded(builder: EngineBuilder) -> Engine {
@@ -345,7 +340,7 @@ fn take_prime(engine: &mut Engine) -> PrimedPhysics {
 
 /// The two twins of one rebuild path: `make` builds an engine just after the rebuild; the cold twin
 /// drops its prime, the primed twin keeps it. Both run `TICKS` ticks and must agree exactly.
-fn assert_twins(make: impl Fn() -> Engine) {
+fn assert_twins(make: impl Fn() -> Scratched<Engine>) {
     let mut primed_engine = make();
     assert!(
         primed_engine.world().resource::<PrimedPhysics>().is_some(),
@@ -379,15 +374,15 @@ fn assert_twins(make: impl Fn() -> Engine) {
 fn a_primed_load_matches_a_cold_one_at_one_and_four_threads() {
     for threads in [1, 4] {
         par::with_threads(threads, || {
-            assert_twins(|| loaded(builder(&format!("load-{threads}")).0));
+            assert_twins(|| builder(&format!("load-{threads}")).map(loaded));
         });
     }
 }
 
 #[test]
 fn tick_one_contacts_are_identical() {
-    let mut primed = loaded(builder("contacts-p").0);
-    let mut cold = loaded(builder("contacts-c").0);
+    let mut primed = builder("contacts-p").map(loaded);
+    let mut cold = builder("contacts-c").map(loaded);
     drop(take_prime(&mut cold));
     let (primed_trace, _) = run(&mut primed, 1);
     let (cold_trace, _) = run(&mut cold, 1);
@@ -399,7 +394,7 @@ fn tick_one_contacts_are_identical() {
 /// the write falls back to the cold build and the result is still the cold one.
 #[test]
 fn an_input_changed_on_tick_one_forces_the_cold_fallback() {
-    let make = || loaded(builder("kick").0.system("kick", kick_on_tick_one));
+    let make = || builder("kick").map(|b| loaded(b.system("kick", kick_on_tick_one)));
     let mut primed_engine = make();
     assert!(primed_engine.world().resource::<PrimedPhysics>().is_some());
     let mut cold_engine = make();
@@ -413,7 +408,7 @@ fn an_input_changed_on_tick_one_forces_the_cold_fallback() {
     assert_eq!(primed, cold);
 
     // And the kick matters: the same run without it differs.
-    let (untouched, _) = run(&mut loaded(builder("kick-control").0), TICKS);
+    let (untouched, _) = run(&mut builder("kick-control").map(loaded), TICKS);
     assert_ne!(primed.hashes, untouched.hashes);
 }
 
@@ -421,7 +416,7 @@ fn an_input_changed_on_tick_one_forces_the_cold_fallback() {
 /// the write down the cold path even though nothing else changed.
 #[test]
 fn a_collider_edited_on_tick_one_forces_the_cold_fallback() {
-    let make = || loaded(builder("slick").0.system("slick", slick_on_tick_one));
+    let make = || builder("slick").map(|b| loaded(b.system("slick", slick_on_tick_one)));
     let mut primed_engine = make();
     assert!(primed_engine.world().resource::<PrimedPhysics>().is_some());
     let mut cold_engine = make();
@@ -434,24 +429,25 @@ fn a_collider_edited_on_tick_one_forces_the_cold_fallback() {
     );
     assert_eq!(primed, cold);
 
-    let (untouched, _) = run(&mut loaded(builder("slick-control").0), TICKS);
+    let (untouched, _) = run(&mut builder("slick-control").map(loaded), TICKS);
     assert_ne!(primed.hashes, untouched.hashes, "the friction edit matters");
 }
 
 #[test]
 fn a_load_from_a_file_primes() {
     assert_twins(|| {
-        let (builder, dir) = builder("load-file");
-        builder
+        let (builder, dir) = builder("load-file").into_parts();
+        let engine = builder
             .load_scene_file(&dir.join("scene-a.yaml"))
-            .expect("the scene file loads")
+            .expect("the scene file loads");
+        dir.holding(engine)
     });
 }
 
 #[test]
 fn a_second_scene_load_primes() {
     assert_twins(|| {
-        let (builder, _) = builder("reload");
+        let (builder, dir) = builder("reload").into_parts();
         let mut engine = builder.build().expect("boots");
         let path = String::from("scene-a.yaml");
         engine
@@ -463,33 +459,33 @@ fn a_second_scene_load_primes() {
         engine
             .execute(Command::SceneLoad(SceneLoadParams { path }))
             .expect("the reload");
-        engine
+        dir.holding(engine)
     });
 }
 
 #[test]
 fn a_switch_primes_the_arriving_scene() {
     assert_twins(|| {
-        let (builder, _) = builder("switch");
+        let (builder, dir) = builder("switch").into_parts();
         let mut engine = loaded(builder.system("switch", switch_on_frame_two));
         for _ in 0..3 {
             engine.advance_live();
         }
         assert!(engine.last_transition_error().is_none());
-        engine
+        dir.holding(engine)
     });
 }
 
 #[test]
 fn a_restart_switch_primes_the_rebuilt_scene() {
     assert_twins(|| {
-        let (builder, _) = builder("restart");
+        let (builder, dir) = builder("restart").into_parts();
         let mut engine = loaded(builder.system("restart", restart_on_frame_two));
         for _ in 0..3 {
             engine.advance_live();
         }
         assert!(engine.last_transition_error().is_none());
-        engine
+        dir.holding(engine)
     });
 }
 
@@ -515,13 +511,13 @@ fn restore(engine: &mut Engine, snapshot: Value) {
 /// continuation must be the uninterrupted run's, from a frame-0 snapshot and from a mid-run one.
 #[test]
 fn a_restore_runs_cold_and_continues_exactly() {
-    let (uninterrupted, _) = run(&mut loaded(builder("restore-ref").0), TICKS);
+    let (uninterrupted, _) = run(&mut builder("restore-ref").map(loaded), TICKS);
     for at in [0, 30] {
-        let mut source = loaded(builder(&format!("restore-src-{at}")).0);
+        let mut source = builder(&format!("restore-src-{at}")).map(loaded);
         run_quiet(&mut source, at);
         let document = snapshot_of(&mut source);
 
-        let mut target = loaded(builder(&format!("restore-dst-{at}")).0);
+        let mut target = builder(&format!("restore-dst-{at}")).map(loaded);
         restore(&mut target, document);
         assert!(
             target.world().resource::<PrimedPhysics>().is_none(),
@@ -555,7 +551,7 @@ fn run_quiet(engine: &mut Engine, ticks: usize) {
 /// loads the recorded scene, so it primes like a load.
 #[test]
 fn a_replay_of_a_primed_session_reproduces_its_hashes() {
-    let (builder_for_record, dir) = builder("replay");
+    let (builder_for_record, dir) = builder("replay").into_parts();
     let mut engine = loaded(builder_for_record);
     let path = dir.join("recording.lrp");
     engine
@@ -573,13 +569,13 @@ fn a_replay_of_a_primed_session_reproduces_its_hashes() {
 
     let bytes = std::fs::read(&path).unwrap();
     let replayed =
-        ludion_engine::replay_hashes_with(Engine::builder().project_root(&dir), &bytes, &dir)
+        ludion_engine::replay_hashes_with(Engine::builder().project_root(&*dir), &bytes, &dir)
             .expect("the recording replays");
     let replayed: Vec<u64> = replayed.iter().map(|(_, hash)| hash.as_u64()).collect();
     let live: Vec<u64> = live.iter().map(|(_, hash)| hash.as_u64()).collect();
     assert_eq!(replayed, live);
 
-    let mut cold = loaded(Engine::builder().project_root(&dir));
+    let mut cold = loaded(Engine::builder().project_root(&*dir));
     drop(take_prime(&mut cold));
     let (cold_trace, _) = run(&mut cold, TICKS);
     assert_eq!(live[1..], cold_trace.hashes[..]);

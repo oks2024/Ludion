@@ -4,6 +4,7 @@
 //!
 //! Runs over a scratch copy of the gallery mannequin in the system temp directory.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -109,10 +110,8 @@ fn gallery() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-socket-pose-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("socket-pose-{name}"));
     for sub in ["characters", "meshes", "clips"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -219,7 +218,6 @@ fn a_socket_child_and_its_descendants_draw_at_the_posed_joint() {
             assert_eq!(drawn[0], drawn[1], "tick 4 holds tick 3");
         }
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -253,7 +251,6 @@ fn posed_joint_world_matches_the_draw() {
                 .is_none()
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -272,7 +269,6 @@ fn without_a_clip_the_read_and_the_draw_are_the_rest_pose() {
         sim,
         "draw against the sim rest",
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 static SEEN: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
@@ -291,7 +287,7 @@ fn probe(label: &'static str, world: &ludion_ecs::World, ctx: &SystemCtx) {
 fn a_sim_system_is_refused_and_a_presentation_system_reads() {
     let root = fixture_project("refusal");
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .system("sim_probe", |world, ctx| probe("sim", world, ctx))
         .presentation_system("presentation_probe", |world, ctx| {
             probe("presentation", world, ctx);
@@ -318,7 +314,6 @@ fn a_sim_system_is_refused_and_a_presentation_system_reads() {
         seen.contains(&("presentation", "some".to_string())),
         "{seen:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -331,7 +326,6 @@ fn a_socket_child_and_its_descendants_take_the_skins_blend_key() {
         blend.meshes.to_vec(),
         [Some(ids[0]), Some(ids[0]), Some(ids[0]), Some(ids[3])]
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A second mannequin (index 4) and a cube `rider` (index 5) under the socket that follows one of
@@ -393,7 +387,6 @@ fn a_skin_bone_part_under_a_socket_child_draws_at_the_posed_joint() {
             &format!("rider at tick {tick}"),
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -407,5 +400,4 @@ fn a_part_following_a_bone_moves_the_socket_through_the_posed_palette() {
         extract(&rest, 0).meshes[1].model,
         "the follower moved the joint"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

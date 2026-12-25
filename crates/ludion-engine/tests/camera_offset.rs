@@ -12,6 +12,7 @@ use ludion_engine::{
 use ludion_protocol::command::{RenderViewParams, ViewPose};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_renderer::RenderScene;
+use ludion_testkit::ScratchDir;
 
 /// The rig's camera position and the offset the acceptance composes onto it. Every value is exact
 /// in `f32`, so the composed pose is bit-exact.
@@ -144,9 +145,8 @@ fn no_offset_and_an_identity_offset_extract_the_baseline() {
 /// T3: a presentation scene saves the offset back, defaults omitted, and reloads it.
 #[test]
 fn a_scene_round_trips_the_offset_with_defaults_omitted() {
-    let root = std::env::temp_dir().join(format!("ludion-camera-offset-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let root = ScratchDir::new("camera-offset");
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene(&scene(
             &camera_block(EYE, 60.0),
@@ -165,7 +165,7 @@ fn a_scene_round_trips_the_offset_with_defaults_omitted() {
     assert!(saved.contains("presentation: true"), "{saved}");
     assert!(saved.contains("fov_delta: -5.0"), "{saved}");
     assert!(!saved.contains("rotation_deg"), "{saved}");
-    let mut reloaded = Engine::with_project_root(&root);
+    let mut reloaded = Engine::with_project_root(root.path());
     reloaded.load_inline_scene(&saved).unwrap();
     let id = named(reloaded.world(), "intro");
     assert_eq!(

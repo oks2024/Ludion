@@ -7,7 +7,8 @@
 //! `open` and a stepped `snap` clip. It is copied into a temp project so the resolution rules (the
 //! clips are relative to the prefab file) are part of what is under test.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::{Engine, QualityParams, Transform, extract_at};
@@ -100,10 +101,8 @@ entities:
 
 /// A fresh project directory unique to this process and `name`, carrying the hinge prefab under
 /// `hinge/`.
-pub(crate) fn fixture_project(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-prefab-anim-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(crate) fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-anim-{name}"));
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/import-node-clips/expected");
     for file in [
@@ -207,8 +206,6 @@ fn two_instances_of_one_prefab_play_their_own_clips() {
         mid[still + LATCH].model,
         "the latch is the lid's child and follows it"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A point light under a posed part follows the clip in the extracted scene while its stored
@@ -276,8 +273,6 @@ entities:
         stored,
         "the stored Transform never moves"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The sim half: an animated run's per-frame `WorldHash` trace and recorded `.lrp` are identical
@@ -336,8 +331,6 @@ fn extracting_an_animated_prefab_run_changes_neither_its_hashes_nor_its_recordin
         quiet_bytes, drawn_bytes,
         "extracting an animated frame must not write a byte into the recording"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A placed instance plays the clip relative to its placement: its lid's world matrix is the
@@ -362,8 +355,6 @@ fn a_placed_instance_plays_relative_to_its_placement() {
             );
         }
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Mid-crossfade the lid sits strictly between the outgoing `open` pose and the incoming `snap`
@@ -396,8 +387,6 @@ fn a_crossfade_blends_then_lands_exactly_on_the_incoming_clip() {
             );
         }
     }
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const HINGE: &str = "\
@@ -435,7 +424,6 @@ fn the_presenter_keeps_a_prefab_clip_pose_at_the_newer_tick() {
     );
     let mid = ludion_renderer::blend(&s0, &d0, &s1, &d1, 0.5);
     assert_eq!(mid.meshes[LID].model, s1.meshes[LID].model);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Root motion still blends: the instance root moved +1 in x between ticks lands at the midpoint.
@@ -461,7 +449,6 @@ fn the_presenter_still_blends_an_animated_prefabs_root_motion() {
     );
     assert!((x1 - x0 - 1.0).abs() < 1e-5, "the root moved a metre");
     assert!((mid.meshes[BASE].model.w_axis.x - (x0 + 0.5)).abs() < 1e-5);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `hold: 5` on a prefab root, plain and mid-crossfade: ticks 10..=14 pose identically, tick 15 is
@@ -486,5 +473,4 @@ fn a_hold_steps_the_prefab_pose_on_a_global_grid() {
             "instance {entity} must step at tick 15"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }

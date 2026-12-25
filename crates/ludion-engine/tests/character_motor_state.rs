@@ -7,8 +7,8 @@ use ludion_engine::{Engine, EngineBuilder};
 use ludion_physics::{CharacterMotor, CharacterMotorState};
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
-use std::path::PathBuf;
 
 const SCENE: &str = "format: 1
 seed: 5
@@ -40,16 +40,14 @@ entities:
       CharacterMotor: {}
 ";
 
-fn game(name: &str) -> EngineBuilder {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("ludion-motor-state-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    Engine::builder().project_root(dir)
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    let dir = ScratchDir::new(&format!("motor-state-{name}"));
+    let builder = Engine::builder().project_root(dir.path());
+    dir.holding(builder)
 }
 
-fn booted(name: &str) -> Engine {
-    let mut engine = game(name).build().expect("boots");
+fn booted(name: &str) -> Scratched<Engine> {
+    let mut engine = game(name).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(SCENE).unwrap();
     engine
 }
@@ -308,8 +306,8 @@ fn crawl(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
     let _ = ludion_engine::move_character(world, hero, step);
 }
 
-fn crawler(name: &str) -> Engine {
-    let mut engine = game(name).system("crawl", crawl).build().expect("boots");
+fn crawler(name: &str) -> Scratched<Engine> {
+    let mut engine = game(name).map(|b| b.system("crawl", crawl).build().expect("boots"));
     engine.load_inline_scene(CRAWL_SCENE).unwrap();
     engine
 }

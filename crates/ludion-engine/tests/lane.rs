@@ -4,7 +4,7 @@
 //! (1–5 the lane's geometry and easing, 9 the platform carry, 10 the re-acquire, 11 the ends, 12
 //! determinism, 13 the diagnostics).
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -98,14 +98,8 @@ fn step(world: &mut World, ctx: &SystemCtx) {
     });
 }
 
-fn fixture_root_dir(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("ludion-lane-{tag}-{}", std::process::id()))
-}
-
-fn fixture_root(tag: &str, files: &[(&str, String)]) -> PathBuf {
-    let dir = fixture_root_dir(tag);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root(tag: &str, files: &[(&str, String)]) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("lane-{tag}"));
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
@@ -165,18 +159,25 @@ fn scene(entities: &str) -> String {
     format!("format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n{entities}")
 }
 
-fn engine_for(tag: &str, files: &[(&str, String)], scene: &str, act: Act) -> Engine {
+fn engine_for(tag: &str, files: &[(&str, String)], scene: &str, act: Act) -> Scratched<Engine> {
+    let dir = fixture_root(tag, files);
     let mut engine = Engine::builder()
-        .project_root(fixture_root(tag, files))
+        .project_root(dir.path())
         .system("step", step)
         .build()
         .expect("the game builds");
     engine.load_inline_scene(scene).expect("the scene loads");
     engine.world_mut().insert_resource(Plan(act));
-    engine
+    dir.holding(engine)
 }
 
-fn run(tag: &str, files: &[(&str, String)], scene: &str, act: Act, ticks: usize) -> Engine {
+fn run(
+    tag: &str,
+    files: &[(&str, String)],
+    scene: &str,
+    act: Act,
+    ticks: usize,
+) -> Scratched<Engine> {
     let mut engine = engine_for(tag, files, scene, act);
     for _ in 0..ticks {
         engine.advance_live();
@@ -300,7 +301,7 @@ fn bend_scene() -> String {
     ))
 }
 
-fn bend_run(tag: &str, points: &[[f32; 3]]) -> Engine {
+fn bend_run(tag: &str, points: &[[f32; 3]]) -> Scratched<Engine> {
     run(
         tag,
         &[("lane.path.yaml", path_yaml(points, "catmull_rom", false))],
@@ -546,7 +547,7 @@ fn slab(path: &str) -> String {
     )
 }
 
-fn carried(tag: &str, slab_path: String) -> Engine {
+fn carried(tag: &str, slab_path: String) -> Scratched<Engine> {
     let scene = scene(&format!(
         "{}{}",
         slab("slab.path.yaml"),
@@ -825,17 +826,18 @@ fn follow_system(world: &mut World, _ctx: &SystemCtx) {
     let _ = move_character(world, hero, d);
 }
 
-fn restorable_bend(tag: &str) -> Engine {
+fn restorable_bend(tag: &str) -> Scratched<Engine> {
+    let dir = fixture_root(
+        tag,
+        &[("lane.path.yaml", path_yaml(&U_BEND, "catmull_rom", false))],
+    );
     let mut engine = Engine::builder()
-        .project_root(fixture_root(
-            tag,
-            &[("lane.path.yaml", path_yaml(&U_BEND, "catmull_rom", false))],
-        ))
+        .project_root(dir.path())
         .system("follow", follow_system)
         .build()
         .expect("the game builds");
     engine.load_inline_scene(&bend_scene()).expect("loads");
-    engine
+    dir.holding(engine)
 }
 
 fn blend_of(engine: &Engine) -> f32 {
@@ -955,7 +957,7 @@ fn lane_frame_survives_a_deleted_path_file_after_a_load() {
         )),
         level(),
     );
-    std::fs::remove_file(fixture_root_dir(tag).join("lane.path.yaml")).unwrap();
+    std::fs::remove_file(engine.project_root().join("lane.path.yaml")).unwrap();
     let world = engine.world();
     assert!(lane_frame(world, hero(world)).is_some());
 }
@@ -974,7 +976,7 @@ fn lane_frame_survives_a_deleted_path_file_after_a_restore() {
     resumed
         .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
         .unwrap();
-    std::fs::remove_file(fixture_root_dir("cached-restore-b").join("lane.path.yaml")).unwrap();
+    std::fs::remove_file(resumed.project_root().join("lane.path.yaml")).unwrap();
     let world = resumed.world();
     assert!(lane_frame(world, hero(world)).is_some());
 }
@@ -1108,7 +1110,8 @@ fn the_motor_trace_carries_the_lane_fields() {
 
 // ---- 13: diagnostics ----
 
-fn log_lines(mut engine: Engine, ticks: u64) -> Vec<LogEvent> {
+fn log_lines(engine: Scratched<Engine>, ticks: u64) -> Vec<LogEvent> {
+    let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");

@@ -2,7 +2,8 @@
 //! per-channel audio, cut and suspend. Every test builds from `doc_text` documents on a fresh temp
 //! root holding the WAVs, and reads the audio log the engine keeps.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::{ScratchDir, Scratched};
+use std::path::Path;
 
 use ludion_core::audio::{AudioCategory, AudioEvent, AudioMessage, Bus, VoiceFilter, VoiceId};
 use ludion_core::codes::code;
@@ -162,9 +163,8 @@ const EN_FRAMES: usize = 22_050;
 const FR_FRAMES: usize = 44_100;
 const TAIL: u64 = 12;
 
-fn root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-voice-dlg-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("voice-dlg-{name}"));
     std::fs::create_dir_all(dir.join("voice/en")).unwrap();
     std::fs::create_dir_all(dir.join("voice/fr")).unwrap();
     std::fs::write(dir.join("voice/en/a.wav"), wav(EN_FRAMES)).unwrap();
@@ -192,8 +192,10 @@ fn boot_with(builder: EngineBuilder) -> Engine {
     engine
 }
 
-fn boot(name: &str) -> Engine {
-    boot_with(builder(&root(name)))
+fn boot(name: &str) -> Scratched<Engine> {
+    let dir = root(name);
+    let engine = boot_with(builder(&dir));
+    dir.holding(engine)
 }
 
 fn tick(engine: &mut Engine) -> Vec<DialogueEvent> {
@@ -539,7 +541,7 @@ fn push_voice_is_stoppable_retired_at_its_end_counted_for_ducking_and_never_sync
         ..DuckRule::default()
     };
     let mut engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(dir.path())
         .audio_duck(rule)
         .build()
         .unwrap();
@@ -602,7 +604,7 @@ fn a_bad_channel_table_or_one_without_dialogue_is_l1719() {
     master.suspend_buses.push(Bus::Master);
     assert!(failing(builder(&dir).dialogue_channels(master)).contains("L1719"));
     let lonely = Engine::builder()
-        .project_root(&dir)
+        .project_root(dir.path())
         .dialogue_channels(DialogueChannels::default());
     assert!(failing(lonely).contains("L1719"));
 }
@@ -616,7 +618,8 @@ fn a_voice_that_does_not_read_is_l1720_and_a_missing_locale_file_is_the_warning_
     assert!(message.contains("lines/radio/voice"), "{message}");
 
     // `only_en` has no French file: a warning, the build succeeds.
-    let engine = boot_with(builder(&root("l1721")));
+    let only_en = root("l1721");
+    let engine = boot_with(builder(&only_en));
     let warned: Vec<String> = engine
         .doc_validation_warnings()
         .iter()
@@ -640,7 +643,7 @@ fn a_path_without_the_locale_placeholder_is_used_as_is() {
     )]);
     let mut engine = boot_with(
         Engine::builder()
-            .project_root(&dir)
+            .project_root(dir.path())
             .dialogue(DialogueConfig::default())
             .system("dialogue_update", dialogue_update)
             .query::<(&DialogueLine,)>()

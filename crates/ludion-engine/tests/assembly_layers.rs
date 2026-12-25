@@ -14,7 +14,8 @@
 //! The fixture is a humanoid-ish assembly in a scratch directory, parts authored `[leg, torso, head,
 //! arm, foot]`: the leg comes before its parent, so ancestors are never in document order.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::{SimTime, TickRate};
@@ -208,12 +209,8 @@ fn clips() -> Vec<(&'static str, String)> {
     ]
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-assembly-layers-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("assembly-layers-{name}"));
     write(&dir, "models/humanoid.assembly.yaml", ASSEMBLY);
     write(
         &dir,

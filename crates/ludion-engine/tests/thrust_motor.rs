@@ -1,6 +1,7 @@
 //! The thrust motor through the engine: its state rides the snapshot and the world hash, a run is
 //! reproducible, and a slow turn through world +X survives the `Transform` Euler round trip.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::cell::Cell;
 
 use ludion_core::ids::EntityId;
@@ -84,17 +85,15 @@ fn turn_right(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn booted(name: &str, text: &str, system: fn(&mut World, &SystemCtx)) -> Engine {
-    let dir = std::env::temp_dir().join(format!("ludion-thrust-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn booted(name: &str, text: &str, system: fn(&mut World, &SystemCtx)) -> Scratched<Engine> {
+    let dir = ScratchDir::new(&format!("thrust-{name}"));
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(&*dir)
         .system("thrust", system)
         .build()
         .expect("boots");
     engine.load_inline_scene(text).unwrap();
-    engine
+    dir.holding(engine)
 }
 
 fn trace(engine: &mut Engine, ticks: usize) -> Vec<u64> {
@@ -232,11 +231,9 @@ fn solid(name: &str, at: [f32; 3], half: [f32; 3]) -> String {
 
 #[test]
 fn a_thrust_motor_follows_nav_steering_around_a_box_to_its_goal() {
-    let dir = std::env::temp_dir().join(format!("ludion-thrust-{}-nav", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("thrust-nav");
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(&*dir)
         .nav(NavConfig {
             nx: 24,
             nz: 24,

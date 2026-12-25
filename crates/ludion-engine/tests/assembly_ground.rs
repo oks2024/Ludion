@@ -5,6 +5,7 @@
 //!
 //! Runs over a scratch copy of the gallery's `voxels/` directory in the system temp directory.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::math::glam::{Mat4, Quat, Vec3};
@@ -44,12 +45,8 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-assembly-ground-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("assembly-ground-{name}"));
     copy_dir(&gallery().join("voxels"), &dir.join("voxels"));
     dir
 }
@@ -173,7 +170,7 @@ fn close(a: f32, b: f32, what: &str) {
 
 /// A flat floor and the grounded humanoid with the sole positions it poses at.
 struct Baseline {
-    root: PathBuf,
+    root: ScratchDir,
     models: Vec<Mat4>,
     left: Vec3,
 }

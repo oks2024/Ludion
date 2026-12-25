@@ -1,7 +1,8 @@
 //! `map.spawn` over the command layer: the reply shape against the in-system `spawn_map`, refusals
 //! that change nothing, and the replay gate (map and kit texts precede the command).
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::ids::EntityId;
@@ -29,9 +30,8 @@ const PREFAB_TEXT: &str = "format: 1\nkind: prefab\nname: p\nentities:\n  - name
 const SCENE: &str =
     "format: 1\nseed: 3\nentities:\n  - name: camera\n    components:\n      Transform: {}\n";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-map-wire-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("map-wire-{tag}"));
     std::fs::create_dir_all(dir.join("rooms")).unwrap();
     std::fs::write(dir.join(KIT), KIT_TEXT).unwrap();
     std::fs::write(dir.join(KIT_B), KIT_B_TEXT).unwrap();

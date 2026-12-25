@@ -11,11 +11,11 @@ use ludion_physics::{Blast, Falloff, PhysicsWorld, QueryFilter};
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::{Body, Collider};
+use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 const TICKS: usize = 200;
 /// Mid slow-motion: the blast at frame 40 freezes frames 40-42 and scales frames 43-67.
@@ -32,18 +32,17 @@ struct SlowMo {
     hit_stop: u32,
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-time-scale-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("time-scale-{name}"))
 }
 
-fn game(name: &str, system: fn(&mut World, &SystemCtx)) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
+fn game(name: &str, system: fn(&mut World, &SystemCtx)) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder()
+        .project_root(&*dir)
         .components(|reg| reg.register::<SlowMo>("SlowMo"))
-        .system("slow_mo", system)
+        .system("slow_mo", system);
+    dir.holding(builder)
 }
 
 /// A static floor, eight rigid boxes above it and the slow-motion sentinel, block style.
@@ -153,7 +152,7 @@ fn restore(engine: &mut Engine, snapshot: Value) {
 }
 
 fn run(name: &str, system: fn(&mut World, &SystemCtx)) -> Vec<u64> {
-    let mut engine = game(name, system).build().expect("boots");
+    let mut engine = game(name, system).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&scene()).unwrap();
     traced(&mut engine, TICKS)
 }
@@ -176,7 +175,7 @@ fn a_scene_restored_mid_slow_motion_reproduces_the_uninterrupted_trace() {
         "the slow motion must change the trace, or it proves nothing"
     );
 
-    let mut snapshotted = game("snapshotted", scaled).build().expect("boots");
+    let mut snapshotted = game("snapshotted", scaled).map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_half = traced(&mut snapshotted, SNAPSHOT_AT);
     assert_eq!(
@@ -190,7 +189,7 @@ fn a_scene_restored_mid_slow_motion_reproduces_the_uninterrupted_trace() {
     );
     let document = snapshot_of(&mut snapshotted);
 
-    let mut resumed = game("resumed", scaled).build().expect("boots");
+    let mut resumed = game("resumed", scaled).map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -292,9 +291,8 @@ fn a_scene_restored_mid_freeze_after_a_rebuild_reproduces_the_uninterrupted_trac
     const SNAPSHOT_AT: usize = REBUILD_AT as usize + 1;
     let text = scene();
 
-    let mut uninterrupted = game("rebuild-reference", rebuild_freeze_system)
-        .build()
-        .expect("boots");
+    let mut uninterrupted =
+        game("rebuild-reference", rebuild_freeze_system).map(|b| b.build().expect("boots"));
     uninterrupted.load_inline_scene(&text).unwrap();
     let mut reference = Vec::new();
     let mut first_blast = None;
@@ -318,9 +316,8 @@ fn a_scene_restored_mid_freeze_after_a_rebuild_reproduces_the_uninterrupted_trac
         distinct.len()
     );
 
-    let mut snapshotted = game("rebuild-snapshotted", rebuild_freeze_system)
-        .build()
-        .expect("boots");
+    let mut snapshotted =
+        game("rebuild-snapshotted", rebuild_freeze_system).map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_half = traced(&mut snapshotted, SNAPSHOT_AT);
     assert_eq!(
@@ -330,9 +327,8 @@ fn a_scene_restored_mid_freeze_after_a_rebuild_reproduces_the_uninterrupted_trac
     );
     let document = snapshot_of(&mut snapshotted);
 
-    let mut resumed = game("rebuild-resumed", rebuild_freeze_system)
-        .build()
-        .expect("boots");
+    let mut resumed =
+        game("rebuild-resumed", rebuild_freeze_system).map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -380,17 +376,17 @@ fn quarter_clock(world: &mut World, _ctx: &SystemCtx) {
 
 fn idle(_world: &mut World, _ctx: &SystemCtx) {}
 
-fn lift_engine(name: &str, system: fn(&mut World, &SystemCtx)) -> Engine {
+fn lift_engine(name: &str, system: fn(&mut World, &SystemCtx)) -> Scratched<Engine> {
     let root = fresh_dir(name);
     std::fs::write(root.join("lift.path.yaml"), LIFT).unwrap();
     let mut engine = Engine::builder()
-        .project_root(root)
+        .project_root(&*root)
         .components(|reg| reg.register::<SlowMo>("SlowMo"))
         .system("slow_mo", system)
         .build()
         .expect("boots");
     engine.load_inline_scene(&scale_scene()).unwrap();
-    engine
+    root.holding(engine)
 }
 
 fn named(engine: &Engine, name: &str) -> EntityId {
@@ -428,7 +424,7 @@ fn advance_ticks(engine: &mut Engine, ticks: usize) {
 }
 
 /// The same scene at quarter speed for `LONG` ticks and unscaled for `SHORT`.
-fn matched_pair(tag: &str) -> (Engine, Engine) {
+fn matched_pair(tag: &str) -> (Scratched<Engine>, Scratched<Engine>) {
     let mut unscaled = lift_engine(&format!("{tag}-unscaled"), idle);
     advance_ticks(&mut unscaled, SHORT);
     let mut scaled = lift_engine(&format!("{tag}-scaled"), quarter_clock);

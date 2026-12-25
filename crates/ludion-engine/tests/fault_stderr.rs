@@ -3,6 +3,7 @@
 //! and reads all it wrote. No GPU: the missing texture fails at extract, and a fake present backend
 //! stands in for the window.
 
+use ludion_testkit::ScratchDir;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command as Process, Stdio};
@@ -310,10 +311,7 @@ impl Drop for Reaped {
 
 /// Runs `case` in a child and returns everything it wrote to stderr.
 fn stderr_of(case: &str) -> String {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-fault-stderr-{}-{case}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new(&format!("fault-stderr-{case}"));
     std::fs::write(dir.join("main.yaml"), SPRITE_SCENE).unwrap();
     let mut child = Reaped(
         Process::new(std::env::current_exe().unwrap())
@@ -325,7 +323,7 @@ fn stderr_of(case: &str) -> String {
                 "--test-threads=1",
             ])
             .env(CASE, case)
-            .env(DIR, &dir)
+            .env(DIR, dir.path())
             .env("LUDION_FORBID_GPU", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -442,11 +440,10 @@ fn listed(engine: &Engine) -> Vec<u64> {
 
 #[test]
 fn a_scene_switch_keeps_the_list() {
-    let dir = std::env::temp_dir().join(format!("ludion-fault-list-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("fault-list");
     std::fs::write(dir.join("next.yaml"), NEXT_SCENE).unwrap();
     let mut engine = EngineBuilder::new()
-        .project_root(&dir)
+        .project_root(dir.path())
         .system("note", note)
         .system("leave", leave)
         .build()

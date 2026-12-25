@@ -25,11 +25,12 @@ use ludion_engine::{
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::replay::{REPLAY_FORMAT_VERSION, ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// The carried player.
@@ -292,10 +293,8 @@ fn named_entity(world: &World, name: &str) -> Option<EntityId> {
 }
 
 /// Writes the two districts under a process-unique directory, so a switch resolves them off disk.
-fn fresh_dir(name: &str, district_a: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-residue-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str, district_a: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("residue-{name}"));
     std::fs::write(dir.join("a.yaml"), district_a).unwrap();
     std::fs::write(dir.join("b.yaml"), DISTRICT_B).unwrap();
     dir
@@ -1326,10 +1325,8 @@ entities:
 }
 
 /// Writes every bounds scene under a process-unique directory.
-fn bounds_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-residue-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn bounds_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("residue-{name}"));
     for index in 0..BOUNDS_SCENES {
         std::fs::write(
             dir.join(format!("scene-{index:02}.yaml")),

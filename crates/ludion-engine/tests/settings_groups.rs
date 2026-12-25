@@ -3,7 +3,8 @@
 //!
 //! The GPU test skips (printing why) when no adapter is available.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_assets::AssetRoot;
 use ludion_core::rumble::RumbleCommand;
@@ -19,14 +20,8 @@ use ludion_protocol::Command;
 use ludion_protocol::command::SimStepParams;
 use ludion_renderer::{RenderScene, UiInstance};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-settings-groups-{name}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("settings-groups-{name}"))
 }
 
 fn write_settings(root: &Path, text: &str) {
@@ -107,7 +102,7 @@ fn brightness_and_rumble_are_host_state_that_no_header_installs_and_playback_res
         "format: 1\nkind: settings\ndisplay:\n  brightness: 0.5\ninput:\n  rumble: 0.5\n",
     );
     let mut engine = persisted(&dir)
-        .project_root(&dir)
+        .project_root(&*dir)
         .persist_profile()
         .run_recordings(RunRecordingConfig::default())
         .replay_playback(ReplayPlaybackConfig::default())
@@ -293,7 +288,8 @@ fn trace(builder: EngineBuilder) -> Vec<u64> {
 
 #[test]
 fn neither_a_missing_file_nor_a_full_one_moves_the_trace() {
-    let reference = trace(Engine::builder().save_root(scratch("trace-off")));
+    let off = scratch("trace-off");
+    let reference = trace(Engine::builder().save_root(off.path()));
     assert_eq!(trace(persisted(&scratch("trace-none"))), reference);
 
     let full = scratch("trace-full");
@@ -377,7 +373,7 @@ fn step(engine: &mut Engine) {
 fn extract_hides_and_scales_subtitles_without_writing_the_view() {
     let root = scratch("subtitles");
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .dialogue(DialogueConfig::default())
         .system("dialogue_update", dialogue_update)
         .doc_text("strings/en.yaml", STRINGS_EN)
@@ -437,7 +433,7 @@ entities:
 const FRENCH: &str = "format: 1\nkind: settings\ntext:\n  language: fr\n";
 
 /// A root whose `content/` holds the French and German tables and a hub scene.
-fn localized_root(name: &str, settings: Option<&str>) -> PathBuf {
+fn localized_root(name: &str, settings: Option<&str>) -> ScratchDir {
     let root = scratch(name);
     let strings = root.join("content").join("strings");
     std::fs::create_dir_all(&strings).unwrap();

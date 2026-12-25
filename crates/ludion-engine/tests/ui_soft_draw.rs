@@ -4,6 +4,7 @@
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::ui::ui_hit;
 use ludion_engine::{FrameSize, render_scene};
+use ludion_testkit::ScratchDir;
 
 const VIEWPORT: (u32, u32) = (960, 540);
 /// Canvas units to pixels at the 960x540 viewport.
@@ -42,14 +43,7 @@ fn render(
     ludion_ecs::World,
     Vec<ludion_core::ids::EntityId>,
 )> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-ui-soft-draw-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("ui-soft-draw");
     let path = dir.join("scene.yaml");
     std::fs::write(&path, scene).unwrap();
     let outcome = match render_scene(&path, FrameSize::native(VIEWPORT.0, VIEWPORT.1), false) {

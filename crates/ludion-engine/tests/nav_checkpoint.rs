@@ -4,7 +4,8 @@
 //! the grid added to the departing world, so the statics differ and the fresh `Nav` inherits the
 //! departed grids.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_engine::{
     CheckpointConfig, Checkpoints, Engine, EngineBuilder, Nav, NavConfig, RestoreOutcome,
@@ -327,14 +328,8 @@ fn assert_the_shapes_sample_differently() {
     );
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-nav-checkpoint-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("nav-checkpoint-{name}"))
 }
 
 fn persisting(dir: &Path, scene: &str) -> Engine {
@@ -463,7 +458,7 @@ fn an_in_memory_slot_restored_after_a_switch_to_an_edited_scene_rebuilds_the_nav
     let gate = "  - name: gate\n    components:\n      Transform:\n        translation:\n          - 4.0\n          - 0.0\n          - 0.0\n";
     std::fs::write(dir.join("next.yaml"), pillar_crowd(true, gate)).unwrap();
 
-    let mut engine = builder().project_root(&dir).build().expect("boots");
+    let mut engine = builder().project_root(dir.path()).build().expect("boots");
     engine.load_inline_scene(&pillar_crowd(false, "")).unwrap();
     trace(&mut engine, 6);
     capture(&mut engine);

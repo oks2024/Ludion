@@ -13,8 +13,9 @@ use ludion_engine::{
 };
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::Path;
 
 const STRINGS_EN: &str = "format: 1
 kind: strings
@@ -191,16 +192,14 @@ fn probe(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-dialogue-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("dialogue-{name}"))
 }
 
-fn game(name: &str) -> EngineBuilder {
-    Engine::builder()
-        .project_root(fresh_dir(name))
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder()
+        .project_root(dir.path())
         .dialogue(DialogueConfig::default())
         .system("dialogue_update", dialogue_update)
         .query::<(&DialogueLine,)>()
@@ -208,11 +207,12 @@ fn game(name: &str) -> EngineBuilder {
         .system("probe", probe)
         .doc_text("strings/en.yaml", STRINGS_EN)
         .doc_text("strings/fr.yaml", STRINGS_FR)
-        .doc_text("dialogue/main.yaml", &bank())
+        .doc_text("dialogue/main.yaml", &bank());
+    dir.holding(builder)
 }
 
-fn boot(name: &str) -> Engine {
-    let mut engine = game(name).build().expect("the bank is valid");
+fn boot(name: &str) -> Scratched<Engine> {
+    let mut engine = game(name).map(|b| b.build().expect("the bank is valid"));
     engine
         .load_inline_scene("format: 1\nseed: 1\nentities: []\n")
         .unwrap();
@@ -692,9 +692,9 @@ strings:
   t.line: Hello
 ";
 
-fn bare(name: &str) -> EngineBuilder {
+fn bare_in(root: &Path) -> EngineBuilder {
     Engine::builder()
-        .project_root(fresh_dir(name))
+        .project_root(root)
         .dialogue(DialogueConfig::default())
 }
 
@@ -707,7 +707,8 @@ fn failing(builder: EngineBuilder) -> String {
 
 #[test]
 fn a_clean_bank_builds_with_no_warnings() {
-    let engine = bare("clean")
+    let root = fresh_dir("clean");
+    let engine = bare_in(&root)
         .doc_text("strings/en.yaml", BASE_STRINGS)
         .doc_text("dialogue/a.yaml", BASE_DIALOGUE)
         .build()
@@ -717,17 +718,18 @@ fn a_clean_bank_builds_with_no_warnings() {
 
 #[test]
 fn each_validator_code_fires_as_specified() {
+    let root = fresh_dir("cases");
     let cases: Vec<(&str, EngineBuilder)> = vec![
         (
             "L1711",
-            bare("l1711")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text("strings/en2.yaml", BASE_STRINGS)
                 .doc_text("dialogue/a.yaml", BASE_DIALOGUE),
         ),
         (
             "L1712",
-            bare("l1712")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text("dialogue/a.yaml", BASE_DIALOGUE)
                 .doc_text(
@@ -737,7 +739,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1713",
-            bare("l1713")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text("dialogue/a.yaml", BASE_DIALOGUE)
                 .doc_text(
@@ -747,7 +749,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1714",
-            bare("l1714")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text(
                     "dialogue/a.yaml",
@@ -756,7 +758,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1715",
-            bare("l1715")
+            bare_in(&root)
                 .doc_text(
                     "strings/en.yaml",
                     "format: 1\nkind: strings\nlocale: en\nstrings:\n  speaker.operator: Operator\n",
@@ -765,7 +767,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1717",
-            bare("l1717-zero")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text(
                     "dialogue/a.yaml",
@@ -774,7 +776,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1717",
-            bare("l1717-cue")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text(
                     "dialogue/a.yaml",
@@ -783,7 +785,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1718",
-            bare("l1718")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text(
                     "strings/none.yaml",
@@ -793,7 +795,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1120",
-            bare("unknown-field")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text(
                     "dialogue/a.yaml",
@@ -803,7 +805,7 @@ fn each_validator_code_fires_as_specified() {
         (
             "L1710",
             Engine::builder()
-                .project_root(fresh_dir("l1710"))
+                .project_root(root.path())
                 .dialogue(DialogueConfig {
                     base_s: -1.0,
                     ..DialogueConfig::default()
@@ -811,7 +813,7 @@ fn each_validator_code_fires_as_specified() {
         ),
         (
             "L1722",
-            bare("l1722")
+            bare_in(&root)
                 .doc_text("strings/en.yaml", BASE_STRINGS)
                 .doc_text("dialogue/a.yaml", BASE_DIALOGUE)
                 .doc_text(
@@ -834,7 +836,8 @@ locales:
 
 #[test]
 fn a_placeholder_mismatch_is_a_warning_not_a_refusal() {
-    let engine = bare("l1716")
+    let root = fresh_dir("l1716");
+    let engine = bare_in(&root)
         .doc_text(
             "strings/en.yaml",
             &format!("{BASE_STRINGS}  t.hi: Hi {{name}}\n"),
@@ -901,8 +904,9 @@ fn the_api_refuses_with_its_codes() {
     // Nothing was queued by any refusal.
     assert_eq!(world.query_ids::<(&DialogueLine,)>().count(), 0);
 
+    let plain_dir = fresh_dir("not-enabled");
     let mut plain = Engine::builder()
-        .project_root(fresh_dir("not-enabled"))
+        .project_root(plain_dir.path())
         .build()
         .unwrap();
     assert_eq!(
@@ -990,9 +994,11 @@ fn dialogue_runs_hash_identically_and_an_unused_opt_in_hashes_like_none() {
         let builder = if opted_in {
             game("quiet-in")
         } else {
-            Engine::builder().project_root(fresh_dir("quiet-out"))
+            let dir = fresh_dir("quiet-out");
+            let builder = Engine::builder().project_root(dir.path());
+            dir.holding(builder)
         };
-        let mut engine = builder.build().unwrap();
+        let mut engine = builder.map(|b| b.build().unwrap());
         engine
             .load_inline_scene("format: 1\nseed: 1\nentities: []\n")
             .unwrap();

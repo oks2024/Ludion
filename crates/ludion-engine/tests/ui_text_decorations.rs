@@ -1,6 +1,7 @@
 //! `UiText.underline` / `UiText.strike`: the bars extract emits beside the glyph quads.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_engine::Engine;
@@ -21,9 +22,8 @@ const WRAPPED: &str = "the quick brown fox jumps over the lazy dog";
 
 const DECORATED: &str = "        underline: {}\n        strike: {}\n";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-decorations-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("decorations-{tag}"));
     std::fs::create_dir_all(dir.join("fonts")).expect("a temp content root");
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
     for file in ["inter.font.yaml", "inter.png"] {
@@ -274,7 +274,7 @@ fn an_undecorated_text_has_only_its_glyph_quads() {
 #[test]
 fn a_negative_thickness_is_refused_at_its_pointer() {
     let dir = root("refused");
-    let mut engine = Engine::with_project_root(&dir);
+    let mut engine = Engine::with_project_root(&*dir);
     let errors = engine
         .load_inline_scene(&scene(
             "        text: \"x\"\n        underline:\n          thickness: -1\n",

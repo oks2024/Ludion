@@ -3,8 +3,8 @@
 //! baked grid agree on the ground; a class with a water limit crosses only at the ford or on the
 //! deck; a 100-member unit and a row of character motors walk the slopes and cross on the deck.
 
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_ai::{Group, GroupMember};
 use ludion_core::codes::code;
@@ -40,33 +40,14 @@ const FORD_Z: [f32; 2] = [54.0, 66.0];
 /// The water the wading class takes.
 const LIMIT: f32 = 0.5;
 
-/// A scratch directory, removed on drop so a failing test leaves nothing behind.
-struct Scratch(PathBuf);
-
-impl Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A scratch copy of the fixture, the project root the bake cache writes under.
-fn fixture(name: &str) -> Scratch {
+fn fixture(name: &str) -> ScratchDir {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/terrain");
-    let dir = std::env::temp_dir().join(format!("ludion-valley-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new(&format!("valley-{name}"));
     for file in [SCENE_FILE, TERRAIN_FILE] {
         std::fs::copy(from.join(file), dir.join(file)).unwrap();
     }
-    Scratch(dir)
+    dir
 }
 
 fn bake(dir: &Path) -> HeightGrid {
@@ -112,7 +93,7 @@ fn window() -> NavConfig {
     }
 }
 
-fn nav_engine(name: &str, config: NavConfig) -> (Scratch, Engine, HeightGrid) {
+fn nav_engine(name: &str, config: NavConfig) -> (ScratchDir, Engine, HeightGrid) {
     let dir = fixture(name);
     let builder = Engine::builder()
         .nav(config)

@@ -31,11 +31,12 @@ use ludion_engine::{
 use ludion_protocol::command::{AssetReloadParams, EngineRestoreParams, SimStepParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 // --- Player harness (items 1-3) ---------------------------------------------------------------
@@ -144,13 +145,8 @@ fn switch_to_next(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-transition-snap-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("transition-snap-{name}"));
     std::fs::write(dir.join("next.yaml"), NEXT).unwrap();
     dir
 }

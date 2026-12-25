@@ -1,5 +1,6 @@
 //! `scene.load` / `scene.save` / `scene.check` accept only a content-root-relative path (`L3040`).
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,14 +12,10 @@ const SCENE: &str = "format: 1\nseed: 7\nentities: []\n";
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A fresh, empty directory to use as a content root. Emptied first: nextest runs each test in its
-/// own process and Windows reuses PIDs, so an earlier run's directory may share the name.
-fn temp_root() -> PathBuf {
+/// A fresh, empty directory to use as a content root.
+fn temp_root() -> ScratchDir {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ludion-scene-paths-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    ScratchDir::new(&format!("scene-paths-{n}"))
 }
 
 fn engine_at(root: &Path) -> Engine {
@@ -40,11 +37,11 @@ fn escaping_paths(outside: &Path) -> Vec<String> {
 }
 
 /// A real scene file outside the content root, standing in for any file a client could name.
-fn outside_file() -> PathBuf {
+fn outside_file() -> Scratched<PathBuf> {
     let dir = temp_root();
     let file = dir.join("outside.yaml");
     std::fs::write(&file, SCENE).unwrap();
-    file
+    dir.holding(file)
 }
 
 #[test]
@@ -66,7 +63,7 @@ fn load_refuses_paths_outside_the_root() {
 fn save_refuses_paths_outside_the_root_and_writes_nothing() {
     let root = temp_root();
     let outside = outside_file();
-    let before = std::fs::read_to_string(&outside).unwrap();
+    let before = std::fs::read_to_string(&*outside).unwrap();
     let mut engine = engine_at(&root);
     engine
         .load_inline_scene("format: 1\nseed: 9\nentities: []\n")
@@ -82,7 +79,7 @@ fn save_refuses_paths_outside_the_root_and_writes_nothing() {
         .expect_err("an escaping path must be refused");
         assert_eq!(error.code.to_string(), "L3040", "{path:?}");
     }
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&*outside).unwrap(), before);
     assert!(
         std::fs::read_dir(&root).unwrap().next().is_none(),
         "the root stays empty"

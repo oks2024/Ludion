@@ -14,6 +14,7 @@ use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{Engine, EngineBuilder, Shutdown, replay_hashes_with};
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -114,7 +115,8 @@ fn an_idle_engine_never_requests_shutdown() {
 
 #[test]
 fn a_recorded_session_that_quits_replays_to_the_quit_frame() {
-    let path = std::env::temp_dir().join(format!("ludion-shutdown-{}.lrp", std::process::id()));
+    let dir = ScratchDir::new("shutdown");
+    let path = dir.join("session.lrp");
 
     let mut engine = game().build().unwrap();
     engine.load_inline_scene(SCENE).unwrap();
@@ -143,7 +145,7 @@ fn a_recorded_session_that_quits_replays_to_the_quit_frame() {
     );
 
     let bytes = std::fs::read(&path).unwrap();
-    let replayed = replay_hashes_with(game(), &bytes, std::env::temp_dir()).unwrap();
+    let replayed = replay_hashes_with(game(), &bytes, &*ScratchDir::new("shutdown-root")).unwrap();
     assert_eq!(
         live, replayed,
         "a recording ended by a system's quit must replay to the live trace, ending at the same frame"

@@ -6,6 +6,7 @@
 //! panicking tick carries a `system_panic` marker: a replay accepts `L4007` there and nowhere else,
 //! and a live `drive_hashes` accepts it nowhere.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -167,7 +168,7 @@ fn header() -> ReplayHeader {
 
 /// The live engine's final `(frame, hash)` against the replay's last trace entry.
 fn assert_replays_to_live(engine: &mut Engine, sink: &SharedSink) {
-    let replayed = replay_hashes_with(game(), &sink.bytes(), std::env::temp_dir())
+    let replayed = replay_hashes_with(game(), &sink.bytes(), ScratchDir::new("applied").path())
         .expect("the recording replays without error");
     let live: (FrameIndex, WorldHash) = (engine.frame(), engine.world_hash().unwrap());
     assert_eq!(
@@ -339,7 +340,7 @@ fn an_unrecorded_panic_fails_the_replay() {
     }
     recorded.stop_recording().unwrap();
 
-    let error = replay_hashes_with(game(), &sink.bytes(), std::env::temp_dir())
+    let error = replay_hashes_with(game(), &sink.bytes(), ScratchDir::new("applied").path())
         .expect_err("the unmarked panic fails the replay");
     assert_eq!(error.code.as_str(), "L4007");
 }
@@ -352,7 +353,7 @@ fn a_recorded_panic_that_no_longer_happens_is_l3050() {
     recorded.execute(step(10)).expect_err("the panic");
     recorded.stop_recording().unwrap();
 
-    let error = replay_hashes_with(calm(), &sink.bytes(), std::env::temp_dir())
+    let error = replay_hashes_with(calm(), &sink.bytes(), ScratchDir::new("applied").path())
         .expect_err("the marked tick no longer panics");
     assert_eq!(error.code.as_str(), "L3050");
 }
@@ -371,7 +372,7 @@ fn a_system_panic_record_that_follows_no_step_ending_on_its_frame_is_l3010() {
             .unwrap();
         let bytes = writer.into_inner().unwrap();
 
-        let error = replay_hashes_with(game(), &bytes, std::env::temp_dir())
+        let error = replay_hashes_with(game(), &bytes, ScratchDir::new("applied").path())
             .expect_err("a stray marker is refused");
         assert_eq!(
             error.code.as_str(),

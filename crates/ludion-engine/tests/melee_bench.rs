@@ -23,7 +23,7 @@
 //!
 //! The wall-clock spans are observation-only and never feed sim state.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -441,7 +441,7 @@ fn run_json(run: &Run) -> Value {
 #[test]
 #[ignore = "release-mode benchmark; run explicitly (see the module docs)"]
 fn melee_bench_500_fighters() {
-    let socket_root: PathBuf = socket_project("bench", None);
+    let socket_root = socket_project("bench", None);
     let socket = socket_spots(&socket_root);
     let arc = arc_spots();
     let default_threads = par::threads();
@@ -449,7 +449,7 @@ fn melee_bench_500_fighters() {
     let mut runs = Vec::new();
     for (mode, root, spots) in [
         (Mode::Arc, None, &arc),
-        (Mode::Socket, Some(socket_root.as_path()), &socket),
+        (Mode::Socket, Some(socket_root.path()), &socket),
     ] {
         for load in [Load::Worst, Load::Realistic] {
             let one = run_mode(mode, load, root, spots, 1);

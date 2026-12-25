@@ -2,7 +2,8 @@
 //! into `RenderScene::textures` and picks each particle's flipbook cell from its gameplay-clock age,
 //! a missing file is the sprite policy's `L1101`, and none of it reaches the simulation.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::time::{GameClock, SimTime, TickRate};
 use ludion_ecs::{SystemCtx, World};
@@ -53,12 +54,8 @@ entities:
 
 /// A fresh project directory unique to this process + `label`, carrying `fx/sheet.png` unless
 /// `with_png` is false.
-fn fixture_project(label: &str, with_png: bool) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-textured-particles-{label}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(label: &str, with_png: bool) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("textured-particles-{label}"));
     std::fs::create_dir_all(dir.join("fx")).unwrap();
     if with_png {
         let rgba: Vec<u8> = (0..8 * 4 * 4).map(|index| (index % 251) as u8).collect();
@@ -169,7 +166,6 @@ fn extract_resolves_the_texture_and_a_cell_per_particle() {
         assert_eq!(p.uv, ParticleInstance::FULL_UV);
         assert_eq!(p.soft, 0.0);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A texture file that does not exist refuses the extract with `L1101` at the emitter's field.
@@ -191,7 +187,6 @@ fn a_missing_particle_texture_is_l1101_at_the_field() {
         text.contains("/entities/1/components/ParticleEmitter/texture"),
         "expected the emitter's texture pointer: {text}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The per-tick `WorldHash` trace is identical whether or not each frame is extracted: the cell is
@@ -227,7 +222,6 @@ fn extracting_textured_particles_moves_no_hash() {
     assert_eq!(quiet.len(), 40);
     assert!(count > 0, "the extracting run drew textured particles");
     assert_eq!(quiet, loud, "extracting must not move a world hash");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// At half speed the flipbook follows gameplay time: tick `2k` of the slowed run draws what tick
@@ -257,7 +251,6 @@ fn slow_motion_slows_the_flipbook() {
         textured(&drawn(&plain)),
         "tick 70 at half speed is tick 35"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// While the game clock is held the flipbook stands still: every frame drawn inside the window
@@ -279,7 +272,6 @@ fn a_held_clock_freezes_the_flipbook() {
             engine.frame().as_u64()
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// One burst particle with a fixed one-second life on a 4×1 `life` sheet.
@@ -317,7 +309,7 @@ entities:
 #[test]
 fn a_life_flipbook_plays_once_over_the_life() {
     let root = fixture_project("life", true);
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(&*root);
     engine
         .load_inline_scene(LIFE_SCENE)
         .expect("the scene loads");
@@ -344,5 +336,4 @@ fn a_life_flipbook_plays_once_over_the_life() {
         cells.windows(2).all(|pair| pair[0][0] <= pair[1][0]),
         "the cell index never steps back: {cells:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -11,9 +11,10 @@
 use ludion_engine::{Engine, EngineBuilder, Profile, replay_hashes_with};
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// The game's persistent save: an unlock flag and a run counter.
@@ -66,14 +67,8 @@ const UNLOCKED: &str = "format: 1\nkind: profile\nunlocked: true\nruns: 5\n";
 /// A *different* on-disk profile a replay must ignore in favor of its embedded one.
 const OTHER: &str = "format: 1\nkind: profile\nunlocked: false\nruns: 99\n";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-profile-replay-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("profile-replay-{name}"))
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {
@@ -248,7 +243,7 @@ fn a_profile_free_snapshot_has_no_profile_key() {
     // A profile-free game: no `.profile::<P>()` registration.
     let mut engine = Engine::builder()
         .components(|reg| reg.register::<Progress>("Progress"))
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .unwrap();
     engine.load_inline_scene(SCENE).unwrap();
@@ -288,7 +283,7 @@ fn a_replay_without_a_header_profile_installs_the_default_never_the_disk_save() 
     let mut recorder = Engine::builder()
         .components(|reg| reg.register::<Progress>("Progress"))
         .system("project_only", project_only)
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .unwrap();
     recorder.load_inline_scene(SCENE).unwrap();
@@ -302,7 +297,7 @@ fn a_replay_without_a_header_profile_installs_the_default_never_the_disk_save() 
         .components(|reg| reg.register::<Progress>("Progress"))
         .system("project_only", project_only)
         .profile::<Save>()
-        .project_root(&dir);
+        .project_root(&*dir);
     let replayed = replay_hashes_with(replaying, &sink.bytes(), &dir).unwrap();
     assert_eq!(
         live, replayed,

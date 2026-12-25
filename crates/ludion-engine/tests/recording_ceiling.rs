@@ -2,6 +2,7 @@
 //! 8 MiB ceiling records and replays (external-game request 0022); a recording that dies early is loud —
 //! `stop_recording` returns `L3042` once.
 
+use ludion_testkit::ScratchDir;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -128,7 +129,7 @@ fn a_keyframe_past_the_old_ceiling_records_and_replays() {
         "a keyframe of {largest_keyframe} bytes is past the old ceiling"
     );
 
-    let replayed = replay_hashes_with(game(), &bytes, std::env::temp_dir())
+    let replayed = replay_hashes_with(game(), &bytes, &*ScratchDir::new("recording-ceiling"))
         .expect("the recording replays without error");
     let live: (FrameIndex, WorldHash) = (engine.frame(), engine.world_hash().unwrap());
     assert_eq!(

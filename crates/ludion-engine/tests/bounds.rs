@@ -9,6 +9,7 @@
 //! `screen_x = 64·world_x + 128` and `screen_y = 128 − 64·world_y` — all the constants
 //! (`0.25`, `0.5`, `64`, `128`, `256`) are exact, so the assertions below can demand exact equality.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
 
 use ludion_ecs::World;
@@ -220,10 +221,8 @@ fn a_hidden_entity_is_reported_with_hidden_true() {
 }
 
 /// A fresh per-process scratch project root holding `files` (rel path → text).
-fn scratch(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-bounds-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn scratch(name: &str, files: &[(&str, &str)]) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("bounds-{name}"));
     for (rel, text) in files {
         let path = dir.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -295,7 +294,7 @@ const BODY_PART: &str =
     "format: 1\nkind: part\nsize:\n  - 1\n  - 1\n  - 1\nslices:\n  -\n    - \"A\"\n";
 const ARM_PART: &str = "format: 1\nkind: part\nsize:\n  - 2\n  - 3\n  - 1\nslices:\n  -\n    - \"AA\"\n  -\n    - \"AA\"\n  -\n    - \"AA\"\n";
 
-fn assembly_root(name: &str) -> std::path::PathBuf {
+fn assembly_root(name: &str) -> ScratchDir {
     scratch(
         name,
         &[
@@ -312,7 +311,7 @@ fn assembly_root(name: &str) -> std::path::PathBuf {
 #[test]
 fn assembly_bounds_are_its_assembled_grid() {
     let dir = assembly_root("assembly");
-    let mut engine = Engine::with_project_root(&dir).with_render_size(256, 256);
+    let mut engine = Engine::with_project_root(dir.path()).with_render_size(256, 256);
     let got = one_mesh(
         &mut engine,
         MeshSource::Assembly("models/hero.assembly.yaml".to_string()),
@@ -343,7 +342,7 @@ fn assembly_bounds_are_its_assembled_grid() {
 #[test]
 fn an_assembly_part_is_bounded_by_its_own_grid() {
     let dir = assembly_root("part");
-    let mut engine = Engine::with_project_root(&dir).with_render_size(256, 256);
+    let mut engine = Engine::with_project_root(dir.path()).with_render_size(256, 256);
     let got = one_mesh(
         &mut engine,
         MeshSource::AssemblyPart {
@@ -378,7 +377,7 @@ fn a_reloaded_scene_bounds_an_edited_voxel_model_afresh() {
     let path = "voxels/v.voxel.yaml";
     let dir = scratch("reload", &[(path, &voxel_doc(5))]);
     let scene = "format: 1\nentities:\n  - components:\n      Camera: {}\n  - components:\n      Mesh:\n        shape:\n          voxel: \"voxels/v.voxel.yaml\"\n";
-    let mut engine = Engine::with_project_root(&dir).with_render_size(256, 256);
+    let mut engine = Engine::with_project_root(dir.path()).with_render_size(256, 256);
 
     engine.load_inline_scene(scene).expect("the scene loads");
     let (_, entities) = bounds(&mut engine);
@@ -400,7 +399,7 @@ fn a_voxel_model_is_bounded_by_its_grid() {
         layer.repeat(5)
     );
     let dir = scratch("voxel", &[("voxels/v.voxel.yaml", &doc)]);
-    let mut engine = Engine::with_project_root(&dir).with_render_size(256, 256);
+    let mut engine = Engine::with_project_root(dir.path()).with_render_size(256, 256);
     let got = one_mesh(
         &mut engine,
         MeshSource::Voxel("voxels/v.voxel.yaml".to_string()),
@@ -422,7 +421,7 @@ fn a_voxel_model_is_bounded_by_its_grid() {
 fn an_asset_mesh_is_bounded_by_its_vertex_extent() {
     let doc = "format: 1\nkind: mesh\npositions:\n  - -1.0\n  - 0.0\n  - 2.0\n  - 3.0\n  - 1.0\n  - 2.0\n  - 0.0\n  - -2.0\n  - 5.0\nindices:\n  - 0\n  - 1\n  - 2\n";
     let dir = scratch("asset", &[("meshes/m.mesh.yaml", doc)]);
-    let mut engine = Engine::with_project_root(&dir).with_render_size(256, 256);
+    let mut engine = Engine::with_project_root(dir.path()).with_render_size(256, 256);
     let got = one_mesh(
         &mut engine,
         MeshSource::Asset("meshes/m.mesh.yaml".to_string()),
@@ -731,9 +730,7 @@ fn render_bounds_is_deterministic() {
 /// `render.bounds` still answers for a broken scene.
 #[test]
 fn an_un_sized_atlas_sprite_is_bounded_by_its_region() {
-    let dir = std::env::temp_dir().join(format!("ludion-bounds-atlas-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("bounds-atlas");
     let png = ludion_assets::encode_png(8, 8, &[255u8; 8 * 8 * 4]).unwrap();
     std::fs::write(dir.join("ship.png"), &png).unwrap();
 
@@ -760,7 +757,7 @@ fn an_un_sized_atlas_sprite_is_bounded_by_its_region() {
     )
     .unwrap();
 
-    let mut engine = Engine::with_project_root(&dir).with_render_size(256, 256);
+    let mut engine = Engine::with_project_root(dir.path()).with_render_size(256, 256);
     let world = engine.world_mut();
     add_camera(world);
 

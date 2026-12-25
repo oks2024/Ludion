@@ -2,7 +2,8 @@
 //! directly through `scene_parent_joint_diagnostics` / `scene_engine_diagnostics`, and the
 //! `scene_text()` round trip of a sim entity carrying it.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -13,10 +14,8 @@ use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_scene::{JointRest, MeshDocument, MeshJoint, MeshSkin};
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-parent-joint-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("parent-joint-{name}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     dir
 }
@@ -90,10 +89,11 @@ fn scene(skin_components: &str, part_components: &str) -> String {
     text
 }
 
-fn engine_with_rig(name: &str) -> (Engine, PathBuf) {
+fn engine_with_rig(name: &str) -> (ScratchDir, Engine) {
     let dir = fresh_dir(name);
     write_rig(&dir);
-    (Engine::with_project_root(&dir), dir)
+    let engine = Engine::with_project_root(&*dir);
+    (dir, engine)
 }
 
 /// The scene fails to load with `expected`, and both check entry points raise it too.
@@ -124,7 +124,7 @@ fn assert_raises(scene_text: &str, dir: &Path, expected: ludion_core::diagnostic
 /// `L1318`: the parent carries no `Mesh`.
 #[test]
 fn a_parent_with_no_mesh_is_l1318() {
-    let (_engine, dir) = engine_with_rig("not-skinned");
+    let (dir, _engine) = engine_with_rig("not-skinned");
     let part = format!("{PARENT_OF_SKIN}{}", parent_joint("child"));
     assert_raises(
         &scene(&skin_without_mesh(), &part),
@@ -142,7 +142,7 @@ fn skin_without_mesh() -> String {
 /// `L1318`: `ParentJoint` with no `Parent` at all.
 #[test]
 fn a_parent_joint_without_a_parent_is_l1318() {
-    let (_engine, dir) = engine_with_rig("no-parent");
+    let (dir, _engine) = engine_with_rig("no-parent");
     assert_raises(
         &scene(SKIN_MESH, &parent_joint("child")),
         &dir,
@@ -153,12 +153,12 @@ fn a_parent_joint_without_a_parent_is_l1318() {
 /// `L1319`: `joint` names no joint of the parent's mesh document; the help carries the nearest name.
 #[test]
 fn an_unknown_joint_is_l1319_with_the_nearest_name() {
-    let (_engine, dir) = engine_with_rig("unknown-joint");
+    let (dir, _engine) = engine_with_rig("unknown-joint");
     let part = format!("{PARENT_OF_SKIN}{}", parent_joint("chlid"));
     let text = scene(SKIN_MESH, &part);
     assert_raises(&text, &dir, code::PARENT_JOINT_UNKNOWN_JOINT);
 
-    let mut engine = Engine::with_project_root(&dir);
+    let mut engine = Engine::with_project_root(&*dir);
     let errors = engine
         .load_inline_scene(&text)
         .expect_err("an unknown joint must fail to load");
@@ -179,7 +179,7 @@ fn an_unknown_joint_is_l1319_with_the_nearest_name() {
 /// saved text reloads to the same `WorldHash`.
 #[test]
 fn a_parent_joint_child_loads_and_round_trips() {
-    let (mut engine, dir) = engine_with_rig("round-trip");
+    let (dir, mut engine) = engine_with_rig("round-trip");
     let part = format!("{PARENT_OF_SKIN}{}", parent_joint("child"));
     engine
         .load_inline_scene(&scene(SKIN_MESH, &part))
@@ -188,7 +188,7 @@ fn a_parent_joint_child_loads_and_round_trips() {
     let text = engine.scene_text().unwrap();
     assert!(text.contains("ParentJoint"), "{text}");
 
-    let mut reloaded = Engine::with_project_root(&dir);
+    let mut reloaded = Engine::with_project_root(&*dir);
     reloaded
         .load_inline_scene(&text)
         .expect("the saved text re-loads");
@@ -279,7 +279,7 @@ fn compose_scene() -> String {
 /// composes on top; `world_affine` agrees.
 #[test]
 fn a_parent_joint_child_composes_the_joint_rest() {
-    let (mut engine, _dir) = engine_with_rig("compose");
+    let (_dir, mut engine) = engine_with_rig("compose");
     engine
         .load_inline_scene(&compose_scene())
         .expect("the scene loads");
@@ -336,7 +336,7 @@ fn a_parent_joint_child_composes_the_joint_rest() {
 /// skin is shown again (the `Parent` walk covers it with no joint-specific code).
 #[test]
 fn a_parent_joint_child_is_hidden_with_its_skin() {
-    let (mut engine, dir) = engine_with_rig("visibility");
+    let (dir, mut engine) = engine_with_rig("visibility");
     let skin = format!("{SKIN_MESH}{SKIN_TRANSFORM}      Visibility:\n        visible: false\n");
     let child = format!(
         "{PARENT_OF_SKIN}{}      Mesh: {{}}\n",
@@ -367,10 +367,10 @@ fn a_parent_joint_child_is_hidden_with_its_skin() {
 /// A presentation `ParentJoint` child is never hashed: the scene with and without it hashes equal.
 #[test]
 fn a_presentation_parent_joint_child_does_not_move_the_hash() {
-    let (mut alone, _dir) = engine_with_rig("hash-alone");
+    let (_dir, mut alone) = engine_with_rig("hash-alone");
     let skin = format!("{SKIN_MESH}{SKIN_TRANSFORM}");
     alone.load_inline_scene(&scene(&skin, CHILD_LOCAL)).unwrap();
-    let (mut with, _dir2) = engine_with_rig("hash-with");
+    let (_dir2, mut with) = engine_with_rig("hash-with");
     let mut text = scene(&skin, CHILD_LOCAL);
     text.push_str(
         "  - name: fx
@@ -400,7 +400,7 @@ fn world_transform_on_a_socket_child_passes_the_query_drift_gate() {
     let dir = fresh_dir("drift");
     write_rig(&dir);
     let mut engine = Engine::builder()
-        .project_root(&dir)
+        .project_root(&*dir)
         .system("read_world", read_world)
         .query::<(&Transform,)>()
         .build()
@@ -422,7 +422,7 @@ fn world_transform_on_a_socket_child_passes_the_query_drift_gate() {
 /// The rest pose comes back from a snapshot restored into a fresh engine, bit for bit.
 #[test]
 fn a_restored_socket_child_composes_the_same_world_transform() {
-    let (mut engine, dir) = engine_with_rig("restore");
+    let (dir, mut engine) = engine_with_rig("restore");
     engine
         .load_inline_scene(&compose_scene())
         .expect("the scene loads");
@@ -432,7 +432,7 @@ fn a_restored_socket_child_composes_the_same_world_transform() {
         ResponseBody::Snapshot { snapshot } => snapshot,
         other => panic!("expected a snapshot, got {other:?}"),
     };
-    let mut fresh = Engine::with_project_root(&dir);
+    let mut fresh = Engine::with_project_root(&*dir);
     match fresh
         .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
         .unwrap()

@@ -3,6 +3,7 @@
 //! blended entity takes the dynamic path with `L1341`; a world without `blend` is unchanged. None of
 //! it needs a GPU.
 
+use ludion_testkit::ScratchDir;
 use std::path::Path;
 
 use ludion_core::codes::code;
@@ -142,9 +143,8 @@ fn a_static_blended_mesh_reports_l1341_and_draws_blended() {
 const TRIANGLE: &str = "format: 1\nkind: mesh\npositions:\n  - 0.0\n  - 0.0\n  - 0.0\n  - 1.0\n  - 0.0\n  - 0.0\n  - 0.0\n  - 1.0\n  - 0.0\nindices:\n  - 0\n  - 1\n  - 2\n";
 
 /// A scratch project holding an opaque and a blend document of one triangle.
-fn glass_project(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-blend-doc-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn glass_project(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("blend-doc-{tag}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     std::fs::write(dir.join("meshes/opaque.mesh.yaml"), TRIANGLE).unwrap();
     std::fs::write(

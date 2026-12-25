@@ -2,8 +2,9 @@
 //! that loads to the same world, and `L1234` refuses what an entry cannot express. Everything runs
 //! over a prefab tree written to a per-test temp root.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -161,10 +162,8 @@ entities:
 
 const PLACED_SPLIT: &str = "format: 1\nname: s\nentities:\n  - name: s-1\n    prefab: split.prefab.yaml\n    transform:\n      translation:\n        - 7.0\n        - 1.0\n        - 0.0\n      rotation:\n        - 10.0\n        - 37.3\n        - 0.0\n";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-prefab-save-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-save-{tag}"));
     for (file, text) in [
         ("pair.prefab.yaml", PAIR),
         ("split.prefab.yaml", SPLIT),
@@ -238,7 +237,6 @@ fn f32_components_and_placements_save_as_short_decimals() {
         None,
     );
     assert!(!placed.contains("0.3000000"), "{placed}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -249,7 +247,6 @@ fn an_instance_without_overrides_saves_as_its_entry() {
         "format: 1\nname: s\nentities:\n  - name: pair-1\n    prefab: pair.prefab.yaml\n",
         None,
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -307,7 +304,6 @@ entities:
 ",
         None,
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -333,7 +329,6 @@ entities:
 ",
         None,
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -363,7 +358,6 @@ fn a_runtime_component_change_becomes_an_override() {
     let light = again.world_mut().get::<PointLight>(tip).unwrap().copied();
     assert_eq!(light.map(|l| l.intensity), Some(9.0));
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -417,7 +411,6 @@ fn a_moved_instance_saves_a_new_transform_and_reaches_a_fixed_point() {
     let resaved = second.scene_text().expect("saves again");
     assert_eq!(resaved, saved);
     assert_eq!(loaded(&root, &resaved).scene_text().unwrap(), resaved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -446,7 +439,6 @@ fn a_destroyed_part_is_removed_and_the_next_part_becomes_first() {
     let mut again = loaded(&root, &saved);
     assert_eq!(again.world_mut().entity_count(), 1);
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -474,8 +466,6 @@ fn a_named_spawn_saves_as_an_entry() {
         ))
     );
     assert_eq!(loaded(&root, &saved).scene_text().unwrap(), saved);
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -498,8 +488,6 @@ fn an_unnamed_spawn_saves_and_reloads() {
         assert_eq!(instance.root, ids["base"], "part `{part}`");
     }
     assert_eq!(reloaded.scene_text().unwrap(), saved);
-
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -547,7 +535,6 @@ fn what_an_entry_cannot_express_is_refused_with_l1234() {
         "{}",
         error.message
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 const TWO: &str = "format: 1\nname: s\nentities:\n  - name: a\n    prefab: pair.prefab.yaml\n  - name: b\n    prefab: pair.prefab.yaml\n";
@@ -596,7 +583,6 @@ fn an_untouched_instance_saves_clean_after_an_apply_and_gets_the_edit_on_reload(
     let light = world.get::<PointLight>(ids["b/arm"]).unwrap().copied();
     assert_eq!(light.map(|l| l.intensity), Some(4.0));
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -633,7 +619,6 @@ fn an_external_edit_and_reload_leaves_a_spawned_instance_clean() {
     let tip = index(again.world_mut())["x/tip"];
     let light = again.world_mut().get::<PointLight>(tip).unwrap().copied();
     assert_eq!(light.map(|l| l.intensity), Some(5.0));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -657,7 +642,6 @@ fn an_override_on_a_part_the_applied_file_lost_is_refused_and_a_stale_removal_is
         error.message
     );
 
-    let _ = std::fs::remove_dir_all(&root);
     let root = self::root("vanished-removal");
     let mut engine = loaded(&root, TWO);
     let b_tip = index(engine.world_mut())["b/tip"];
@@ -666,7 +650,6 @@ fn an_override_on_a_part_the_applied_file_lost_is_refused_and_a_stale_removal_is
     let saved = engine.scene_text().expect("the stale removal is dropped");
     assert_eq!(saved, canonical(TWO));
     assert_eq!(loaded(&root, &saved).scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -688,7 +671,6 @@ fn a_genuine_loss_after_an_apply_that_did_not_touch_it_is_still_refused() {
     let error = engine.scene_text().unwrap_err();
     assert_eq!(error.code, code::PREFAB_INSTANCE_SAVE);
     assert!(error.message.contains("`PointLight`"), "{}", error.message);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -717,7 +699,6 @@ fn an_unplaced_spawn_without_a_root_transform_saves_and_applies() {
     let knob = index(again.world_mut())["n/knob"];
     assert!(again.world_mut().get::<Transform>(knob).unwrap().is_none());
     engine.apply_prefab(ids[0], None).expect("applies");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -728,13 +709,12 @@ fn a_restored_world_saves_a_scene_loaded_instance_from_disk() {
         ResponseBody::Snapshot { snapshot } => snapshot,
         other => panic!("expected a snapshot, got {other:?}"),
     };
-    let mut restored = Engine::builder().project_root(&root).build().unwrap();
+    let mut restored = Engine::builder().project_root(&*root).build().unwrap();
     restored
         .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
         .expect("restores");
     let saved = restored.scene_text().expect("saves");
     assert!(saved.contains("prefab: pair.prefab.yaml"), "{saved}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Every named part's local `Transform`, by name.
@@ -801,7 +781,6 @@ fn a_signed_zero_in_a_part_pose_survives_a_save_and_reload() {
         bitwise(&live, &poses(&mut again));
         assert_eq!(again.scene_text().unwrap(), saved, "{source}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -820,7 +799,6 @@ fn a_transform_added_to_an_unplaced_root_without_one_survives_a_save() {
     let mut again = loaded(&root, &saved);
     bitwise(&live, &poses(&mut again));
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -842,14 +820,12 @@ fn a_parent_added_between_parts_saves_and_reloads() {
         Some(ids["i/post"])
     );
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_placed_multi_root_instance_round_trips_byte_identical() {
     let root = root("placed-split");
     round_trip(&root, PLACED_SPLIT, None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -868,7 +844,6 @@ fn a_moved_anchor_of_a_placed_multi_root_instance_reloads_bitwise() {
     let mut again = loaded(&root, &saved);
     bitwise(&live, &poses(&mut again));
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -887,7 +862,6 @@ fn a_rotated_moved_instance_keeps_its_transform_form() {
     let saved = engine.scene_text().expect("saves");
     assert!(saved.contains("transform:"), "{saved}");
     bitwise(&live, &poses(&mut loaded(&root, &saved)));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -910,7 +884,6 @@ fn a_nested_root_under_a_turned_placement_settles_after_one_save() {
         resaved,
         "settled after one save"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -927,7 +900,6 @@ fn an_unnamed_spawn_whose_first_part_died_saves_with_the_next_part_as_root() {
     let held = world.get::<PrefabInstance>(ids["right"]).unwrap().unwrap();
     assert_eq!(held.root, ids["right"]);
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -956,5 +928,4 @@ fn a_component_field_returned_to_its_default_saves_and_reloads() {
         .unwrap();
     assert_eq!(held.from, "");
     assert_eq!(again.scene_text().unwrap(), saved);
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -4,6 +4,7 @@
 use ludion_engine::{Engine, builtin_registry};
 use ludion_protocol::command::ViewPose;
 use ludion_renderer::{RenderScene, view_scene};
+use ludion_testkit::ScratchDir;
 
 type Layers<'a> = Option<&'a [&'a str]>;
 
@@ -350,11 +351,8 @@ fn declared_names_and_no_names_are_clean() {
 fn scene_save_keeps_the_render_layers_block() {
     use ludion_protocol::command::SceneSaveParams;
     use ludion_protocol::{Command, ResponseBody};
-    let root =
-        std::env::temp_dir().join(format!("ludion-render-layers-save-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let mut engine = Engine::with_project_root(&root);
+    let root = ScratchDir::new("render-layers-save");
+    let mut engine = Engine::with_project_root(&*root);
     engine
         .load_inline_scene(&format!(
             "format: 1\nseed: 3\nrender_layers:\n  - name: radar\n  - name: world\nentities:\n{}",
@@ -374,7 +372,6 @@ fn scene_save_keeps_the_render_layers_block() {
         saved.contains("render_layers:\n  - name: radar\n  - name: world\n"),
         "{saved}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A `PointLight` at x on `layers`, optionally a child of entity `parent`; `SpotLight` when `spot`.

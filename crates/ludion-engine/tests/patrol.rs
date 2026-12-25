@@ -3,7 +3,8 @@
 //! while paused, skips an unreachable stop, degrades a bad setup to one diagnostic, and resumes after a
 //! restore. Everything goes through the public surface over documents written to a temp content root.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::time::GameClock;
@@ -36,11 +37,8 @@ fn patrol_doc(mode: &str, stops: &[Stop]) -> String {
     out
 }
 
-fn fixture_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-patrol-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
-    dir
+fn fixture_root(tag: &str) -> ScratchDir {
+    ScratchDir::new(&format!("patrol-{tag}"))
 }
 
 fn write(root: &Path, name: &str, text: &str) {

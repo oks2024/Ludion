@@ -4,6 +4,7 @@
 //!
 //! Each test skips gracefully (printing why) when no adapter is available.
 
+use ludion_testkit::ScratchDir;
 use std::path::PathBuf;
 
 use ludion_core::diagnostics::Diagnostic;
@@ -61,14 +62,12 @@ entities:
 
 const SIZE: (u32, u32) = (160, 90);
 
-/// A scratch project directory under the OS temp dir, removed on drop.
-struct TempProject(PathBuf);
+/// A scratch project directory under the OS temp dir, removed on drop unless the test fails.
+struct TempProject(ScratchDir);
 
 impl TempProject {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("ludion-aa-host-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the temp project dir creates");
+        let dir = ScratchDir::new(&format!("aa-host-{tag}"));
         TempProject(dir)
     }
 
@@ -76,12 +75,6 @@ impl TempProject {
         let path = self.0.join("scene.yaml");
         std::fs::write(&path, SCENE).expect("the scene fixture writes");
         path
-    }
-}
-
-impl Drop for TempProject {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

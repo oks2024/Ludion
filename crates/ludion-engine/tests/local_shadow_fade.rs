@@ -3,6 +3,7 @@
 //! `local_shadow` pass. Both read the real extract, through the profiler's local-shadow panel and the
 //! graph dump.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_engine::QualitySetting;
@@ -48,14 +49,12 @@ fn light(name: &str, x: f32, distance: f32) -> String {
     )
 }
 
-/// A per-test scratch directory, removed when the test ends.
-struct Scratch(PathBuf);
+/// A per-test scratch directory, removed when the test passes.
+struct Scratch(ScratchDir);
 
 impl Scratch {
     fn new(test: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("ludion-shadow-fade-{}-{test}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = ScratchDir::new(&format!("shadow-fade-{test}"));
         Scratch(dir)
     }
 
@@ -67,12 +66,6 @@ impl Scratch {
         let path = self.0.join(format!("{name}.yaml"));
         std::fs::write(&path, text).unwrap();
         path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

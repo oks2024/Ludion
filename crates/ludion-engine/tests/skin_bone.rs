@@ -2,7 +2,8 @@
 //! through `scene_text()`, the four diagnostics (both through `load_inline_scene` and directly
 //! through `scene_skin_bone_diagnostics`), and thread-count invariance under physics.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::math::euler_xyz_degrees_to_quat;
@@ -13,9 +14,8 @@ use ludion_engine::{Engine, QualityParams, Transform, extract_at};
 use ludion_protocol::{Command, command};
 use ludion_scene::{JointRest, MeshDocument, MeshJoint, MeshSkin};
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-skin-bone-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("skin-bone-{name}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     dir
 }
@@ -100,10 +100,11 @@ fn scene(skin_components: &str, part_components: &str) -> String {
 
 const SKIN_BONE_CHILD: &str = "      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: child\n";
 
-fn engine_with_rig(name: &str) -> (Engine, PathBuf) {
+fn engine_with_rig(name: &str) -> (ScratchDir, Engine) {
     let dir = fresh_dir(name);
     write_rig(&dir);
-    (Engine::with_project_root(&dir), dir)
+    let engine = Engine::with_project_root(&*dir);
+    (dir, engine)
 }
 
 /// The skin's authored `Transform`: translated, rotated (yaw only, so the expected math below need
@@ -146,7 +147,7 @@ fn part_transform(engine: &Engine) -> Transform {
 /// model transform, compared to a value composed independently of the engine's own arithmetic.
 #[test]
 fn no_transform_lands_at_skin_times_bone_rest() {
-    let (mut engine, _dir) = engine_with_rig("no-transform");
+    let (_dir, mut engine) = engine_with_rig("no-transform");
     engine
         .load_inline_scene(&scene(&skinned(SKIN_TRANSFORM), SKIN_BONE_CHILD))
         .expect("a well-formed SkinBone scene loads");
@@ -186,7 +187,7 @@ fn no_transform_lands_at_skin_times_bone_rest() {
 /// `Parent`, and its world pose is still `anchor × skin × bone rest`.
 #[test]
 fn skin_and_part_under_a_parent_land_at_the_same_world_pose() {
-    let (mut engine, _dir) = engine_with_rig("under-parent");
+    let (_dir, mut engine) = engine_with_rig("under-parent");
     let parent = "      Parent:
         index: 0
         generation: 0
@@ -244,7 +245,7 @@ entities:
 /// child localized against its parent's final pose.
 #[test]
 fn a_part_under_another_part_lands_at_its_world_pose_whatever_the_document_order() {
-    let (mut engine, _dir) = engine_with_rig("part-under-part");
+    let (_dir, mut engine) = engine_with_rig("part-under-part");
     let text = format!(
         "format: 1
 seed: 3
@@ -300,7 +301,7 @@ entities:
 /// by the skin or bone.
 #[test]
 fn authored_transform_wins() {
-    let (mut engine, _dir) = engine_with_rig("authored-wins");
+    let (_dir, mut engine) = engine_with_rig("authored-wins");
     let mut part = SKIN_BONE_CHILD.to_string();
     part.push_str(
         "      Transform:\n        translation:\n          - 5.0\n          - 6.0\n          - \
@@ -321,14 +322,14 @@ fn authored_transform_wins() {
 /// root yields the same `WorldHash`.
 #[test]
 fn scene_text_round_trips_to_the_same_world_hash() {
-    let (mut engine, dir) = engine_with_rig("round-trip");
+    let (dir, mut engine) = engine_with_rig("round-trip");
     engine
         .load_inline_scene(&scene(&skinned(""), SKIN_BONE_CHILD))
         .expect("a well-formed SkinBone scene loads");
     let hash = engine.world_hash().unwrap();
     let text = engine.scene_text().unwrap();
 
-    let mut reloaded = Engine::with_project_root(&dir);
+    let mut reloaded = Engine::with_project_root(&*dir);
     reloaded
         .load_inline_scene(&text)
         .expect("the saved text re-loads");
@@ -360,7 +361,7 @@ fn assert_raises(scene_text: &str, dir: &Path, expected: ludion_core::diagnostic
 /// `L1194`: the named `skin` carries no `Mesh` at all.
 #[test]
 fn a_skin_with_no_mesh_is_l1194() {
-    let (_engine, dir) = engine_with_rig("not-skinned");
+    let (dir, _engine) = engine_with_rig("not-skinned");
     assert_raises(
         &scene(SKIN_TRANSFORM, SKIN_BONE_CHILD),
         &dir,
@@ -371,13 +372,13 @@ fn a_skin_with_no_mesh_is_l1194() {
 /// `L1195`: `bone` names no joint of the skin's mesh document; the help carries the nearest name.
 #[test]
 fn an_unknown_bone_is_l1195_with_the_nearest_name() {
-    let (_engine, dir) = engine_with_rig("unknown-bone");
+    let (dir, _engine) = engine_with_rig("unknown-bone");
     let part = "      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        \
                 bone: chil\n";
     let text = scene(&skinned(SKIN_TRANSFORM), part);
     assert_raises(&text, &dir, code::SKIN_BONE_UNKNOWN_BONE);
 
-    let mut engine = Engine::with_project_root(&dir);
+    let mut engine = Engine::with_project_root(&*dir);
     let errors = engine
         .load_inline_scene(&text)
         .expect_err("an unknown bone must fail to load");
@@ -397,7 +398,7 @@ fn an_unknown_bone_is_l1195_with_the_nearest_name() {
 /// `L1196`: two parts naming the same `(skin, bone)` pair.
 #[test]
 fn two_parts_naming_the_same_bone_is_l1196() {
-    let (_engine, dir) = engine_with_rig("duplicate");
+    let (dir, _engine) = engine_with_rig("duplicate");
     let mut text = scene(&skinned(SKIN_TRANSFORM), SKIN_BONE_CHILD);
     text.push_str("  - name: part2\n    components:\n");
     text.push_str(SKIN_BONE_CHILD);
@@ -407,7 +408,7 @@ fn two_parts_naming_the_same_bone_is_l1196() {
 /// `L1197`: the skin entity also carries an `Animation`.
 #[test]
 fn an_animated_skin_is_l1197() {
-    let (_engine, dir) = engine_with_rig("animated-skin");
+    let (dir, _engine) = engine_with_rig("animated-skin");
     let skin_extra = "      Animation:\n        clip: idle\n";
     assert_raises(
         &scene(&skinned(skin_extra), SKIN_BONE_CHILD),
@@ -419,7 +420,7 @@ fn an_animated_skin_is_l1197() {
 /// `L1672`: the skin entity carries `AnimationLayers`.
 #[test]
 fn a_layered_skin_is_l1672() {
-    let (_engine, dir) = engine_with_rig("layered-skin");
+    let (dir, _engine) = engine_with_rig("layered-skin");
     let skin_extra = "      AnimationLayers:\n        layers:\n          - name: upper\n";
     assert_raises(
         &scene(&skinned(skin_extra), SKIN_BONE_CHILD),
@@ -433,7 +434,7 @@ fn a_layered_skin_is_l1672() {
 /// first, as `L1017`.
 #[test]
 fn out_of_range_skin_is_l1017_through_load_inline_scene() {
-    let (mut engine, _dir) = engine_with_rig("out-of-range-skin");
+    let (_dir, mut engine) = engine_with_rig("out-of-range-skin");
     let part = "      SkinBone:\n        skin:\n          index: 9\n          generation: 0\n        \
                 bone: child\n";
     let errors = engine
@@ -488,7 +489,7 @@ fn bone_palette(engine: &Engine) -> Vec<Mat4> {
 /// pose) reproduces the rest entry instead, since an unmoved part's world pose *is* the rest pose.
 #[test]
 fn a_moved_part_moves_its_bone_and_the_unfollowed_child_follows() {
-    let (mut engine, _dir) = engine_with_rig("moved-part");
+    let (_dir, mut engine) = engine_with_rig("moved-part");
     let moved_root = "      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: root\n      Transform:\n        translation:\n          - 0.0\n          - 3.0\n          - 0.0\n        rotation:\n          - 0.0\n          - 0.0\n          - 0.0\n        scale:\n          - 1.0\n          - 1.0\n          - 1.0\n";
     engine
         .load_inline_scene(&scene(&skinned(""), moved_root))
@@ -508,7 +509,7 @@ fn a_moved_part_moves_its_bone_and_the_unfollowed_child_follows() {
         "the unfollowed child composes its rest-local transform onto the moved root",
     );
 
-    let (mut spawn_engine, _spawn_dir) = engine_with_rig("moved-part-spawn");
+    let (_spawn_dir, mut spawn_engine) = engine_with_rig("moved-part-spawn");
     spawn_engine
         .load_inline_scene(&scene(&skinned(SKIN_TRANSFORM), SKIN_BONE_CHILD))
         .expect("a well-formed SkinBone scene loads");
@@ -540,7 +541,7 @@ fn extracting_a_skinned_ragdoll_changes_neither_its_hashes_nor_its_recording() {
 
     let run = |tag: &str, extract_each_tick: bool| {
         let lrp = dir.join(format!("{tag}.lrp"));
-        let mut engine = Engine::with_project_root(&dir);
+        let mut engine = Engine::with_project_root(&*dir);
         engine
             .load_inline_scene(&scene_text)
             .expect("a well-formed SkinBone scene loads");
@@ -590,14 +591,12 @@ fn extracting_a_skinned_ragdoll_changes_neither_its_hashes_nor_its_recording() {
         quiet_bytes, drawn_bytes,
         "extracting a posed frame must not write a byte into the recording"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The driven trace at 1, 2 and 8 threads, with a rigid `Collider` on the `SkinBone` part — the
 /// `joint_motor.rs` `a_driven_chain_hashes_identically_at_every_thread_count` shape.
 fn thread_trace(threads: usize) -> Vec<u64> {
-    let (mut engine, _dir) = engine_with_rig(&format!("threads-{threads}"));
+    let (_dir, mut engine) = engine_with_rig(&format!("threads-{threads}"));
     let part = "      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        \
                 bone: child\n      Collider:\n        shape:\n          sphere:\n            \
                 radius: 0.4\n        body:\n          rigid:\n            mass: 1.0\n";

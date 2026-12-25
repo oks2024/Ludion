@@ -3,7 +3,8 @@
 //! dropped ball's first contact names the grating and the ball's own tag; the `motor` trace carries
 //! the surface name.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::{ScratchDir, Scratched};
+use std::path::Path;
 
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
@@ -44,12 +45,8 @@ fn walk(world: &mut World, _ctx: &SystemCtx) {
     }
 }
 
-fn project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-surface-gallery-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("surface-gallery-{name}"));
     std::fs::create_dir_all(dir.join("meshes")).unwrap();
     std::fs::write(dir.join("meshes/surface-floor.mesh.yaml"), FLOOR).unwrap();
     std::fs::write(dir.join("scene.yaml"), SCENE).unwrap();
@@ -60,11 +57,12 @@ fn game(root: &Path) -> EngineBuilder {
     Engine::builder().project_root(root).system("walk", walk)
 }
 
-fn engine(name: &str) -> Engine {
-    let mut engine = game(&project(name)).build().expect("boots");
+fn engine(name: &str) -> Scratched<Engine> {
+    let dir = project(name);
+    let mut engine = game(&dir).build().expect("boots");
     engine.load_inline_scene(SCENE).expect("the scene loads");
     engine.world_mut().insert_resource(Walked::default());
-    engine
+    dir.holding(engine)
 }
 
 /// `(surface, first tick index)` per run of equal surfaces, `None`s dropped.

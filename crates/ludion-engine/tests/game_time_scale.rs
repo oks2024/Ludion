@@ -14,8 +14,9 @@
 //! There is no committed `.trace.txt`: the gallery trace gates tick the built-in schedule with no
 //! game systems, so a gallery scene cannot scale; this in-test trace is the trace of record.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::ids::EntityId;
 use ludion_core::par;
@@ -128,13 +129,8 @@ fn slow_always(world: &mut World, _ctx: &SystemCtx) {
 
 fn idle(_world: &mut World, _ctx: &SystemCtx) {}
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-game-time-scale-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("game-time-scale-{tag}"));
     for (rel, text) in [
         ("patterns/storm.yaml", STORM),
         ("lift.path.yaml", LIFT),

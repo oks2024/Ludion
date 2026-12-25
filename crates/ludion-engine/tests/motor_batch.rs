@@ -2,7 +2,7 @@
 //! slice order, is identical at 1, 2 and 8 threads, and carries a motor standing on a motor by the
 //! support's previous-tick motion whatever the slice order.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::ids::EntityId;
 use ludion_core::par;
@@ -34,10 +34,8 @@ points:
     - 4.0
 ";
 
-fn fixture_root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-motor-batch-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("motor-batch-{tag}"));
     std::fs::write(dir.join("ring.path.yaml"), RING).unwrap();
     dir
 }
@@ -155,14 +153,15 @@ fn batch_walk(world: &mut World, ctx: &SystemCtx) {
     assert_eq!(out.iter().filter(|r| r.is_err()).count(), 2);
 }
 
-fn engine(tag: &str, scene: &str, system: fn(&mut World, &SystemCtx)) -> Engine {
+fn engine(tag: &str, scene: &str, system: fn(&mut World, &SystemCtx)) -> Scratched<Engine> {
+    let dir = fixture_root(tag);
     let mut engine = Engine::builder()
-        .project_root(fixture_root(tag))
+        .project_root(dir.path())
         .system("walk", system)
         .build()
         .expect("the game builds");
     engine.load_inline_scene(scene).expect("the scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn tick(engine: &mut Engine) -> u64 {

@@ -8,8 +8,9 @@
 //! `ludion_scene::check` because refusing a half-written reference is what stops it reaching a world
 //! at all.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_ecs::World;
 use ludion_engine::{Sprite, TileAppearance, Tilemap, Transform, UiRect, extract};
@@ -37,12 +38,8 @@ fn atlas_rgba() -> Vec<u8> {
 
 /// Writes a content root holding `art/ship.png`, the `art/ship.atlas.yaml` addressing it with two
 /// regions, and a loose `art/loose.png`. Returns the root.
-fn content_root(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-sprite-atlas-{label}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn content_root(label: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("sprite-atlas-{label}"));
     std::fs::create_dir_all(dir.join("art")).unwrap();
 
     let png = ludion_assets::encode_png(ATLAS_WIDTH, ATLAS_HEIGHT, &atlas_rgba()).unwrap();
@@ -190,8 +187,6 @@ fn one_atlas_is_one_texture_with_exact_uvs_and_derived_sizes() {
         atlas_rgba(),
         "an atlas is already premultiplied; premultiplying again darkens every translucent texel"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A `frame` naming no region is `L1152` at the component's `frame` field, carrying the nearest
@@ -214,8 +209,6 @@ fn an_unknown_frame_is_l1152_with_a_suggestion() {
         rendered.contains("ship/idel") && rendered.contains("ship/idle"),
         "the report names the frame that failed and the one that was meant: {rendered}"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An `atlas` path that names no file is `L1151` at the component's `atlas` field — the
@@ -250,8 +243,6 @@ fn a_missing_atlas_is_l1151_at_the_atlas_field() {
         "the cause is related, not joined into the help: {:?}",
         errors[0].help
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An atlas file that exists but does not parse keeps its causes as related diagnostics and is not
@@ -281,8 +272,6 @@ fn an_unparseable_atlas_carries_its_causes_and_suggests_nothing() {
         "{:?}",
         errors[0].help
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A `frame` with no `atlas` never reaches `extract`: it is `L1151` at scene-check time, because an
@@ -338,8 +327,6 @@ fn the_shared_reference_check_answers_for_a_scene() {
     );
     assert_eq!(missing.len(), 1);
     assert_eq!(missing[0].code.as_str(), "L1151");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A `UiRect` naming an atlas region resolves through the **same** path a `Sprite` does: it lands on
@@ -414,8 +401,6 @@ fn a_ui_rect_atlas_reference_resolves_to_the_region_uv() {
         }
         other => panic!("expected the loose Rect second, got {other:?}"),
     }
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- A bullet kind's atlas pair resolves at document load and reload --------------------------
@@ -438,9 +423,9 @@ fn bullet_atlas_diagnostics(
     let dir = content_root(label);
     std::fs::create_dir_all(dir.join("patterns")).unwrap();
     std::fs::write(dir.join("patterns/probe.yaml"), pattern_doc(bullet_fields)).unwrap();
-    let out = match ludion_engine::Engine::builder()
+    match ludion_engine::Engine::builder()
         .patterns()
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
     {
         Ok(_) => Vec::new(),
@@ -448,9 +433,7 @@ fn bullet_atlas_diagnostics(
             let related = std::mem::take(&mut collapsed.related);
             std::iter::once(collapsed).chain(related).collect()
         }
-    };
-    let _ = std::fs::remove_dir_all(&dir);
-    out
+    }
 }
 
 fn has(diagnostics: &[ludion_core::diagnostics::Diagnostic], code: &str, path: &str) -> bool {

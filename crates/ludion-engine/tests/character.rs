@@ -2,6 +2,7 @@
 //! effective overlay values, extracts to its skinned mesh, and every load
 //! failure is pointed at the referencing `Mesh` component.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -18,9 +19,8 @@ fn gallery() -> PathBuf {
 }
 
 /// A scratch project holding copies of the gallery mannequin's character, mesh and clip files.
-fn fresh_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-character-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("character-{name}"));
     for sub in ["characters", "meshes", "clips"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -199,7 +199,7 @@ fn an_unskinned_mesh_is_l1200() {
 fn skin_bone_follows_a_characters_skin() {
     let root = fresh_project("skin-bone");
     let part = "  - name: hand\n    components:\n      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: lower_arm_l\n";
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     engine
         .load_inline_scene(&format!("{SCENE}{part}"))
         .expect("the part resolves its bone through the character");
@@ -208,7 +208,7 @@ fn skin_bone_follows_a_characters_skin() {
         "      Mesh:",
         "      Animation:\n        clip: run\n      Mesh:",
     );
-    let mut engine = Engine::with_project_root(&root);
+    let mut engine = Engine::with_project_root(root.path());
     let errors = engine
         .load_inline_scene(&format!("{animated}{part}"))
         .expect_err("an animated skin has one pose source");

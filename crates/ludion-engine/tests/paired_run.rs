@@ -5,7 +5,8 @@
 //! The game's system order is the test engine's: a driver (start, then `paired_motion` →
 //! `move_character` + `turn_character` each tick), `animation_events`, `paired_update`, a recorder.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_components::paired_action::PairedAction;
@@ -88,7 +89,7 @@ type Log = Arc<Mutex<Vec<(u64, ClipEvent)>>>;
 
 struct Run {
     engine: Engine,
-    root: PathBuf,
+    root: ScratchDir,
     log: Log,
     instigator: EntityId,
     target: EntityId,
@@ -129,15 +130,13 @@ fn driver(cfg: Cfg) -> impl Fn(&mut World, &SystemCtx) + Send + Sync + 'static {
 }
 
 fn run(name: &str, extra_doc: &str, scene_text: &str, start_at: u64) -> Run {
-    let root =
-        std::env::temp_dir().join(format!("ludion-paired-run-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new(&format!("paired-run-{name}"));
     copy_dir(&gallery().join("voxels"), &root.join("voxels"));
     std::fs::write(root.join(RUN), doc(extra_doc)).unwrap();
     let log: Log = Arc::default();
     let sink = Arc::clone(&log);
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .system("driver", driver(Cfg { start_at, doc: RUN }))
         .system("animation_events", animation_events)
         .system("paired_update", paired_update)
@@ -216,9 +215,6 @@ impl Run {
         let [x, y, z, w] = ludion_core::math::euler_xyz_degrees_to_quat(rotation);
         ludion_core::math::atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y))
     }
-    fn done(self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 fn at(tick: u64) -> SimTime {
@@ -260,7 +256,6 @@ fn the_warp_lands_on_the_authored_relative_pose_and_both_clips_start_together() 
         off < 1e-4 || std::f32::consts::TAU - off < 1e-4,
         "yaw off by {off}"
     );
-    r.done();
 }
 
 #[test]
@@ -285,7 +280,6 @@ fn every_event_fires_once_per_participant_and_the_end_clears_the_state() {
     assert_eq!(tick_of("end"), START + CLIP_TICKS);
     assert!(r.action(i).is_none() && r.action(t).is_none());
     assert!(!r.ignores(i) && !r.ignores(t));
-    r.done();
 }
 
 #[test]
@@ -316,7 +310,6 @@ fn a_game_write_to_a_clip_aborts_both_and_warns_once() {
         diagnostics.reported(code::PAIRED_LOCKSTEP_BROKEN).count(),
         1
     );
-    r.done();
 }
 
 #[test]
@@ -334,7 +327,6 @@ fn abort_ends_every_participant_and_refuses_a_non_participant() {
     assert!(!r.ignores(i) && !r.ignores(t));
     let refused = abort_paired(r.engine.world_mut(), t, &[], 0.0, at(START + 2)).unwrap_err();
     assert_eq!(refused.code, code::PAIRED_NOT_PLAYING);
-    r.done();
 }
 
 #[test]
@@ -365,7 +357,6 @@ fn a_ragdoll_switch_ends_only_that_role() {
         "{events:?}"
     );
     assert!(r.action(i).is_none());
-    r.done();
 }
 
 #[test]
@@ -409,7 +400,6 @@ fn a_new_action_mid_action_leaves_the_old_partner_playing_to_its_own_end() {
             "{who:?}: {events:?}"
         );
     }
-    r.done();
 }
 
 #[test]
@@ -433,7 +423,6 @@ fn a_posture_is_set_at_start_and_a_blocked_one_rolls_back() {
         .unwrap()
         .unwrap();
     assert_eq!(state.posture.as_deref(), Some("low"));
-    r.done();
 
     let ceiling = "  - name: ceiling\n    components:\n      Transform:\n        translation:\n          - 3.4\n          - 2.5\n          - 1.5\n      Collider:\n        shape:\n          box:\n            half_extents:\n              - 1.0\n              - 0.2\n              - 1.0\n        body: static\n";
     let text = scene(ceiling).replace(
@@ -454,7 +443,6 @@ fn a_posture_is_set_at_start_and_a_blocked_one_rolls_back() {
     .unwrap_err();
     assert_eq!(errors[0].code, code::PAIRED_CAST_INVALID, "{errors:?}");
     assert!(r.action(i).is_none() && !r.ignores(i), "nothing started");
-    r.done();
 }
 
 #[test]
@@ -486,7 +474,6 @@ fn a_clip_off_the_game_clock_is_refused_and_leaving_it_mid_action_aborts() {
     set(&mut r, PlaybackClock::Real);
     r.tick(3);
     assert!(r.action(i).is_none() && r.action(t).is_none());
-    r.done();
 }
 
 #[test]
@@ -510,7 +497,6 @@ fn abort_to_a_role_off_the_game_clock_is_refused_and_mutates_nothing() {
     assert_eq!(refused.code, code::PAIRED_CAST_INVALID, "{refused:?}");
     assert_eq!(r.engine.world_hash().unwrap(), before);
     assert!(r.action(i).is_some() && r.action(t).is_some());
-    r.done();
 }
 
 #[test]
@@ -524,7 +510,6 @@ fn a_held_frame_fires_nothing_and_steps_nothing() {
     assert_eq!(step.displacement, [0.0; 3]);
     paired_update(r.engine.world_mut(), &ctx);
     assert_eq!(r.events().len(), before);
-    r.done();
 }
 
 fn trace(name: &str, split: Option<u64>) -> Vec<u64> {
@@ -544,7 +529,6 @@ fn trace(name: &str, split: Option<u64>) -> Vec<u64> {
                 .unwrap();
         }
     }
-    r.done();
     hashes
 }
 
@@ -649,7 +633,7 @@ fn tri_scene(a_assembly: &str, b_assembly: &str) -> String {
 
 struct Tri {
     engine: Engine,
-    root: PathBuf,
+    root: ScratchDir,
     log: Log,
     ids: [EntityId; 3],
 }
@@ -681,9 +665,7 @@ fn tri_driver(start_at: u64, doc: &'static str) -> impl Fn(&mut World, &SystemCt
 
 /// `files` are written under the temp root before the engine boots.
 fn tri(name: &str, doc_text: &str, files: &[(&str, String)], assemblies: (&str, &str)) -> Tri {
-    let root =
-        std::env::temp_dir().join(format!("ludion-paired-tri-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::new(&format!("paired-tri-{name}"));
     copy_dir(&gallery().join("voxels"), &root.join("voxels"));
     std::fs::write(root.join(TRI), doc_text).unwrap();
     for (rel, text) in files {
@@ -692,7 +674,7 @@ fn tri(name: &str, doc_text: &str, files: &[(&str, String)], assemblies: (&str, 
     let log: Log = Arc::default();
     let sink = Arc::clone(&log);
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .system("driver", tri_driver(START, TRI))
         .system("animation_events", animation_events)
         .system("paired_update", paired_update)
@@ -759,9 +741,6 @@ impl Tri {
             .map(|(t, e)| (*t, e.entity, e.name.clone()))
             .collect()
     }
-    fn done(self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
 }
 
 fn plain_tri(name: &str) -> Tri {
@@ -816,7 +795,6 @@ fn three_roles_warp_play_and_end_together() {
             "{events:?}"
         );
     }
-    r.done();
 }
 
 #[test]
@@ -843,7 +821,6 @@ fn a_ragdoll_switch_leaves_two_roles_playing_and_a_despawn_is_pruned() {
         "the dead member is pruned: {:?}",
         r.with(a)
     );
-    r.done();
 }
 
 #[test]
@@ -883,7 +860,6 @@ fn abort_to_crossfades_only_the_named_roles_and_an_unknown_one_mutates_nothing()
     for id in [a, b, c] {
         assert!(r.action(id).is_none() && r.with(id).is_none());
     }
-    r.done();
 }
 
 /// `humanoid.assembly.yaml` as `rooted`, whose `carry` clip also travels along `-Z`.
@@ -939,7 +915,6 @@ fn a_non_movers_root_travel_applies_from_the_start_and_the_mover_follows() {
         "b {:?} wants {want:?}",
         tb.translation
     );
-    r.done();
 }
 
 #[test]
@@ -975,7 +950,6 @@ fn a_movers_root_travel_waits_for_its_warp_and_no_root_is_the_plain_step() {
                 r.transform(b).translation
             })
             .collect();
-        r.done();
         out
     };
     let plain = positions(&[], "humanoid.assembly.yaml");
@@ -1005,7 +979,6 @@ fn the_three_role_run_replays_identically_after_a_restore_and_at_every_thread_co
                     .unwrap();
             }
         }
-        r.done();
         hashes
     };
     let whole = trace(None);

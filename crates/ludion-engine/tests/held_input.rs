@@ -15,10 +15,11 @@ use ludion_protocol::command::{
 use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{Device, DeviceFacts, GamepadFamily, InputState, Key};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
@@ -75,10 +76,8 @@ fn switch_to_next(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-held-input-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("held-input-{name}"));
     std::fs::write(dir.join("start.yaml"), START).unwrap();
     std::fs::write(dir.join("next.yaml"), NEXT).unwrap();
     dir

@@ -17,6 +17,7 @@ use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::rebind::{CaptureOptions, CaptureResult, CaptureSlot, Resolve};
 use ludion_sim::{ActionName, Actions, Device, DeviceFacts, GamepadFamily, InputState, Key};
+use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -83,12 +84,8 @@ fn rebinder(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-input-bindings-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("input-bindings-{name}"));
     std::fs::create_dir_all(dir.join("content")).unwrap();
     dir
 }
@@ -1123,7 +1120,7 @@ fn a_load_whose_map_lost_an_action_warns_and_the_next_save_backs_the_file_up() {
             .input_actions()
             .persist_input_bindings()
             .project_root(root.join("content"))
-            .save_root(&root),
+            .save_root(root.path()),
     );
     rebind(&mut engine, "jump", Key::J);
     save_now(&mut engine);
@@ -1207,14 +1204,14 @@ fn an_unsaved_rebind_the_map_lost_returns_when_the_map_does() {
     a_refused_rebind_returns_with_the_map("refused-unsaved", false);
 }
 
-fn boot_refused(name: &str) -> (PathBuf, Engine) {
+fn boot_refused(name: &str) -> (PathBuf, Scratched<Engine>) {
     let root = fresh_dir(name);
     write_map(&root, false);
     write_file(&root, &overrides_file("  jump:\n    - key: J\n"));
     let engine = booted(disk_map_game(&root));
     assert_eq!(codes(&engine), ["L4273"]);
     assert_eq!(reported(&engine), 0, "boot reported it");
-    (root, engine)
+    (root.path().to_path_buf(), root.holding(engine))
 }
 
 #[test]

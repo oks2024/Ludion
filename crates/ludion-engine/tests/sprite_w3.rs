@@ -13,8 +13,9 @@
 //!   centre off the entity translation, `pixel_snap` snaps both the centre and the projection, and
 //!   `blend`/`flash` reach the `SpriteInstance`.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::math::glam::Vec3;
 use ludion_core::math::{hypot, mat4_inverse};
@@ -61,9 +62,8 @@ fn doc(corner_pivot: [f64; 2], filter: AtlasFilter) -> AtlasDocument {
 }
 
 /// A fresh project directory carrying the fixture atlas pair, with the given corner pivot and filter.
-fn fixture_project(label: &str, corner_pivot: [f64; 2], filter: AtlasFilter) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-sprite-w3-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(label: &str, corner_pivot: [f64; 2], filter: AtlasFilter) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("sprite-w3-{label}"));
     std::fs::create_dir_all(dir.join("art")).unwrap();
 
     let rgba: Vec<u8> = (0..ATLAS_WIDTH * ATLAS_HEIGHT * 4)
@@ -134,7 +134,7 @@ fn plain_sprite_scene(extra: &str) -> String {
 /// world hash exactly as any component-field change does, and two identical scenes hash the same.
 #[test]
 fn authored_sprite_fields_move_the_world_hash() {
-    let root = std::env::temp_dir();
+    let root = ScratchDir::new("sprite-w3-inline");
     let base_hash = world_hash(&root, &plain_sprite_scene(""));
 
     // A second, identical scene is the control: same bytes, same hash.
@@ -223,8 +223,6 @@ fn pivot_lives_outside_the_world_hash() {
         world_hash(&corner, CAMERA_SCENE),
         "changing a region's pivot must not move the world hash",
     );
-    let _ = std::fs::remove_dir_all(&centre);
-    let _ = std::fs::remove_dir_all(&corner);
 }
 
 /// `pixel_snap`'s snapping is a read: extracting each tick under a `pixel_snap` camera produces the
@@ -234,7 +232,7 @@ fn pixel_snap_extract_writes_nothing_to_the_world() {
     let root = fixture_project("snap-neutral", [0.0, 0.0], AtlasFilter::Nearest);
 
     let run = |extract_each_tick: bool| {
-        let mut engine = Engine::with_project_root(&root);
+        let mut engine = Engine::with_project_root(&*root);
         engine.load_inline_scene(CAMERA_SCENE).expect("scene loads");
         let mut trace = Vec::new();
         for _ in 0..20 {
@@ -262,7 +260,6 @@ fn pixel_snap_extract_writes_nothing_to_the_world() {
         run(true),
         "extracting under `pixel_snap` must not move a single world hash",
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Flip mirrors the sampled UV rect in place: `flip_x` swaps the u endpoints, `flip_y` the v.
@@ -281,7 +278,6 @@ fn flip_mirrors_the_uv_rect() {
 
     assert_eq!(fx, [plain[2], plain[1], plain[0], plain[3]]);
     assert_eq!(fy, [plain[0], plain[3], plain[2], plain[1]]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A non-centre pivot offsets the quad centre off the entity translation so rotation is about the
@@ -297,7 +293,6 @@ fn pivot_offsets_the_quad_centre() {
     // the centre shifts to translation - ((0-0.5)*right + (0.5-0)*up) = (0.5, -0.5, 0).
     let cornered = sprites_at(&root, &origin_atlas_scene("corner"), 0)[0].center;
     assert_eq!(cornered.to_array(), [0.5, -0.5, 0.0]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `pixel_snap` snaps each sprite centre onto the atlas texel grid; without it the sub-texel centre
@@ -320,14 +315,13 @@ fn pixel_snap_snaps_the_centre() {
         "without `pixel_snap` the authored centre survives, got {}",
         unsnapped[0].center.x,
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `blend: additive` and `flash`/`flash_color` reach the `SpriteInstance` the renderer batches, and
 /// the default sprite carries neither — render-identical to a sprite without them.
 #[test]
 fn blend_and_flash_reach_the_instance() {
-    let root = std::env::temp_dir();
+    let root = ScratchDir::new("sprite-w3-inline");
     let scene = plain_sprite_scene(
         "        blend: additive\n        flash: 0.75\n        flash_color:\n          - 1.0\n     \
          \x20    - 0.0\n          - 0.0\n",
@@ -373,7 +367,6 @@ fn a_flip_keeps_the_pivot_texel_at_the_translation() {
                 "pivot {pivot:?} flip_x={flip_x} flip_y={flip_y}: the pivot texel is at {at:?}"
             );
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -407,7 +400,7 @@ fn a_scaled_zoom_keeps_the_drawn_point_under_the_cursor() {
                max: 60.0\n                steps:\n                  pixels_per_unit: 4.0\n  - name: sprite";
     let scene = CAMERA_SCENE.replace("  - name: sprite", rig);
     let mut engine = Engine::builder()
-        .project_root(&root)
+        .project_root(&*root)
         .system("notch", notch_at_cursor)
         .build()
         .expect("the game builds");

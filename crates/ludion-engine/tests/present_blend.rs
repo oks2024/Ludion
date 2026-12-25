@@ -2,7 +2,7 @@
 //! tick's snap set, the load epoch and the camera. Every case drives a small inline scene through
 //! `advance_live` and reads `Engine::extract_present_scene` after each tick; none needs a GPU.
 
-use std::path::PathBuf;
+use ludion_testkit::ScratchDir;
 
 use ludion_core::ids::EntityId;
 use ludion_core::time::{SimTime, TickRate};
@@ -434,16 +434,14 @@ entities:
 
 #[test]
 fn a_bullet_blends_to_the_midpoint_of_its_two_ticks() {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("ludion-present-blend-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = ScratchDir::new("present-blend");
     std::fs::create_dir_all(dir.join("patterns")).unwrap();
     std::fs::write(dir.join("patterns/probe.yaml"), PATTERN).unwrap();
     let mut engine = Engine::builder()
         .patterns()
         .system("play_patterns", play_patterns)
         .system("advance_volleys", advance_volleys)
-        .project_root(&dir)
+        .project_root(&*dir)
         .build()
         .expect("the pattern validates");
     engine
@@ -451,7 +449,6 @@ fn a_bullet_blends_to_the_midpoint_of_its_two_ticks() {
         .expect("the scene loads");
     let prev = tick(&mut engine);
     let next = tick(&mut engine);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(next.1.bullets.len(), 3);
     assert!(next.1.bullets.windows(2).all(|pair| pair[0].0 < pair[1].0));
     let mid = blend(&prev.0, &prev.1, &next.0, &next.1, 0.5);
@@ -652,7 +649,7 @@ fn a_marked_offset_entity_cuts_the_camera_for_one_tick() {
 /// A pixel-snapped orthographic camera does not blend; its view holds the offset.
 #[test]
 fn a_pixel_snapped_camera_does_not_blend_and_holds_the_offset() {
-    let root = std::env::temp_dir().join(format!("ludion-offset-snap-{}", std::process::id()));
+    let root = ScratchDir::new("offset-snap");
     std::fs::create_dir_all(root.join("art")).unwrap();
     let rgba = vec![200u8; 8 * 8 * 4];
     std::fs::write(
@@ -704,7 +701,7 @@ entities:
         frame: mid
 ";
     let run = |presentation: PresentationSystems| {
-        let mut builder = Engine::builder().project_root(&root);
+        let mut builder = Engine::builder().project_root(&*root);
         for &(name, system) in presentation {
             builder = builder.presentation_system(name, system);
         }
@@ -724,5 +721,4 @@ entities:
         offset.camera.projection, plain.camera.projection,
         "ortho ignores fov_delta"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

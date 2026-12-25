@@ -3,8 +3,9 @@
 //! sim `Parent`. Every path is checked against the same scene with the presentation parts removed —
 //! load, save, `prefab.spawn`, `prefab.overrides`, snapshot/restore and replay.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::codes::code;
@@ -182,13 +183,8 @@ const EMPTY: &str =
 
 type Trace = Vec<(FrameIndex, WorldHash)>;
 
-fn root(tag: &str, lamp: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-prefab-presentation-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn root(tag: &str, lamp: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-presentation-{tag}"));
     std::fs::write(dir.join("lamp.prefab.yaml"), lamp).unwrap();
     std::fs::write(dir.join("bench.prefab.yaml"), BENCH).unwrap();
     dir
@@ -292,8 +288,6 @@ fn scene_load_keeps_sim_ids_and_hash_and_places_presentation_parts() {
             .0,
         full_ids["lamp-2/post"]
     );
-    let _ = std::fs::remove_dir_all(&full_root);
-    let _ = std::fs::remove_dir_all(&sim_root);
 }
 
 fn canonical(source: &str) -> String {
@@ -314,7 +308,6 @@ fn save_round_trips_instances_and_the_override_byte_for_byte() {
         original.world_hash().unwrap(),
         "a reload moved the sim hash"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -330,8 +323,6 @@ fn prefab_spawn_from_the_host_hashes_like_the_sim_only_spawn() {
     assert_eq!(ids.iter().filter(|id| is_presentation(**id)).count(), 2);
     assert_eq!(ids[0], sim_ids[0]);
     assert_eq!(full.world_hash().unwrap(), sim.world_hash().unwrap());
-    let _ = std::fs::remove_dir_all(&full_root);
-    let _ = std::fs::remove_dir_all(&sim_root);
 }
 
 #[test]
@@ -360,7 +351,6 @@ fn prefab_overrides_reports_the_presentation_part_override() {
         .find(|i| i.name.as_deref() == Some("lamp-2"))
         .unwrap();
     assert!(plain.overrides.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -389,7 +379,6 @@ fn snapshot_restore_brings_the_presentation_parts_back() {
     let mut second = start(&mut engine);
     step(&mut engine, 3, &mut second);
     assert_eq!(first, second, "the restored world diverged");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[derive(Clone, Default)]
@@ -422,7 +411,6 @@ fn a_recorded_mixed_spawn_replays_to_the_same_hash_trace() {
 
     let replayed = replay_hashes_with(game(&root), &bytes, &root).unwrap();
     assert_eq!(replayed, trace);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[derive(Default)]
@@ -453,7 +441,6 @@ fn a_sim_system_cannot_spawn_a_prefab_with_presentation_parts() {
         before,
         "a refused spawn left entities behind"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// An imported-style prefab: a root and a mesh child, every part sim.
@@ -522,7 +509,7 @@ entities:
               - 0.5
 ";
 
-fn root_with(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+fn root_with(tag: &str, files: &[(&str, &str)]) -> ScratchDir {
     let dir = root(tag, LAMP_SIM);
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
@@ -555,8 +542,6 @@ fn a_presentation_instance_of_sim_parts_never_touches_the_hash() {
     step(&mut full, 5, &mut a);
     step(&mut sim, 5, &mut b);
     assert_eq!(a, b, "a presentation instance moved the hash trace");
-    let _ = std::fs::remove_dir_all(&full_root);
-    let _ = std::fs::remove_dir_all(&sim_root);
 }
 
 #[test]
@@ -605,8 +590,6 @@ fn a_sim_post_carries_a_presentation_body_through_an_override() {
     step(&mut full, 5, &mut a);
     step(&mut sim, 5, &mut b);
     assert_eq!(a, b, "the presentation body moved the hash trace");
-    let _ = std::fs::remove_dir_all(&full_root);
-    let _ = std::fs::remove_dir_all(&sim_root);
 }
 
 #[test]
@@ -625,7 +608,6 @@ fn a_presentation_instance_over_a_collider_part_is_l1320() {
         "{}",
         refusal.message
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 const OVERRIDE_CHILD: &str = "    overrides:
@@ -702,7 +684,6 @@ fn round_trip(tag: &str, scene: &str) -> String {
         original.world_hash().unwrap(),
         "a reload moved the sim hash"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     saved
 }
 
@@ -775,7 +756,6 @@ fn an_all_presentation_prefab_saves_without_the_key() {
     let first = loaded(&dir, &keyed).scene_text().unwrap();
     assert_eq!(first, canonical(&plain), "the redundant key is dropped");
     assert_eq!(loaded(&dir, &first).scene_text().unwrap(), first);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -823,7 +803,6 @@ fn a_live_sim_presentation_mix_the_prefab_does_not_make_is_l1234() {
         "{}",
         refusal.message
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn tool_scene() -> String {
@@ -861,7 +840,6 @@ fn prefab_apply_never_writes_presentation_into_the_prefab() {
     all_presentation(&after);
     let saved = engine.scene_text().unwrap();
     assert!(saved.contains("presentation: true") && !saved.contains("overrides:"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -882,7 +860,6 @@ fn prefab_revert_keeps_the_parts_presentation() {
     assert_eq!(engine.world_hash().unwrap(), hash, "revert moved the hash");
     let saved = engine.scene_text().unwrap();
     assert!(saved.contains("presentation: true") && !saved.contains("overrides:"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -912,7 +889,6 @@ fn prefab_unpack_keeps_the_parts_presentation() {
     assert!(saved.contains("prop/root") && saved.contains("prop/child"));
     let mut again = loaded(&dir, &saved);
     assert_eq!(again.world_hash().unwrap(), hash);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -936,7 +912,6 @@ fn prefab_overrides_reports_the_override_of_a_presentation_instance() {
         prop.overrides.get("child"),
         Some(&vec!["/Mesh/color".to_owned()])
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn spawn_flagged(
@@ -1003,8 +978,6 @@ fn a_wire_presentation_spawn_never_touches_the_hash_and_overrides_reports_it() {
     step(&mut engine, 3, &mut a);
     step(&mut control, 3, &mut b);
     assert_eq!(a, b, "a presentation spawn moved the hash trace");
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&control_dir);
 }
 
 static PRESENTATION_FLAG_TRUE: Mutex<Vec<Result<usize, Vec<String>>>> = Mutex::new(Vec::new());
@@ -1067,8 +1040,6 @@ fn a_presentation_system_spawns_a_prefab_as_presentation_and_replays() {
     PRESENTATION_FLAG_TRUE.lock().unwrap().clear();
     let replayed = replay_hashes_with(build(), &bytes, &dir).unwrap();
     assert_eq!(replayed, trace);
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&control_dir);
 }
 
 #[test]
@@ -1105,7 +1076,6 @@ fn the_phase_of_the_spawn_must_match_the_flag_l0028() {
         before,
         "a refused spawn left entities"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1121,7 +1091,6 @@ fn a_presentation_spawn_of_a_collider_part_is_l1320_and_spawns_nothing() {
         refusal.message
     );
     assert_eq!(index(&mut engine).len(), before);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 const MIXED: &str = "\
@@ -1189,5 +1158,4 @@ fn a_sim_system_despawns_every_part_of_a_mixed_instance() {
     for code in [code::QUERY_DRIFT_UNDECLARED, code::PRESENTATION_BOUNDARY] {
         assert_eq!(diagnostics.reported(code).count(), 0, "{code}");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }

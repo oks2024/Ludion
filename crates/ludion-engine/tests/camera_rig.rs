@@ -4,7 +4,8 @@
 //! back: the track projection end to end, blends and snaps, the held gameplay clock, determinism,
 //! snapshot/restore, always-installed and the diagnostics of spec §6.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::{ScratchDir, Scratched};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,10 +34,8 @@ type Systems<'a> = &'a [(&'static str, fn(&mut World, &SystemCtx))];
 
 const DT: f32 = 1.0 / 60.0;
 
-fn fixture_root(tag: &str, files: &[(&str, String)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-camera-rig-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root(tag: &str, files: &[(&str, String)]) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("camera-rig-{tag}"));
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
@@ -143,13 +142,18 @@ fn builder_at(root: &Path, systems: Systems) -> EngineBuilder {
     builder
 }
 
-fn build(tag: &str, files: &[(&str, String)], systems: Systems) -> Engine {
-    builder_at(&fixture_root(tag, files), systems)
-        .build()
-        .expect("the game builds")
+fn build(tag: &str, files: &[(&str, String)], systems: Systems) -> Scratched<Engine> {
+    let dir = fixture_root(tag, files);
+    let engine = builder_at(&dir, systems).build().expect("the game builds");
+    dir.holding(engine)
 }
 
-fn engine_for(tag: &str, files: &[(&str, String)], scene: &str, systems: Systems) -> Engine {
+fn engine_for(
+    tag: &str,
+    files: &[(&str, String)],
+    scene: &str,
+    systems: Systems,
+) -> Scratched<Engine> {
     let mut engine = build(tag, files, systems);
     engine.load_inline_scene(scene).expect("the scene loads");
     engine
@@ -456,7 +460,7 @@ fn stir(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn restorable(tag: &str) -> Engine {
+fn restorable(tag: &str) -> Scratched<Engine> {
     let (files, scene) = track_scene();
     engine_for(tag, &files, &scene, &[("stir", stir)])
 }
@@ -628,8 +632,9 @@ fn describe_lists_camera_rig_after_the_physics_triple_with_and_without_a_rig() {
 fn describe_orders_a_presentation_system_after_the_engine_systems_it_runs_behind() {
     let (files, scene) = track_scene();
     let scene = scene.replacen("seed: 3\n", "seed: 3\nphysics:\n  space: free\n", 1);
+    let dir = fixture_root("describe-present", &files);
     let mut engine = Engine::builder()
-        .project_root(fixture_root("describe-present", &files))
+        .project_root(dir.path())
         .presentation_system("present", noop)
         .system("noop", noop)
         .build()
@@ -685,7 +690,8 @@ fn an_empty_component_inserts_a_rig_and_serializes_into_its_own_schema() {
 
 // ---- diagnostics ----
 
-fn log_lines(mut engine: Engine, ticks: u64) -> Vec<LogEvent> {
+fn log_lines(engine: Scratched<Engine>, ticks: u64) -> Vec<LogEvent> {
+    let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");
@@ -907,7 +913,7 @@ fn add_rig(world: &mut World, ctx: &SystemCtx) {
     world.insert(cam, rig).unwrap();
 }
 
-fn late_rig(tag: &str) -> Engine {
+fn late_rig(tag: &str) -> Scratched<Engine> {
     let (files, scene) = rigless_scene();
     engine_for(tag, &files, &scene, &[("add_rig", add_rig)])
 }
@@ -999,9 +1005,10 @@ fn peek_offset(world: &mut World, _: &SystemCtx) {
     let _ = world.get::<CameraOffset>(EntityId::new(ludion_ecs::PRESENTATION_BASE, 0));
 }
 
-fn offset_engine(tag: &str, offset: bool, peek: bool) -> Engine {
+fn offset_engine(tag: &str, offset: bool, peek: bool) -> Scratched<Engine> {
     let (files, scene) = track_scene();
-    let mut builder = Engine::builder().project_root(fixture_root(tag, &files));
+    let dir = fixture_root(tag, &files);
+    let mut builder = Engine::builder().project_root(dir.path());
     if peek {
         builder = builder.system("peek_offset", peek_offset);
     }
@@ -1010,7 +1017,7 @@ fn offset_engine(tag: &str, offset: bool, peek: bool) -> Engine {
     }
     let mut engine = builder.build().expect("the game builds");
     engine.load_inline_scene(&scene).expect("the scene loads");
-    engine
+    dir.holding(engine)
 }
 
 fn camera_of(engine: &Engine) -> Camera {
@@ -1083,15 +1090,16 @@ fn an_animated_offset_moves_no_hash_transform_camera_or_rig() {
 fn a_snap_rig_cut_keeps_the_offset() {
     let build_with = |tag: &str, offset: bool| {
         let (files, scene) = track_scene();
+        let dir = fixture_root(tag, &files);
         let mut builder = Engine::builder()
-            .project_root(fixture_root(tag, &files))
+            .project_root(dir.path())
             .system("edit", edit_then_snap);
         if offset {
             builder = builder.presentation_system("drive_offset", drive_offset);
         }
         let mut engine = builder.build().expect("the game builds");
         engine.load_inline_scene(&scene).expect("the scene loads");
-        engine
+        dir.holding(engine)
     };
     let mut moved = build_with("offset-snap-moved", true);
     let mut plain = build_with("offset-snap-plain", false);
@@ -1176,7 +1184,7 @@ fn look_once_more(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn fp_engine(tag: &str, system: fn(&mut World, &SystemCtx)) -> Engine {
+fn fp_engine(tag: &str, system: fn(&mut World, &SystemCtx)) -> Scratched<Engine> {
     engine_for(tag, &[], &fp_scene(), &[("look", system)])
 }
 
@@ -1324,7 +1332,7 @@ fn walk_and_turn(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn chase_engine(tag: &str) -> Engine {
+fn chase_engine(tag: &str) -> Scratched<Engine> {
     engine_for(tag, &[], CHASE_SCENE, &[("walk_and_turn", walk_and_turn)])
 }
 
@@ -1506,7 +1514,7 @@ fn park_then_leave(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn collide_engine(tag: &str, scene: &str, systems: Systems) -> Engine {
+fn collide_engine(tag: &str, scene: &str, systems: Systems) -> Scratched<Engine> {
     engine_for(tag, &[], scene, systems)
 }
 
@@ -1771,7 +1779,7 @@ fn walk_to_twenty(world: &mut World, ctx: &SystemCtx) {
         .translation = [(0.1 * ctx.frame.as_u64() as f32).min(20.0), 0.0, 0.0];
 }
 
-fn zone_engine(tag: &str, scene: &str, systems: Systems) -> Engine {
+fn zone_engine(tag: &str, scene: &str, systems: Systems) -> Scratched<Engine> {
     engine_for(tag, &[], scene, systems)
 }
 
@@ -2067,7 +2075,7 @@ fn steer(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn pan_engine(tag: &str) -> Engine {
+fn pan_engine(tag: &str) -> Scratched<Engine> {
     engine_for(tag, &[], &pan_scene(""), &[("steer", steer)])
 }
 
@@ -2354,7 +2362,7 @@ fn drag_steer(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn drag_engine(tag: &str) -> Engine {
+fn drag_engine(tag: &str) -> Scratched<Engine> {
     engine_for(tag, &[], &pan_scene(""), &[("steer", drag_steer)])
 }
 
@@ -2461,7 +2469,7 @@ fn glide_steer(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn glide_engine(tag: &str) -> Engine {
+fn glide_engine(tag: &str) -> Scratched<Engine> {
     engine_for(tag, &[], &pan_scene(""), &[("steer", glide_steer)])
 }
 
@@ -2541,7 +2549,7 @@ fn place_steer(world: &mut World, ctx: &SystemCtx) {
 
 const PLACE_AT: u64 = 12;
 
-fn place_engine(tag: &str) -> Engine {
+fn place_engine(tag: &str) -> Scratched<Engine> {
     engine_for(tag, &[], &pan_scene(""), &[("steer", place_steer)])
 }
 
@@ -2834,7 +2842,7 @@ fn show_steer(world: &mut World, ctx: &SystemCtx) {
     show_pan(rig, min, max, rect, travel);
 }
 
-fn show_engine(tag: &str) -> Engine {
+fn show_engine(tag: &str) -> Scratched<Engine> {
     let scene = height_scene(true, XY_MODE);
     engine_for(tag, &[], &scene, &[("steer", show_steer)])
 }
@@ -2975,7 +2983,7 @@ fn partial_steer(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn stepped_engine(tag: &str) -> Engine {
+fn stepped_engine(tag: &str) -> Scratched<Engine> {
     let mut engine = engine_for(
         tag,
         &[],

@@ -3,7 +3,8 @@
 //! enabled simulates, snapshots and records identically to one with none. The extraction half lives
 //! beside the code (`debug_draw.rs`'s tests), where `extract_render_scene` is visible.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_ecs::{SystemCtx, World};
@@ -69,9 +70,8 @@ fn probe(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn fixture_root() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-debug-draw-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn fixture_root() -> ScratchDir {
+    let dir = ScratchDir::new("debug-draw");
     std::fs::write(dir.join("ring.path.yaml"), LOOP_PATH).unwrap();
     dir
 }

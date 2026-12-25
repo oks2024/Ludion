@@ -1,15 +1,15 @@
 //! Live reload of a font table or face document (`Plan/font-assets.md` W3): `asset.reload` rebuilds
 //! the library, and is refused while a recording is armed.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_engine::{Engine, FontLibrary};
 use ludion_protocol::command::AssetReloadParams;
 use ludion_protocol::{Command, ResponseBody};
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-font-reload-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("font-reload-{tag}"));
     std::fs::create_dir_all(dir.join("fonts")).unwrap();
     let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/fonts");
     for file in [

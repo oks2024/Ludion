@@ -15,26 +15,22 @@ use ludion_protocol::command::{
     ComponentGetParams, EngineRestoreParams, EntityDestroyParams, EntitySpawnParams,
 };
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 const TICKS: usize = 200;
 const SNAPSHOT_AT: usize = 80;
 const MIN_DISTINCT: usize = 100;
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-physics-joints-snapshot-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("physics-joints-snapshot-{name}"))
 }
 
-fn game(name: &str) -> EngineBuilder {
-    Engine::builder().project_root(fresh_dir(name))
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder().project_root(&*dir);
+    dir.holding(builder)
 }
 
 fn vec3(indent: &str, key: &str, value: [f32; 3]) -> String {
@@ -158,7 +154,7 @@ fn advance_trace(engine: &mut Engine, n: usize) -> Vec<u64> {
 fn a_restored_joint_chain_reproduces_the_uninterrupted_trace() {
     let text = scene();
 
-    let mut uninterrupted = game("uninterrupted").build().expect("boots");
+    let mut uninterrupted = game("uninterrupted").map(|b| b.build().expect("boots"));
     uninterrupted.load_inline_scene(&text).unwrap();
     let reference = advance_trace(&mut uninterrupted, TICKS);
 
@@ -170,7 +166,7 @@ fn a_restored_joint_chain_reproduces_the_uninterrupted_trace() {
         distinct.len()
     );
 
-    let mut snapshotted = game("snapshotted").build().expect("boots");
+    let mut snapshotted = game("snapshotted").map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_half = advance_trace(&mut snapshotted, SNAPSHOT_AT);
     assert_eq!(
@@ -184,7 +180,7 @@ fn a_restored_joint_chain_reproduces_the_uninterrupted_trace() {
         "a session with a claimed joint chain carries the solver state as the `physics` field"
     );
 
-    let mut resumed = game("resumed").build().expect("boots");
+    let mut resumed = game("resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -343,7 +339,7 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn a_command_created_joint_chain_survives_restore_and_hashes_identically() {
     let text = unjoined_scene();
 
-    let mut uninterrupted = game("command-uninterrupted").build().expect("boots");
+    let mut uninterrupted = game("command-uninterrupted").map(|b| b.build().expect("boots"));
     uninterrupted.load_inline_scene(&text).unwrap();
     let reference = advance_with_joints_created_at(&mut uninterrupted, TICKS, JOINTS_CREATED_AT);
 
@@ -355,7 +351,7 @@ fn a_command_created_joint_chain_survives_restore_and_hashes_identically() {
         distinct.len()
     );
 
-    let mut snapshotted = game("command-snapshotted").build().expect("boots");
+    let mut snapshotted = game("command-snapshotted").map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_part =
         advance_with_joints_created_at(&mut snapshotted, SNAPSHOT_AT, JOINTS_CREATED_AT);
@@ -370,7 +366,7 @@ fn a_command_created_joint_chain_survives_restore_and_hashes_identically() {
         "a session with a command-created joint chain carries the solver state as the `physics` field"
     );
 
-    let mut resumed = game("command-resumed").build().expect("boots");
+    let mut resumed = game("command-resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -408,7 +404,7 @@ fn a_command_created_joint_chain_survives_restore_and_hashes_identically() {
 /// plan-B proof (create is covered above).
 #[test]
 fn destroying_the_carrier_retires_the_joint_and_the_body_falls_away() {
-    let mut engine = game("command-destroy").build().expect("boots");
+    let mut engine = game("command-destroy").map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&unjoined_scene()).unwrap();
 
     let carrier = match engine

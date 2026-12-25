@@ -1,8 +1,9 @@
 //! Operations over live prefab instances: `create_prefab`, `revert_prefab`, `unpack_prefab` and the
 //! `L1235`–`L1238` refusals. Everything runs over a prefab tree written to a per-test temp root.
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -86,10 +87,8 @@ entities:
 const SCENE: &str =
     "format: 1\nname: s\nentities:\n  - name: pair-1\n    prefab: pair.prefab.yaml\n";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-prefab-ops-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a temp content root");
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-ops-{tag}"));
     for (file, text) in [
         ("pair.prefab.yaml", PAIR),
         ("barrel.prefab.yaml", BARREL),
@@ -251,7 +250,6 @@ fn create_writes_a_prefab_that_spawns_the_same_values() {
     assert_eq!(translation(world, parts[0]), [1.0, 0.0, 0.0]);
     assert_eq!(world.get::<Parent>(parts[1]).unwrap().unwrap().0, parts[0]);
     assert_eq!(light(world, parts[1]).map(|l| l.intensity), Some(3.0));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -292,7 +290,6 @@ fn create_refuses_what_a_prefab_cannot_hold_with_l1236() {
     assert!(!root.join("x.prefab.yaml").exists());
     engine.world_mut().despawn(anonymous).unwrap();
     assert_eq!(engine.scene_text().unwrap(), before);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -315,7 +312,6 @@ fn create_refuses_to_overwrite_a_generated_prefab_with_l1236() {
         std::fs::read_to_string(root.join("set.prefab.yaml")).unwrap(),
         generated
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -334,7 +330,6 @@ fn create_refuses_to_overwrite_a_file_that_is_not_a_prefab_with_l1236() {
             "the file is untouched"
         );
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -353,7 +348,6 @@ fn create_overwrites_an_existing_prefab() {
         text.contains("kind: prefab") && !text.contains("old"),
         "{text}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -386,7 +380,6 @@ fn revert_restores_prefab_values_and_removes_a_gained_component() {
 
     let again = revert_prefab(world, base, None).unwrap();
     assert!(again.entities.is_empty(), "nothing differs: {again:?}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -402,7 +395,6 @@ fn revert_keeps_the_placement_of_a_root() {
     let reverted = revert_prefab(world, base, None).unwrap();
     assert_eq!(reverted.entities, vec![arm]);
     assert_eq!(translation(world, base), placed);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -450,7 +442,6 @@ fn revert_pointers_narrow_to_a_part_a_component_and_a_field() {
             ..PointLight::default()
         })
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -476,7 +467,6 @@ fn revert_resolves_a_pointer_into_a_nested_instance() {
     let reverted = revert_prefab(world, tube, Some("/barrel/tube")).unwrap();
     assert_eq!(reverted.entities, vec![tube]);
     assert_eq!(light(world, tube), None);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A root part's `Transform` and `Parent` are the instance's placement: a pointer naming them is
@@ -532,7 +522,6 @@ fn a_pointer_at_a_roots_placement_is_l1238_and_changes_nothing() {
     revert_prefab(world, tube, None).unwrap();
     assert_eq!(translation(world, tube), [9.0, 9.0, 9.0]);
     assert_eq!(translation(world, base), [9.0, 9.0, 9.0]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -556,7 +545,6 @@ fn revert_does_not_respawn_a_removed_part() {
         "{}",
         found[0].message
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -587,7 +575,6 @@ fn a_bad_pointer_is_l1238_and_changes_nothing() {
         assert!(found[0].help.is_some(), "{pointer}");
     }
     assert_eq!(engine.world_hash().unwrap(), hash);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -610,7 +597,6 @@ fn unpack_leaves_plain_named_entities() {
     let saved = engine.scene_text().expect("plain entities save");
     assert!(!saved.contains("prefab:"), "{saved}");
     assert!(saved.contains("name: pair-1/arm"), "{saved}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -630,7 +616,6 @@ fn a_plain_or_dead_entity_is_l1235_on_revert_and_unpack() {
         let found = unpack_prefab(world, id).unwrap_err();
         assert_eq!(found[0].code, code::PREFAB_NOT_INSTANCE);
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 mod apply {
@@ -818,7 +803,6 @@ entities:
         let spawned = spawn_prefab(engine.world_mut(), PAIR_FILE, None, Some("c"), false).unwrap();
         assert_eq!(spawned.len(), 2);
         assert_eq!(translation(engine.world(), spawned[1]), [0.0, 3.0, 0.0]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -831,7 +815,6 @@ entities:
         assert_eq!(report.parts, vec!["arm".to_string()]);
         let arm = component(&prefab_doc(&root, PAIR_FILE), "arm", "Transform").unwrap();
         assert_eq!(arm["translation"], json!([0.0, 4.0, 0.0]));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -856,7 +839,6 @@ entities:
         assert_eq!(light[0].0, "PointLight");
         assert_eq!(light[0].1["intensity"], json!(7.0));
         assert_eq!(file(&root, "barrel.prefab.yaml"), BARREL);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -884,7 +866,6 @@ entities:
         );
         let tip_light = component(&doc, "tip", "PointLight").unwrap();
         assert_eq!(tip_light["intensity"], json!(2.0), "tip was not applied");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -911,7 +892,6 @@ entities:
             component(&doc, "arm", "Transform").unwrap()["translation"],
             json!([0.0, 5.0, 0.0])
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -936,7 +916,6 @@ entities:
             component(&doc, "tip", "PointLight").unwrap()["intensity"],
             json!(3.0)
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -964,7 +943,6 @@ entities:
         assert!(found[0].message.contains("Parent"), "{}", found[0].message);
         assert!(found[0].help.is_some());
         assert_eq!(file(&root, PAIR_FILE), PAIR);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -987,7 +965,6 @@ entities:
         );
         assert!(!found[0].message.contains("  "), "{}", found[0].message);
         assert_eq!(file(&root, PAIR_FILE), generated);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1012,7 +989,6 @@ entities:
             found[0].message
         );
         assert_eq!(file(&root, PAIR_FILE), generated);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     const SPLIT_FILE: &str = "split.prefab.yaml";
@@ -1034,7 +1010,7 @@ entities:
           - 3.0
 ";
 
-    fn split_root(tag: &str) -> PathBuf {
+    fn split_root(tag: &str) -> ScratchDir {
         let dir = root(tag);
         std::fs::write(dir.join(SPLIT_FILE), SPLIT).unwrap();
         dir
@@ -1097,7 +1073,6 @@ entities:
         )
         .unwrap();
         split_applies_at_its_placement(&root, &mut engine);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1106,7 +1081,6 @@ entities:
         let scene = "format: 1\nname: e\nentities:\n  - name: s\n    prefab: split.prefab.yaml\n    transform:\n      translation:\n        - 7.0\n        - 1.0\n        - 0.0\n      rotation:\n        - 10.0\n        - 37.3\n        - 0.0\n";
         let mut engine = loaded(&root, scene);
         split_applies_at_its_placement(&root, &mut engine);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1142,7 +1116,6 @@ entities:
         )
         .unwrap();
         assert_eq!(spawned.len(), 1);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1225,7 +1198,6 @@ entities: []
         )
         .unwrap();
         assert_eq!(spawned.len(), 2, "base and sub/x remain");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1274,7 +1246,6 @@ entities: []
         let entry = scene.entities[0].instance.as_ref().unwrap();
         assert!(entry.removed.is_empty(), "{:?}", entry.removed);
         assert_eq!(entry.overrides.len(), 1, "{:?}", entry.overrides);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1299,7 +1270,6 @@ entities: []
             component(&doc, "arm", "Transform").unwrap()["translation"],
             json!([0.0, 6.0, 0.0])
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[derive(Clone, Default)]
@@ -1396,7 +1366,6 @@ entities: []
         assert_eq!(replay(&root), live, "the original file restored");
         std::fs::remove_file(root.join(PAIR_FILE)).unwrap();
         assert_eq!(replay(&root), live, "a deleted file");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `pair` is held by the instance; `solo` is a plain entity a create can turn into a one-part
@@ -1418,7 +1387,6 @@ entities: []
 
         engine.create_prefab(&[solo], PAIR_FILE).expect("creates");
         assert_eq!(spawn_count(&mut engine, "after"), 1);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1463,7 +1431,6 @@ entities: []
         assert_eq!(replay(&root), trace, "the created file on disk");
         std::fs::write(root.join(PAIR_FILE), PAIR).unwrap();
         assert_eq!(replay(&root), trace, "the original file restored");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1487,7 +1454,6 @@ entities: []
         assert_eq!(found[0].code, code::PREFAB_CREATE, "{}", found[0].message);
         assert_eq!(file(&root, PAIR_FILE), PAIR);
         assert_eq!(spawn_count(&mut engine, "after"), 3);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1517,7 +1483,6 @@ entities: []
             .unwrap_err();
         assert!(!found.is_empty());
         assert_eq!(file(&root, "barrel.prefab.yaml"), BARREL);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -1557,7 +1522,6 @@ fn create_writes_asset_paths_relative_to_the_prefab() {
         mesh_asset(engine.world_mut(), parts[0]).as_deref(),
         Some("kits/meshes/l.mesh.yaml")
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1588,7 +1552,6 @@ fn apply_writes_asset_paths_relative_to_the_prefab() {
         Some("other/m.mesh.yaml")
     );
     assert_eq!(again.scene_text().unwrap(), canonical_scene(scene));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1614,7 +1577,6 @@ fn a_lane_path_is_prefab_relative_on_disk_and_content_root_live() {
         .unwrap()
         .map(|lane| lane.path.clone());
     assert_eq!(spawned.as_deref(), Some("kits/paths/c.path.yaml"));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 fn canonical_scene(source: &str) -> String {

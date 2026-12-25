@@ -14,9 +14,9 @@ use ludion_protocol::command::{
 use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::{Channel, Command, ResponseBody};
+use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::time::Duration;
 
 const TICKS: usize = 200;
@@ -24,16 +24,14 @@ const SNAPSHOT_AT: usize = 80;
 const MIN_DISTINCT: usize = 100;
 const THREAD_COUNTS: [usize; 3] = [1, 2, 8];
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-joint-motor-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("joint-motor-{name}"))
 }
 
-fn game(name: &str) -> EngineBuilder {
-    Engine::builder().project_root(fresh_dir(name))
+fn game(name: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder().project_root(dir.path());
+    dir.holding(builder)
 }
 
 /// A static anchor (document position 0) and a three-link chain — hinge, ball, hinge — each link a
@@ -127,7 +125,7 @@ fn restore(engine: &mut Engine, snapshot: Value) {
 fn a_restored_driven_chain_reproduces_the_uninterrupted_trace() {
     let text = scene();
 
-    let mut uninterrupted = game("uninterrupted").build().expect("boots");
+    let mut uninterrupted = game("uninterrupted").map(|b| b.build().expect("boots"));
     uninterrupted.load_inline_scene(&text).unwrap();
     let reference = driven_trace(&mut uninterrupted, 0..TICKS);
     let distinct: BTreeSet<u64> = reference.iter().copied().collect();
@@ -138,7 +136,7 @@ fn a_restored_driven_chain_reproduces_the_uninterrupted_trace() {
         distinct.len()
     );
 
-    let mut snapshotted = game("snapshotted").build().expect("boots");
+    let mut snapshotted = game("snapshotted").map(|b| b.build().expect("boots"));
     snapshotted.load_inline_scene(&text).unwrap();
     let first_half = driven_trace(&mut snapshotted, 0..SNAPSHOT_AT);
     assert_eq!(
@@ -148,7 +146,7 @@ fn a_restored_driven_chain_reproduces_the_uninterrupted_trace() {
     );
     let document = snapshot_of(&mut snapshotted);
 
-    let mut resumed = game("resumed").build().expect("boots");
+    let mut resumed = game("resumed").map(|b| b.build().expect("boots"));
     resumed.load_inline_scene(&text).unwrap();
     restore(&mut resumed, document);
     assert_eq!(
@@ -172,7 +170,7 @@ fn a_restored_driven_chain_reproduces_the_uninterrupted_trace() {
 }
 
 fn thread_trace(threads: usize) -> Vec<u64> {
-    let mut engine = game(&format!("threads-{threads}")).build().expect("boots");
+    let mut engine = game(&format!("threads-{threads}")).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&scene()).unwrap();
     driven_trace(&mut engine, 0..TICKS)
 }
@@ -197,7 +195,8 @@ fn a_driven_chain_hashes_identically_at_every_thread_count() {
 
 /// The `log`-channel lines observed after `ticks` steps of a live engine — the public seam onto
 /// `Diagnostics`. Mirrors `physics_scene.rs`'s `log_lines_after`.
-fn log_lines_after(mut engine: Engine, ticks: u32) -> Vec<LogEvent> {
+fn log_lines_after(engine: Scratched<Engine>, ticks: u32) -> Vec<LogEvent> {
+    let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");
@@ -257,7 +256,7 @@ fn a_motor_on_a_fixed_joint_reports_l3037_once() {
     text.push_str(
         "  - name: welded\n    components:\n      Transform:\n        translation:\n          - 1.0\n          - 0.0\n          - 0.0\n      Collider:\n        shape:\n          sphere:\n            radius: 0.1\n        body:\n          rigid:\n            mass: 1.0\n      Velocity: {}\n      Joint:\n        a:\n          index: 0\n          generation: 0\n        b:\n          index: 1\n          generation: 0\n        kind:\n          fixed: {}\n      JointMotor:\n        target:\n          - 10.0\n        stiffness: 40.0\n        damping: 8.0\n",
     );
-    let mut engine = game("fixed-mismatch").build().expect("boots");
+    let mut engine = game("fixed-mismatch").map(|b| b.build().expect("boots"));
     engine.load_inline_scene(&text).unwrap();
 
     let lines = log_lines_after(engine, 10);

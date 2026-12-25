@@ -14,9 +14,10 @@ use ludion_protocol::replay::{
     SceneRef,
 };
 use ludion_protocol::{Command, PROTOCOL_VERSION, schema};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Mirrors the render extent's width into the world each tick, so the extent is visibly sim input.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -73,11 +74,8 @@ fn game(root: &Path) -> EngineBuilder {
         .project_root(root)
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-extent-scene-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("extent-scene-{name}"));
     std::fs::write(dir.join("arena.yaml"), arena(4.0)).unwrap();
     dir
 }

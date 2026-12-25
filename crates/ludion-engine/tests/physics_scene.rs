@@ -2,7 +2,7 @@
 //! host that builds a world from the scene steps rigid bodies; absent, exactly as before. Mirrors
 //! `physics_snapshot.rs`'s `fresh_dir`/inline-scene style, a handful of boxes.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -21,21 +21,17 @@ use serde_json::Value;
 
 /// An empty project root, so the engine's content walk finds nothing and the scene is the whole
 /// input. One per test name, wiped on entry, so a re-run never inherits a previous one.
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-physics-scene-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("physics-scene-{name}"))
 }
 
-fn bare_engine(name: &str) -> Engine {
-    Engine::builder()
-        .project_root(fresh_dir(name))
+fn bare_engine(name: &str) -> Scratched<Engine> {
+    let dir = fresh_dir(name);
+    let engine = Engine::builder()
+        .project_root(&*dir)
         .build()
-        .expect("boots")
+        .expect("boots");
+    dir.holding(engine)
 }
 
 /// One rigid box entity above a static floor, tilted and given initial angular velocity so a
@@ -117,7 +113,7 @@ fn restore(engine: &mut Engine, snapshot: Value) {
 /// The `log`-channel lines observed after `commands` run against a live engine, followed by one
 /// forced tick — the public seam onto `Diagnostics`, since its own drain (`take()`) is
 /// `pub(crate)` and unreachable from this integration test. Mirrors `patterns.rs`'s `log_lines`.
-fn log_lines_after(mut engine: Engine, commands: Vec<Command>) -> Vec<LogEvent> {
+fn log_lines_after(mut engine: Scratched<Engine>, commands: Vec<Command>) -> Vec<LogEvent> {
     engine
         .execute(Command::SimPause)
         .expect("the engine pauses");
@@ -125,6 +121,7 @@ fn log_lines_after(mut engine: Engine, commands: Vec<Command>) -> Vec<LogEvent> 
     let (shutdown, shutdown_rx) = shutdown_channel();
     let (frames, _frames_rx) = bounded::<Egress>(1);
     let (events, events_rx) = unbounded::<Egress>();
+    let (engine, _dir) = engine.into_parts();
     let handle = std::thread::spawn(move || {
         run_live(
             engine,
@@ -624,7 +621,7 @@ fn a_switch_into_a_physics_scene_steps_it() {
     .unwrap();
 
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(&*dir)
         .system("request_switch_to_physics", request_switch_to_physics)
         .build()
         .expect("boots");

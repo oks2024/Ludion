@@ -1,7 +1,7 @@
 //! The `thrust` trace channel: one line per `ThrustMotor` entity per tick, the report only when a
 //! `move_thrust` call succeeded, the same bytes on every run, and no trace of having been traced.
 
-use std::path::PathBuf;
+use ludion_testkit::{ScratchDir, Scratched};
 
 use ludion_core::ids::EntityId;
 use ludion_core::par;
@@ -134,17 +134,15 @@ fn drive(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn booted(name: &str) -> Engine {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("ludion-thrust-trace-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn booted(name: &str) -> Scratched<Engine> {
+    let dir = ScratchDir::new(&format!("thrust-trace-{name}"));
     let mut engine = Engine::builder()
-        .project_root(dir)
+        .project_root(&*dir)
         .system("drive", drive)
         .build()
         .expect("boots");
     engine.load_inline_scene(&scene()).unwrap();
-    engine
+    dir.holding(engine)
 }
 
 fn step(engine: &mut Engine, channels: &[TraceChannel]) -> Vec<TraceRecord> {

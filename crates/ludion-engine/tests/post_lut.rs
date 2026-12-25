@@ -1,7 +1,8 @@
 //! A `PostProcess.lut` reaches `RenderScene.lut` through the asset cache, and a bad file is named at
 //! the component's pointer by both `extract` and the check-time pass.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_assets::AssetRoot;
 use ludion_assets::cube::identity;
@@ -9,11 +10,8 @@ use ludion_engine::{builtin_registry, extract, scene_engine_diagnostics, scene_l
 
 const POINTER: &str = "/entities/0/components/PostProcess/lut/path";
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-post-lut-{name}-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("post-lut-{name}"))
 }
 
 fn cube_text(size: u32) -> String {
@@ -52,7 +50,6 @@ fn extract_carries_the_lut_and_its_strength() {
     assert_eq!(lut.strength, 0.5);
     assert_eq!(lut.lut.size, 17);
     assert_ne!(lut.lut.hash, 0, "the hash is the file's content hash");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -60,7 +57,6 @@ fn a_post_process_without_a_lut_extracts_none() {
     let dir = scratch("none");
     let scene = extract_in(&dir, &scene_text("        exposure: 1.2\n")).expect("extracts");
     assert!(scene.lut.is_none());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -87,7 +83,6 @@ fn a_missing_file_is_l1101_at_the_pointer_from_extract_and_check() {
             "{found:?}"
         );
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -106,5 +101,4 @@ fn a_one_d_file_is_l2391() {
     let found = scene_lut_diagnostics(&dir, &scene);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].code.as_str(), "L2391");
-    std::fs::remove_dir_all(&dir).ok();
 }

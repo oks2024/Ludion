@@ -11,6 +11,7 @@
 //!
 //! Runs over a scratch copy of the gallery mannequin in the system temp directory.
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
@@ -94,12 +95,8 @@ fn gallery() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
 }
 
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-animation-layers-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("animation-layers-{name}"));
     for sub in ["characters", "meshes", "clips"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }

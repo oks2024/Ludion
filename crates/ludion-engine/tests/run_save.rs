@@ -9,6 +9,7 @@ use ludion_engine::{
     Engine, EngineBuilder, Profile, RunSave, RunSaveRequest, SceneSwitch, SuspendInfo,
 };
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,11 +26,8 @@ const HUB: &str = "format: 1\nname: hub\nseed: 5\nentities:\n  - name: a\n    co
 /// The switch target, with the anchor a switch needs.
 const NEXT: &str = "format: 1\nname: arrival\nentities:\n  - name: gate\n    components:\n      Transform:\n        translation:\n          - 4.0\n          - 0.0\n          - 0.0\n";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-runsave-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("runsave-{name}"))
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {
@@ -450,7 +448,8 @@ fn a_resumed_run_continues_the_uninterrupted_trace() {
     let dir = fresh_dir("resume-trace");
     let mut a = suspended_run(&dir, false);
 
-    let mut u = boot_tally(tally_game(&fresh_dir("resume-trace-u"), false));
+    let u_dir = fresh_dir("resume-trace-u");
+    let mut u = boot_tally(tally_game(&u_dir, false));
     inject(&mut u, Some(1), "key_down");
     inject(&mut u, Some(3), "key_up");
     for _ in 0..=SUSPEND_FRAME {
@@ -641,7 +640,8 @@ fn a_garbled_file_is_refused_and_backed_up() {
 fn a_non_persisting_resume_only_logs() {
     let dir = fresh_dir("resume-log");
     let mut b = boot_tally(tally_game(&dir, false));
-    let mut twin = boot_tally(tally_game(&fresh_dir("resume-log-twin"), false));
+    let twin_dir = fresh_dir("resume-log-twin");
+    let mut twin = boot_tally(tally_game(&twin_dir, false));
     for _ in 0..3 {
         b.advance_live();
         twin.advance_live();
@@ -890,7 +890,8 @@ fn run_error(engine: &Engine) -> (String, String) {
 
 /// Asks for a resume and checks the refusal's kind and `L1401`, and that the world did not move.
 fn resume_refused(engine: &mut Engine, kind: RefusalKind) -> String {
-    let mut twin = boot_tally(tally_game(&fresh_dir("refused-twin"), false));
+    let twin_dir = fresh_dir("refused-twin");
+    let mut twin = boot_tally(tally_game(&twin_dir, false));
     while twin.frame() < engine.frame() {
         twin.advance_live();
     }

@@ -1,7 +1,7 @@
 //! The engine hosts cover: the places follow the static geometry, are derived state (hash,
 //! snapshot, threads), survive a checkpoint only while the statics do, and say what is wrong.
 
-use std::path::PathBuf;
+use ludion_testkit::ScratchDir;
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -542,11 +542,8 @@ fn a_checkpoint_drops_a_runtime_config() {
     assert_eq!(after, checked(&built(config(), &[], &pair())));
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-cover-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("cover-{name}"))
 }
 
 #[test]
@@ -556,7 +553,7 @@ fn a_scene_switch_gives_a_fresh_cover_even_when_carried() {
     std::fs::write(dir.join("next.yaml"), next).unwrap();
     let mut engine = builder(config())
         .carry_resource::<Cover>()
-        .project_root(&dir)
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine.load_inline_scene(&empty_scene(&[])).unwrap();

@@ -22,6 +22,7 @@ use ludion_physics::LayerSet;
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::Shape;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -951,15 +952,13 @@ fn a_struck_target_despawned_before_a_snapshot_keeps_its_dead_id_through_restore
 
 #[test]
 fn a_struck_ref_follows_its_target_through_scene_save_and_load() {
-    let root = std::env::temp_dir().join(format!("ludion-melee-save-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = ScratchDir::new("melee-save");
     // `filler` comes before `foe`, so despawning it moves `foe` down a slot on reload.
     let targets = [
         sphere("filler", [0.0, 10.0, 0.0], 0.1, None),
         sphere("foe", on_arc(-45.0), 0.1, None),
     ];
-    let mut engine = builder().project_root(&root).build().expect("boots");
+    let mut engine = builder().project_root(root.path()).build().expect("boots");
     engine.load_inline_scene(&scene(&targets)).unwrap();
     let attacker = named(engine.world(), "attacker");
     engine
@@ -980,7 +979,7 @@ fn a_struck_ref_follows_its_target_through_scene_save_and_load() {
     )
     .expect("saves");
 
-    let mut fresh = builder().project_root(&root).build().expect("boots");
+    let mut fresh = builder().project_root(root.path()).build().expect("boots");
     ludion_engine::dispatch(
         &mut fresh,
         Command::SceneLoad(ludion_protocol::command::SceneLoadParams {
@@ -1003,10 +1002,8 @@ fn gallery() -> PathBuf {
 }
 
 /// A scratch copy of the gallery mannequin and a voxel figure; `spin_speed` retimes `spin`.
-pub(crate) fn socket_project(name: &str, spin_speed: Option<f32>) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-melee-socket-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+pub(crate) fn socket_project(name: &str, spin_speed: Option<f32>) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("melee-socket-{name}"));
     for sub in ["characters", "meshes", "clips", "voxels/parts"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -1242,7 +1239,7 @@ fn a_restore_mid_socket_swing_continues_the_same_trace_without_re_reporting() {
     let snapshot = snapshot_of(&mut first);
 
     let mut restored = builder_reading(true)
-        .project_root(&root)
+        .project_root(root.path())
         .build()
         .expect("boots");
     restored

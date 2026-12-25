@@ -13,11 +13,11 @@ use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{ActionName, Actions};
+use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 const CROUCH: ActionName = ActionName::new("crouch");
 const PRONE: ActionName = ActionName::new("prone");
@@ -83,27 +83,23 @@ entities:
         value: 0
 ";
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-input-actions-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn fresh_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("input-actions-{name}"))
 }
 
-fn game(name: &str, map: &str) -> EngineBuilder {
-    Engine::builder()
+fn game(name: &str, map: &str) -> Scratched<EngineBuilder> {
+    let dir = fresh_dir(name);
+    let builder = Engine::builder()
         .components(|reg| reg.register::<Stance>("Stance"))
         .system("stance", stance)
         .input_actions()
         .doc_text("input/actions.yaml", map)
-        .project_root(fresh_dir(name))
+        .project_root(dir.path());
+    dir.holding(builder)
 }
 
-fn booted(name: &str) -> Engine {
-    let mut engine = game(name, MAP).build().expect("boots");
+fn booted(name: &str) -> Scratched<Engine> {
+    let mut engine = game(name, MAP).map(|b| b.build().expect("boots"));
     engine.load_inline_scene(SCENE).unwrap();
     engine
 }
@@ -218,7 +214,8 @@ actions:
       - stick: left
         gesture: hold
 ";
-    let err = build_err(game("bad", bad));
+    let (builder, _dir) = game("bad", bad).into_parts();
+    let err = build_err(builder);
     assert!(err.contains("L1632"), "{err}");
     assert!(
         err.contains("input-actions/input/actions.yaml/actions/move/bindings/0/gesture"),
@@ -228,9 +225,8 @@ actions:
 
 #[test]
 fn no_document_is_the_singleton_count_error() {
-    let builder = Engine::builder()
-        .input_actions()
-        .project_root(fresh_dir("none"));
+    let dir = fresh_dir("none");
+    let builder = Engine::builder().input_actions().project_root(dir.path());
     let err = build_err(builder);
     assert!(err.contains("L1315"), "{err}");
 }
@@ -243,12 +239,13 @@ fn read_misspelt(world: &mut World, _ctx: &SystemCtx) {
 
 #[test]
 fn an_unknown_action_name_reports_l4270_once() {
+    let dir = fresh_dir("unknown");
     let mut engine = Engine::builder()
         .components(|reg| reg.register::<Stance>("Stance"))
         .system("read_misspelt", read_misspelt)
         .input_actions()
         .doc_text("input/actions.yaml", MAP)
-        .project_root(fresh_dir("unknown"))
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine.load_inline_scene(SCENE).unwrap();
@@ -397,7 +394,7 @@ fn a_switch_mid_hold_carries_the_hold() {
         .system("switch_on_frame_two", switch_on_frame_two)
         .input_actions()
         .doc_text("input/actions.yaml", MAP)
-        .project_root(&dir)
+        .project_root(dir.path())
         .build()
         .expect("boots");
     engine.load_inline_scene(SCENE).unwrap();
@@ -419,7 +416,8 @@ fn the_documented_sample_loads() {
     let start = docs.find("```yaml\ngestures:").expect("the sample") + "```yaml\n".len();
     let sample = &docs[start..start + docs[start..].find("```").unwrap()];
     let text = format!("format: 1\nkind: input-actions\n{sample}");
-    let engine = game("doc-sample", &text).build();
+    let (builder, _dir) = game("doc-sample", &text).into_parts();
+    let engine = builder.build();
     assert!(engine.is_ok(), "{:?}", engine.err());
 }
 
@@ -534,7 +532,7 @@ fn a_trigger_pulled_the_tick_after_a_restore_presses_once() {
 }
 
 /// A run save taken with the trigger held, resumed by a second engine.
-fn resumed_with_a_held_trigger(name: &str) -> Engine {
+fn resumed_with_a_held_trigger(name: &str) -> Scratched<Engine> {
     let dir = fresh_dir(name);
     let game = || {
         trigger_game(&dir)
@@ -565,7 +563,7 @@ fn resumed_with_a_held_trigger(name: &str) -> Engine {
         Some(ResumeOutcome::Resumed { .. })
     ));
     assert_eq!(stance_of(&b), STAND);
-    b
+    dir.holding(b)
 }
 
 fn assert_needs_a_fresh_pull(engine: &mut Engine) {
@@ -622,7 +620,7 @@ fn run_save_game(dir: &std::path::Path) -> EngineBuilder {
 }
 
 /// A run resumed into an engine that was sent `before`, with no tick since the resume.
-fn resumed_after(name: &str, before: &[Value]) -> Engine {
+fn resumed_after(name: &str, before: &[Value]) -> Scratched<Engine> {
     let dir = fresh_dir(name);
     let mut a = trigger_booted(run_save_game(&dir));
     a.advance_live();
@@ -640,14 +638,15 @@ fn resumed_after(name: &str, before: &[Value]) -> Engine {
         b.world().resource::<RunSave>().unwrap().last_resume(),
         Some(ResumeOutcome::Resumed { .. })
     ));
-    b
+    dir.holding(b)
 }
 
-fn restored_from(engine: &mut Engine, name: &str) -> Engine {
+fn restored_from(engine: &mut Engine, name: &str) -> Scratched<Engine> {
     let snapshot = snapshot_of(engine);
-    let mut other = trigger_booted(run_save_game(&fresh_dir(name)));
+    let dir = fresh_dir(name);
+    let mut other = trigger_booted(run_save_game(&dir));
     restore(&mut other, snapshot);
-    other
+    dir.holding(other)
 }
 
 fn reads(engine: &Engine) -> [(bool, bool, u32); 2] {
@@ -662,7 +661,7 @@ fn reads(engine: &Engine) -> [(bool, bool, u32); 2] {
 }
 
 /// Sends `event` to both before tick `at` and holds them equal for 30 ticks; returns the stance.
-fn same_run(mut a: Engine, mut b: Engine, at: usize, event: Value) -> u32 {
+fn same_run(mut a: Scratched<Engine>, mut b: Scratched<Engine>, at: usize, event: Value) -> u32 {
     for tick in 0..30 {
         if tick == at {
             inject(&mut a, None, event.clone());
@@ -690,11 +689,12 @@ fn a_restore_right_after_a_resume_latches_the_next_pull_as_the_run_does() {
 /// Guard: a load starts at frame 0, which restores fresh.
 #[test]
 fn a_restore_right_after_a_load_latches_the_next_pull_as_the_run_does() {
-    let mut run = trigger_booted(run_save_game(&fresh_dir("unresolved-load")));
+    let dir = fresh_dir("unresolved-load");
+    let mut run = trigger_booted(run_save_game(&dir));
     run.advance_live();
     run.load_inline_scene(SCENE).unwrap();
     let restored = restored_from(&mut run, "unresolved-load-restored");
-    assert_eq!(same_run(run, restored, 0, trigger(1.0)), STAND);
+    assert_eq!(same_run(dir.holding(run), restored, 0, trigger(1.0)), STAND);
 }
 
 /// Guard: what is up on the first tick presses when it goes down after it, or with an edge on it.
@@ -723,7 +723,8 @@ fn a_restore_right_after_a_resume_keeps_a_held_key_latched() {
 /// Guard: an idle layer that resolved, or that a restore told so, writes no `actions` key.
 #[test]
 fn a_resolved_idle_layer_writes_no_actions() {
-    let mut engine = trigger_booted(run_save_game(&fresh_dir("resolved-idle")));
+    let dir = fresh_dir("resolved-idle");
+    let mut engine = trigger_booted(run_save_game(&dir));
     for _ in 0..4 {
         engine.advance_live();
     }

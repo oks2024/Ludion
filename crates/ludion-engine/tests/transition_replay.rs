@@ -20,9 +20,10 @@ use ludion_protocol::Command;
 use ludion_protocol::command::{AssetReloadParams, SimStepParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 // --- Components -------------------------------------------------------------------------------
@@ -155,13 +156,8 @@ fn switch_outside_root(world: &mut World, ctx: &SystemCtx) {
 
 // --- Harness ----------------------------------------------------------------------------------
 
-fn fresh_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-transition-replay-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("transition-replay-{name}"));
     std::fs::write(dir.join("next.yaml"), NEXT).unwrap();
     dir
 }

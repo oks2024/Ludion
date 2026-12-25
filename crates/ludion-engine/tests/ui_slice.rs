@@ -2,8 +2,8 @@
 //! share edges, sample inside their region's uv, and move with a tween and a world anchor like any
 //! HUD element. Every case extracts through `Engine::extract_present_scene`; none needs a GPU.
 
+use ludion_testkit::{ScratchDir, Scratched};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use ludion_components::ui::{
     UiAnchorBehind, UiAnchorShow, UiClock, UiEase, UiSlice, UiSliceCenter, UiTween, UiTweenField,
@@ -40,10 +40,8 @@ entities:
 
 /// Writes a content root: a 12x12 `tex.png`, an 8x8 `ship.png` with its atlas (region `ship/idle` is
 /// the 4x2 texels at the top-left), and the scene. Returns the engine loaded from it.
-fn engine(label: &str) -> (Engine, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("ludion-ui-slice-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn engine(label: &str) -> Scratched<Engine> {
+    let dir = ScratchDir::new(&format!("ui-slice-{label}"));
     let png = |w: u32, h: u32| ludion_assets::encode_png(w, h, &vec![200; (w * h * 4) as usize]);
     std::fs::write(dir.join("tex.png"), png(12, 12).unwrap()).unwrap();
     std::fs::write(dir.join("ship.png"), png(8, 8).unwrap()).unwrap();
@@ -73,7 +71,7 @@ fn engine(label: &str) -> (Engine, PathBuf) {
     let engine = Engine::builder()
         .load_scene_file(&scene)
         .expect("the scene loads");
-    (engine, dir)
+    dir.holding(engine)
 }
 
 fn extract(engine: &mut Engine) -> RenderScene {
@@ -152,7 +150,7 @@ fn all_close(a: &[f32], b: &[f32]) -> bool {
 
 #[test]
 fn a_slice_is_nine_rects_covering_the_resolved_rect() {
-    let (mut engine, _dir) = engine("nine");
+    let mut engine = engine("nine");
     let rect = textured(Some(border(4.0)));
     spawn(&mut engine, rect.clone());
     let drawn = rows(&extract(&mut engine));
@@ -178,7 +176,7 @@ fn a_slice_is_nine_rects_covering_the_resolved_rect() {
 
 #[test]
 fn a_slice_through_an_atlas_region_splits_inside_its_uv() {
-    let (mut engine, _dir) = engine("atlas");
+    let mut engine = engine("atlas");
     spawn(
         &mut engine,
         UiRect {
@@ -202,7 +200,7 @@ fn a_slice_through_an_atlas_region_splits_inside_its_uv() {
 
 #[test]
 fn uv_rect_narrows_one_rect() {
-    let (mut engine, _dir) = engine("uvrect");
+    let mut engine = engine("uvrect");
     let mut rect = textured(None);
     rect.uv_rect = Some([0.0, 0.0, 0.5, 1.0]);
     spawn(&mut engine, rect);
@@ -213,7 +211,7 @@ fn uv_rect_narrows_one_rect() {
 
 #[test]
 fn a_rect_without_the_fields_draws_one_full_uv_rect() {
-    let (mut engine, _dir) = engine("plain");
+    let mut engine = engine("plain");
     spawn(&mut engine, textured(None));
     let drawn = rows(&extract(&mut engine));
     assert_eq!(drawn.len(), 1);
@@ -222,7 +220,7 @@ fn a_rect_without_the_fields_draws_one_full_uv_rect() {
 
 #[test]
 fn a_tween_and_a_world_anchor_move_all_nine_pieces() {
-    let (mut engine, _dir) = engine("motion");
+    let mut engine = engine("motion");
     let target = named(&engine, "target");
     let plain = UiRect {
         anchor: Anchor::Center,
@@ -274,7 +272,7 @@ fn a_tween_and_a_world_anchor_move_all_nine_pieces() {
 
 #[test]
 fn an_oversized_border_is_reported_as_l2301() {
-    let (mut engine, _dir) = engine("clamp");
+    let mut engine = engine("clamp");
     spawn(&mut engine, textured(Some(border(8.0))));
     assert!(!rows(&extract(&mut engine)).is_empty());
     extract(&mut engine);

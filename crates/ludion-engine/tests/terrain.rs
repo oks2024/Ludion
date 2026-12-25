@@ -2,7 +2,8 @@
 //! on, its content key is all the world hash covers of it, its layers answer surface queries, and a
 //! snapshot restore or a checkpoint restore keeps it.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::{ScratchDir, Scratched};
+use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -73,10 +74,8 @@ fn ground(grid: &HeightGrid, x: f32, z: f32) -> f32 {
     AT[1] + grid.sample(x - AT[0], z - AT[2]).expect("on the grid")
 }
 
-fn fresh_dir(name: &str, text: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ludion-terrain-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn fresh_dir(name: &str, text: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("terrain-{name}"));
     std::fs::write(dir.join(SOURCE), text).unwrap();
     dir
 }
@@ -376,7 +375,11 @@ fn the_trace_of_a_motor_on_terrain_survives_a_snapshot_restore() {
     let text = document(129, 1.5);
     let grid = bake(&text);
     let scene = walker_scene(&grid, [AT[0] - 12.0, AT[2] + 8.0], true);
-    let engine = |name: &str| loaded(builder(&fresh_dir(name, &text)), &scene);
+    let engine = |name: &str| {
+        let dir = fresh_dir(name, &text);
+        let engine = loaded(builder(&dir), &scene);
+        dir.holding(engine)
+    };
 
     let reference = trace(&mut engine("reference"), TICKS);
     let distinct: std::collections::BTreeSet<u64> = reference.iter().copied().collect();
@@ -528,13 +531,13 @@ fn wading_classes() -> NavConfig {
 }
 
 /// An engine over the river scene plus `entities`, ticked until the nav is built.
-fn river_engine(name: &str, config: NavConfig, entities: &str) -> Engine {
+fn river_engine(name: &str, config: NavConfig, entities: &str) -> Scratched<Engine> {
     let dir = fresh_dir(name, &river_document());
     let nav = builder(&dir).nav(config).system("nav_update", nav_update);
     let entities = terrain_entity("ground", true) + entities;
     let mut engine = loaded(nav, &scene(&entities));
     trace(&mut engine, 3);
-    engine
+    dir.holding(engine)
 }
 
 /// The node heights of `class` in the column at world `(x, z)`.

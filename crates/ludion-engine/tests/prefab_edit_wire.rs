@@ -2,8 +2,9 @@
 //! change nothing, and the replay gate (revert and unpack are recorded commands, apply is recorded
 //! as its prefab reload, create is not recorded).
 
+use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use ludion_core::ids::EntityId;
@@ -85,13 +86,8 @@ entities:
       Transform: {}
 ";
 
-fn root(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-prefab-edit-wire-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn root(tag: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("prefab-edit-wire-{tag}"));
     std::fs::write(dir.join(PATH), V1).unwrap();
     dir
 }
@@ -363,7 +359,6 @@ fn create_apply_revert_and_unpack_reply_with_what_they_did() {
     ] {
         assert_eq!(code(&error), "L1235");
     }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -384,7 +379,6 @@ fn a_refused_edit_changes_nothing() {
     assert_eq!(code(&error), "L1235");
     assert_eq!(engine.world_hash().unwrap(), hash);
     assert_eq!(entity_count(&mut engine), count);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -419,7 +413,6 @@ fn an_edit_session_replays_from_a_changed_and_a_deleted_prefab() {
     assert_eq!(replay(&root, &bytes), live, "a changed prefab file");
     std::fs::remove_file(root.join(PATH)).unwrap();
     assert_eq!(replay(&root, &bytes), live, "a deleted prefab file");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -453,16 +446,11 @@ fn a_paused_revert_and_unpack_record_their_text_before_the_command() {
     let unpack = first_command("prefab.unpack");
     assert!(text < first_command("prefab.spawn"));
     assert!(text < revert && revert < unpack, "{text} {revert} {unpack}");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn apply_refuses_an_instance_whose_prefab_lies_outside_the_root() {
-    let base = std::env::temp_dir().join(format!(
-        "ludion-prefab-edit-wire-outside-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = ScratchDir::new("prefab-edit-wire-outside");
     let content = base.join("content");
     std::fs::create_dir_all(&content).unwrap();
     std::fs::create_dir_all(base.join("shared")).unwrap();
@@ -478,7 +466,6 @@ fn apply_refuses_an_instance_whose_prefab_lies_outside_the_root() {
         std::fs::read(base.join("shared").join(PATH)).unwrap(),
         before
     );
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Stamps a forged `PrefabInstance` onto a fresh entity: `source` is document data like any other,
@@ -497,11 +484,7 @@ fn forged(engine: &mut Engine, source: &str) -> EntityId {
 
 #[test]
 fn a_forged_prefab_source_is_refused_before_any_read() {
-    let base = std::env::temp_dir().join(format!(
-        "ludion-prefab-edit-wire-forged-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = ScratchDir::new("prefab-edit-wire-forged");
     let content = base.join("content");
     std::fs::create_dir_all(&content).unwrap();
     std::fs::write(base.join("outside.prefab.yaml"), V1).unwrap();
@@ -518,5 +501,4 @@ fn a_forged_prefab_source_is_refused_before_any_read() {
         assert_eq!(code(&error), "L1230", "{source}: {error:?}");
         assert_eq!(engine.world_hash().unwrap(), hash, "{source}");
     }
-    let _ = std::fs::remove_dir_all(&base);
 }

@@ -1,6 +1,7 @@
 //! The player settings: requests apply at the frame boundary, persist only under
 //! `persist_settings()`, survive rebuilds and never move a `WorldHash` (`Plan/settings.md`).
 
+use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,12 +24,8 @@ use ludion_protocol::{Channel, Command, ResponseBody};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("ludion-settings-it-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> ScratchDir {
+    ScratchDir::new(&format!("settings-it-{name}"))
 }
 
 fn file(root: &Path) -> PathBuf {
@@ -95,7 +92,7 @@ fn requests_apply_persist_and_boot_back() {
     assert!(file(&root).exists(), "save() wrote the file");
 
     let booted = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .build()
         .unwrap();
@@ -160,7 +157,7 @@ fn the_audio_sender_is_seeded_without_a_log_entry() {
     )
     .unwrap();
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .build()
         .unwrap();
@@ -237,7 +234,7 @@ fn headless_the_view_has_no_live_window_mode() {
 fn a_reported_window_mode_reaches_the_view_without_becoming_the_saved_choice() {
     let root = scratch("live-report");
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .system("save", save_at_one)
         .build()
@@ -270,7 +267,7 @@ fn a_menu_request_for_the_files_own_mode_reaches_the_sender_after_a_chord() {
         "format: 1\nkind: settings\ndisplay:\n  window: borderless_fullscreen\n",
     );
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .system("ask", ask_borderless)
         .build()
@@ -312,7 +309,7 @@ fn trace(builder: EngineBuilder) -> Vec<u64> {
 fn settings_are_not_sim_state() {
     let root = scratch("hash");
     let with = trace(game(&root, false));
-    let without = trace(Engine::builder().save_root(&root).system("menu", quiet));
+    let without = trace(Engine::builder().save_root(&*root).system("menu", quiet));
     assert_eq!(with, without);
 }
 
@@ -357,7 +354,7 @@ fn save_every_tick(world: &mut World, _ctx: &SystemCtx) {
     }
 }
 
-fn root(name: &str) -> PathBuf {
+fn root(name: &str) -> ScratchDir {
     let dir = scratch(name);
     std::fs::create_dir_all(dir.join("content")).unwrap();
     dir
@@ -528,7 +525,7 @@ fn a_recording_armed_after_a_request_carries_the_requested_value() {
         .components(|reg| reg.register::<Heard>("Heard"))
         .system("request_music", request_music)
         .project_root(root.join("content"))
-        .save_root(&root)
+        .save_root(&*root)
         .build()
         .unwrap();
     engine.load_inline_scene(SCENE).unwrap();
@@ -663,8 +660,8 @@ fn a_replay_never_moves_the_players_window() {
     let hub = "format: 1\nname: hub\nseed: 5\nentities: []\n";
     std::fs::write(dir.join("hub.yaml"), hub).unwrap();
     let mut engine = Engine::builder()
-        .project_root(&dir)
-        .save_root(&dir)
+        .project_root(&*dir)
+        .save_root(&*dir)
         .persist_profile()
         .run_recordings(RunRecordingConfig::default())
         .replay_playback(ReplayPlaybackConfig::default())
@@ -743,7 +740,7 @@ fn startup_quality_precedence_holds_for_every_combination() {
                     );
                 }
                 let mut engine = Engine::builder()
-                    .save_root(&root)
+                    .save_root(&*root)
                     .persist_settings()
                     .build()
                     .unwrap();
@@ -783,7 +780,7 @@ fn flat_clouds_hold_under_every_unpinned_quality() {
                 );
             }
             let mut engine = Engine::builder()
-                .save_root(&root)
+                .save_root(&*root)
                 .persist_settings()
                 .build()
                 .unwrap();
@@ -820,7 +817,7 @@ fn the_gradient_sky_holds_under_every_unpinned_quality() {
                 );
             }
             let mut engine = Engine::builder()
-                .save_root(&root)
+                .save_root(&*root)
                 .persist_settings()
                 .build()
                 .unwrap();
@@ -933,7 +930,7 @@ fn describe_reports_the_anti_aliasing_mode_and_the_builder_default_holds() {
 fn a_saved_aa_request_beats_the_host_this_session_and_sits_below_it_at_the_next_boot() {
     let root = scratch("aa-persist");
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .system("aa", aa_smaa_and_save)
         .build()
@@ -947,7 +944,7 @@ fn a_saved_aa_request_beats_the_host_this_session_and_sits_below_it_at_the_next_
     );
 
     let mut next = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .build()
         .unwrap();
@@ -1047,7 +1044,7 @@ fn a_replay_seek_keyframe_carries_the_view_after_a_mid_session_request() {
         .system("hear", hear)
         .system("request_music", request_music)
         .project_root(root.join("content"))
-        .save_root(&root)
+        .save_root(&*root)
         .build()
         .unwrap();
     live.load_inline_scene(SCENE).unwrap();
@@ -1085,7 +1082,7 @@ fn a_replay_seek_keyframe_carries_the_view_after_a_mid_session_request() {
 const UNREADABLE: &[u8] = b"format: 1\n\xff\xfe";
 
 /// An unreadable settings file under a fresh root, with the path it takes and its backup's.
-fn unreadable(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+fn unreadable(name: &str) -> (ScratchDir, PathBuf, PathBuf) {
     let root = scratch(name);
     let path = file(&root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1125,7 +1122,7 @@ fn save_twice(world: &mut World, ctx: &SystemCtx) {
 fn an_unreadable_settings_file_is_backed_up_before_a_save_replaces_it() {
     let (root, path, backup) = unreadable("unreadable");
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .persist_settings()
         .build()
         .unwrap();
@@ -1145,7 +1142,7 @@ fn a_save_over_a_refused_settings_file_waits_for_its_backup() {
     let (root, path, backup) = unreadable("blocked");
     std::fs::create_dir(&backup).unwrap();
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(&*root)
         .system("save_twice", save_twice)
         .persist_settings()
         .build()
@@ -1344,7 +1341,7 @@ fn a_settings_file_with_an_unknown_key_is_copied_before_the_next_write() {
     let text = "format: 1\nkind: settings\naudio:\n  master: 0.5\n  treble: 0.3\n";
     write_settings(&dir, text);
     let mut engine = Engine::builder()
-        .save_root(&dir)
+        .save_root(&*dir)
         .persist_settings()
         .build()
         .unwrap();
@@ -1372,7 +1369,7 @@ fn a_clamped_value_or_a_game_bus_makes_no_copy() {
         "format: 1\nkind: settings\naudio:\n  master: 3\n  buses:\n    crowd: 0.5\n",
     );
     let mut engine = Engine::builder()
-        .save_root(&dir)
+        .save_root(&*dir)
         .persist_settings()
         .build()
         .unwrap();
@@ -1476,7 +1473,7 @@ fn settings_replaced_after_the_load_or_our_save_are_kept_once() {
         std::fs::create_dir_all(root.join("save")).unwrap();
         std::fs::write(file(&root), "format: 1\nkind: settings\n").unwrap();
         let mut engine = Engine::builder()
-            .save_root(&root)
+            .save_root(root.path())
             .persist_settings()
             .build()
             .unwrap();

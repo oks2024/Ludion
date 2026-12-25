@@ -18,7 +18,8 @@
 //! assembly is a multi-file asset and the resolution rules (parts and clips relative to the assembly
 //! file) are part of what is under test.
 
-use std::path::{Path, PathBuf};
+use ludion_testkit::ScratchDir;
+use std::path::Path;
 
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::{Engine, QualityParams, extract_at};
@@ -204,12 +205,8 @@ const PARTS: usize = 2;
 
 /// A fresh, empty project directory unique to this process + `name`, carrying the fixture assembly,
 /// its two parts, and its clip.
-fn fixture_project(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ludion-assembly-anim-{}-{name}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn fixture_project(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("assembly-anim-{name}"));
     write(&dir, "models/fixture.assembly.yaml", ASSEMBLY);
     write(
         &dir,
