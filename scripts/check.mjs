@@ -544,9 +544,9 @@ const fuzzTestStep = { name: 'fuzz-test', cmd: 'cargo', args: ['test', ...FUZZ_M
 
 // The gate scripts' own tests (ci/scripts/gate-scripts.test.mjs): the canary's probes, that no gate
 // writes a tracked file (schema-drift's own test runs in the node lane), the single-run lock, and the
-// `--scope` path classifier (scripts/check-scope.test.mjs).
+// `--scope` path classifier (scripts/check-scope.test.mjs); and the replay comparer's.
 // Mirrors ci.yml's `Gate script tests` step.
-const gateScriptsStep = { name: 'gate-scripts', cmd: 'node', args: ['--test', 'ci/scripts/gate-scripts.test.mjs', 'scripts/check-scope.test.mjs'], log: 'gate-scripts.log' };
+const gateScriptsStep = { name: 'gate-scripts', cmd: 'node', args: ['--test', 'ci/scripts/gate-scripts.test.mjs', 'scripts/check-scope.test.mjs', 'scripts/replay-diff.test.mjs'], log: 'gate-scripts.log' };
 // Needs editor/protocol's installed dependencies, so it runs in the node lane behind the npm-deps verdict.
 const schemaDriftTestStep = { name: 'schema-drift-test', cmd: 'node', args: ['--test', 'ci/scripts/schema-drift.test.mjs'], log: 'schema-drift-test.log' };
 

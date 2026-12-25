@@ -125,7 +125,7 @@ const NODE_TESTS = [
   ['scripts/voxel/grid.test.mjs'],
   ['scripts/commit.test.mjs', 'scripts/mirror-lib.test.mjs', 'scripts/public-tree.test.mjs'],
   ['scripts/physics-pin-ritual.test.mjs'],
-  ['ci/scripts/gate-scripts.test.mjs'],
+  ['ci/scripts/gate-scripts.test.mjs', 'scripts/replay-diff.test.mjs'],
 ];
 
 const NODE_GATES = [

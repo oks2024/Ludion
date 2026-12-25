@@ -135,6 +135,17 @@ game engine is built, so `L3010` (engine) comes first and `L1404` (game) second,
 absent field passes. `Engine::game_identity()` lets a replay menu compare a file's `header().game` without
 replaying it.
 
+## Comparing two recordings
+
+`node scripts/replay-diff.mjs <a> <b>` (two files, or two folders whose files pair by relative path)
+says where recordings differ: header keys, records, and for a keyframe the fields, entities and
+components. Records are compared by position, so one inserted record makes all later ones differ.
+Use it after a re-record to show a change moved only what it meant to: `--allow <field,...>` accepts
+named keyframe fields and `--header-only` the two schema hashes of the header, both still printed.
+Compare recordings made on the same machine: the physics keyframes can differ in the last digit
+between systems. A file it cannot read in full is an error, never "no difference". It needs Node
+22.15 or later (zstd); `--help` has the exit codes.
+
 ## In-window playback
 
 `ReplayPlayback` (`replay_playback.rs`, `EngineBuilder::replay_playback`) plays a recording on the game's
