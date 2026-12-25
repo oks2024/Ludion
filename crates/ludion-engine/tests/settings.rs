@@ -1288,7 +1288,7 @@ fn a_settings_file_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
     let old = music_file(0.25);
     write_locked(&file(&root), old.as_bytes());
     let mut engine = Engine::builder()
-        .save_root(&root)
+        .save_root(root.path())
         .persist_settings()
         .system("save_every_tick", save_every_tick)
         .build()
@@ -1311,7 +1311,7 @@ fn a_settings_file_that_cannot_be_read_stays_where_it_is_at_boot() {
     }
     let build = || {
         Engine::builder()
-            .save_root(&root)
+            .save_root(root.path())
             .persist_settings()
             .build()
             .unwrap()

@@ -1116,7 +1116,7 @@ fn a_profile_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
     write_locked(&file, UNLOCKED_V1.as_bytes());
     let mut engine = Engine::builder()
         .profile::<SaveV1>()
-        .project_root(&dir)
+        .project_root(dir.path())
         .persist_profile()
         .build()
         .expect("an unreadable save never fails the boot");
