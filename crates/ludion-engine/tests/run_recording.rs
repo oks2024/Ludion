@@ -493,6 +493,10 @@ fn a_resume_while_recording_is_refused_and_keeps_the_save() {
         })
     ));
     assert!(resource.pending().is_some(), "the suspended run is kept");
+    assert_eq!(
+        engine.run_save_error().unwrap().help.as_deref(),
+        Some("the suspended run is kept; call `RunRecording::stop()`, then `resume()` again")
+    );
     assert_eq!(std::fs::read(&save).unwrap(), before);
     let backups = std::fs::read_dir(dir.join("save"))
         .unwrap()
@@ -512,6 +516,66 @@ fn a_resume_while_recording_is_refused_and_keeps_the_save() {
         Some("open"),
         "the recording stays open"
     );
+}
+
+#[test]
+fn a_suspend_after_a_recording_refusal_backs_the_save_up() {
+    let dir = fresh_dir("resume-refused-then-suspend");
+    let mut first = boot(game(&dir, true, 3600).run_save());
+    first.advance_live();
+    run_save(&mut first).suspend();
+    first.advance_live();
+    drop(first);
+    let save = dir.join("save/suspend.json");
+    let before = std::fs::read(&save).unwrap();
+
+    let mut engine = boot(game(&dir, true, 3600).run_save());
+    start(&mut engine, "open");
+    engine.advance_live();
+    run_save(&mut engine).resume();
+    engine.advance_live();
+    run_save(&mut engine).suspend();
+    engine.advance_live();
+
+    let backups: Vec<PathBuf> = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".bak."))
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(std::fs::read(&backups[0]).unwrap(), before);
+}
+
+/// A load after the recording takes the run, so nothing is left to keep.
+#[test]
+fn a_resume_after_the_recording_stops_leaves_no_backup() {
+    let dir = fresh_dir("resume-refused-then-stopped");
+    let mut engine = boot(game(&dir, true, 3600).run_save());
+    engine.advance_live();
+    run_save(&mut engine).suspend();
+    engine.advance_live();
+    start(&mut engine, "open");
+    engine.advance_live();
+    run_save(&mut engine).resume();
+    engine.advance_live();
+    recording(&mut engine).stop();
+    engine.advance_live();
+    run_save(&mut engine).resume();
+    engine.advance_live();
+
+    let resource = engine.world().resource::<RunSave>().unwrap();
+    assert!(matches!(
+        resource.last_resume(),
+        Some(ResumeOutcome::Resumed { .. })
+    ));
+    let left = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().contains(".bak")
+        })
+        .count();
+    assert_eq!(left, 0);
 }
 
 const NEXT: &str = "format: 1\nname: next\nentities:\n  - name: gate\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - 0.0\n          - 0.0\n      Tally:\n        sum: 0\n        edges: 0\n        held: 0\n";

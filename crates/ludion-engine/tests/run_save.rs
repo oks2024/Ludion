@@ -3,16 +3,18 @@
 //! host — written crash-durably to `save/suspend.json` as an envelope around the `engine.snapshot`
 //! document, stamped with the build.
 
+use super::checkpoints::SharedSink;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, EngineBuilder, Profile, RunSave, RunSaveRequest, SceneSwitch, SuspendInfo,
+    Engine, EngineBuilder, Profile, RunSave, RunSaveRequest, SceneSwitch, SuspendInfo, replay_with,
 };
 use ludion_protocol::{Command, ResponseBody};
 use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, JsonSchema, Default, Clone, Debug, PartialEq)]
@@ -920,6 +922,60 @@ fn resumed(engine: &mut Engine) {
         "{:?}",
         last_resume(engine)
     );
+}
+
+/// The refusal leaves a run the session still has not loaded, so the next write keeps it.
+#[test]
+fn a_suspend_after_a_recording_refusal_backs_the_run_up() {
+    let dir = fresh_dir("resume-recorded-then-suspend");
+    drop(suspended_run(&dir, false));
+    let before = std::fs::read(suspend_file(&dir)).unwrap();
+
+    let mut engine = boot_on(&dir);
+    engine.set_recording(SharedSink::default()).unwrap();
+    resume_refused(&mut engine, RefusalKind::Recording);
+    request_suspend(&mut engine);
+    assert_kept(&suspend_file(&dir), &before);
+}
+
+#[test]
+fn a_resume_while_the_session_is_recorded_is_refused_and_keeps_the_run() {
+    let dir = fresh_dir("resume-recorded");
+    drop(suspended_run(&dir, false));
+    let before = std::fs::read(suspend_file(&dir)).unwrap();
+
+    let sink = SharedSink::default();
+    let mut engine = boot_on(&dir);
+    engine.set_recording(sink.clone()).unwrap();
+    let mut live = vec![(engine.frame(), engine.world_hash().unwrap())];
+    resume_refused(&mut engine, RefusalKind::Recording);
+    live.push((engine.frame(), engine.world_hash().unwrap()));
+    assert_eq!(
+        run_error(&engine).1,
+        "the suspended run is kept; start without `--record` to resume it"
+    );
+    assert_eq!(std::fs::read(suspend_file(&dir)).unwrap(), before);
+    assert_eq!(backups(&dir), 0);
+    assert!(pending(&engine).is_some());
+    engine.stop_recording().unwrap();
+
+    let replay_dir = fresh_dir("resume-recorded-replay");
+    let bytes = sink.0.lock().unwrap().clone();
+    let mut replayed = Vec::new();
+    replay_with(
+        tally_game(&replay_dir, false),
+        &bytes,
+        &replay_dir,
+        |engine, frame| {
+            replayed.push((frame, engine.world_hash().unwrap()));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(replayed, live);
+
+    resumed(&mut engine);
+    assert_eq!(backups(&dir), 0, "a load that took the run leaves no copy");
 }
 
 fn made_newer(path: &Path) -> Vec<u8> {

@@ -215,6 +215,7 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   included. Nothing is restored, the run continues, and `last_resume()` is `Refused { kind, reason }`.
   `kind` is `OtherBuild` (another build or a newer format), `Unreadable`, `Recording` or `Other`
   (the file could not be set aside, changed while it was being resumed, or a suspend just failed).
+  While the session is recorded (`--record` or a `RunRecording`) a resume is refused (`Recording`).
 - **What happens to a refused file:** another build's, a garbled or a damaged one is renamed to
   `suspend.json.bak.<hash>`. A newer format or a file that cannot be read stays under its name. The
   boot reads it too: `L1401`, nothing moved, and `pending().refusal` says why (`pending()` is `None`

@@ -3561,18 +3561,23 @@ impl Engine {
             resource.set_pending(pending);
         }
         if resume && persisting {
-            let recording = self
+            let run_recording = self
                 .run_recording
                 .as_ref()
                 .is_some_and(|state| state.active.is_some());
             if suspend_failed {
                 // The file is older than the run the game just asked to keep.
                 self.refuse_resume_after_failed_suspend();
-            } else if recording {
-                self.refuse_resume_kept(
-                    RefusalKind::Recording,
+            } else if run_recording {
+                self.refuse_resume_recording(
                     "a run recording is open: stop() it before resume()".to_string(),
                     "the suspended run is kept; call `RunRecording::stop()`, then `resume()` again",
+                );
+            } else if self.is_recording() {
+                // A run recording holds the recorder too, so this arm comes after it.
+                self.refuse_resume_recording(
+                    "the session is being recorded: no replay could follow a resume".to_string(),
+                    "the suspended run is kept; start without `--record` to resume it",
                 );
             } else {
                 self.resume_run(&path, &stamp, frame, || {});
@@ -3734,6 +3739,21 @@ impl Engine {
             return;
         };
         self.report_resume_refusal(kind, reason, help, pending, mark);
+    }
+
+    /// Refuses a resume because the session records. Nothing has loaded the run, so the next
+    /// write or discard over it backs it up.
+    fn refuse_resume_recording(&mut self, reason: String, help: &str) {
+        let Some((pending, _)) = self.run_save_kept() else {
+            return;
+        };
+        self.report_resume_refusal(
+            RefusalKind::Recording,
+            reason,
+            help,
+            pending,
+            Some(BackupMode::Move),
+        );
     }
 
     /// The pending run and backup mark as they stand.

@@ -395,8 +395,8 @@ impl RunSave {
     /// [`discard`](RunSave::discard) and [`suspend`](RunSave::suspend). A persisting host restores
     /// the world in place with held input cleared and deletes the file; a refusal is reported by
     /// [`last_resume`](RunSave::last_resume). Without persistence the request is only logged.
-    /// While a [`RunRecording`](crate::RunRecording) is open the resume is refused (`L1401`) with
-    /// the save kept: `stop()` the recording first.
+    /// While the session is recorded the resume is refused (`L1401`) with the save kept: `stop()`
+    /// an open [`RunRecording`](crate::RunRecording) first; a `--record` session cannot resume.
     pub fn resume(&mut self) {
         self.resume = true;
     }
