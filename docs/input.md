@@ -271,7 +271,9 @@ file that cannot be read stays where it is at boot; the next `save()` moves it a
 place, and each `save()` retries it first, writing nothing (`L4278`)
 until it succeeds. A boot that drops a saved entry (`L4272`–`L4274`) copies the file to the same
 kind of `.bak` before the first save rewrites it. A file that appears after the start is moved to
-`.bak.<hash>` before the first save.
+`.bak.<hash>` before the first save, and so is one another program replaced after the game read or
+wrote it, once per session: with two running copies the last writer wins, and each keeps at most
+one replaced file.
 
 The file is read once, at build, as the **overrides at start**, which a fresh `Actions` starts from. A carried
 one (a scene switch, a checkpoint) keeps its own, and the overrides in force, saved or not, carry over a

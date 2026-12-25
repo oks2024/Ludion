@@ -16,7 +16,7 @@ use ludion_ecs::World;
 use ludion_sim::actions::{Actions, InputBindingsDoc};
 use serde_json::Value;
 
-use crate::player_profile::{BackupMode, PlayerFile, backup_at_load, read_player_file};
+use crate::player_profile::{BackupMode, PlayerFile, Seen, backup_at_load, read_player_file};
 
 /// The document `format:` this build reads and writes; a newer file is backed up and defaulted, so
 /// an older build never silently downgrades it.
@@ -35,7 +35,11 @@ pub(crate) const INPUT_BINDINGS_PATH: &str = "save/input-bindings.yaml";
 /// The [`BackupMode`] is `Some` when `settle_backup` must succeed before anything replaces what is
 /// at `path`, because nothing there has been read: no file, or a bad one that was moved aside or
 /// could not be.
-pub(crate) fn load(path: &Path) -> (InputBindingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
+pub(crate) fn load(
+    path: &Path,
+    seen: &mut Seen,
+) -> (InputBindingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
+    seen.read(None);
     let mut unread = None;
     let refused = match read_player_file(path) {
         PlayerFile::Missing => {
@@ -43,7 +47,10 @@ pub(crate) fn load(path: &Path) -> (InputBindingsDoc, Vec<Diagnostic>, Option<Ba
             return (InputBindingsDoc::default(), Vec::new(), pending);
         }
         PlayerFile::Text(text) => match parse(&text) {
-            Ok(doc) => return (doc, Vec::new(), None),
+            Ok(doc) => {
+                seen.read(Some(text.as_bytes()));
+                return (doc, Vec::new(), None);
+            }
             Err(reason) => reason,
         },
         PlayerFile::NotText(error) => unreadable(&error),
@@ -190,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_no_overrides_without_a_warning() {
-        let (loaded, diagnostics, _) = load(&scratch("missing"));
+        let (loaded, diagnostics, _) = load(&scratch("missing"), &mut Seen::default());
         assert_eq!(loaded, InputBindingsDoc::default());
         assert!(diagnostics.is_empty());
     }
@@ -204,7 +211,7 @@ mod tests {
         );
         let path = scratch("round-trip");
         std::fs::write(&path, &text).unwrap();
-        let (back, diagnostics, _) = load(&path);
+        let (back, diagnostics, _) = load(&path, &mut Seen::default());
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(back, sample());
         assert_eq!(emit(&back), text, "emit is idempotent");
@@ -229,7 +236,7 @@ mod tests {
         ] {
             let path = scratch(name);
             std::fs::write(&path, text).unwrap();
-            let (loaded, diagnostics, _) = load(&path);
+            let (loaded, diagnostics, _) = load(&path, &mut Seen::default());
             assert_eq!(loaded, InputBindingsDoc::default(), "{name}");
             let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
             assert_eq!(codes, ["L4277"], "{name}");

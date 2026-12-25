@@ -6942,8 +6942,9 @@ Fix: request one or the other, or request the switch on a later frame.",
 under `save/checkpoints/`. The previous file stays in place (writes are atomic) or, if it was a
 refused one, in its `.bak.` sibling; the in-memory slots are unaffected, and a later request can
 retry. A write over a refused file, or over a checkpoint file the list does not hold, that cannot be
-backed up fails this way and writes nothing; so does `discard_disk` of a refused file, which then
-deletes nothing. The help names the path to move away.
+backed up fails this way and writes nothing. `discard_file` backs up a file the list does not hold
+before deleting it. That backup failing, or the one `discard_disk` owes a refused file, stops the
+discard, which then deletes nothing. The help names the path to move away.
 
 A write also fails this way when the world or slot cannot be rendered to JSON: a component holding a
 NaN or infinite number. The message then carries the `L0007` text, nothing is written, and the

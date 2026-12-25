@@ -26,7 +26,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::player_profile::{BackupMode, PlayerFile, backup_at_load, read_player_file};
+use crate::player_profile::{BackupMode, PlayerFile, Seen, backup_at_load, read_player_file};
 
 /// The settings document `format:` this build reads and writes; a newer file is backed up and
 /// defaulted, so an older build never silently downgrades it.
@@ -250,7 +250,11 @@ impl SettingsDoc {
 /// The [`BackupMode`] is `Some` when `settle_backup` must succeed before anything replaces what is
 /// at `path`: nothing there has been read (no file, or a bad one that was moved aside or could not
 /// be), or an unknown key was dropped, which a write would lose, so the file is copied first.
-pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
+pub(crate) fn load(
+    path: &Path,
+    seen: &mut Seen,
+) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
+    seen.read(None);
     let mut diagnostics = Vec::new();
     let mut unread = None;
     let refused = match read_player_file(path) {
@@ -259,6 +263,7 @@ pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupM
         }
         PlayerFile::Text(text) => match parse(&text, &mut diagnostics) {
             Ok((doc, dropped_key)) => {
+                seen.read(Some(text.as_bytes()));
                 return (doc, diagnostics, dropped_key.then_some(BackupMode::Copy));
             }
             Err(reason) => reason,
@@ -1020,7 +1025,7 @@ mod tests {
     fn load_text(name: &str, text: &str) -> (SettingsDoc, Vec<Diagnostic>, std::path::PathBuf) {
         let path = scratch(name);
         std::fs::write(&path, text).unwrap();
-        let (doc, diagnostics, _) = load(&path);
+        let (doc, diagnostics, _) = load(&path, &mut Seen::default());
         (doc, diagnostics, path)
     }
 
@@ -1030,7 +1035,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_the_defaults_without_a_warning() {
-        let (doc, diagnostics, _) = load(&scratch("missing"));
+        let (doc, diagnostics, _) = load(&scratch("missing"), &mut Seen::default());
         assert_eq!(doc, SettingsDoc::default());
         assert!(diagnostics.is_empty());
     }

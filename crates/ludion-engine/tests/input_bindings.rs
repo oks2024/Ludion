@@ -4,7 +4,7 @@
 //! installs them from there and never reads or writes the file, and a restore reverts to the
 //! at-start overrides.
 
-use super::player_profile::{backup_contents, block_temps, unblock_temps};
+use super::player_profile::{backup_contents, block_temps, keeps_one_replaced_file, unblock_temps};
 use ludion_core::codes::code;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
@@ -1405,8 +1405,25 @@ fn two_engines_on_one_empty_folder_move_the_bindings_a_bounded_number_of_times()
         save(&mut a, ours);
         save(&mut b, theirs);
     }
-    // One for the file that arrived under `b`.
-    assert_eq!(backups(&root), 1);
+    // One for the file that arrived under `b`, then one replaced file for each.
+    assert_eq!(backups(&root), 3);
     let left = file_text(&root);
     assert!(left.contains("key: U"), "the last writer stands: {left}");
+}
+
+#[test]
+fn bindings_replaced_after_the_load_or_our_save_are_kept_once() {
+    for saved_first in [false, true] {
+        let root = fresh_dir(&format!("replaced-{saved_first}"));
+        if !saved_first {
+            write_file(&root, &overrides_file("  jump:\n  - key: J\n"));
+        }
+        let mut engine = booted(builder(&root, true, false));
+        if saved_first {
+            save_now(&mut engine);
+            save_now(&mut engine);
+            assert!(backup_contents(&root.join(FILE)).is_empty());
+        }
+        keeps_one_replaced_file(&root.join(FILE), &mut || save_now(&mut engine));
+    }
 }

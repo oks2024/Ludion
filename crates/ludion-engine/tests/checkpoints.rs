@@ -9,7 +9,7 @@
 //! game system issues them from hashed state: the same script on a replaying engine regenerates the
 //! same requests.
 
-use super::player_profile::{backup_contents, block_backup};
+use super::player_profile::{backup_contents, block_backup, keeps_one_replaced_file};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
@@ -2134,22 +2134,67 @@ fn a_first_start_makes_no_backup_of_its_own_disk_slot() {
 #[test]
 fn two_engines_on_one_empty_folder_move_the_disk_slot_a_bounded_number_of_times() {
     let dir = fresh_dir("disk-late-two");
-    // Apart by a tick, so no two saves are of the same frame.
-    let engine = |first: u64| {
-        let acts = [first, first + 6, first + 12]
-            .into_iter()
-            .flat_map(|at| [(at, Act::Capture("a")), (at + 2, Act::Persist("a"))])
-            .collect::<Vec<_>>();
-        boot(persisting(&dir, script(&acts)))
+    let mut a = boot(persisting(&dir, script(&[])));
+    let mut b = boot(persisting(&dir, script(&[])));
+    // Apart by a tick, so no two captures are of the same frame.
+    trace(&mut b, 1);
+    let save = |engine: &mut Engine| {
+        ask(engine, |c| c.capture("a"));
+        persist_again(engine);
     };
-    let (mut a, mut b) = (engine(2), engine(3));
     for _ in 0..3 {
-        trace(&mut a, 6);
-        trace(&mut b, 6);
+        save(&mut a);
+        save(&mut b);
     }
-    // One for the file that arrived under `b`.
-    assert_eq!(backups(&dir).len(), 1);
+    // One for the file that arrived under `b`, then one replaced file for each.
+    assert_eq!(backups(&dir).len(), 3);
     let left: Value =
         serde_json::from_slice(&std::fs::read(checkpoint_file(&dir)).unwrap()).unwrap();
-    assert_eq!(left["frame"], 16, "the last writer stands");
+    assert_eq!(
+        left["frame"],
+        b.frame().as_u64() - 1,
+        "the last writer stands"
+    );
+}
+
+/// Makes `request` of the checkpoints and ticks once, so the frame boundary drains it.
+pub(super) fn ask(engine: &mut Engine, request: impl FnOnce(&mut Checkpoints)) {
+    request(engine.world_mut().resource_mut::<Checkpoints>().unwrap());
+    engine.advance_live();
+}
+
+fn persist_again(engine: &mut Engine) {
+    ask(engine, |c| c.persist("a"));
+}
+
+#[test]
+fn a_disk_slot_replaced_after_the_load_or_our_write_is_kept_once() {
+    for saved_first in [false, true] {
+        let dir = fresh_dir(&format!("disk-replaced-{saved_first}"));
+        if !saved_first {
+            persist_a(&dir);
+        }
+        let mut engine = boot(persisting(&dir, script(&[])));
+        ask(&mut engine, |c| c.capture("a"));
+        if saved_first {
+            persist_again(&mut engine);
+            persist_again(&mut engine);
+            assert!(backups(&dir).is_empty());
+        }
+        keeps_one_replaced_file(&checkpoint_file(&dir), &mut || persist_again(&mut engine));
+    }
+}
+
+#[test]
+fn discarding_a_replaced_disk_slot_keeps_it() {
+    let dir = fresh_dir("disk-replaced-discard");
+    persist_a(&dir);
+    let mut engine = boot(persisting(&dir, script(&[])));
+    std::fs::write(checkpoint_file(&dir), b"synced in").unwrap();
+    ask(&mut engine, Checkpoints::discard_disk);
+    assert!(!checkpoint_file(&dir).exists());
+    assert_eq!(
+        backup_contents(&checkpoint_file(&dir)),
+        [b"synced in".to_vec()]
+    );
 }

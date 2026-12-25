@@ -83,8 +83,8 @@ use crate::docs::{DocKind, DocValidator, PreparedDocs};
 use crate::load_observer::{FrameLoadObserver, LoadObserver, LoadPhase};
 use crate::perf_live::{LivePerf, ProfileWindowData, Span};
 use crate::player_profile::{
-    BackupAt, BackupMode, ProfileKind, ProfileLoad, ProfileSaveEntry, SaveWording, backup_file,
-    commit_or_put_back, settle_backup, write_player_file,
+    BackupAt, BackupMode, ProfileKind, ProfileLoad, ProfileSaveEntry, SaveWording, Seen,
+    backup_file, commit_or_put_back, settle_backup, write_player_file,
 };
 use crate::probe_bake::{
     ProbeBake, ProbeBakeReport, ProbeCoverage, ProbeCoverageEntry, ProbeOutcome, ProbeRefreeze,
@@ -295,6 +295,12 @@ pub struct Engine {
     settings_backup: Option<BackupMode>,
     /// [`profile_backup`](Engine::profile_backup) for the input bindings file.
     input_bindings_backup: Option<BackupMode>,
+    /// What was read or written at the profile's path.
+    profile_seen: Seen,
+    /// [`profile_seen`](Engine::profile_seen) for the settings file.
+    settings_seen: Seen,
+    /// [`profile_seen`](Engine::profile_seen) for the input bindings file.
+    input_bindings_seen: Seen,
     /// The at-start overrides came from this machine's file and have not been applied yet.
     input_bindings_file_unapplied: bool,
     seed: u64,
@@ -1031,6 +1037,9 @@ impl Engine {
             profile_backup: None,
             settings_backup: None,
             input_bindings_backup: None,
+            profile_seen: Seen::default(),
+            settings_seen: Seen::default(),
+            input_bindings_seen: Seen::default(),
             input_bindings_file_unapplied: false,
             seed: 0,
             scene: None,
@@ -3422,6 +3431,7 @@ impl Engine {
         let failure = write_player_file(
             &path,
             &mut self.profile_backup,
+            &mut self.profile_seen,
             &text,
             &SaveWording {
                 what: "player profile",
@@ -3664,25 +3674,25 @@ impl Engine {
         known: &mut Option<u64>,
     ) -> bool {
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
-        if wanted.is_some() {
-            // A move: nothing is left at `path` to delete.
-            if let Err(error) = settle_backup(path, &mut wanted, BackupAt::Write) {
-                *mark = wanted;
-                self.report_run_save_failure(
-                    format!(
-                        "the suspended run was not discarded: the file at `{}` could not be \
-                         backed up: {error}",
-                        path.display()
-                    ),
-                    &format!(
-                        "nothing was deleted; move `{}` away or check the save location is \
-                         writable, then call `discard()` again",
-                        error.blocked.display()
-                    ),
-                );
-                return false;
-            }
-        } else if let Err(message) = crate::run_save::remove_file(path) {
+        let backup = settle_backup(path, &mut wanted, BackupAt::Write);
+        if let Err(error) = &backup {
+            *mark = wanted;
+            self.report_run_save_failure(
+                format!(
+                    "the suspended run was not discarded: the file at `{}` could not be \
+                     backed up: {error}",
+                    path.display()
+                ),
+                &format!(
+                    "nothing was deleted; move `{}` away or check the save location is \
+                     writable, then call `discard()` again",
+                    error.blocked.display()
+                ),
+            );
+            return false;
+        }
+        let backup = backup.ok().flatten();
+        if let Err(message) = crate::run_save::remove_file(path, backup.as_deref()) {
             self.report_run_save_failure(
                 message,
                 "the suspended run stays on disk; call `discard()` again; check the save location \
@@ -3804,7 +3814,7 @@ impl Engine {
             frame: request_frame,
             request: RunSaveRequest::Resume,
         });
-        match crate::run_save::remove_file(&parked) {
+        match crate::run_save::remove_file(&parked, None) {
             Ok(()) => self.session.run_save_error = None,
             Err(message) => self.report_run_save_failure(
                 message,
@@ -5505,7 +5515,8 @@ impl Engine {
             .save_root()
             .join(crate::input_bindings::INPUT_BINDINGS_PATH);
         crate::player_profile::sweep_temps(&path);
-        let (doc, warnings, pending) = crate::input_bindings::load(&path);
+        let (doc, warnings, pending) =
+            crate::input_bindings::load(&path, &mut self.input_bindings_seen);
         self.input_bindings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.input_bindings_at_start = doc;
@@ -5688,6 +5699,7 @@ impl Engine {
         let failure = write_player_file(
             &path,
             &mut self.input_bindings_backup,
+            &mut self.input_bindings_seen,
             text,
             &SaveWording {
                 what: "input bindings",
@@ -5864,7 +5876,7 @@ impl Engine {
         }
         let path = self.save_root().join(crate::settings::SETTINGS_PATH);
         crate::player_profile::sweep_temps(&path);
-        let (doc, warnings, pending) = crate::settings::load(&path);
+        let (doc, warnings, pending) = crate::settings::load(&path, &mut self.settings_seen);
         self.settings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.settings = doc;
@@ -5971,6 +5983,7 @@ impl Engine {
         let failure = write_player_file(
             &path,
             &mut self.settings_backup,
+            &mut self.settings_seen,
             self.settings.emit(),
             &SaveWording {
                 what: "player settings",
@@ -6514,8 +6527,12 @@ impl Engine {
         let report = if self.profile_off_disk {
             kind.load_default(&path, self.driver.world_mut())
         } else {
-            let (report, pending) =
-                kind.load(&path, self.driver.world_mut(), self.profile_persistence);
+            let (report, pending) = kind.load(
+                &path,
+                self.driver.world_mut(),
+                self.profile_persistence,
+                &mut self.profile_seen,
+            );
             self.profile_backup = pending;
             self.profile_disk_report = report.clone();
             report

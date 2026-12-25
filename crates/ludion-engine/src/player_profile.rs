@@ -309,8 +309,9 @@ impl ProfileKind {
         path: &Path,
         world: &mut World,
         backup: bool,
+        seen: &mut Seen,
     ) -> (ProfileMigration, Option<BackupMode>) {
-        let source = resolve_profile_source(path, backup);
+        let source = resolve_profile_source(path, backup, seen);
         (self.install)(world, path, source, backup)
     }
 
@@ -348,7 +349,8 @@ impl ProfileKind {
 /// envelope, an unreadable file, or a newer-than-engine `format` is backed up (when `backup`) and
 /// reported as a [`Reset`](ProfileSource::Reset); a well-formed envelope hands its stripped fields to
 /// the installer.
-fn resolve_profile_source(path: &Path, backup: bool) -> ProfileSource {
+fn resolve_profile_source(path: &Path, backup: bool, seen: &mut Seen) -> ProfileSource {
+    seen.read(None);
     let text = match read_player_file(path) {
         PlayerFile::Text(text) => text,
         // A missing file is the common first-boot case: load-or-default silently, no reset.
@@ -373,7 +375,11 @@ fn resolve_profile_source(path: &Path, backup: bool) -> ProfileSource {
             backup,
             None,
         ),
-        Ok(envelope) => ProfileSource::Fields(envelope.fields),
+        Ok(envelope) => {
+            // A value the type then rejects is marked, and a due mark wins.
+            seen.read(Some(text.as_bytes()));
+            ProfileSource::Fields(envelope.fields)
+        }
     }
 }
 
@@ -515,19 +521,50 @@ fn back_up_once(
             };
         }
     };
-    let hash = ludion_assets::content_hash(&bytes);
-    let backup_name = format!("{file_name}.bak.{hash:016x}");
+    let backup_name = backup_name(file_name, &bytes);
     let backup = path.with_file_name(&backup_name);
     let made = match mode {
         BackupMode::Move => rename(path, &backup),
         BackupMode::Copy if std::fs::read(&backup).is_ok_and(|held| held == bytes) => Ok(()),
         BackupMode::Copy => ludion_core::atomic::write_durable(&backup, &bytes),
     };
+    let made = made.or_else(|error| {
+        // The copy exists, so the write over the file loses nothing.
+        if at == BackupAt::Write && std::fs::read(&backup).is_ok_and(|held| held == bytes) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    });
     made.map_err(|error| match mode {
         BackupMode::Move => BackupError::rename(path, &backup, error),
         BackupMode::Copy => BackupError::new(path, Some(&backup), error),
     })?;
     Ok(Some(backup_name))
+}
+
+fn backup_name(file_name: &str, bytes: &[u8]) -> String {
+    let hash = ludion_assets::content_hash(bytes);
+    format!("{file_name}.bak.{hash:016x}")
+}
+
+/// Deletes the player file at `path` after the backup step answered `backup`. A backup moves the
+/// file, so what stands there after one is deleted only while it holds the copy's bytes (the copy
+/// already stood there and the rename failed): anything else has not been read, and stays.
+pub(crate) fn remove_after_backup(path: &Path, backup: Option<&str>) -> io::Result<()> {
+    if let Some(backup) = backup {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("save");
+        if !std::fs::read(path).is_ok_and(|bytes| backup_name(file_name, &bytes) == backup) {
+            return Ok(());
+        }
+    }
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Renames the file at `path` to the first `<file_name>.bak.unread-<n>` nothing stands at. A folder
@@ -627,6 +664,55 @@ pub(crate) fn settle_backup(
     Ok(name)
 }
 
+/// What this session last read as good or wrote at a player file's path, so that a file another
+/// program put there is kept before it is destroyed: once per session and file.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Seen {
+    /// The content hash of those bytes.
+    pub known: Option<u64>,
+    /// A replaced file was already kept.
+    kept: bool,
+}
+
+impl Seen {
+    /// A load accepted `bytes`, or found nothing it could accept.
+    pub fn read(&mut self, bytes: Option<&[u8]>) {
+        self.known = bytes.map(ludion_assets::content_hash);
+    }
+
+    /// [`settle_backup`] before `path` is replaced or deleted. With no backup `pending`, a file
+    /// that is no longer the one seen is moved aside; one that cannot be read is not.
+    pub fn settle(
+        &mut self,
+        path: &Path,
+        pending: &mut Option<BackupMode>,
+    ) -> Result<Option<String>, BackupError> {
+        if pending.is_some() {
+            return settle_backup(path, pending, BackupAt::Write);
+        }
+        let replaced = !self.kept
+            && self.known.is_some_and(|known| {
+                std::fs::read(path).is_ok_and(|bytes| ludion_assets::content_hash(&bytes) != known)
+            });
+        if !replaced {
+            return Ok(None);
+        }
+        let name = backup_file(path, BackupMode::Move, BackupAt::Write)?;
+        self.kept = name.is_some();
+        Ok(name)
+    }
+
+    /// After a write of the bytes hashed `hash`. A write can fail with them in place (the
+    /// directory sync), and they are then ours.
+    pub fn wrote(&mut self, path: &Path, hash: u64, failed: bool) {
+        if !failed
+            || std::fs::read(path).is_ok_and(|bytes| ludion_assets::content_hash(&bytes) == hash)
+        {
+            self.known = Some(hash);
+        }
+    }
+}
+
 pub(crate) fn is_absent(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
@@ -636,6 +722,39 @@ pub(crate) fn mark_if_absent(path: &Path, pending: &mut Option<BackupMode>) {
     if is_absent(path) {
         *pending = Some(BackupMode::Move);
     }
+}
+
+/// [`mark_if_absent`] after a failed rename. With no `known` hash, a file at `path` has not been
+/// read either: ours would have set one.
+pub(crate) fn mark_if_unread(path: &Path, known: Option<u64>, pending: &mut Option<BackupMode>) {
+    mark_if_absent(path, pending);
+    if known.is_none() && path.is_file() {
+        *pending = Some(BackupMode::Move);
+    }
+}
+
+/// A rename over the target that failed.
+pub(crate) struct CommitFailed {
+    pub error: io::Error,
+    /// The file the backup had moved is under its own name again.
+    pub put_back: bool,
+}
+
+/// [`commit`] after the backup step answered `backup`. When it fails and that backup had taken the
+/// file away, the file is moved back, unless something stands at `path` by then.
+pub(crate) fn commit_or_put_back(
+    staged: ludion_core::atomic::Staged,
+    path: &Path,
+    backup: Option<&str>,
+) -> Result<(), CommitFailed> {
+    // A copy, or one that already stood there, leaves the file in place.
+    let moved = backup.filter(|_| is_absent(path));
+    commit(staged, path).map_err(|error| CommitFailed {
+        error,
+        put_back: moved.is_some_and(|name| {
+            crate::run_save::put_back(&path.with_file_name(name), path).is_ok()
+        }),
+    })
 }
 
 /// [`settle_backup`] for a file being loaded. `unread` is the load's own read error: the file is
@@ -663,30 +782,6 @@ pub(crate) struct SaveWording<'a> {
     pub untouched: &'a str,
     /// What follows the kept file in a failed write's help.
     pub retry_write: &'a str,
-}
-
-/// A rename over the target that failed.
-pub(crate) struct CommitFailed {
-    pub error: io::Error,
-    /// The file the backup had moved is under its own name again.
-    pub put_back: bool,
-}
-
-/// [`commit`] after the backup step answered `backup`. When it fails and that backup had taken the
-/// file away, the file is moved back, unless something stands at `path` by then.
-pub(crate) fn commit_or_put_back(
-    staged: ludion_core::atomic::Staged,
-    path: &Path,
-    backup: Option<&str>,
-) -> Result<(), CommitFailed> {
-    // A copy, or one that already stood there, leaves the file in place.
-    let moved = backup.filter(|_| is_absent(path));
-    commit(staged, path).map_err(|error| CommitFailed {
-        error,
-        put_back: moved.is_some_and(|name| {
-            crate::run_save::put_back(&path.with_file_name(name), path).is_ok()
-        }),
-    })
 }
 
 #[cfg(test)]
@@ -750,13 +845,14 @@ pub(crate) mod rename_fails {
     }
 }
 
-/// Writes `bytes` over `path` crash-durably, after [`settle_backup`] at [`BackupAt::Write`].
-/// The new file is on disk before anything moves, so a write that cannot be made leaves the old
-/// one in place, and a rename that fails after the backup puts it back. A failure is returned
-/// as its diagnostic's message and help.
+/// Writes `bytes` over `path` crash-durably, after [`Seen::settle`]. The new
+/// file is on disk before anything moves, so a write that cannot be made leaves the old one in
+/// place, and a rename that fails after the backup puts it back. A failure is returned as its
+/// diagnostic's message and help.
 pub(crate) fn write_player_file(
     path: &Path,
     pending: &mut Option<BackupMode>,
+    seen: &mut Seen,
     bytes: impl AsRef<[u8]>,
     wording: &SaveWording<'_>,
 ) -> Option<(String, String)> {
@@ -776,7 +872,7 @@ pub(crate) fn write_player_file(
             format!("{previous}{retry_write}"),
         )
     };
-    let due = *pending;
+    let hash = ludion_assets::content_hash(bytes.as_ref());
     let staged = match ludion_core::atomic::stage_durable(path, bytes.as_ref()) {
         Ok(staged) => staged,
         Err(error) => {
@@ -784,7 +880,8 @@ pub(crate) fn write_player_file(
             return Some(failed(error, (*untouched).to_string()));
         }
     };
-    match settle_backup(path, pending, BackupAt::Write) {
+    let (due, seen_before) = (*pending, *seen);
+    match seen.settle(path, pending) {
         Err(error) => Some((
             format!(
                 "the {what} at `{}` could not be backed up before being replaced, so {was} left \
@@ -800,13 +897,19 @@ pub(crate) fn write_player_file(
             let Err(CommitFailed { error, put_back }) =
                 commit_or_put_back(staged, path, backup.as_deref())
             else {
+                seen.wrote(path, hash, false);
                 return None;
             };
             let previous = if put_back {
-                *pending = due;
+                (*pending, *seen) = (due, seen_before);
                 "the previous file is still in place".to_string()
             } else {
-                mark_if_absent(path, pending);
+                // The old file is gone: whatever stands here but our bytes is unread.
+                if backup.is_some() {
+                    seen.known = None;
+                }
+                seen.wrote(path, hash, true);
+                mark_if_unread(path, seen.known, pending);
                 match backup {
                     Some(backup) => format!("the previous file is kept as `{backup}`"),
                     None => (*untouched).to_string(),
@@ -1268,7 +1371,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn write(path: &Path, pending: &mut Option<BackupMode>) -> Option<(String, String)> {
+    #[test]
+    fn a_copy_already_at_the_backup_name_counts_when_the_rename_fails() {
+        let denied = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let dir =
+            std::env::temp_dir().join(format!("ludion-player-file-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("save.yaml");
+        std::fs::write(&file, "mine").unwrap();
+        let name = format!(
+            "save.yaml.bak.{:016x}",
+            ludion_assets::content_hash(b"mine")
+        );
+        let backup = dir.join(&name);
+        let try_at = |at| backup_file_with(&file, BackupMode::Move, at, denied);
+
+        std::fs::write(&backup, "other").unwrap();
+        assert!(try_at(BackupAt::Write).is_err(), "other bytes block");
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::create_dir(&backup).unwrap();
+        assert!(try_at(BackupAt::Write).is_err(), "a folder blocks");
+        std::fs::remove_dir(&backup).unwrap();
+        std::fs::write(&backup, "mine").unwrap();
+        assert!(try_at(BackupAt::Load).is_err(), "a load leaves the mark");
+        assert_eq!(try_at(BackupAt::Write).unwrap(), Some(name));
+    }
+
+    #[test]
+    fn a_discard_deletes_only_what_its_backup_copied() {
+        let dir =
+            std::env::temp_dir().join(format!("ludion-player-file-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("save.yaml");
+        let discard = |rename: fn(&Path, &Path) -> io::Result<()>| {
+            std::fs::write(&file, "mine").unwrap();
+            let name = backup_file_with(&file, BackupMode::Move, BackupAt::Write, rename).unwrap();
+            remove_after_backup(&file, name.as_deref()).unwrap();
+            std::fs::read_to_string(&file).ok()
+        };
+        let another_arrives = |from: &Path, to: &Path| {
+            std::fs::rename(from, to)?;
+            std::fs::write(from, "theirs")
+        };
+        assert_eq!(discard(another_arrives).as_deref(), Some("theirs"));
+        // The copy the first discard made now stands at the backup's name.
+        let denied = |_: &Path, _: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        assert_eq!(discard(denied), None);
+    }
+
+    fn write(
+        path: &Path,
+        pending: &mut Option<BackupMode>,
+        seen: &mut Seen,
+    ) -> Option<(String, String)> {
         let wording = SaveWording {
             what: "player profile",
             was: "it was",
@@ -1276,15 +1433,17 @@ mod tests {
             untouched: "a whole save stays on disk",
             retry_write: "; retry",
         };
-        write_player_file(path, pending, b"NEW", &wording)
+        write_player_file(path, pending, seen, b"NEW", &wording)
     }
 
     #[test]
     fn a_rename_that_fails_after_a_backup_puts_the_file_back() {
         let (file, backup) = old_save("put-back");
-        let mut pending = Some(BackupMode::Move);
+        let (mut pending, mut seen) = (Some(BackupMode::Move), Seen::default());
 
-        let failure = rename_fails::during(rename_fails::plainly, || write(&file, &mut pending));
+        let failure = rename_fails::during(rename_fails::plainly, || {
+            write(&file, &mut pending, &mut seen)
+        });
 
         let (_, help) = failure.expect("the write failed");
         assert_eq!(std::fs::read(&file).unwrap(), b"OLD");
@@ -1292,7 +1451,7 @@ mod tests {
         assert_eq!(pending, Some(BackupMode::Move), "due again");
         assert!(help.contains("still in place"), "{help}");
 
-        assert_eq!(write(&file, &mut pending), None);
+        assert_eq!(write(&file, &mut pending, &mut seen), None);
         assert_eq!(std::fs::read(&file).unwrap(), b"NEW");
         assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
     }
@@ -1300,10 +1459,10 @@ mod tests {
     #[test]
     fn a_file_that_appeared_before_the_put_back_is_not_replaced() {
         let (file, backup) = old_save("put-back-arrived");
-        let mut pending = Some(BackupMode::Move);
+        let (mut pending, mut seen) = (Some(BackupMode::Move), Seen::default());
 
         let failure = rename_fails::during(rename_fails::after_a_file_arrived, || {
-            write(&file, &mut pending)
+            write(&file, &mut pending, &mut seen)
         });
 
         let (_, help) = failure.expect("the write failed");
@@ -1315,15 +1474,62 @@ mod tests {
     #[test]
     fn a_put_back_that_fails_names_the_backup() {
         let (file, _) = old_save("put-back-gone");
-        let mut pending = Some(BackupMode::Move);
+        let (mut pending, mut seen) = (Some(BackupMode::Move), Seen::default());
 
         let failure = rename_fails::during(rename_fails::after_the_backup_went, || {
-            write(&file, &mut pending)
+            write(&file, &mut pending, &mut seen)
         });
 
         let (_, help) = failure.expect("the write failed");
         assert!(!file.exists());
         assert!(help.contains("profile.yaml.bak."), "{help}");
         assert_eq!(pending, Some(BackupMode::Move), "nothing stands there");
+    }
+
+    #[test]
+    fn a_replaced_file_put_back_is_still_to_be_kept() {
+        let (file, backup) = old_save("put-back-replaced");
+        let mut pending = None;
+        let mut seen = Seen::default();
+        seen.read(Some(b"what was loaded"));
+
+        rename_fails::during(rename_fails::plainly, || {
+            write(&file, &mut pending, &mut seen)
+        });
+        assert_eq!(std::fs::read(&file).unwrap(), b"OLD");
+        assert_eq!(pending, None);
+
+        assert_eq!(write(&file, &mut pending, &mut seen), None);
+        assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
+    }
+
+    #[test]
+    fn a_file_nobody_read_at_the_path_after_a_failed_rename_is_backed_up_next() {
+        let (file, _) = old_save("put-back-unread-mark");
+        let (mut pending, mut seen) = (Some(BackupMode::Move), Seen::default());
+
+        rename_fails::during(rename_fails::after_a_file_arrived, || {
+            write(&file, &mut pending, &mut seen)
+        });
+
+        assert_eq!(pending, Some(BackupMode::Move));
+    }
+
+    #[test]
+    fn a_file_that_arrived_over_a_replaced_one_is_backed_up_too() {
+        let (file, backup) = old_save("put-back-third");
+        let mut pending = None;
+        let mut seen = Seen::default();
+        seen.read(Some(b"what was loaded"));
+
+        rename_fails::during(rename_fails::after_a_file_arrived, || {
+            write(&file, &mut pending, &mut seen)
+        });
+        assert_eq!(write(&file, &mut pending, &mut seen), None);
+
+        let hash = ludion_assets::content_hash(b"arrived");
+        let second = file.with_file_name(format!("profile.yaml.bak.{hash:016x}"));
+        assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
+        assert_eq!(std::fs::read(&second).unwrap(), b"arrived");
     }
 }

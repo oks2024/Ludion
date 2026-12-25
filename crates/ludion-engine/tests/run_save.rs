@@ -1420,3 +1420,35 @@ fn the_known_run_is_replaced_and_deleted_without_a_backup() {
     assert!(backups_of(&suspend_file(&dir)).is_empty());
     assert!(!suspend_file(&dir).exists());
 }
+
+/// Windows refuses a rename over a read-only file.
+#[cfg(windows)]
+#[test]
+fn a_discard_deletes_a_run_whose_copy_already_stands() {
+    let dir = fresh_dir("discard-held-copy");
+    write(&dir, "save/suspend.json", "not a run");
+    let file = dir.join("save/suspend.json");
+    let hash = ludion_assets::content_hash(b"not a run");
+    let copy = file.with_file_name(format!("suspend.json.bak.{hash:016x}"));
+    let mut engine = boot(game(&dir, true).system("both", discard_on_one));
+    std::fs::write(&file, "not a run").unwrap();
+    std::fs::write(&copy, "not a run").unwrap();
+    let writable = std::fs::metadata(&copy).unwrap().permissions();
+    let mut held = writable.clone();
+    held.set_readonly(true);
+    std::fs::set_permissions(&copy, held).unwrap();
+    engine.advance_live();
+    engine.advance_live();
+    let left = file.exists();
+    std::fs::set_permissions(&copy, writable).unwrap();
+    assert!(!left, "discarded: {:?}", engine.run_save_error());
+}
+
+#[cfg(windows)]
+fn discard_on_one(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 1
+        && let Some(run) = world.resource_mut::<RunSave>()
+    {
+        run.discard();
+    }
+}

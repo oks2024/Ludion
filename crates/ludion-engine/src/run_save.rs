@@ -26,6 +26,7 @@ use crate::checkpoints::RefusalKind;
 use crate::docs::DocKind;
 use crate::player_profile::{
     BackupAt, BackupError, BackupMode, PlayerFile, backup_file, read_player_file,
+    remove_after_backup,
 };
 
 /// The suspended run's path under the save root.
@@ -495,14 +496,13 @@ pub(crate) fn write_failed(path: &Path, error: &std::io::Error) -> String {
 }
 
 /// Deletes the suspended run; a missing file is success, any other error is the `L1400` message.
-pub(crate) fn remove_file(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+pub(crate) fn remove_file(path: &Path, backup: Option<&str>) -> Result<(), String> {
+    remove_after_backup(path, backup).map_err(|e| {
+        format!(
             "the suspended run `{}` could not be removed: {e}",
             path.display()
-        )),
-        _ => Ok(()),
-    }
+        )
+    })
 }
 
 /// Where a resume parks `path` while it restores: a sibling `suspend.json.resuming`.

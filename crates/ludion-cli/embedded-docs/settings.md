@@ -95,7 +95,9 @@ Unset optional fields are omitted. The writer is canonical (stable order, shorte
   brightness and subtitle scale clamp the same way, a non-number becoming `1.0`, `0.0` and `1.0`; a
   `subtitles` that is not a boolean, or a `language` that is not a non-empty trimmed string, is
   ignored (`L4342`). One bad field never resets the rest. Warnings are in `Engine::boot_warnings`. A
-  file that appears after the start is moved to `.bak.<hash>` before the first save.
+  file that appears after the start is moved to `.bak.<hash>` before the first save, and so is one
+  another program replaced after the game read or wrote it, once per session: with two running
+  copies the last writer wins, and each keeps at most one replaced file.
 - **Requests apply at the frame boundary.** Volumes go to the `User` mix layer (one `BusGain` per
   changed bus, logged); AA and quality apply at the next render; a window mode goes to the host channel
   `set_window_mode_sender`, once per change. NaN numbers are ignored; others are clamped.

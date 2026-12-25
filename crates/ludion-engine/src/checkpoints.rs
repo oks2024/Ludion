@@ -30,8 +30,8 @@ use xxhash_rust::xxh3::Xxh3;
 use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
 use crate::player_profile::{
-    BackupAt, BackupMode, CommitFailed, backup_at_load, commit_or_put_back, is_absent,
-    mark_if_absent, settle_backup,
+    BackupError, BackupMode, CommitFailed, Seen, backup_at_load, commit_or_put_back, is_absent,
+    mark_if_absent, mark_if_unread, remove_after_backup,
 };
 use crate::restore_observer::RestorePhase;
 use crate::run_save::{BuildStamp, FormatProbe};
@@ -246,6 +246,8 @@ pub(crate) struct CheckpointState {
     /// `Some` while what is at the disk slot's path has not been read: a write or a discard backs
     /// it up first. A named file's row says the same through its `refusal`, or by its absence.
     disk_backup: Option<BackupMode>,
+    /// What was read or written at each disk file.
+    seen: BTreeMap<PathBuf, Seen>,
     /// What the last disk load migrated.
     last_migration: Vec<RestoreEntry>,
     /// What a disk load does with another build's file.
@@ -472,7 +474,8 @@ impl Checkpoints {
     }
 
     /// Requests that the named file be deleted at the frame boundary, before any write. An unknown
-    /// name is not an error.
+    /// name is not an error. A file there that [`files`](Checkpoints::files) does not list is
+    /// backed up first, and a failed backup stops the discard (`L4208`).
     pub fn discard_file(&mut self, file: impl Into<String>) {
         self.file_discards.push(file.into());
     }
@@ -660,16 +663,15 @@ fn write_failed(target: &DiskTarget, slot: &str, path: &Path, error: &std::io::E
 }
 
 /// Deletes a disk file; a missing one is success, any other error is the `L4208` message.
-fn remove_file(save_root: &Path, target: &DiskTarget) -> Result<(), String> {
+fn remove_file(save_root: &Path, target: &DiskTarget, backup: Option<&str>) -> Result<(), String> {
     let path = target.path(save_root);
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+    remove_after_backup(&path, backup).map_err(|e| {
+        format!(
             "{} `{}` could not be removed: {e}",
             target.label(),
             path.display()
-        )),
-        _ => Ok(()),
-    }
+        )
+    })
 }
 
 /// Whether `current` takes a file written by `file`'s build, and whether the two differ. The one
@@ -704,6 +706,8 @@ struct DiskSlot {
     live: bool,
     /// Another game build wrote it, so it loads through the migration.
     migrates: bool,
+    /// The content hash of the file read.
+    hash: u64,
 }
 
 /// Why a disk file was not taken; `header` is set when its envelope parsed.
@@ -740,11 +744,14 @@ fn unreadable(reason: String) -> Box<DiskRefusal> {
     })
 }
 
+/// An envelope and the content hash of the file it was read from.
+type HashedEnvelope = (Envelope<Box<RawValue>>, u64);
+
 /// A disk file's envelope, `None` when there is no file. The world stays unparsed.
 fn read_envelope(
     save_root: &Path,
     target: &DiskTarget,
-) -> Result<Option<Envelope<Box<RawValue>>>, Box<DiskRefusal>> {
+) -> Result<Option<HashedEnvelope>, Box<DiskRefusal>> {
     let label = target.label();
     let text = match std::fs::read_to_string(target.path(save_root)) {
         Ok(text) => text,
@@ -757,16 +764,16 @@ fn read_envelope(
             return Err(refusal);
         }
     };
-    serde_json::from_str(&text).map(Some).map_err(|e| {
-        match serde_json::from_str::<FormatProbe>(&text) {
-            Ok(probe) if probe.format > u64::from(CHECKPOINT_FORMAT) => Box::new(DiskRefusal {
-                kind: RefusalKind::OtherBuild,
-                reason: newer(&label),
-                header: None,
-                unread: None,
-            }),
-            _ => unreadable(format!("{label} is unreadable: {e}")),
-        }
+    let hash = ludion_assets::content_hash(text.as_bytes());
+    let parsed = serde_json::from_str(&text).map(|file| Some((file, hash)));
+    parsed.map_err(|e| match serde_json::from_str::<FormatProbe>(&text) {
+        Ok(probe) if probe.format > u64::from(CHECKPOINT_FORMAT) => Box::new(DiskRefusal {
+            kind: RefusalKind::OtherBuild,
+            reason: newer(&label),
+            header: None,
+            unread: None,
+        }),
+        _ => unreadable(format!("{label} is unreadable: {e}")),
     })
 }
 
@@ -835,9 +842,11 @@ fn read_header(
     target: &DiskTarget,
     current: &BuildStamp,
     drift: DiskDrift,
-) -> Result<Option<CheckpointFileHeader>, Box<DiskRefusal>> {
+) -> Result<Option<(CheckpointFileHeader, u64)>, Box<DiskRefusal>> {
     read_envelope(save_root, target)?
-        .map(|file| check_envelope(&file, target, current, drift).map(|(header, _)| header))
+        .map(|(file, hash)| {
+            check_envelope(&file, target, current, drift).map(|(header, _)| (header, hash))
+        })
         .transpose()
 }
 
@@ -850,7 +859,7 @@ fn read_slot(
     current: &BuildStamp,
     drift: DiskDrift,
 ) -> Result<Option<DiskSlot>, Box<DiskRefusal>> {
-    let Some(file) = read_envelope(save_root, target)? else {
+    let Some((file, hash)) = read_envelope(save_root, target)? else {
         return Ok(None);
     };
     let (mut header, migrates) = check_envelope(&file, target, current, drift)?;
@@ -876,6 +885,7 @@ fn read_slot(
                 header,
                 live,
                 migrates,
+                hash,
             }))
         }
         Err(e) => Err(Box::new(DiskRefusal {
@@ -1091,6 +1101,7 @@ impl Engine {
             disk_error: None,
             disk_refusal: None,
             disk_backup: None,
+            seen: BTreeMap::new(),
             last_migration: Vec::new(),
             disk_drift: drift,
             files: BTreeMap::new(),
@@ -1100,6 +1111,7 @@ impl Engine {
         });
         match read {
             Ok(Some(found)) => {
+                self.saw(&DiskTarget::Continue, found.hash);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = Some(found.slot.info);
                 }
@@ -1150,7 +1162,10 @@ impl Engine {
         for name in names {
             let target = DiskTarget::File(name.clone());
             let (refusal, header) = match read_header(self.save_root(), &target, &stamp, drift) {
-                Ok(Some(header)) => (None, Some(header)),
+                Ok(Some((header, hash))) => {
+                    self.saw(&target, hash);
+                    (None, Some(header))
+                }
                 Ok(None) => continue,
                 Err(refused) => {
                     let diagnostic = Diagnostic::new(
@@ -1433,6 +1448,30 @@ impl Engine {
         }
     }
 
+    /// The load that read `target` accepted the bytes hashed `hash`.
+    fn saw(&mut self, target: &DiskTarget, hash: u64) {
+        let path = target.path(self.save_root());
+        if let Some(state) = self.checkpoints.as_mut() {
+            state.seen.entry(path).or_default().known = Some(hash);
+        }
+    }
+
+    /// [`Seen::settle`] for a disk file.
+    fn settle_disk_file(
+        &mut self,
+        path: &Path,
+        pending: &mut Option<BackupMode>,
+    ) -> Result<Option<String>, BackupError> {
+        let Some(state) = self.checkpoints.as_mut() else {
+            return Ok(None);
+        };
+        state
+            .seen
+            .entry(path.to_path_buf())
+            .or_default()
+            .settle(path, pending)
+    }
+
     /// Deletes the disk slot (a persisting host only) and clears `disk`.
     fn discard_disk_slot(&mut self) {
         let persisting = self.persisting();
@@ -1440,15 +1479,19 @@ impl Engine {
             // Unread bytes are the only copy until their backup is made.
             let path = DiskTarget::Continue.path(self.save_root());
             let mut pending = self.checkpoints.as_ref().and_then(|s| s.disk_backup);
-            if let Err(error) = settle_backup(&path, &mut pending, BackupAt::Write) {
-                let message = format!(
-                    "the disk checkpoint was not discarded: the refused file could not be backed \
-                     up: {error}"
-                );
-                self.report_write_failure(message, left_in_place(&error.blocked));
-                return;
-            }
-            if let Err(message) = remove_file(self.save_root(), &DiskTarget::Continue) {
+            let backup = match self.settle_disk_file(&path, &mut pending) {
+                Ok(backup) => backup,
+                Err(error) => {
+                    let message = format!(
+                        "the disk checkpoint was not discarded: the file there could not be \
+                         backed up: {error}"
+                    );
+                    self.report_write_failure(message, left_in_place(&error.blocked));
+                    return;
+                }
+            };
+            let removed = remove_file(self.save_root(), &DiskTarget::Continue, backup.as_deref());
+            if let Err(message) = removed {
                 self.disk_write_failed(&DiskTarget::Continue, message);
                 return;
             }
@@ -1473,11 +1516,30 @@ impl Engine {
         }
         let file = &self.resolve_file_name(file);
         let target = DiskTarget::File(file.clone());
-        if self.persisting()
-            && let Err(message) = remove_file(self.save_root(), &target)
-        {
-            self.disk_write_failed(&target, message);
-            return;
+        if self.persisting() {
+            // A listed file is the game's to discard, refused or not; an unlisted one has not
+            // been read.
+            let listed = self
+                .checkpoints
+                .as_ref()
+                .is_some_and(|state| state.files.contains_key(file));
+            let mut pending = (!listed).then_some(BackupMode::Move);
+            let path = target.path(self.save_root());
+            let backup = match self.settle_disk_file(&path, &mut pending) {
+                Ok(backup) => backup,
+                Err(error) => {
+                    let message = format!(
+                        "{} was not discarded: the file there could not be backed up: {error}",
+                        target.label()
+                    );
+                    self.report_write_failure(message, left_in_place(&error.blocked));
+                    return;
+                }
+            };
+            if let Err(message) = remove_file(self.save_root(), &target, backup.as_deref()) {
+                self.disk_write_failed(&target, message);
+                return;
+            }
         }
         self.remove_file_row(file);
         self.clear_disk_error();
@@ -1549,6 +1611,7 @@ impl Engine {
                 .then_some(BackupMode::Move),
         });
         // The new file is on disk before the old one moves.
+        let hash = ludion_assets::content_hash(text.as_bytes());
         let staged = match ludion_core::atomic::stage_durable(&path, text) {
             Ok(staged) => staged,
             Err(error) => {
@@ -1559,7 +1622,12 @@ impl Engine {
             }
         };
         let due = pending;
-        let backup = match settle_backup(&path, &mut pending, BackupAt::Write) {
+        let seen_before = self
+            .checkpoints
+            .as_ref()
+            .and_then(|state| state.seen.get(&path).copied())
+            .unwrap_or_default();
+        let backup = match self.settle_disk_file(&path, &mut pending) {
             Ok(backup) => backup,
             Err(error) => {
                 let message = format!(
@@ -1577,26 +1645,40 @@ impl Engine {
         let Err(CommitFailed { error, put_back }) =
             commit_or_put_back(staged, &path, backup.as_deref())
         else {
+            if let Some(state) = self.checkpoints.as_mut() {
+                let seen = state.seen.entry(path.clone()).or_default();
+                seen.wrote(&path, hash, false);
+            }
             return true;
         };
         let message = write_failed(target, &slot.info.name, &path, &error);
         if put_back {
             // As before the request: the row, `disk()`, and what was due.
-            if let (DiskTarget::Continue, Some(state)) = (target, self.checkpoints.as_mut()) {
-                state.disk_backup = due;
+            if let Some(state) = self.checkpoints.as_mut() {
+                state.seen.insert(path, seen_before);
+                if let DiskTarget::Continue = target {
+                    state.disk_backup = due;
+                }
             }
             let help = "the previous file is still in place; check the save location is writable";
             self.report_write_failure(message, help.to_string());
             return false;
         }
-        self.mark_disk_slot_if_absent(target, &path);
-        // A menu would offer a Continue that fails.
-        if let DiskTarget::Continue = target
-            && !self.is_playback()
-            && is_absent(&path)
-            && let Some(state) = self.checkpoints.as_mut()
-        {
-            state.disk = None;
+        let playback = self.is_playback();
+        if let Some(state) = self.checkpoints.as_mut() {
+            let seen = state.seen.entry(path.clone()).or_default();
+            // The old file is gone: whatever stands here but our bytes is unread.
+            if backup.is_some() {
+                seen.known = None;
+            }
+            seen.wrote(&path, hash, true);
+            if let DiskTarget::Continue = target {
+                mark_if_unread(&path, seen.known, &mut state.disk_backup);
+                // A menu would offer a Continue that fails.
+                if !playback && is_absent(&path) {
+                    state.disk = None;
+                }
+            }
         }
         match backup {
             // The refused file has moved to its backup, so its row describes nothing.
@@ -2046,13 +2128,19 @@ impl Engine {
                 return false;
             }
         };
-        let DiskSlot { slot, migrates, .. } = found;
+        let DiskSlot {
+            slot,
+            migrates,
+            hash,
+            ..
+        } = found;
         let name = slot.info.name.clone();
         let info = slot.info.clone();
         let subject = format!("the disk checkpoint `{name}`");
         let (policy, failed_kind) = load_rules(migrates);
         match self.file_and_restore(&name, &subject, slot, frame, policy) {
             Filed::Restored(migration) => {
+                self.saw(&DiskTarget::Continue, hash);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = Some(info);
                     state.disk_backup = None;
@@ -2116,6 +2204,7 @@ impl Engine {
         };
         match outcome {
             Filed::Restored(migration) => {
+                self.saw(&target, found.hash);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.last_migration = migration;
                 }
@@ -2590,9 +2679,9 @@ mod tests {
                 .unwrap()
                 .contains("\"authored_names\":[\"a\",\"b\"]")
         );
-        remove_file(&root, &DiskTarget::Continue).unwrap();
+        remove_file(&root, &DiskTarget::Continue, None).unwrap();
         assert!(matches!(read(&root, "0.1.0"), Ok(None)));
-        remove_file(&root, &DiskTarget::Continue).unwrap();
+        remove_file(&root, &DiskTarget::Continue, None).unwrap();
     }
 
     /// The Continue file's bytes: no `summary` and no `live` key.
@@ -2839,5 +2928,53 @@ entities:
         });
         assert_eq!(std::fs::read(&path).unwrap(), b"synced in again");
         assert_eq!(backups(&path), [b"synced in".to_vec()]);
+    }
+
+    #[test]
+    fn a_replaced_disk_slot_that_cannot_be_put_back_is_no_longer_offered() {
+        let dir = scratch("slot-gone");
+        let path = dir.join("save/checkpoint.json");
+        let mut engine = persisting(&dir);
+        ask(&mut engine, |c| c.persist("a"));
+        std::fs::write(&path, b"synced in").unwrap();
+
+        rename_fails::during(rename_fails::after_the_backup_went, || {
+            ask(&mut engine, |c| c.persist("a"));
+        });
+
+        assert!(!path.exists());
+        assert!(resource(&engine).disk().is_none());
+    }
+
+    #[test]
+    fn a_disk_slot_that_arrived_during_a_failed_rename_is_backed_up_next() {
+        let dir = scratch("slot-arrived");
+        let path = dir.join("save/checkpoint.json");
+        let mut engine = persisting(&dir);
+        arrived(&path);
+
+        rename_fails::during(rename_fails::after_a_file_arrived, || {
+            ask(&mut engine, |c| c.persist("a"));
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), b"arrived");
+        ask(&mut engine, |c| c.persist("a"));
+
+        assert_eq!(backups(&path), [b"arrived".to_vec(), b"synced in".to_vec()]);
+    }
+
+    #[test]
+    fn a_disk_slot_that_arrived_over_a_replaced_one_is_backed_up_too() {
+        let dir = scratch("slot-third");
+        let path = dir.join("save/checkpoint.json");
+        let mut engine = persisting(&dir);
+        ask(&mut engine, |c| c.persist("a"));
+        std::fs::write(&path, b"synced in").unwrap();
+
+        rename_fails::during(rename_fails::after_a_file_arrived, || {
+            ask(&mut engine, |c| c.persist("a"));
+        });
+        ask(&mut engine, |c| c.persist("a"));
+
+        assert_eq!(backups(&path), [b"arrived".to_vec(), b"synced in".to_vec()]);
     }
 }

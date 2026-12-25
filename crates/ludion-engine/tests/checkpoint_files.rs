@@ -3,11 +3,14 @@
 //! script are [`super::checkpoints`]'s.
 
 use super::checkpoints::{
-    Act, SharedSink, boot, change_a_digit, checkpoints, edit_file, edit_slot, foreign_build,
+    Act, SharedSink, ask, boot, change_a_digit, checkpoints, edit_file, edit_slot, foreign_build,
     fresh_dir, full_hash, game, newer_format, not_json, persisting, refused_kind, reported, script,
     snapshot_of, trace, unknown_newer_format,
 };
-use super::player_profile::{age, block_backup, block_temps, temp_files, unblock_temps};
+use super::player_profile::{
+    age, backup_contents, block_backup, block_temps, keeps_one_replaced_file, temp_files,
+    unblock_temps,
+};
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
 use ludion_engine::{
@@ -1032,4 +1035,68 @@ fn a_playback_past_a_load_leaves_the_scene_files_alone() {
         engine.advance_live();
     }
     assert_eq!(save(&mut engine, "mine.yaml"), Ok(()));
+}
+
+#[test]
+fn a_named_file_replaced_after_the_scan_or_our_write_is_kept_once() {
+    for saved_first in [false, true] {
+        let dir = fresh_dir(&format!("file-replaced-{saved_first}"));
+        if !saved_first {
+            write_one(&dir);
+        }
+        let mut engine = boot(persisting(&dir, script(&[])));
+        let mut save = || ask(&mut engine, |c| c.persist_file("one", "one"));
+        if saved_first {
+            save();
+            save();
+            assert!(backup_contents(&file_path(&dir, "one")).is_empty());
+        }
+        keeps_one_replaced_file(&file_path(&dir, "one"), &mut save);
+    }
+}
+
+#[test]
+fn discarding_a_replaced_named_file_keeps_it_once() {
+    let dir = fresh_dir("file-replaced-discard");
+    write_one(&dir);
+    let path = file_path(&dir, "one");
+    let mut engine = boot(persisting(&dir, script(&[])));
+    std::fs::write(&path, b"synced in").unwrap();
+    ask(&mut engine, |c| c.discard_file("one"));
+    assert!(!path.exists());
+    assert_eq!(backup_contents(&path), [b"synced in".to_vec()]);
+
+    ask(&mut engine, |c| c.persist_file("one", "one"));
+    std::fs::write(&path, b"synced in again").unwrap();
+    ask(&mut engine, |c| c.discard_file("one"));
+    assert!(!path.exists());
+    assert_eq!(backup_contents(&path), [b"synced in".to_vec()]);
+}
+
+/// A new game in an empty slot discards before it writes: what arrived since the start is kept.
+#[test]
+fn discarding_a_named_file_that_arrived_after_the_start_keeps_it() {
+    let dir = fresh_dir("file-late-discard");
+    let path = file_path(&dir, "one");
+    let mut engine = boot(persisting(&dir, script(&[])));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"synced in").unwrap();
+
+    ask(&mut engine, |c| c.discard_file("one"));
+
+    assert!(!path.exists());
+    assert_eq!(backup_contents(&path), [b"synced in".to_vec()]);
+}
+
+#[test]
+fn discarding_a_refused_named_file_keeps_no_copy() {
+    let dir = fresh_dir("file-refused-discard");
+    write_one(&dir);
+    let path = file_path(&dir, "one");
+    not_json(&path);
+    let mut engine = boot(persisting(&dir, script(&[])));
+
+    ask(&mut engine, |c| c.discard_file("one"));
+
+    assert!(listing(&dir).is_empty());
 }

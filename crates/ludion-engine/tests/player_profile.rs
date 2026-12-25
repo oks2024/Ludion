@@ -1622,8 +1622,8 @@ fn two_engines_on_one_empty_folder_move_the_profile_a_bounded_number_of_times() 
         save(&mut a, 2 * round + 1);
         save(&mut b, 2 * round + 2);
     }
-    // One for the file that arrived under `b`.
-    assert_eq!(backups_of(&file).len(), 1);
+    // One for the file that arrived under `b`, then one replaced file for each.
+    assert_eq!(backups_of(&file).len(), 3);
     let left = std::fs::read_to_string(&file).unwrap();
     assert!(left.contains("runs: 6"), "the last writer stands: {left}");
 }
@@ -1643,4 +1643,89 @@ fn a_host_that_keeps_no_saves_leaves_a_late_profile_alone() {
     save_now(&mut engine);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
     assert!(backups_of(&file).is_empty());
+}
+
+/// Replaces `path` behind the session's back and saves, twice: the first file is kept, the second
+/// is not.
+pub(super) fn keeps_one_replaced_file(path: &Path, save: &mut dyn FnMut()) {
+    assert!(backup_contents(path).is_empty(), "no backup yet");
+    std::fs::write(path, b"first replacement").unwrap();
+    save();
+    assert_eq!(backup_contents(path), [b"first replacement".to_vec()]);
+    let ours = std::fs::read(path).unwrap();
+    assert_ne!(ours, b"first replacement", "ours is in place");
+    std::fs::write(path, b"second replacement").unwrap();
+    save();
+    assert_eq!(
+        backup_contents(path),
+        [b"first replacement".to_vec()],
+        "one per session and file"
+    );
+    assert_ne!(std::fs::read(path).unwrap(), b"second replacement");
+}
+
+#[test]
+fn a_profile_replaced_after_the_load_is_kept_once() {
+    let (mut engine, file) = boot_saved::<SaveV1>("replaced-loaded", UNLOCKED_V1);
+    keeps_one_replaced_file(&file, &mut || request_save::<SaveV1>(&mut engine));
+    assert!(engine.profile_save_error().is_none());
+}
+
+#[test]
+fn a_profile_replaced_after_our_save_is_kept_once() {
+    let (mut engine, file) = boot_saved::<SaveV1>("replaced-saved", UNLOCKED_V1);
+    request_save::<SaveV1>(&mut engine);
+    engine
+        .world_mut()
+        .resource_mut::<Profile<SaveV1>>()
+        .unwrap()
+        .get_mut()
+        .runs += 1;
+    request_save::<SaveV1>(&mut engine);
+    assert!(backup_contents(&file).is_empty(), "own saves keep nothing");
+    keeps_one_replaced_file(&file, &mut || request_save::<SaveV1>(&mut engine));
+}
+
+#[test]
+fn a_reread_knows_the_new_file_and_keeps_its_one_backup() {
+    let (mut engine, file) = boot_saved::<SaveV1>("replaced-reread", UNLOCKED_V1);
+    let synced =
+        |runs: u32| format!("format: 1\nkind: profile\nruns: {runs}\nunlocked_crossbow: true\n");
+    std::fs::write(&file, synced(20)).unwrap();
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    request_save::<SaveV1>(&mut engine);
+    assert!(backup_contents(&file).is_empty(), "the reread accepted it");
+
+    std::fs::write(&file, synced(30)).unwrap();
+    request_save::<SaveV1>(&mut engine);
+    assert_eq!(backup_contents(&file), [synced(30).into_bytes()]);
+
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    std::fs::write(&file, synced(40)).unwrap();
+    request_save::<SaveV1>(&mut engine);
+    assert_eq!(backup_contents(&file), [synced(30).into_bytes()]);
+}
+
+#[test]
+fn two_sessions_saving_in_turn_keep_one_file_each() {
+    let (mut one, file) = boot_saved::<SaveV1>("two-sessions", UNLOCKED_V1);
+    let mut two = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(file.parent().unwrap().parent().unwrap())
+        .persist_profile()
+        .build()
+        .unwrap();
+    two.load_inline_scene(EMPTY_SCENE).unwrap();
+    for turn in 0..10 {
+        for (engine, base) in [(&mut one, 100), (&mut two, 200)] {
+            engine
+                .world_mut()
+                .resource_mut::<Profile<SaveV1>>()
+                .unwrap()
+                .get_mut()
+                .runs = base + turn;
+            request_save::<SaveV1>(engine);
+        }
+    }
+    assert_eq!(backup_contents(&file).len(), 2);
 }

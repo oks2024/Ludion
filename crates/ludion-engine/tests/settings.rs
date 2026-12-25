@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::player_profile::{backup_contents, block_temps, unblock_temps};
+use super::player_profile::{backup_contents, block_temps, keeps_one_replaced_file, unblock_temps};
 use crossbeam_channel::{bounded, unbounded};
 use ludion_core::audio::{AudioMessage, Bus, MixLayer};
 use ludion_core::time::FrameIndex;
@@ -1463,8 +1463,37 @@ fn two_engines_on_one_empty_folder_move_the_settings_a_bounded_number_of_times()
         save(&mut a, 2 * round + 1);
         save(&mut b, 2 * round + 2);
     }
-    // One for the file that arrived under `b`.
-    assert_eq!(backups(&root), 1);
+    // One for the file that arrived under `b`, then one replaced file for each.
+    assert_eq!(backups(&root), 3);
     let left = std::fs::read_to_string(file(&root)).unwrap();
     assert!(left.contains("0.6"), "the last writer stands: {left}");
+}
+
+#[test]
+fn settings_replaced_after_the_load_or_our_save_are_kept_once() {
+    for saved_first in [false, true] {
+        let root = scratch(&format!("replaced-{saved_first}"));
+        std::fs::create_dir_all(root.join("save")).unwrap();
+        std::fs::write(file(&root), "format: 1\nkind: settings\n").unwrap();
+        let mut engine = Engine::builder()
+            .save_root(&root)
+            .persist_settings()
+            .build()
+            .unwrap();
+        let mut save = || {
+            engine
+                .world_mut()
+                .resource_mut::<Settings>()
+                .unwrap()
+                .save();
+            engine.advance_live();
+        };
+        if saved_first {
+            std::fs::remove_file(file(&root)).unwrap();
+            save();
+            save();
+            assert!(backup_contents(&file(&root)).is_empty());
+        }
+        keeps_one_replaced_file(&file(&root), &mut save);
+    }
 }
