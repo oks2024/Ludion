@@ -3607,7 +3607,9 @@ impl Engine {
             }
         };
         // The new file is on disk before the old one moves.
-        let stage = crate::run_save::stage(path, &info, self.current_scene_path(), snapshot);
+        let missing = self.absent_drawn_files(&snapshot);
+        let stage =
+            crate::run_save::stage(path, &info, self.current_scene_path(), missing, snapshot);
         let (staged, hash) = match stage {
             Ok(staged) => staged,
             Err(message) => {
@@ -3615,6 +3617,7 @@ impl Engine {
                 return false;
             }
         };
+        self.check_boot_run(path, mark);
         let before = (*mark, *known);
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
         let backup = match settle_backup(path, &mut wanted, BackupAt::Write) {
@@ -3678,6 +3681,31 @@ impl Engine {
         false
     }
 
+    /// Once, before the first write or discard over a run only the boot has read: a file that
+    /// would not load now, for want of files or otherwise, is backed up.
+    fn check_boot_run(&mut self, path: &Path, mark: &mut Option<BackupMode>) {
+        let Some(state) = self.run_save.as_mut() else {
+            return;
+        };
+        if !std::mem::take(&mut state.unchecked) || mark.is_some() {
+            return;
+        }
+        let stamp = state.stamp.clone();
+        let mut wait = self.lock_wait();
+        let read = crate::run_save::read(path, &stamp, &mut wait);
+        self.keep_lock_wait(wait);
+        let lost = match read {
+            Ok(Some(saved)) => self
+                .missing_files(&saved.snapshot, saved.missing_files.as_deref())
+                .is_some(),
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if lost {
+            *mark = Some(BackupMode::Move);
+        }
+    }
+
     /// Deletes the suspended run; a file that is refused, unread or changed is backed up instead.
     /// `false` after reporting the `L1400`.
     fn delete_suspended_run(
@@ -3687,6 +3715,7 @@ impl Engine {
         mark: &mut Option<BackupMode>,
         known: &mut Option<u64>,
     ) -> bool {
+        self.check_boot_run(path, mark);
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
         let backup = settle_backup(path, &mut wanted, BackupAt::Write);
         if let Err(error) = &backup {
@@ -3776,7 +3805,11 @@ impl Engine {
         use crate::run_save::ClaimError;
 
         let mut wait = LockWait::default();
-        let (saved, parked) = match crate::run_save::claim(path, stamp, &mut wait, between) {
+        let missing = |saved: &crate::run_save::SavedRun| {
+            self.missing_files(&saved.snapshot, saved.missing_files.as_deref())
+        };
+        let claimed = crate::run_save::claim(path, stamp, &mut wait, missing, between);
+        let (saved, parked) = match claimed {
             Ok(Some(claimed)) => claimed,
             Ok(None) => return self.refuse_resume_gone(),
             Err(ClaimError::Read(refusal)) => return self.refuse_resume_read(path, *refusal),
@@ -3825,6 +3858,7 @@ impl Engine {
         }
         if let Some(state) = self.run_save.as_mut() {
             state.unsaved_backup = None;
+            state.unchecked = false;
         }
         let (run_state, speed) = host_state;
         match run_state {
@@ -3879,11 +3913,20 @@ impl Engine {
             return;
         }
         let known = self.run_save_kept().and_then(|(pending, _)| pending);
+        let help = match refusal.kind {
+            RefusalKind::MissingFiles => {
+                "put the named files back (reinstall or repair the game), then `resume()` again; \
+                 the suspended run is kept"
+            }
+            _ => {
+                "start a new run; the suspended run file was left in place, and the next \
+                 `suspend()` or `discard()` moves it aside first"
+            }
+        };
         self.report_resume_refusal(
             refusal.kind,
             refusal.reason,
-            "start a new run; the suspended run file was left in place, and the next `suspend()` \
-             or `discard()` moves it aside first",
+            help,
             refusal.info.or(known),
             Some(BackupMode::Move),
         );
@@ -4071,6 +4114,7 @@ impl Engine {
         let mut pending = None;
         let mut unsaved_backup = None;
         let mut known = None;
+        let mut unchecked = false;
         if self.persisting() {
             let path = self.save_root().join(crate::run_save::RUN_SAVE_PATH);
             crate::player_profile::sweep_temps(&path);
@@ -4101,6 +4145,7 @@ impl Engine {
             match read {
                 Ok(saved) => {
                     known = saved.as_ref().map(|saved| saved.hash);
+                    unchecked = saved.is_some();
                     pending = saved.map(|saved| saved.info);
                 }
                 Err(refusal) => {
@@ -4136,6 +4181,7 @@ impl Engine {
             last_resume: None,
             unsaved_backup,
             known,
+            unchecked,
         });
         self.install_run_save();
     }

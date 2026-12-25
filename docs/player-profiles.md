@@ -213,9 +213,20 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   with `L1401`. Every loss refuses: a projectile pool the build cannot hold (none configured, or
   capacity below the snapshot's high-water mark) and solver state without physics settings
   included. Nothing is restored, the run continues, and `last_resume()` is `Refused { kind, reason }`.
-  `kind` is `OtherBuild` (another build or a newer format), `Unreadable`, `Recording` or `Other`
-  (the file could not be set aside, changed while it was being resumed, or a suspend just failed).
-  While the session is recorded (`--record` or a `RunRecording`) a resume is refused (`Recording`).
+  `kind` is `OtherBuild` (another build or a newer format), `Unreadable`, `MissingFiles`,
+  `Recording` or `Other` (the file could not be set aside, changed while it was being resumed, or a
+  suspend just failed). While the session is recorded (`--record` or a `RunRecording`) a resume is
+  refused (`Recording`).
+- **Missing files:** `resume()` first checks the files the saved world and its held checkpoints
+  name. It is refused (`MissingFiles`, the files named) without a mesh a collider needs, a terrain,
+  a playing sequence or a path something is moving along right now, or a texture, model or other
+  drawn file that was there at the suspend. A path a later key of the sequence names counts as
+  drawn. `missing_files` in the envelope lists the drawn files already absent; a save from an
+  older build has no list, so a missing drawn file does not refuse it. The run keeps its name and
+  stays on offer: put the files back and `resume()` again. A run nobody tried to load since the
+  boot is checked once, before the first `suspend()` or `discard()` over it, and backed up if it
+  would not load. Not checked: sounds, a mesh document's texture maps, fonts, and files only
+  objects remembered from another scene need.
 - **What happens to a refused file:** another build's, a garbled or a damaged one is renamed to
   `suspend.json.bak.<hash>`. A newer format or a file that cannot be read stays under its name. The
   boot reads it too: `L1401`, nothing moved, and `pending().refusal` says why (`pending()` is `None`

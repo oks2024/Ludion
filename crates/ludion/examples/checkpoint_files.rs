@@ -68,6 +68,7 @@ fn menu_line(file: &CheckpointFileInfo) -> String {
         None => "ready",
         Some(RefusalKind::OtherBuild) => "from another version of the game",
         Some(RefusalKind::Unreadable) => "damaged",
+        Some(RefusalKind::MissingFiles) => "game files are missing",
         Some(_) => "cannot be loaded",
     };
     format!("{}: {summary} [{note}]", file.name)

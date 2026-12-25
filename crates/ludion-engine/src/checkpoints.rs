@@ -166,6 +166,8 @@ pub enum RefusalKind {
     NoHost,
     /// A replay recording is open.
     Recording,
+    /// Files the saved world needs are not there; the save is kept.
+    MissingFiles,
     /// Any other refusal, such as an unknown slot or full slots.
     #[default]
     Other,
@@ -263,6 +265,9 @@ pub(crate) struct CheckpointState {
     /// The named files that another build wrote, or whose load a recording refused, with no load
     /// or write since: the next write backs them up. The disk slot's mark is `disk_backup`.
     unproven: BTreeSet<String>,
+    /// The disk files read at boot, until a load or a write: the first write over one checks that
+    /// it could still load, and marks it if not.
+    unchecked: BTreeSet<PathBuf>,
     pub(crate) stamp: BuildStamp,
     /// Timed boundary captures and in-memory restores while an offline profiler is armed; `None`
     /// is disarmed, one `Option` test per operation. Host state, never hashed or snapshotted. Disk
@@ -639,6 +644,10 @@ struct Envelope<S> {
     /// The hash of the other fields a load uses; a file without it is not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     head_hash: Option<WireHash>,
+    /// The drawn files already absent at the write, which a load does not ask for; `None` when
+    /// the file does not say. Outside `head_hash`.
+    #[serde(default, deserialize_with = "crate::save_files::lenient_list")]
+    missing_files: Option<Vec<String>>,
     slot: S,
 }
 
@@ -667,7 +676,14 @@ impl<S> Envelope<S> {
 }
 
 /// The envelope text for `slot`, whose snapshot document is `doc` (trailing newline).
-fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: bool) -> String {
+fn encode(
+    slot: &Slot,
+    doc: &Value,
+    build: &BuildStamp,
+    summary: &str,
+    live: bool,
+    missing_files: Vec<String>,
+) -> String {
     let doc = to_raw_value(doc).expect("a JSON value always serializes");
     let mut file = Envelope {
         format: CHECKPOINT_FORMAT,
@@ -682,6 +698,7 @@ fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: boo
         live,
         body_hash: Some(WireHash::of_bytes(doc.get().as_bytes())),
         head_hash: None,
+        missing_files: Some(missing_files),
         slot: doc,
     };
     file.head_hash = Some(file.hash_of_head());
@@ -748,6 +765,8 @@ struct DiskSlot {
     migrates: bool,
     /// The content hash of the file read.
     hash: u64,
+    /// The drawn files the world was already without when it was written, if the file says.
+    missing_files: Option<Vec<String>>,
 }
 
 /// Why a disk file was not taken; `header` is set when its envelope parsed.
@@ -947,6 +966,7 @@ fn read_slot(
                 live,
                 migrates,
                 hash,
+                missing_files: file.missing_files,
             }))
         }
         Err(e) => Err(Box::new(DiskRefusal {
@@ -1171,6 +1191,7 @@ impl Engine {
             disk_drift: drift,
             files: BTreeMap::new(),
             unproven: BTreeSet::new(),
+            unchecked: BTreeSet::new(),
             stamp,
             timing: None,
             physics_spare: Vec::new(),
@@ -1185,6 +1206,7 @@ impl Engine {
                         state.disk_backup = Some(BackupMode::Move);
                     }
                 }
+                self.seen_at_boot(&DiskTarget::Continue);
             }
             Ok(None) => {
                 if self.persisting()
@@ -1237,6 +1259,7 @@ impl Engine {
             let (refusal, header) = match read {
                 Ok(Some((header, hash, migrates))) => {
                     self.saw(&target, hash);
+                    self.seen_at_boot(&target);
                     if migrates && let Some(state) = self.checkpoints.as_mut() {
                         state.unproven.insert(name.clone());
                     }
@@ -1346,7 +1369,11 @@ impl Engine {
             },
             RestoreOutcome::Refused { name, kind, reason } => RestoreOutcomeDoc::Refused {
                 name: name.clone(),
-                kind: *kind,
+                // Outside this list a snapshot says no more than `Other`.
+                kind: match kind {
+                    RefusalKind::MissingFiles => RefusalKind::Other,
+                    kind => *kind,
+                },
                 reason: reason.clone(),
             },
         });
@@ -1528,6 +1555,66 @@ impl Engine {
         }
     }
 
+    fn seen_at_boot(&mut self, target: &DiskTarget) {
+        let path = target.path(self.save_root());
+        if let Some(state) = self.checkpoints.as_mut() {
+            state.unchecked.insert(path);
+        }
+    }
+
+    /// A load took `target`, or it is gone: nothing is left to check.
+    fn forget_boot(&mut self, target: &DiskTarget) {
+        let path = target.path(self.save_root());
+        if let Some(state) = self.checkpoints.as_mut() {
+            state.unchecked.remove(&path);
+        }
+    }
+
+    /// Once, before the first write over a file only the boot has read: one that would not load
+    /// now, for want of files or otherwise, is marked for backup. Another build's file is marked
+    /// already.
+    fn check_boot_file(&mut self, target: &DiskTarget) {
+        let path = target.path(self.save_root());
+        let Some(state) = self.checkpoints.as_mut() else {
+            return;
+        };
+        if !state.unchecked.remove(&path) {
+            return;
+        }
+        let marked = match target {
+            DiskTarget::Continue => state.disk_backup.is_some(),
+            DiskTarget::File(name) => state.unproven.contains(name),
+        };
+        // A file replaced since the boot is the replaced-file rule's, which keeps one a session.
+        let replaced = state
+            .seen
+            .get(&path)
+            .and_then(|seen| seen.known)
+            .is_some_and(|known| {
+                std::fs::read(&path).is_ok_and(|bytes| ludion_assets::content_hash(&bytes) != known)
+            });
+        if marked || replaced {
+            return;
+        }
+        let (stamp, drift) = (state.stamp.clone(), state.disk_drift);
+        let mut wait = self.lock_wait();
+        let read = read_slot(self.save_root(), target, &stamp, drift, &mut wait);
+        self.keep_lock_wait(wait);
+        let lost = match read {
+            Ok(Some(found)) => self.missing_from(&found).is_some(),
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if lost && let Some(state) = self.checkpoints.as_mut() {
+            match target {
+                DiskTarget::Continue => state.disk_backup = Some(BackupMode::Move),
+                DiskTarget::File(name) => {
+                    state.unproven.insert(name.clone());
+                }
+            }
+        }
+    }
+
     /// The load that read `target` accepted the bytes hashed `hash`.
     fn saw(&mut self, target: &DiskTarget, hash: u64) {
         let path = target.path(self.save_root());
@@ -1558,6 +1645,7 @@ impl Engine {
         if persisting {
             // Unread bytes are the only copy until their backup is made.
             let path = DiskTarget::Continue.path(self.save_root());
+            self.check_boot_file(&DiskTarget::Continue);
             let mut pending = self.checkpoints.as_ref().and_then(|s| s.disk_backup);
             let backup = match self.settle_disk_file(&path, &mut pending) {
                 Ok(backup) => backup,
@@ -1621,6 +1709,7 @@ impl Engine {
                 return;
             }
         }
+        self.forget_boot(&target);
         self.remove_file_row(file);
         self.clear_disk_error();
     }
@@ -1680,8 +1769,10 @@ impl Engine {
                 return false;
             }
         };
-        let text = encode(slot, &doc, &stamp, summary, live);
+        let missing = self.absent_drawn_files(&doc);
+        let text = encode(slot, &doc, &stamp, summary, live, missing);
         let path = target.path(self.save_root());
+        self.check_boot_file(target);
         let mut pending = self.checkpoints.as_ref().and_then(|state| match target {
             DiskTarget::Continue => state.disk_backup,
             DiskTarget::File(name) => (state.unproven.contains(name)
@@ -2225,6 +2316,7 @@ impl Engine {
                 return false;
             }
         };
+        let missing = self.missing_from(&found);
         let DiskSlot {
             slot,
             migrates,
@@ -2234,11 +2326,19 @@ impl Engine {
         let name = slot.info.name.clone();
         let info = slot.info.clone();
         let offered = slot.info.clone();
+        if let Some(reason) = missing {
+            if let Some(state) = self.checkpoints.as_mut() {
+                state.disk = Some(offered);
+            }
+            self.refuse_disk(RefusalKind::MissingFiles, reason, DiskBackup::Lossy);
+            return false;
+        }
         let subject = format!("the disk checkpoint `{name}`");
         let (policy, failed_kind) = load_rules(migrates);
         match self.file_and_restore(&name, &subject, slot, frame, policy) {
             Filed::Restored(migration) => {
                 self.saw(&DiskTarget::Continue, hash);
+                self.forget_boot(&DiskTarget::Continue);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = Some(info);
                     state.disk_backup = None;
@@ -2263,6 +2363,16 @@ impl Engine {
                 self.refuse_disk(failed_kind, reason, backup);
                 false
             }
+        }
+    }
+
+    /// Why a disk file's world cannot be loaded for want of files.
+    fn missing_from(&self, found: &DiskSlot) -> Option<String> {
+        match &found.slot.body {
+            SlotBody::Document(document) => {
+                self.missing_files(document, found.missing_files.as_deref())
+            }
+            SlotBody::Structured(_) => None,
         }
     }
 
@@ -2305,6 +2415,16 @@ impl Engine {
                 return false;
             }
         };
+        if let Some(reason) = self.missing_from(&found) {
+            // A file that arrived after the boot has no row to keep its header.
+            self.set_file_row(CheckpointFileInfo {
+                name: file.clone(),
+                refusal: None,
+                header: Some(found.header),
+            });
+            self.refuse_file(file, RefusalKind::MissingFiles, reason, DiskBackup::Lossy);
+            return false;
+        }
         let (policy, failed_kind) = load_rules(found.migrates);
         let outcome = if found.live {
             match self.restore_slot(file.clone(), &found.slot, frame, policy) {
@@ -2320,6 +2440,7 @@ impl Engine {
         match outcome {
             Filed::Restored(migration) => {
                 self.saw(&target, found.hash);
+                self.forget_boot(&target);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.last_migration = migration;
                     state.unproven.remove(&file);
@@ -2577,6 +2698,16 @@ impl Engine {
         );
         let help = match (blocked, target, wanted) {
             (Some(blocked), ..) => left_in_place(&blocked),
+            (None, ..) if kind == RefusalKind::MissingFiles => {
+                let load = match target {
+                    DiskTarget::Continue => "load_disk()",
+                    DiskTarget::File(_) => "load_file()",
+                };
+                format!(
+                    "put the named files back (reinstall or repair the game), then `{load}` \
+                     again; the file is kept"
+                )
+            }
             (None, ..) if deferred => {
                 "nothing is required: the next write to it moves it aside before writing"
                     .to_string()
@@ -2819,7 +2950,14 @@ mod tests {
     fn the_envelope_round_trips() {
         let (root, path) = temp_root("round");
         let held = slot();
-        let text = encode(&held, &document(&held), &stamp("0.1.0"), "", false);
+        let text = encode(
+            &held,
+            &document(&held),
+            &stamp("0.1.0"),
+            "",
+            false,
+            Vec::new(),
+        );
         ludion_core::atomic::write_durable(&path, text).unwrap();
         let found = read(&root, "0.1.0").ok().flatten().unwrap().slot;
         assert_eq!(found.info, held.info);
@@ -2847,7 +2985,7 @@ mod tests {
                 r#"{{"format":1,"build":{{"engine_version":"0.1.0","game_schema":{schema},"#,
                 r#""projectiles":null}},"name":"b_to_c","frame":40,"game_frame":{game_frame},"#,
                 r#""scene":"hub","scene_path":"scenes/hub.yaml","authored_names":["a","b"],"#,
-                r#""body_hash":{body_hash},"head_hash":{head_hash},"slot":{slot}}}"#,
+                r#""body_hash":{body_hash},"head_hash":{head_hash},"missing_files":[],"slot":{slot}}}"#,
                 "\n"
             ),
             schema = serde_json::to_string(&build.game_schema).unwrap(),
@@ -2868,7 +3006,10 @@ mod tests {
             .unwrap(),
             slot = document(&held),
         );
-        assert_eq!(encode(&held, &document(&held), &build, "", false), expected);
+        assert_eq!(
+            encode(&held, &document(&held), &build, "", false, Vec::new()),
+            expected
+        );
     }
 
     /// A failure here makes every checkpoint saved so far read as damaged.
@@ -2887,6 +3028,7 @@ mod tests {
             live: false,
             body_hash: None,
             head_hash: None,
+            missing_files: None,
             slot: (),
         };
         assert_eq!(file.hash_of_head().to_string(), "12f2c0956af8d254");
@@ -2905,7 +3047,14 @@ mod tests {
     #[test]
     fn a_strict_read_refuses_a_newer_format_and_a_foreign_build() {
         let (root, path) = temp_root("strict");
-        let text = encode(&slot(), &document(&slot()), &stamp("0.1.0"), "", false);
+        let text = encode(
+            &slot(),
+            &document(&slot()),
+            &stamp("0.1.0"),
+            "",
+            false,
+            Vec::new(),
+        );
         let newer = text.replacen("\"format\":1", "\"format\":2", 1);
         std::fs::write(&path, newer).unwrap();
         let (kind, err) = refusal(&root, "0.1.0");
@@ -3008,8 +3157,8 @@ entities:
         };
         let doc = engine.slot_document(&slot).unwrap();
         assert_eq!(
-            encode(&slot, &doc, &stamp("0.1.0"), "", false),
-            encode(&slot, &captured, &stamp("0.1.0"), "", false),
+            encode(&slot, &doc, &stamp("0.1.0"), "", false, Vec::new()),
+            encode(&slot, &captured, &stamp("0.1.0"), "", false, Vec::new()),
             "the persisted envelope is byte-identical"
         );
     }

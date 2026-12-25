@@ -6819,6 +6819,7 @@ The engine refused the suspended run (`save/suspend.json`), at boot or when a ga
   - its envelope `format` is newer than this build reads;
   - the file is unreadable or unparsable, or its contents do not match its `body_hash` or `head_hash` checksum;
   - restoring it would only work with drift (dropped or migrated components, an unknown field);
+  - files the saved world names are not there (`resume()`; the file is kept under its name);
   - there is no suspended run (`resume()`);
   - a `.resuming` file is in the way or the file cannot be renamed (`resume()`);
   - the file changed, or could not be read again, while it was being resumed (`resume()`);
@@ -6992,11 +6993,16 @@ that cannot be read is left where it is, and the next write or discard moves it 
 (`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in place, and the
 next write retries it and writes nothing until it succeeds.
 
+A load is refused too when files the saved world names are not there (`MissingFiles`): the file
+keeps its name and stays on offer, and the next write over it backs it up first. Put the files back
+and load again.
+
 While a `RunRecording` is open the load is refused too, with the file kept: stop the recording
 first (a replay never reads disk). The next write over it backs it up first.
 
-`Checkpoints::disk_refusal()` is the `kind` (`OtherBuild`, `Unreadable` or `Recording`). After a
-`load_disk`, `Checkpoints::last_restore()` is `Refused` with the same `kind`.
+`Checkpoints::disk_refusal()` is the `kind` (`OtherBuild`, `Unreadable`, `MissingFiles` or
+`Recording`). After a `load_disk`, `Checkpoints::last_restore()` is `Refused` with the same
+`kind`.
 
 A checkpoint file (`save/checkpoints/<name>.json`) is refused by the same rules at
 `Checkpoints::load_file`, and renamed to `<name>.json.bak.<hash>` (a file of a newer format keeps

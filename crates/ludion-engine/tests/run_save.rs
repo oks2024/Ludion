@@ -7,9 +7,11 @@ use super::checkpoints::SharedSink;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, EngineBuilder, Profile, RunSave, RunSaveRequest, SceneSwitch, SuspendInfo, replay_with,
+    CheckpointConfig, Checkpoints, Engine, EngineBuilder, Profile, RunSave, RunSaveRequest,
+    SceneSwitch, SuspendInfo, replay_with,
 };
 use ludion_protocol::{Command, ResponseBody};
+use ludion_spatial::Collider;
 use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -893,7 +895,11 @@ fn run_error(engine: &Engine) -> (String, String) {
 /// Asks for a resume and checks the refusal's kind and `L1401`, and that the world did not move.
 fn resume_refused(engine: &mut Engine, kind: RefusalKind) -> String {
     let twin_dir = fresh_dir("refused-twin");
-    let mut twin = boot_tally(tally_game(&twin_dir, false));
+    resume_refused_beside(engine, boot_tally(tally_game(&twin_dir, false)), kind)
+}
+
+/// [`resume_refused`] beside `twin`, a new boot of the same build as `engine`.
+fn resume_refused_beside(engine: &mut Engine, mut twin: Engine, kind: RefusalKind) -> String {
     while twin.frame() < engine.frame() {
         twin.advance_live();
     }
@@ -922,20 +928,6 @@ fn resumed(engine: &mut Engine) {
         "{:?}",
         last_resume(engine)
     );
-}
-
-/// The refusal leaves a run the session still has not loaded, so the next write keeps it.
-#[test]
-fn a_suspend_after_a_recording_refusal_backs_the_run_up() {
-    let dir = fresh_dir("resume-recorded-then-suspend");
-    drop(suspended_run(&dir, false));
-    let before = std::fs::read(suspend_file(&dir)).unwrap();
-
-    let mut engine = boot_on(&dir);
-    engine.set_recording(SharedSink::default()).unwrap();
-    resume_refused(&mut engine, RefusalKind::Recording);
-    request_suspend(&mut engine);
-    assert_kept(&suspend_file(&dir), &before);
 }
 
 #[test]
@@ -976,6 +968,395 @@ fn a_resume_while_the_session_is_recorded_is_refused_and_keeps_the_run() {
 
     resumed(&mut engine);
     assert_eq!(backups(&dir), 0, "a load that took the run leaves no copy");
+}
+
+/// The refusal leaves a run the session still has not loaded, so the next write keeps it.
+#[test]
+fn a_suspend_after_a_recording_refusal_backs_the_run_up() {
+    let dir = fresh_dir("resume-recorded-then-suspend");
+    drop(suspended_run(&dir, false));
+    let before = std::fs::read(suspend_file(&dir)).unwrap();
+
+    let mut engine = boot_on(&dir);
+    engine.set_recording(SharedSink::default()).unwrap();
+    resume_refused(&mut engine, RefusalKind::Recording);
+    request_suspend(&mut engine);
+    assert_kept(&suspend_file(&dir), &before);
+}
+
+// The files a saved world names.
+
+const FLOOR: &str = "meshes/floor.mesh.yaml";
+const HERO: &str = "art/hero.png";
+const INTRO: &str = "cuts/intro.yaml";
+
+const MESH_FLOOR: &str = "  - name: floor\n    components:\n      Transform: {}\n      Collider:\n        shape:\n          mesh:\n            path: meshes/floor.mesh.yaml\n        body: static\n";
+const SPRITE: &str = "  - name: hero\n    components:\n      Transform: {}\n      Sprite:\n        texture: art/hero.png\n";
+const PLAYING: &str =
+    "  - name: cut\n    components:\n      SequencePlayer:\n        sequence: cuts/intro.yaml\n";
+
+fn write_needed(dir: &Path, file: &str) {
+    if file == FLOOR {
+        let floor = ludion_scene::MeshDocument {
+            positions: vec![-5.0, 0.0, -5.0, 5.0, 0.0, -5.0, -5.0, 0.0, 5.0],
+            indices: vec![0, 2, 1],
+            ..ludion_scene::MeshDocument::default()
+        };
+        write(dir, file, &ludion_scene::emit_mesh(&floor));
+    } else if file == INTRO {
+        let intro = "format: 1\nkind: sequence\nlength_ticks: 1000\ntracks: {}\n";
+        write(dir, file, intro);
+    } else {
+        write(dir, file, "stands in\n");
+    }
+}
+
+fn physical_scene(entities: &str) -> String {
+    format!("format: 1\nname: hub\nseed: 5\nphysics:\n  space: free\nentities:\n{entities}")
+}
+
+/// Suspends a world of `entities` on frame `SUSPEND_FRAME`.
+fn suspend_world(builder: EngineBuilder, entities: &str) {
+    let mut a = builder
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    a.load_inline_scene(&physical_scene(entities)).unwrap();
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+}
+
+/// [`tally_game`] with sequences, so a scene can hold a playing one.
+fn needing_game(dir: &Path) -> EngineBuilder {
+    tally_game(dir, true).sequences()
+}
+
+fn boot_needing(dir: &Path) -> Engine {
+    boot_tally(needing_game(dir))
+}
+
+fn needing_refused(engine: &mut Engine, kind: RefusalKind) -> String {
+    let twin_dir = fresh_dir("refused-twin");
+    let twin = boot_tally(tally_game(&twin_dir, false).sequences());
+    resume_refused_beside(engine, twin, kind)
+}
+
+fn suspended_needing(label: &str, entities: &str, files: &[&str]) -> ScratchDir {
+    let dir = fresh_dir(label);
+    for file in files {
+        write_needed(&dir, file);
+    }
+    suspend_world(needing_game(&dir), entities);
+    dir
+}
+
+/// The refusal keeps the run under its name with nothing beside it, this boot and the next; the
+/// run resumes once `file` is back.
+fn refused_until_back(dir: &Path, file: &str, boot_b: &dyn Fn() -> Engine) {
+    std::fs::remove_file(dir.join(file)).unwrap();
+    let before = std::fs::read(suspend_file(dir)).unwrap();
+    for start in ["this start", "a new start"] {
+        let mut engine = boot_b();
+        assert_eq!(pending(&engine).expect(start).refusal, None, "{start}");
+        let reason = needing_refused(&mut engine, RefusalKind::MissingFiles);
+        assert!(reason.contains(file), "{start}: {reason}");
+        assert_eq!(std::fs::read(suspend_file(dir)).unwrap(), before, "{start}");
+        assert_eq!(backups(dir), 0, "{start}");
+        assert!(!dir.join("save/suspend.json.resuming").exists(), "{start}");
+        assert_eq!(
+            pending(&engine).expect(start).refusal,
+            Some(RefusalKind::MissingFiles),
+            "{start}"
+        );
+    }
+    write_needed(dir, file);
+    resumed(&mut boot_b());
+}
+
+#[test]
+fn a_missing_collider_mesh_refuses_the_resume_until_it_is_back() {
+    let dir = suspended_needing("missing-mesh", MESH_FLOOR, &[FLOOR]);
+    refused_until_back(&dir, FLOOR, &|| boot_needing(&dir));
+}
+
+#[test]
+fn a_missing_sprite_texture_refuses_the_resume_until_it_is_back() {
+    let dir = suspended_needing("missing-sprite", SPRITE, &[HERO]);
+    refused_until_back(&dir, HERO, &|| boot_needing(&dir));
+}
+
+#[test]
+fn a_missing_sequence_document_refuses_the_resume_until_it_is_back() {
+    let dir = suspended_needing("missing-sequence", PLAYING, &[INTRO]);
+    refused_until_back(&dir, INTRO, &|| boot_needing(&dir));
+}
+
+fn capture_then_drop_the_floor(world: &mut World, ctx: &SystemCtx) {
+    match ctx.frame.as_u64() {
+        1 => world
+            .resource_mut::<Checkpoints>()
+            .unwrap()
+            .capture("threshold"),
+        2 => {
+            let floor: Vec<_> = world
+                .entities()
+                .filter(|&id| matches!(world.get::<Collider>(id), Ok(Some(_))))
+                .collect();
+            for id in floor {
+                world.despawn(id).unwrap();
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_mesh_only_a_held_checkpoint_needs_refuses_the_resume() {
+    let dir = fresh_dir("missing-held");
+    write_needed(&dir, FLOOR);
+    let holding = || tally_game(&dir, true).checkpoints(CheckpointConfig::default());
+    suspend_world(
+        holding().system("checkpoint", capture_then_drop_the_floor),
+        MESH_FLOOR,
+    );
+    refused_until_back(&dir, FLOOR, &|| boot_tally(holding()));
+}
+
+#[test]
+fn a_drawn_file_already_missing_at_the_suspend_is_listed_and_let_through() {
+    let dir = suspended_needing("missing-before", SPRITE, &[]);
+    assert_eq!(
+        read_envelope(&dir)["missing_files"],
+        serde_json::json!([HERO])
+    );
+    resumed(&mut boot_needing(&dir));
+
+    let whole = suspended_needing("missing-none", SPRITE, &[HERO]);
+    assert_eq!(
+        read_envelope(&whole)["missing_files"],
+        serde_json::json!([])
+    );
+}
+
+const WALK: &str = "cuts/walk.yaml";
+
+/// A playing sequence whose one transform key, at tick `at`, moves along `WALK`.
+fn suspended_walking(label: &str, at: u32, walk_is_there: bool) -> ScratchDir {
+    let dir = fresh_dir(label);
+    let intro = format!(
+        "format: 1\nkind: sequence\nroles:\n  - hero\nlength_ticks: 1000\ntracks:\n  \
+         transform:\n    - at: {at}\n      role: hero\n      path: {WALK}\n      over: 1\n"
+    );
+    write(&dir, INTRO, &intro);
+    if walk_is_there {
+        write_needed(&dir, WALK);
+    }
+    suspend_world(needing_game(&dir), PLAYING);
+    dir
+}
+
+#[test]
+fn a_path_a_later_key_names_that_never_existed_does_not_refuse() {
+    let dir = suspended_walking("walk-never", 900, false);
+    assert_eq!(
+        read_envelope(&dir)["missing_files"],
+        serde_json::json!([WALK])
+    );
+    resumed(&mut boot_needing(&dir));
+}
+
+#[test]
+fn an_old_save_resumes_with_a_path_a_later_key_names_that_never_existed() {
+    let dir = suspended_walking("walk-never-old", 900, false);
+    let text = std::fs::read_to_string(suspend_file(&dir)).unwrap();
+    let emptied = text.replacen(&format!(r#"["{WALK}"]"#), "[]", 1);
+    std::fs::write(suspend_file(&dir), emptied).unwrap();
+    make_old_form(&dir);
+    resumed(&mut boot_needing(&dir));
+}
+
+#[test]
+fn a_path_a_later_key_names_that_is_gone_since_the_suspend_refuses() {
+    let dir = suspended_walking("walk-later", 900, true);
+    refused_until_back(&dir, WALK, &|| boot_needing(&dir));
+}
+
+#[test]
+fn a_path_only_a_passed_key_names_is_not_asked_for() {
+    let dir = suspended_walking("walk-passed", 1, true);
+    std::fs::remove_file(dir.join(WALK)).unwrap();
+    resumed(&mut boot_needing(&dir));
+}
+
+#[test]
+fn a_required_file_already_missing_at_the_suspend_still_refuses() {
+    let dir = fresh_dir("missing-before-required");
+    write_needed(&dir, INTRO);
+    let mut a = needing_game(&dir)
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    a.load_inline_scene(&physical_scene(PLAYING)).unwrap();
+    // The engine holds the sequence it booted with, so the run goes on without the file.
+    std::fs::remove_file(dir.join(INTRO)).unwrap();
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+    assert_eq!(read_envelope(&dir)["missing_files"], serde_json::json!([]));
+    let reason = needing_refused(&mut boot_needing(&dir), RefusalKind::MissingFiles);
+    assert!(reason.contains(INTRO), "{reason}");
+}
+
+/// Puts `to` where the run's empty `missing_files` field is.
+fn replace_list(dir: &Path, to: &str) {
+    let text = std::fs::read_to_string(suspend_file(dir)).unwrap();
+    let held = r#""missing_files":[],"#;
+    assert!(text.contains(held), "{text}");
+    std::fs::write(suspend_file(dir), text.replacen(held, to, 1)).unwrap();
+}
+
+/// The run as an older build wrote it: no `missing_files`, `head_hash` or `scene_path`.
+fn make_old_form(dir: &Path) {
+    replace_list(dir, "");
+    let mut text = std::fs::read_to_string(suspend_file(dir)).unwrap();
+    for field in ["head_hash", "scene_path"] {
+        if let Some(start) = text.find(&format!(r#""{field}":""#)) {
+            let end = start + text[start..].find(r#"","#).unwrap() + 2;
+            text.replace_range(start..end, "");
+        }
+        assert!(!text.contains(&format!(r#""{field}""#)), "{text}");
+    }
+    std::fs::write(suspend_file(dir), text).unwrap();
+}
+
+/// A save from an older build has no list, and a damaged one says as little.
+#[test]
+fn a_run_with_no_readable_list_does_not_ask_for_drawn_files() {
+    for (label, list) in [
+        ("old-form", None),
+        ("number", Some(r#""missing_files":3,"#)),
+        ("numbers", Some(r#""missing_files":[1],"#)),
+    ] {
+        let dir = suspended_needing(&format!("missing-list-{label}"), SPRITE, &[HERO]);
+        match list {
+            Some(list) => replace_list(&dir, list),
+            None => make_old_form(&dir),
+        }
+        std::fs::remove_file(dir.join(HERO)).unwrap();
+        let mut engine = boot_needing(&dir);
+        let old = std::fs::read(suspend_file(&dir)).unwrap();
+        request_suspend(&mut engine);
+        assert_eq!(backups(&dir), 0, "{label}: the first write counts no file");
+
+        std::fs::write(suspend_file(&dir), old).unwrap();
+        let mut engine = boot_needing(&dir);
+        assert_eq!(pending(&engine).expect(label).refusal, None, "{label}");
+        resumed(&mut engine);
+    }
+}
+
+#[test]
+fn a_run_with_no_list_still_needs_its_required_files() {
+    let dir = suspended_needing("missing-list-required", MESH_FLOOR, &[FLOOR]);
+    make_old_form(&dir);
+    refused_until_back(&dir, FLOOR, &|| boot_needing(&dir));
+}
+
+/// Only the refusal's mark asks for the backup here: a run this session wrote gets no boot check.
+#[test]
+fn a_suspend_after_a_missing_file_refusal_in_the_same_session_backs_the_run_up() {
+    let dir = fresh_dir("missing-same-session");
+    write_needed(&dir, HERO);
+    let mut engine = needing_game(&dir).build().expect("boots");
+    engine.load_inline_scene(&physical_scene(SPRITE)).unwrap();
+    request_suspend(&mut engine);
+    let old = std::fs::read(suspend_file(&dir)).unwrap();
+    std::fs::remove_file(dir.join(HERO)).unwrap();
+    needing_refused(&mut engine, RefusalKind::MissingFiles);
+    assert_eq!(backups(&dir), 0);
+
+    request_suspend(&mut engine);
+    assert_eq!(backups(&dir), 1);
+    let backup = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains(".bak."))
+        .unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), old);
+}
+
+#[test]
+fn a_suspend_after_a_missing_file_refusal_backs_the_run_up() {
+    let dir = suspended_needing("missing-then-suspend", SPRITE, &[HERO]);
+    std::fs::remove_file(dir.join(HERO)).unwrap();
+    let old = std::fs::read(suspend_file(&dir)).unwrap();
+    let mut engine = boot_needing(&dir);
+    needing_refused(&mut engine, RefusalKind::MissingFiles);
+    request_suspend(&mut engine);
+    engine.advance_live();
+    assert_eq!(backups(&dir), 1);
+    let backup = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains(".bak."))
+        .unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), old);
+}
+
+/// Boots on a run nobody loads and writes over it, `file` gone at the boot and, with `restored`,
+/// back before the write. Returns the run as it was and the folder.
+fn written_over(label: &str, gone: bool, restored: bool, discard: bool) -> (Vec<u8>, ScratchDir) {
+    let dir = suspended_needing(label, SPRITE, &[HERO]);
+    let old = std::fs::read(suspend_file(&dir)).unwrap();
+    if gone {
+        std::fs::remove_file(dir.join(HERO)).unwrap();
+    }
+    let mut engine = boot_needing(&dir);
+    if restored {
+        write_needed(&dir, HERO);
+    }
+    let run = engine.world_mut().resource_mut::<RunSave>().unwrap();
+    if discard {
+        run.discard();
+    } else {
+        run.suspend();
+    }
+    engine.advance_live();
+    assert!(engine.run_save_error().is_none(), "{label}");
+    assert_eq!(suspend_file(&dir).exists(), !discard, "{label}");
+    (old, dir)
+}
+
+#[test]
+fn a_run_nobody_loaded_that_lacks_a_file_is_backed_up_before_it_is_lost() {
+    for discard in [false, true] {
+        let label = format!("missing-unloaded-{discard}");
+        let (old, dir) = written_over(&label, true, false, discard);
+        assert_kept(&suspend_file(&dir), &old);
+    }
+}
+
+#[test]
+fn a_run_nobody_loaded_that_lacks_nothing_leaves_no_backup() {
+    for (label, gone, restored) in [("whole", false, false), ("restored", true, true)] {
+        for discard in [false, true] {
+            let label = format!("missing-none-{label}-{discard}");
+            let (_, dir) = written_over(&label, gone, restored, discard);
+            assert_eq!(backups(&dir), 0, "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_run_with_a_missing_file_is_unreadable() {
+    let dir = suspended_needing("missing-damaged", MESH_FLOOR, &[FLOOR]);
+    std::fs::remove_file(dir.join(FLOOR)).unwrap();
+    let text = std::fs::read_to_string(suspend_file(&dir)).unwrap();
+    let damaged = text.replacen("\"seed\":5", "\"seed\":6", 1);
+    assert_ne!(damaged, text);
+    std::fs::write(suspend_file(&dir), damaged).unwrap();
+    needing_refused(&mut boot_needing(&dir), RefusalKind::Unreadable);
 }
 
 fn made_newer(path: &Path) -> Vec<u8> {

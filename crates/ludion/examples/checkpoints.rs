@@ -63,6 +63,7 @@ fn refusal_line(kind: RefusalKind) -> &'static str {
         RefusalKind::Unreadable => "This save is damaged or missing.",
         RefusalKind::NoHost => "Saving is not available here.",
         RefusalKind::Recording => "Stop the recording to load.",
+        RefusalKind::MissingFiles => "Game files are missing. Repair the game, then load again.",
         _ => "This save could not be loaded.",
     }
 }

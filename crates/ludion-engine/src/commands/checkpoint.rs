@@ -58,7 +58,7 @@ fn refusal(kind: RefusalKind) -> CheckpointRefusal {
         RefusalKind::Unreadable => CheckpointRefusal::Unreadable,
         RefusalKind::NoHost => CheckpointRefusal::NoHost,
         RefusalKind::Recording => CheckpointRefusal::Recording,
-        RefusalKind::Other => CheckpointRefusal::Other,
+        RefusalKind::MissingFiles | RefusalKind::Other => CheckpointRefusal::Other,
     }
 }
 

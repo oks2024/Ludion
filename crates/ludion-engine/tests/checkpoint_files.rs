@@ -14,12 +14,13 @@ use super::player_profile::{
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
 use ludion_engine::{
-    CheckpointFileInfo, Engine, EngineBuilder, RefusalKind, ReplayPlayback, ReplayPlaybackConfig,
-    RestoreOutcome, RunRecording, RunRecordingConfig, replay_with,
+    CheckpointFileInfo, Checkpoints, Engine, EngineBuilder, RefusalKind, ReplayPlayback,
+    ReplayPlaybackConfig, RestoreOutcome, RunRecording, RunRecordingConfig, replay_with,
 };
 use ludion_protocol::Command;
-use ludion_protocol::command::{SceneLoadParams, SceneSaveParams};
+use ludion_protocol::command::{EngineRestoreParams, SceneLoadParams, SceneSaveParams};
 use ludion_sim::WorldHash;
+use ludion_testkit::ScratchDir;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -1115,4 +1116,221 @@ fn discarding_a_refused_named_file_keeps_no_copy() {
     ask(&mut engine, |c| c.discard_file("one"));
 
     assert!(listing(&dir).is_empty());
+}
+
+#[test]
+fn a_named_file_missing_a_texture_is_refused_and_kept_until_it_is_back() {
+    let dir = fresh_dir("file-missing");
+    write_hero(&dir);
+    let mut first = boot_hero(&dir);
+    ask(&mut first, |c| c.persist_file("one", "one"));
+    drop(first);
+
+    std::fs::remove_file(dir.join(HERO)).unwrap();
+    let path = file_path(&dir, "one");
+    let old = std::fs::read(&path).unwrap();
+    let mut engine = boot_hero(&dir);
+    ask(&mut engine, |c| c.capture("held"));
+    let slots = checkpoints(&engine).slots().to_vec();
+    let before = snapshot_of(&mut engine)["entities"].clone();
+    ask(&mut engine, |c| c.load_file("one"));
+    assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+    assert_eq!(snapshot_of(&mut engine)["entities"], before);
+    assert_eq!(checkpoints(&engine).slots(), slots);
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    assert_eq!(listing(&dir), ["one.json"]);
+    assert_eq!(row(&engine, "one").refusal, Some(RefusalKind::MissingFiles));
+    assert_eq!(
+        snapshot_of(&mut engine)["checkpoints"]["last_restore"]["kind"],
+        "other"
+    );
+
+    write_hero(&dir);
+    ask(&mut engine, |c| c.load_file("one"));
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+    assert_eq!(row(&engine, "one").refusal, None);
+    assert_eq!(listing(&dir), ["one.json"]);
+}
+
+#[test]
+fn a_write_over_a_file_refused_for_a_missing_texture_backs_it_up_first() {
+    let dir = fresh_dir("file-missing-write");
+    write_hero(&dir);
+    let mut engine = boot_hero(&dir);
+    ask(&mut engine, |c| c.persist_file("one", "one"));
+    let path = file_path(&dir, "one");
+    let old = std::fs::read(&path).unwrap();
+    std::fs::remove_file(dir.join(HERO)).unwrap();
+    ask(&mut engine, |c| c.load_file("one"));
+    assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+    ask(&mut engine, |c| c.persist_file("one", "one"));
+    assert_eq!(backup_contents(&path), [old]);
+}
+
+/// Restoring from memory asks for no file.
+#[test]
+fn a_held_slot_restores_without_its_files() {
+    let dir = fresh_dir("file-missing-held");
+    write_hero(&dir);
+    let mut engine = boot_hero(&dir);
+    ask(&mut engine, |c| c.capture("held"));
+    std::fs::remove_file(dir.join(HERO)).unwrap();
+    let snapshot = snapshot_of(&mut engine);
+    ask(&mut engine, |c| c.restore("held"));
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+    engine
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+}
+
+const HERO: &str = "art/hero.png";
+
+fn write_hero(dir: &Path) {
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::write(dir.join(HERO), "stands in").unwrap();
+}
+
+/// A persisting boot of a world that draws [`HERO`].
+fn boot_hero(dir: &Path) -> Engine {
+    let mut engine = persisting(dir, script(&[])).build().expect("boots");
+    engine
+        .load_inline_scene(
+            "format: 1\nname: hub\nseed: 5\nentities:\n  - name: hero\n    components:\n      \
+             Transform: {}\n      Sprite:\n        texture: art/hero.png\n",
+        )
+        .unwrap();
+    engine
+}
+
+/// Writes file `one` with [`HERO`] there, then boots without loading it, the texture gone at the
+/// boot and, with `restored`, back before `act`. Returns the file as it was and the folder.
+fn unloaded(
+    label: &str,
+    gone: bool,
+    restored: bool,
+    act: impl FnOnce(&mut Checkpoints),
+) -> (Vec<u8>, ScratchDir) {
+    let dir = fresh_dir(label);
+    write_hero(&dir);
+    let mut first = boot_hero(&dir);
+    ask(&mut first, |c| c.persist_file("one", "one"));
+    drop(first);
+    let old = std::fs::read(file_path(&dir, "one")).unwrap();
+    if gone {
+        std::fs::remove_file(dir.join(HERO)).unwrap();
+    }
+    let mut engine = boot_hero(&dir);
+    if restored {
+        write_hero(&dir);
+    }
+    ask(&mut engine, act);
+    assert!(checkpoints(&engine).disk_error().is_none(), "{label}");
+    (old, dir)
+}
+
+#[test]
+fn a_named_file_nobody_loaded_that_lacks_a_texture_is_backed_up_before_a_write() {
+    let (old, dir) = unloaded("file-unloaded", true, false, |c| {
+        c.persist_file("one", "one");
+    });
+    assert_eq!(backup_contents(&file_path(&dir, "one")), [old]);
+}
+
+#[test]
+fn a_named_file_nobody_loaded_that_lacks_nothing_is_written_over_without_a_backup() {
+    for (label, gone, restored) in [("whole", false, false), ("restored", true, true)] {
+        let (_, dir) = unloaded(&format!("file-unloaded-{label}"), gone, restored, |c| {
+            c.persist_file("one", "one");
+        });
+        assert_eq!(listing(&dir), ["one.json"], "{label}");
+    }
+}
+
+#[test]
+fn discarding_a_named_file_nobody_loaded_keeps_no_copy() {
+    let (_, dir) = unloaded("file-unloaded-discard", true, false, |c| {
+        c.discard_file("one");
+    });
+    assert!(listing(&dir).is_empty(), "{:?}", listing(&dir));
+}
+
+/// The file at `path` as an older build wrote it: no `missing_files` or `head_hash`.
+fn make_old_form(path: &Path) {
+    let mut text = std::fs::read_to_string(path).unwrap();
+    let held = r#""missing_files":[],"#;
+    assert!(text.contains(held), "{text}");
+    text = text.replacen(held, "", 1);
+    let start = text.find(r#""head_hash":""#).expect("a head hash");
+    let end = start + text[start..].find(r#"","#).unwrap() + 2;
+    text.replace_range(start..end, "");
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn a_named_file_with_no_list_loads_without_its_texture() {
+    let dir = fresh_dir("file-no-list");
+    write_hero(&dir);
+    let mut first = boot_hero(&dir);
+    ask(&mut first, |c| c.persist_file("one", "one"));
+    drop(first);
+    let path = file_path(&dir, "one");
+    make_old_form(&path);
+    let old = std::fs::read(&path).unwrap();
+    std::fs::remove_file(dir.join(HERO)).unwrap();
+
+    let mut engine = boot_hero(&dir);
+    ask(&mut engine, |c| c.load_file("one"));
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+
+    std::fs::write(&path, old).unwrap();
+    let mut engine = boot_hero(&dir);
+    ask(&mut engine, |c| c.persist_file("one", "one"));
+    assert_eq!(
+        listing(&dir),
+        ["one.json"],
+        "the first write counts no file"
+    );
+}
+
+#[test]
+fn a_named_file_with_no_list_still_needs_its_sequence() {
+    let dir = fresh_dir("file-no-list-required");
+    let intro = dir.join("intro.yaml");
+    let sequence = "format: 1\nkind: sequence\nlength_ticks: 1000\ntracks: {}\n";
+    std::fs::write(&intro, sequence).unwrap();
+    let boot_cut = || {
+        let mut engine = persisting(&dir, script(&[]))
+            .sequences()
+            .build()
+            .expect("boots");
+        engine
+            .load_inline_scene(
+                "format: 1\nname: hub\nseed: 5\nentities:\n  - name: cut\n    components:\n      \
+                 SequencePlayer:\n        sequence: intro.yaml\n",
+            )
+            .unwrap();
+        engine
+    };
+    let mut first = boot_cut();
+    ask(&mut first, |c| c.persist_file("one", "one"));
+    drop(first);
+    let path = file_path(&dir, "one");
+    make_old_form(&path);
+    let old = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&intro).unwrap();
+
+    let mut engine = boot_cut();
+    ask(&mut engine, |c| c.load_file("one"));
+    assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    assert_eq!(listing(&dir), ["one.json"]);
 }

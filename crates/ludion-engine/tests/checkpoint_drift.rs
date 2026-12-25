@@ -925,12 +925,14 @@ fn a_file_that_loaded_or_has_this_builds_stamp_is_written_over_without_a_backup(
     for (i, (file, load)) in FILES.into_iter().enumerate() {
         for (case, build, loads) in [("loaded", V2, true), ("same", V1, false)] {
             let dir = placed(&format!("drift-proven-{case}-{i}"), &written, file);
-            let mut acts = write_to(file, 6);
+            // Past the frame a load jumps to, so the write does run.
+            let mut acts = write_to(file, 40);
             if loads {
                 acts.push((3, load.clone()));
             }
+            let old = std::fs::read(dir.join(file)).unwrap();
             let mut engine = boot(&dir, build, DiskDrift::Migrate, &acts);
-            run(&mut engine, 8);
+            run(&mut engine, 45);
             if loads {
                 assert!(
                     matches!(
@@ -940,6 +942,7 @@ fn a_file_that_loaded_or_has_this_builds_stamp_is_written_over_without_a_backup(
                     "{file}"
                 );
             }
+            assert_ne!(std::fs::read(dir.join(file)).unwrap(), old, "{case} {file}");
             assert!(backed_up(&dir, file).is_empty(), "{case} {file}");
         }
     }
@@ -980,12 +983,14 @@ fn a_write_after_a_recording_refusal_backs_the_file_up() {
 fn a_load_after_a_recording_refusal_leaves_nothing_to_back_up() {
     let written = write_saves("drift-recorded-loaded", V1);
     for (i, (file, load)) in FILES.into_iter().enumerate() {
-        let mut acts = write_to(file, 10);
+        // Past the frame the load jumps to, so the write does run.
+        let mut acts = write_to(file, 40);
         acts.extend([(3, load.clone()), (6, load)]);
         let label = format!("drift-recorded-loaded-{i}");
         let (dir, mut engine) = refused_while_recorded(&label, &written, file, &acts);
+        let old = std::fs::read(dir.join(file)).unwrap();
         engine.stop_recording().unwrap();
-        run(&mut engine, 8);
+        run(&mut engine, 45);
         assert!(
             matches!(
                 checkpoints(&engine).last_restore(),
@@ -993,6 +998,7 @@ fn a_load_after_a_recording_refusal_leaves_nothing_to_back_up() {
             ),
             "{file}"
         );
+        assert_ne!(std::fs::read(dir.join(file)).unwrap(), old, "{file}");
         assert!(backed_up(&dir, file).is_empty(), "{file}");
     }
 }

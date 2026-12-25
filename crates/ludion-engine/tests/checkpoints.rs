@@ -2342,3 +2342,138 @@ fn a_start_waits_out_a_short_lock_on_the_disk_slot() {
     assert!(checkpoints(&engine).disk_error().is_none());
     assert!(backups(&dir).is_empty());
 }
+
+#[test]
+fn a_continue_slot_missing_a_texture_is_refused_kept_and_backed_up_first() {
+    let dir = fresh_dir("disk-missing");
+    std::fs::write(dir.join("hero.png"), "stands in").unwrap();
+    let mut engine = persisting(&dir, script(&[])).build().expect("boots");
+    engine
+        .load_inline_scene(
+            "format: 1\nname: hub\nseed: 5\nentities:\n  - name: hero\n    components:\n      \
+             Transform: {}\n      Sprite:\n        texture: hero.png\n",
+        )
+        .unwrap();
+    ask(&mut engine, |c| c.capture("a"));
+    ask(&mut engine, |c| c.persist("a"));
+    let old = std::fs::read(checkpoint_file(&dir)).unwrap();
+
+    std::fs::remove_file(dir.join("hero.png")).unwrap();
+    ask(&mut engine, |c| c.load_disk());
+    assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+    assert!(refused_reason(&engine).contains("hero.png"));
+    assert_eq!(
+        checkpoints(&engine).disk_refusal(),
+        Some(RefusalKind::MissingFiles)
+    );
+    assert!(checkpoints(&engine).disk().is_some(), "still on offer");
+    assert_eq!(std::fs::read(checkpoint_file(&dir)).unwrap(), old);
+    assert!(backups(&dir).is_empty());
+
+    persist_again(&mut engine);
+    let kept = backups(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(dir.join("save").join(&kept[0])).unwrap(), old);
+}
+
+#[test]
+fn a_continue_slot_nobody_loaded_is_backed_up_only_when_it_lacks_a_file() {
+    for (label, gone, restored) in [
+        ("lacks", true, false),
+        ("whole", false, false),
+        ("restored", true, true),
+    ] {
+        for discard in [false, true] {
+            let label = format!("disk-unloaded-{label}-{discard}");
+            let dir = fresh_dir(&label);
+            std::fs::write(dir.join("hero.png"), "stands in").unwrap();
+            let boot_hero = || {
+                let mut engine = persisting(&dir, script(&[])).build().expect("boots");
+                engine
+                    .load_inline_scene(
+                        "format: 1\nname: hub\nseed: 5\nentities:\n  - name: hero\n    \
+                         components:\n      Transform: {}\n      Sprite:\n        \
+                         texture: hero.png\n",
+                    )
+                    .unwrap();
+                engine
+            };
+            let mut first = boot_hero();
+            ask(&mut first, |c| c.capture("a"));
+            ask(&mut first, |c| c.persist("a"));
+            drop(first);
+            let old = std::fs::read(checkpoint_file(&dir)).unwrap();
+            if gone {
+                std::fs::remove_file(dir.join("hero.png")).unwrap();
+            }
+            let mut engine = boot_hero();
+            if restored {
+                std::fs::write(dir.join("hero.png"), "stands in").unwrap();
+            }
+            ask(&mut engine, |c| c.capture("a"));
+            if discard {
+                ask(&mut engine, |c| c.discard_disk());
+            } else {
+                ask(&mut engine, |c| c.persist("a"));
+            }
+            assert!(checkpoints(&engine).disk_error().is_none(), "{label}");
+            let kept = backups(&dir);
+            if gone && !restored {
+                assert_eq!(kept.len(), 1, "{label}: {kept:?}");
+                assert_eq!(std::fs::read(dir.join("save").join(&kept[0])).unwrap(), old);
+            } else {
+                assert!(kept.is_empty(), "{label}: {kept:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_continue_slot_with_no_list_asks_only_for_required_files() {
+    const SEQUENCE: &str = "format: 1\nkind: sequence\nlength_ticks: 1000\ntracks: {}\n";
+    let dir = fresh_dir("disk-no-list");
+    std::fs::write(dir.join("hero.png"), "stands in").unwrap();
+    std::fs::write(dir.join("intro.yaml"), SEQUENCE).unwrap();
+    let boot_cut = || {
+        let mut engine = persisting(&dir, script(&[]))
+            .sequences()
+            .build()
+            .expect("boots");
+        engine
+            .load_inline_scene(
+                "format: 1\nname: hub\nseed: 5\nentities:\n  - name: hero\n    components:\n      \
+                 Transform: {}\n      Sprite:\n        texture: hero.png\n      \
+                 SequencePlayer:\n        sequence: intro.yaml\n",
+            )
+            .unwrap();
+        engine
+    };
+    let mut first = boot_cut();
+    ask(&mut first, |c| c.capture("a"));
+    ask(&mut first, |c| c.persist("a"));
+    drop(first);
+    let text = std::fs::read_to_string(checkpoint_file(&dir)).unwrap();
+    let held = r#""missing_files":[],"#;
+    assert!(text.contains(held), "{text}");
+    // An older build's form: no `head_hash` either.
+    let mut old = text.replacen(held, "", 1);
+    let start = old.find(r#""head_hash":""#).expect("a head hash");
+    let end = start + old[start..].find(r#"","#).unwrap() + 2;
+    old.replace_range(start..end, "");
+    std::fs::write(checkpoint_file(&dir), &old).unwrap();
+
+    std::fs::remove_file(dir.join("hero.png")).unwrap();
+    let mut engine = boot_cut();
+    ask(&mut engine, |c| c.load_disk());
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+
+    let mut engine = boot_cut();
+    std::fs::remove_file(dir.join("intro.yaml")).unwrap();
+    ask(&mut engine, |c| c.load_disk());
+    assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+    assert_eq!(std::fs::read_to_string(checkpoint_file(&dir)).unwrap(), old);
+    assert!(backups(&dir).is_empty());
+}

@@ -321,6 +321,9 @@ pub(crate) struct RunSaveState {
     /// `Some` while the file at `suspend.json` is refused or unread and has no backup: the next
     /// write or discard backs it up first. Here because a scene load resets the session.
     pub(crate) unsaved_backup: Option<BackupMode>,
+    /// The file read at boot, until something looks at it again: the first write or discard over
+    /// it checks that it could still load, and backs it up if not.
+    pub(crate) unchecked: bool,
     /// The content hash of the `suspend.json` bytes this session last read as good or wrote: a
     /// file holding anything else is backed up before it is replaced or deleted.
     pub(crate) known: Option<u64>,
@@ -456,6 +459,10 @@ struct RunSaveFile {
     /// The [`head_hash`] of `frame`, `scene` and `scene_path`; a file without it is not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     head_hash: Option<WireHash>,
+    /// The drawn files already absent at the write, which a load does not ask for; `None` when
+    /// the file does not say. Outside `head_hash`.
+    #[serde(default, deserialize_with = "crate::save_files::lenient_list")]
+    missing_files: Option<Vec<String>>,
     snapshot: Box<RawValue>,
 }
 
@@ -500,7 +507,12 @@ pub(crate) struct FormatProbe {
 }
 
 /// The envelope text for a captured `snapshot` (trailing newline).
-pub(crate) fn encode(info: &SuspendInfo, scene_path: Option<&str>, snapshot: Value) -> String {
+pub(crate) fn encode(
+    info: &SuspendInfo,
+    scene_path: Option<&str>,
+    missing_files: Vec<String>,
+    snapshot: Value,
+) -> String {
     let snapshot = to_raw_value(&snapshot).expect("a JSON value always serializes");
     let mut file = RunSaveFile {
         format: RUN_SAVE_FORMAT,
@@ -510,6 +522,7 @@ pub(crate) fn encode(info: &SuspendInfo, scene_path: Option<&str>, snapshot: Val
         scene_path: scene_path.map(str::to_string),
         body_hash: Some(WireHash::of_bytes(snapshot.get().as_bytes())),
         head_hash: None,
+        missing_files: Some(missing_files),
         snapshot,
     };
     file.head_hash = Some(file.hash_of_head());
@@ -524,9 +537,10 @@ pub(crate) fn stage(
     path: &Path,
     info: &SuspendInfo,
     scene_path: Option<&str>,
+    missing_files: Vec<String>,
     snapshot: Value,
 ) -> Result<(Staged, u64), String> {
-    let text = encode(info, scene_path, snapshot);
+    let text = encode(info, scene_path, missing_files, snapshot);
     let hash = ludion_assets::content_hash(text.as_bytes());
     ludion_core::atomic::stage_durable(path, text)
         .map(|staged| (staged, hash))
@@ -617,18 +631,31 @@ pub(crate) struct Changed {
 }
 
 /// Reads the run at `path` for a resume and sets it aside, returning it with where it is parked.
-/// `Ok(None)` when there is no file. `between` runs after the read and before the rename: a test
-/// replaces the file there, as a sync program can.
+/// `Ok(None)` when there is no file. `missing` says why the run cannot load for want of files; such
+/// a run is refused before anything moves. `between` runs after the read and before the rename: a
+/// test replaces the file there, as a sync program can.
 pub(crate) fn claim(
     path: &Path,
     stamp: &BuildStamp,
     wait: &mut LockWait,
+    missing: impl FnOnce(&SavedRun) -> Option<String>,
     between: impl FnOnce(),
 ) -> Result<Option<(SavedRun, PathBuf)>, ClaimError> {
     // Read and checked first, so a file that is not resumed is not moved to find that out.
     let Some(saved) = read(path, stamp, wait).map_err(ClaimError::Read)? else {
         return Ok(None);
     };
+    if let Some(reason) = missing(&saved) {
+        return Err(ClaimError::Read(Box::new(Refusal {
+            info: Some(SuspendInfo {
+                refusal: Some(RefusalKind::MissingFiles),
+                ..saved.info
+            }),
+            kind: RefusalKind::MissingFiles,
+            reason,
+            keep_in_place: true,
+        })));
+    }
     // Consumed before the restore: a failed delete after it cannot then give a second resume.
     backup_stale_resuming(path).map_err(|error| ClaimError::Park {
         reason: format!(
@@ -715,6 +742,8 @@ pub(crate) struct SavedRun {
     pub snapshot: Value,
     /// The content hash of the whole file.
     pub hash: u64,
+    /// The drawn files the run was already without when it was written, if the file says.
+    pub missing_files: Option<Vec<String>>,
 }
 
 /// Why a suspended run is not offered or resumed.
@@ -725,8 +754,8 @@ pub(crate) struct Refusal {
     pub kind: RefusalKind,
     /// Player-readable.
     pub reason: String,
-    /// The bytes may be a good run (a newer format, or a read that gave none), so a resume leaves
-    /// the file where it is.
+    /// The bytes may be a good run (a newer format, a read that gave none, or files missing beside
+    /// it), so a resume leaves the file where it is.
     pub keep_in_place: bool,
 }
 
@@ -806,6 +835,7 @@ pub(crate) fn read(
             frame,
             snapshot,
             hash: ludion_assets::content_hash(text.as_bytes()),
+            missing_files: file.missing_files,
         })),
         Err(mut refused) => {
             refused.info = Some(SuspendInfo {
@@ -982,7 +1012,7 @@ mod tests {
             refusal: None,
         };
         let snapshot = json!({ "frame": 8, "input": {"held": 1}, "pending_input": [1], "rng": 3 });
-        std::fs::write(&path, encode(&info, None, snapshot.clone())).unwrap();
+        std::fs::write(&path, encode(&info, None, Vec::new(), snapshot.clone())).unwrap();
         let saved = read(&path, &here, &mut LockWait::default())
             .unwrap()
             .unwrap();
@@ -999,11 +1029,12 @@ mod tests {
         assert_eq!(foreign.kind, RefusalKind::OtherBuild);
         assert!(!foreign.keep_in_place);
 
-        std::fs::write(&path, encode(&info, None, json!({ "rng": 3 }))).unwrap();
+        std::fs::write(&path, encode(&info, None, Vec::new(), json!({ "rng": 3 }))).unwrap();
         let reason = refused(&here).reason;
         assert!(reason.contains("no frame"), "{reason}");
 
-        let newer = encode(&info, None, snapshot).replacen("\"format\":1", "\"format\":2", 1);
+        let newer =
+            encode(&info, None, Vec::new(), snapshot).replacen("\"format\":1", "\"format\":2", 1);
         std::fs::write(&path, newer).unwrap();
         let newer = refused(&here);
         assert!(newer.reason.contains("newer version"), "{}", newer.reason);
@@ -1038,6 +1069,7 @@ mod tests {
             scene_path: None,
             body_hash: None,
             head_hash: None,
+            missing_files: None,
             snapshot: to_raw_value(&json!({})).unwrap(),
         };
         assert_eq!(file.hash_of_head().to_string(), "a8ed7ab252d0af70");
