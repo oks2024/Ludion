@@ -1010,11 +1010,7 @@ pub(super) fn unknown_newer_format(path: &Path) {
 
 #[test]
 fn a_reshaped_newer_disk_slot_is_refused_as_newer() {
-    refused_load_leaves_the_world_alone(
-        "disk-reshaped",
-        RefusalKind::OtherBuild,
-        unknown_newer_format,
-    );
+    a_newer_disk_slot_stays("disk-reshaped", unknown_newer_format);
 }
 
 #[test]
@@ -1202,7 +1198,65 @@ fn a_garbled_file_is_refused_and_backed_up() {
 
 #[test]
 fn a_newer_format_file_is_refused_as_another_build() {
-    refused_load_leaves_the_world_alone("disk-newer", RefusalKind::OtherBuild, newer_format);
+    a_newer_disk_slot_stays("disk-newer", newer_format);
+}
+
+/// A newer version's `checkpoint.json` keeps its name through boots and loads; the first write or
+/// discard moves it aside.
+fn a_newer_disk_slot_stays(label: &str, spoil: fn(&Path)) {
+    let dir = fresh_dir(label);
+    persist_a(&dir);
+    let file = checkpoint_file(&dir);
+    spoil(&file);
+    let newer = std::fs::read(&file).unwrap();
+    let stays = |engine: &Engine, when: &str| {
+        let at = format!("{label}, {when}");
+        assert_eq!(std::fs::read(&file).ok().as_ref(), Some(&newer), "{at}");
+        assert!(backups(&dir).is_empty(), "{at}");
+        let held = checkpoints(engine);
+        assert!(held.disk().is_none(), "{at}");
+        assert_eq!(held.disk_refusal(), Some(RefusalKind::OtherBuild), "{at}");
+        let error = held.disk_error().expect("refused");
+        assert_eq!(error.code, code::CHECKPOINT_DISK_LOAD_REFUSED, "{at}");
+        let words = "newer version; it was left in place; the next persist or discard moves it \
+                     aside first";
+        assert!(error.message.contains(words), "{at}: {}", error.message);
+    };
+
+    stays(&boot(persisting(&dir, script(&[]))), "first boot");
+    let mut engine = boot(persisting(&dir, script(&[])));
+    stays(&engine, "second boot");
+    ask(&mut engine, |c| c.load_disk());
+    assert_eq!(refused_kind(&engine), RefusalKind::OtherBuild, "{label}");
+    stays(&engine, "load_disk");
+
+    ask(&mut engine, |c| c.capture("a"));
+    ask(&mut engine, |c| c.persist("a"));
+    assert_eq!(
+        backup_contents(&file),
+        std::slice::from_ref(&newer),
+        "{label}"
+    );
+    assert!(checkpoints(&engine).disk_error().is_none(), "{label}");
+    assert!(
+        checkpoints(&boot(persisting(&dir, script(&[]))))
+            .disk()
+            .is_some()
+    );
+
+    // A discard, of a file that turned newer after a good boot read.
+    let dir = fresh_dir(&format!("{label}-discard"));
+    persist_a(&dir);
+    let file = checkpoint_file(&dir);
+    let mut engine = boot(persisting(&dir, script(&[])));
+    spoil(&file);
+    let newer = std::fs::read(&file).unwrap();
+    ask(&mut engine, |c| c.load_disk());
+    assert_eq!(std::fs::read(&file).unwrap(), newer, "{label}");
+    assert!(checkpoints(&engine).disk().is_none(), "{label}");
+    ask(&mut engine, |c| c.discard_disk());
+    assert!(!file.exists(), "{label}");
+    assert_eq!(backup_contents(&file), [newer], "{label}");
 }
 
 fn boot_refuses(label: &str, kind: RefusalKind, fragment: &str, spoil: impl Fn(&Path)) {
@@ -1257,16 +1311,6 @@ fn a_non_json_file_is_refused_at_boot() {
         RefusalKind::Unreadable,
         "unreadable",
         not_json,
-    );
-}
-
-#[test]
-fn a_newer_format_file_is_refused_at_boot() {
-    boot_refuses(
-        "boot-newer",
-        RefusalKind::OtherBuild,
-        "newer version",
-        newer_format,
     );
 }
 

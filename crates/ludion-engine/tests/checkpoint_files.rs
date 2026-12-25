@@ -223,17 +223,32 @@ fn a_garbled_checkpoint_file_is_refused_and_backed_up() {
 }
 
 #[test]
-fn a_newer_format_checkpoint_file_is_refused_and_backed_up() {
-    refused_load("file-newer", RefusalKind::OtherBuild, newer_format);
+fn a_newer_format_checkpoint_file_stays_until_it_is_written_over() {
+    a_newer_file_stays("file-newer", newer_format);
 }
 
 #[test]
-fn a_reshaped_newer_checkpoint_file_is_refused_as_newer() {
-    refused_load(
-        "file-reshaped",
-        RefusalKind::OtherBuild,
-        unknown_newer_format,
-    );
+fn a_reshaped_newer_checkpoint_file_stays_until_it_is_written_over() {
+    a_newer_file_stays("file-reshaped", unknown_newer_format);
+}
+
+fn a_newer_file_stays(label: &str, spoil: fn(&Path)) {
+    let dir = fresh_dir(label);
+    write_one(&dir);
+    let path = file_path(&dir, "one");
+    spoil(&path);
+    let newer = std::fs::read(&path).unwrap();
+    let mut engine = boot(persisting(&dir, script(&[])));
+    ask(&mut engine, |c| c.load_file("one"));
+    assert_eq!(refused_kind(&engine), RefusalKind::OtherBuild, "{label}");
+    assert_eq!(std::fs::read(&path).unwrap(), newer, "{label}");
+    assert_eq!(listing(&dir), ["one.json"], "{label}");
+    let row = row(&engine, "one");
+    assert_eq!(row.refusal, Some(RefusalKind::OtherBuild), "{label}");
+
+    ask(&mut engine, |c| c.persist_file("one", "one"));
+    assert_eq!(backup_contents(&path), [newer], "{label}");
+    assert_eq!(listing(&dir).len(), 2, "{label}");
 }
 
 #[test]

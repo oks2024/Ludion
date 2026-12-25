@@ -430,9 +430,9 @@ pub mod code {
     /// `L4208` — the checkpoint disk slot or a checkpoint file could not be written or removed. The
     /// previous file stays (or is in its backup) and the next request retries. An error.
     pub const CHECKPOINT_DISK_WRITE_FAILED: DiagnosticCode = DiagnosticCode::new("L4208");
-    /// `L4209` — a disk checkpoint or checkpoint file was not loaded; it was backed up (or kept: at
-    /// boot for a named file, while a recording is open, or when the backup fails) and the world is
-    /// untouched. A warning.
+    /// `L4209` — a disk checkpoint or checkpoint file was not loaded; it was backed up (or kept: a
+    /// newer version's file, at boot for a named file, while a recording is open, or when the backup
+    /// fails) and the world is untouched. A warning.
     pub const CHECKPOINT_DISK_LOAD_REFUSED: DiagnosticCode = DiagnosticCode::new("L4209");
     /// `L4210` — a `checkpoint.*` command reached an engine that did not opt in with `.checkpoints()`.
     pub const CHECKPOINTS_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L4210");
@@ -6963,7 +6963,8 @@ At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the 
 written by a newer format or a different build (engine version, component or data schemas, projectile
 pool), does not match its `body_hash` checksum, holds an invalid name, or no longer restores
 cleanly (`load_disk` only). The file is renamed to
-`checkpoint.json.bak.<hash>` and `disk()` reads `None`, so a menu stops offering it; the world is
+`checkpoint.json.bak.<hash>` (a file of a newer format keeps its name, and the next write or discard
+moves it there first) and `disk()` reads `None`, so a menu stops offering it; the world is
 untouched. A file that cannot be read is left where it is, and the next write or discard moves it
 aside first (`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in
 place, and the next write retries it and writes nothing until it succeeds.
@@ -6975,13 +6976,13 @@ recording first (a replay never reads disk).
 `load_disk`, `Checkpoints::last_restore()` is `Refused` with the same `kind`.
 
 A checkpoint file (`save/checkpoints/<name>.json`) is refused by the same rules at
-`Checkpoints::load_file`, and renamed to `<name>.json.bak.<hash>` (if that fails, or the file cannot
-be read, it stays listed with its `refusal`). At boot it is only reported: the
-file is kept and `Checkpoints::files()` lists it with its `refusal`.
+`Checkpoints::load_file`, and renamed to `<name>.json.bak.<hash>` (a file of a newer format keeps
+its name; it stays listed with its `refusal`, as does one that cannot be renamed or read). At boot
+it is only reported: the file is kept and `Checkpoints::files()` lists it with its `refusal`.
 
 This is a **warning**.
 
-Fix: start a new game, or load the backup with the build that wrote it.",
+Fix: start a new game, or load the file or its backup with the build that wrote it.",
     },
     CodeEntry {
         code: code::CHECKPOINTS_NOT_ENABLED,

@@ -402,11 +402,12 @@ impl Checkpoints {
     /// store, so a later `restore(name)` works. The frame never moves back: a slot ahead of the live
     /// frame advances it. [`last_restore`](Checkpoints::last_restore) reports it. A refusal leaves
     /// the world untouched: a host that keeps no saves, a missing file, a store full of other
-    /// names (`L4201`), and while a recording is open (`L4209`, the file kept). A garbled or newer
-    /// file, one from another build, or one that no longer restores cleanly is `L4209` too, and the
-    /// file is renamed to `checkpoint.json.bak.<hash>`, or left in place until a later write can
-    /// back it up. The last `restore`/`load_disk`/`load_file`
-    /// in a frame wins.
+    /// names (`L4201`), and while a recording is open (`L4209`, the file kept). A garbled file, one
+    /// from another build, or one that no longer restores cleanly is `L4209` too, and the file is
+    /// renamed to `checkpoint.json.bak.<hash>`, or left in place until a later write can back it
+    /// up. A file of a newer format is `L4209` and keeps its name; the next
+    /// [`persist`](Checkpoints::persist) or [`discard_disk`](Checkpoints::discard_disk) moves it to
+    /// that backup first. The last `restore`/`load_disk`/`load_file` in a frame wins.
     pub fn load_disk(&mut self) {
         self.restore = Some(RestoreRequest::Disk);
     }
@@ -469,6 +470,7 @@ impl Checkpoints {
     /// that slot's name (`L4201` when full); a file of the live world leaves the store alone.
     /// Refusals follow [`load_disk`](Checkpoints::load_disk), with a backup named
     /// `<file>.json.bak.<hash>`, and [`last_restore`](Checkpoints::last_restore) names the file.
+    /// A file of a newer format stays listed under its name; the next write to it backs it up.
     /// The last `restore`/`load_disk`/`load_file` in a frame wins.
     pub fn load_file(&mut self, file: impl Into<String>) {
         self.restore = Some(RestoreRequest::File(file.into()));
@@ -718,11 +720,16 @@ struct DiskRefusal {
     header: Option<CheckpointFileHeader>,
     /// The error of a read that gave no bytes.
     unread: Option<std::io::Error>,
+    /// The format is a newer version's: that version reads the file again if it keeps its name.
+    newer: bool,
 }
 
 impl DiskRefusal {
     /// What a load does with the refused file.
     fn backup(self) -> DiskBackup {
+        if self.newer {
+            return DiskBackup::Defer;
+        }
         self.unread.map_or(DiskBackup::Make, DiskBackup::Unread)
     }
 }
@@ -732,6 +739,8 @@ enum DiskBackup {
     /// Nothing: the file is not at fault.
     Keep,
     Make,
+    /// A newer version's file keeps its name: the next write to it backs it up.
+    Defer,
     /// The file could not be read: the next write to it backs it up.
     Unread(std::io::Error),
 }
@@ -742,6 +751,7 @@ fn unreadable(reason: String) -> Box<DiskRefusal> {
         reason,
         header: None,
         unread: None,
+        newer: false,
     })
 }
 
@@ -774,6 +784,7 @@ fn read_envelope(
             reason: newer(&label),
             header: None,
             unread: None,
+            newer: true,
         }),
         _ => unreadable(format!("{label} is unreadable: {e}")),
     })
@@ -809,7 +820,8 @@ fn check_envelope(
         summary: file.summary.clone(),
         build: header_build(&file.build),
     };
-    let refusal = if file.format > CHECKPOINT_FORMAT {
+    let from_newer = file.format > CHECKPOINT_FORMAT;
+    let refusal = if from_newer {
         Err((RefusalKind::OtherBuild, newer(&label)))
     } else {
         accept_build(&file.build, current, drift).and_then(|differs| {
@@ -834,6 +846,7 @@ fn check_envelope(
             reason,
             header: Some(header),
             unread: None,
+            newer: from_newer,
         })),
     }
 }
@@ -897,6 +910,7 @@ fn read_slot(
             reason: format!("{} is unreadable: {e}", target.label()),
             header: Some(header),
             unread: None,
+            newer: false,
         })),
     }
 }
@@ -1182,9 +1196,12 @@ impl Engine {
                         code::CHECKPOINT_DISK_LOAD_REFUSED,
                         format!("{} was not loaded: {}", target.label(), refused.reason),
                     )
-                    .with_help(
-                        "the file is kept; `discard_file` removes it, and `load_file` backs it up",
-                    );
+                    .with_help(if refused.newer {
+                        "the file is kept; `discard_file` removes it, and the next write to it \
+                         moves it aside first"
+                    } else {
+                        "the file is kept; `discard_file` removes it, and `load_file` backs it up"
+                    });
                     self.announce(diagnostic);
                     (Some(refused.kind), refused.header)
                 }
@@ -2368,9 +2385,10 @@ impl Engine {
 
     /// Reports a disk file that cannot be used as an `L4209` on both sinks. With
     /// [`DiskBackup::Make`] it is renamed to `<file>.bak.<hash>` and leaves `disk()` or `files()`;
-    /// when that fails, or the file could not be read, it is left in place, a named file stays
-    /// listed with its refusal, and the next write backs it up. [`DiskBackup::Keep`] keeps the
-    /// file. Returns the reason, which says so when the file was left unbacked.
+    /// when that fails, the file could not be read, or with [`DiskBackup::Defer`], it is left in
+    /// place, a named file stays listed with its refusal, and the next write backs it up.
+    /// [`DiskBackup::Keep`] keeps the file. Returns the reason, which says so when the file was
+    /// left unbacked.
     fn reject_disk_file(
         &mut self,
         target: &DiskTarget,
@@ -2379,9 +2397,10 @@ impl Engine {
         backup: DiskBackup,
     ) -> String {
         let mut reason = reason;
+        let defer = matches!(backup, DiskBackup::Defer);
         let (mut pending, unread) = match backup {
             DiskBackup::Keep => (None, None),
-            DiskBackup::Make => (Some(BackupMode::Move), None),
+            DiskBackup::Make | DiskBackup::Defer => (Some(BackupMode::Move), None),
             DiskBackup::Unread(error) => (Some(BackupMode::Move), Some(error)),
         };
         let wanted = pending.is_some();
@@ -2389,22 +2408,32 @@ impl Engine {
         let mut blocked = None;
         let mut deferred = false;
         if wanted {
-            let path = target.path(self.save_root());
-            match backup_at_load(&path, &mut pending, unread) {
-                Ok(name) => kept = name,
-                Err(error) if error.deferred => {
-                    deferred = true;
-                    reason = format!(
-                        "{reason}; it was left in place, and the next write to it moves it aside \
-                         before writing"
-                    );
-                }
-                Err(error) => {
-                    reason = format!(
-                        "{reason}; the file could not be backed up ({error}), so it was left in \
-                         place"
-                    );
-                    blocked = Some(error.blocked);
+            if defer {
+                deferred = true;
+                let next = match target {
+                    DiskTarget::Continue => "persist or discard",
+                    DiskTarget::File(_) => "write to it",
+                };
+                reason =
+                    format!("{reason}; it was left in place; the next {next} moves it aside first");
+            } else {
+                let path = target.path(self.save_root());
+                match backup_at_load(&path, &mut pending, unread) {
+                    Ok(name) => kept = name,
+                    Err(error) if error.deferred => {
+                        deferred = true;
+                        reason = format!(
+                            "{reason}; it was left in place, and the next write to it moves it \
+                             aside before writing"
+                        );
+                    }
+                    Err(error) => {
+                        reason = format!(
+                            "{reason}; the file could not be backed up ({error}), so it was left \
+                             in place"
+                        );
+                        blocked = Some(error.blocked);
+                    }
                 }
             }
             match target {
