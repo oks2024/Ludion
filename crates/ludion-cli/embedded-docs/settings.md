@@ -84,6 +84,9 @@ Unset optional fields are omitted. The writer is canonical (stable order, shorte
 
 ## Rules
 
+- **Checksum.** Line 1 is `# checksum: <hash>`. A file that does not match it loads what can be read,
+  warns (`L4344`) and is copied to `.bak.<hash>` before the next `save()`. To edit by hand, delete that
+  line; a file without it (a tool may drop it) loads unchecked and gets a new one at the next save.
 - **Lenient load, never a refused boot.** A missing file is defaults, silently. A file that cannot be
   honored (bad YAML, bad envelope `L1700`, a newer `format`) is renamed `settings.yaml.bak.<hash>` and
   defaults apply with one `L4340`. A file that cannot be read stays where it is at load; the next

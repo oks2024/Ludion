@@ -264,7 +264,10 @@ dropped the same way, and the warning names both actions and the input). `save()
 
 **Saving.** `Engine::builder().persist_input_bindings()` (with `input_actions()`; `ludion::run` sets it)
 stores the overrides in `<save_root>/save/input-bindings.yaml` (`format: 1`, `kind: input-bindings`, the
-`InputBindingsDoc` body). `actions.save()` writes it at the frame boundary; nothing else does, and a write
+`InputBindingsDoc` body) under a `# checksum: <hash>` first line. A file that does not match it loads
+what can be read, warns (`L4344`) and is copied to `.bak.<hash>` before the next save; to edit by hand,
+delete that line (a file without it loads unchecked). `actions.save()` writes it at the frame
+boundary; nothing else does, and a write
 failure is a non-fatal `L4278` (read it with `engine.input_bindings_save_error()`). The boot read is lenient
 and the game always boots: a bad action is dropped with `L4273`/`L4274` and the rest applies; a file that
 cannot be honored (`L1636` envelope, bad YAML, a newer `format`) is renamed to

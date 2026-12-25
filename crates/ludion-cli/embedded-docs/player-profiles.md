@@ -159,11 +159,17 @@ data-doc uses, with `kind: profile`. A profile type with a top-level `format` or
 refused when the engine is built (`L1257`) — rename it:
 
 ```yaml
+# checksum: fe8ca1a23bc30398
 format: 1
 kind: profile
 unlocked_crossbow: true
 runs: 7
 ```
+
+A file that does not match its first line (edited, cut short, damaged) loads what can be read, reports
+`ProfileMigrationEntry::ChecksumMismatch` (`L4344`), and is copied to `.bak.<hash>` before the next
+save. To edit by hand without the report, delete that line. A tool that rewrites the file may drop it:
+the file then loads unchecked and the next save writes a new one.
 
 `profile` is an **engine-owned** kind: the content-root doc walk and `--check-docs` skip it (the profile
 loader owns it, exactly as the asset cache owns `mesh`/`voxel`), so a game with a saved profile beside

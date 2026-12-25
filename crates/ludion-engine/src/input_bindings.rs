@@ -17,7 +17,8 @@ use ludion_sim::actions::{Actions, InputBindingsDoc};
 use serde_json::Value;
 
 use crate::player_profile::{
-    BackupMode, LockWait, PlayerFile, Seen, backup_at_load, read_player_file,
+    BackupMode, Checksum, LockWait, PlayerFile, Seen, backup_at_load, check_checksum,
+    checksum_diagnostic, read_player_file,
 };
 
 /// The document `format:` this build reads and writes; a newer file is backed up and defaulted, so
@@ -35,8 +36,8 @@ pub(crate) const INPUT_BINDINGS_PATH: &str = "save/input-bindings.yaml";
 /// `L4277`.
 ///
 /// The [`BackupMode`] is `Some` when `settle_backup` must succeed before anything replaces what is
-/// at `path`, because nothing there has been read: no file, or a bad one that was moved aside or
-/// could not be.
+/// at `path`: nothing there has been read (no file, or a bad one that was moved aside or could not
+/// be), or the file does not match its checksum, so it is copied first.
 pub(crate) fn load(
     path: &Path,
     seen: &mut Seen,
@@ -52,6 +53,10 @@ pub(crate) fn load(
         PlayerFile::Text(text) => match parse(&text) {
             Ok(doc) => {
                 seen.read(Some(text.as_bytes()));
+                if check_checksum(&text) == Checksum::Mismatch {
+                    let diagnostic = checksum_diagnostic("input-bindings.yaml");
+                    return (doc, vec![diagnostic], Some(BackupMode::Copy));
+                }
                 return (doc, Vec::new(), None);
             }
             Err(reason) => reason,

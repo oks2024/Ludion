@@ -714,6 +714,9 @@ pub mod code {
     pub const SETTINGS_VALUE_CLAMPED: DiagnosticCode = DiagnosticCode::new("L4342");
     /// `L4343` — the settings file could not be written at a frame boundary.
     pub const SETTINGS_SAVE_FAILED: DiagnosticCode = DiagnosticCode::new("L4343");
+    /// `L4344` — a player profile, settings or input bindings file does not match its checksum
+    /// line; what could be read was loaded.
+    pub const PLAYER_SAVE_CHECKSUM_MISMATCH: DiagnosticCode = DiagnosticCode::new("L4344");
     /// `L4350` — `sequences::play` named a document no loaded `kind: sequence` defines.
     pub const SEQUENCE_UNKNOWN: DiagnosticCode = DiagnosticCode::new("L4350");
     /// `L4351` — `sequences::play` bound a role the document does not declare, or bound one twice.
@@ -6733,6 +6736,19 @@ to a hidden `.tmp` sibling and renamed, so the previous whole file stays on disk
 still apply to this session.
 
 Fix: make `save/` writable and call `save()` again.",
+    },
+    CodeEntry {
+        code: code::PLAYER_SAVE_CHECKSUM_MISMATCH,
+        severity: Severity::Warning,
+        title: "player save does not match its checksum",
+        explanation: "\
+A player file (`save/profile.yaml`, `save/settings.yaml` or `save/input-bindings.yaml`) starts with a
+`# checksum:` line that does not match the lines under it: it was edited by hand, cut short or
+damaged. What could be read was loaded, as from any such file, and the next save first keeps a copy
+of the file beside it (`<name>.bak.<hash>`). A host that keeps no saves writes nothing.
+
+Fix: if the loaded values are wrong, restore them from the backup or another copy. To edit the file
+by hand without this report, delete its first line; the next save writes a new one.",
     },
     CodeEntry {
         code: code::PROFILE_LOAD_FAILED,
@@ -16736,6 +16752,7 @@ mod tests {
         code::SETTINGS_KEY_DROPPED,
         code::SETTINGS_VALUE_CLAMPED,
         code::SETTINGS_SAVE_FAILED,
+        code::PLAYER_SAVE_CHECKSUM_MISMATCH,
         code::RUN_SAVE_WRITE_FAILED,
         code::RUN_SAVE_RESUME_REFUSED,
         code::RUN_RECORDING_FAILED,
@@ -17488,6 +17505,7 @@ mod tests {
             code::SETTINGS_KEY_DROPPED,
             code::SETTINGS_VALUE_CLAMPED,
             code::SETTINGS_SAVE_FAILED,
+            code::PLAYER_SAVE_CHECKSUM_MISMATCH,
             code::PROFILE_LOAD_FAILED,
             code::RUN_SAVE_WRITE_FAILED,
             code::RUN_SAVE_RESUME_REFUSED,

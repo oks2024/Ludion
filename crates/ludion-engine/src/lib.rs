@@ -418,6 +418,8 @@ pub use perf_live::{
     ProfileSamples, ProfileWindowData,
 };
 pub use playback_clock::ClockInstant;
+#[doc(hidden)]
+pub use player_profile::checksum_diagnostic;
 pub use player_profile::{Profile, ProfileLoad, ProfileSaveEntry};
 pub use post_lut::scene_lut_diagnostics;
 pub use prefab::{

@@ -5,7 +5,10 @@ use ludion_testkit::ScratchDir;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::player_profile::{backup_contents, block_temps, keeps_one_replaced_file, unblock_temps};
+use super::player_profile::{
+    assert_no_silent_cut, backup_contents, block_temps, keeps_one_replaced_file, unblock_temps,
+    without_line_one,
+};
 use crossbeam_channel::{bounded, unbounded};
 use ludion_core::audio::{AudioMessage, Bus, MixLayer};
 use ludion_core::time::FrameIndex;
@@ -1510,4 +1513,130 @@ fn the_window_mode_peek_waits_out_a_short_lock() {
     let mode = ludion_engine::settings_window_mode_at(&root);
     holder.join().unwrap();
     assert_eq!(mode, Some(WindowMode::Windowed));
+}
+
+// --- The checksum line -------------------------------------------------------------------------
+
+fn choose(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame == FrameIndex(0)
+        && let Some(settings) = world.resource_mut::<Settings>()
+    {
+        settings.request_bus_volume(Bus::Master, 0.35);
+        settings.request_bus_volume(Bus::Music, 0.65);
+        settings.request_quality(QualityPreset::Medium);
+        settings.request_anti_aliasing(AntiAliasing::Smaa);
+        settings.request_window_mode(WindowMode::BorderlessFullscreen);
+        settings.save();
+    }
+}
+
+/// Writes a sample through the engine and returns the file's text.
+fn written_sample(root: &Path) -> String {
+    let mut engine = Engine::builder()
+        .save_root(root)
+        .system("choose", choose)
+        .persist_settings()
+        .build()
+        .unwrap();
+    engine.advance_live();
+    std::fs::read_to_string(file(root)).unwrap()
+}
+
+fn persisting(root: &Path) -> Engine {
+    Engine::builder()
+        .save_root(root)
+        .persist_settings()
+        .build()
+        .unwrap()
+}
+
+fn save_settings(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Settings>()
+        .unwrap()
+        .save();
+    engine.advance_live();
+}
+
+fn warned(engine: &Engine) -> usize {
+    let warnings = engine.boot_warnings().iter();
+    warnings.filter(|w| w.message.contains("checksum")).count()
+}
+
+#[test]
+fn no_cut_of_the_settings_is_silent() {
+    let root = scratch("cuts");
+    let full = written_sample(&root);
+    assert_no_silent_cut(&file(&root), full.as_bytes(), || {
+        let mut engine = persisting(&root);
+        let reported = !engine.boot_warnings().is_empty();
+        save_settings(&mut engine);
+        reported
+    });
+}
+
+#[test]
+fn settings_without_a_good_checksum_line_are_never_refused() {
+    let root = scratch("sum-lines");
+    let full = written_sample(&root);
+    let body = without_line_one(&full);
+    for (text, want) in [
+        (full.clone(), 0),
+        (full.replace('\n', "\r\n"), 0),
+        (body.to_string(), 0),
+        (format!("# a note\n{body}"), 0),
+        (format!("# checksum: nonsense\n{body}"), 1),
+    ] {
+        std::fs::write(file(&root), &text).unwrap();
+        let engine = persisting(&root);
+        let view = engine.world().resource::<SettingsView>().unwrap();
+        assert_eq!(view.volume(Bus::Music), 0.65, "{text}");
+        assert_eq!(warned(&engine), want, "{text}");
+        assert_eq!(engine.boot_warnings().len(), want, "{text}");
+    }
+}
+
+#[test]
+fn hand_edited_settings_are_reported_once_load_and_are_copied_at_the_save() {
+    let root = scratch("sum-edit");
+    let edited = written_sample(&root).replace("0.65", "0.25");
+    std::fs::write(file(&root), &edited).unwrap();
+
+    let mut engine = persisting(&root);
+    assert_eq!(warned(&engine), 1);
+    let view = engine.world().resource::<SettingsView>().unwrap();
+    assert_eq!(view.volume(Bus::Music), 0.25);
+    assert!(
+        backup_contents(&file(&root)).is_empty(),
+        "nothing moves at load"
+    );
+    save_settings(&mut engine);
+    save_settings(&mut engine);
+    assert_eq!(backup_contents(&file(&root)), [edited.into_bytes()]);
+    assert_eq!(warned(&persisting(&root)), 0);
+}
+
+#[test]
+fn a_recording_holds_the_settings_text_without_the_line() {
+    let root = scratch("sum-embedded");
+    written_sample(&root);
+    let mut engine = persisting(&root);
+    engine
+        .load_inline_scene("format: 1\nseed: 1\nentities: []\n")
+        .unwrap();
+    let replay = root.join("run.lrp");
+    record_session(&mut engine, &replay);
+    let bytes = std::fs::read(&replay).unwrap();
+    let header = ReplayReader::new(&bytes).unwrap().header().clone();
+    let carried = header.save_docs.get("settings").expect("carried");
+    assert!(carried.starts_with("format: 1\n"), "{carried}");
+}
+
+#[test]
+fn the_previous_reader_takes_settings_with_the_line() {
+    let root = scratch("sum-reader");
+    let full = written_sample(&root);
+    let read = |text: &str| ludion_scene::open_settings(text).expect("parses").fields;
+    assert_eq!(read(&full), read(without_line_one(&full)));
 }

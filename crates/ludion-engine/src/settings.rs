@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::player_profile::{
-    BackupMode, LockWait, PlayerFile, Seen, backup_at_load, read_player_file,
+    BackupMode, Checksum, LockWait, PlayerFile, Seen, backup_at_load, check_checksum,
+    checksum_diagnostic, read_player_file,
 };
 
 /// The settings document `format:` this build reads and writes; a newer file is backed up and
@@ -251,7 +252,8 @@ impl SettingsDoc {
 ///
 /// The [`BackupMode`] is `Some` when `settle_backup` must succeed before anything replaces what is
 /// at `path`: nothing there has been read (no file, or a bad one that was moved aside or could not
-/// be), or an unknown key was dropped, which a write would lose, so the file is copied first.
+/// be), or an unknown key was dropped or the file does not match its checksum, so it is copied
+/// first.
 pub(crate) fn load(
     path: &Path,
     seen: &mut Seen,
@@ -267,7 +269,12 @@ pub(crate) fn load(
         PlayerFile::Text(text) => match parse(&text, &mut diagnostics) {
             Ok((doc, dropped_key)) => {
                 seen.read(Some(text.as_bytes()));
-                return (doc, diagnostics, dropped_key.then_some(BackupMode::Copy));
+                let damaged = check_checksum(&text) == Checksum::Mismatch;
+                if damaged {
+                    diagnostics.push(checksum_diagnostic("settings.yaml"));
+                }
+                let copy = dropped_key || damaged;
+                return (doc, diagnostics, copy.then_some(BackupMode::Copy));
             }
             Err(reason) => reason,
         },

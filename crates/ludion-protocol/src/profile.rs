@@ -36,8 +36,9 @@ impl ProfileMigration {
 /// One change the lenient profile migration made while loading a saved profile.
 ///
 /// The two `Fields…` variants are informational field drift (no diagnostic code); [`Reset`] is the
-/// backup-and-default path and carries [`code`](ProfileMigrationEntry::code) `L1121`. Run
-/// `ludion explain L1121` for the full explanation.
+/// backup-and-default path and carries [`code`](ProfileMigrationEntry::code) `L1121`, and
+/// [`ChecksumMismatch`](ProfileMigrationEntry::ChecksumMismatch) reports a damaged or edited file
+/// that loaded. Run `ludion explain` on the code for the full explanation.
 ///
 /// [`Reset`]: ProfileMigrationEntry::Reset
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -69,17 +70,25 @@ pub enum ProfileMigrationEntry {
         /// Why the file could not be honored (the envelope/deserialize/version failure text).
         reason: String,
     },
+    /// The saved file does not match its checksum line: it was edited, cut short or damaged. What
+    /// could be read was loaded, and a persisting host copies the file to a backup before the next
+    /// save.
+    ChecksumMismatch,
 }
 
 impl ProfileMigrationEntry {
     /// The diagnostic code for this entry, or `None` for the informational field-drift variants.
     ///
-    /// Only [`Reset`](ProfileMigrationEntry::Reset) — the backup-and-default path — carries a code an
-    /// agent can pass to `ludion explain`; filling and dropping fields are lossless migration steps,
-    /// not failures, and have none.
+    /// [`Reset`](ProfileMigrationEntry::Reset) and
+    /// [`ChecksumMismatch`](ProfileMigrationEntry::ChecksumMismatch) carry a code an agent can pass
+    /// to `ludion explain`; filling and dropping fields are lossless migration steps, not failures,
+    /// and have none.
     pub fn code(&self) -> Option<&'static str> {
         match self {
             ProfileMigrationEntry::Reset { .. } => Some(code::PROFILE_LOAD_FAILED.as_str()),
+            ProfileMigrationEntry::ChecksumMismatch => {
+                Some(code::PLAYER_SAVE_CHECKSUM_MISMATCH.as_str())
+            }
             ProfileMigrationEntry::FieldsDefaulted { .. }
             | ProfileMigrationEntry::FieldsDropped { .. } => None,
         }
@@ -124,5 +133,9 @@ mod tests {
         assert_eq!(report.entries[0].code(), None);
         assert_eq!(report.entries[1].code(), None);
         assert_eq!(report.entries[2].code(), Some("L1121"));
+        assert_eq!(
+            ProfileMigrationEntry::ChecksumMismatch.code(),
+            Some(code::PLAYER_SAVE_CHECKSUM_MISMATCH.as_str())
+        );
     }
 }

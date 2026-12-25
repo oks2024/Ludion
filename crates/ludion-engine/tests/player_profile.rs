@@ -11,6 +11,7 @@ use ludion_engine::{
 };
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::profile::ProfileMigrationEntry;
+use ludion_protocol::replay::ReplayReader;
 use ludion_protocol::{Command, ResponseBody};
 use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
@@ -606,7 +607,8 @@ fn persistence_enabled_writes_canonical_idempotent_bytes_that_round_trip() {
     let path = dir.join("save/profile.yaml");
     let first = std::fs::read_to_string(&path).expect("persistence wrote the file");
     assert_eq!(
-        first, "format: 1\nkind: profile\nunlocked_crossbow: true\nruns: 42\n",
+        without_line_one(&first),
+        "format: 1\nkind: profile\nunlocked_crossbow: true\nruns: 42\n",
         "the file holds canonical profile bytes (envelope + schema-order fields)"
     );
 
@@ -1013,7 +1015,7 @@ fn a_save_over_a_refused_profile_waits_for_its_backup() {
     assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
-        written.starts_with("format: 1\nkind: profile\n"),
+        without_line_one(&written).starts_with("format: 1\nkind: profile\n"),
         "{written}"
     );
     assert!(engine.profile_save_error().is_none());
@@ -1051,7 +1053,8 @@ fn a_reload_of_a_good_profile_drops_the_pending_backup() {
     std::fs::remove_dir(&backup).unwrap();
     save_now(&mut engine);
 
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(without_line_one(&written), UNLOCKED_V1);
     assert!(engine.profile_save_error().is_none());
     let names: Vec<_> = std::fs::read_dir(dir.join("save"))
         .unwrap()
@@ -1127,7 +1130,7 @@ fn a_profile_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
     assert_backed_up(&file, UNLOCKED_V1.as_bytes());
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
-        written.starts_with("format: 1\nkind: profile\n"),
+        without_line_one(&written).starts_with("format: 1\nkind: profile\n"),
         "{written}"
     );
 }
@@ -1800,4 +1803,216 @@ fn a_start_gives_up_on_a_lock_that_stays_and_leaves_the_file() {
     holder.join().unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
     assert!(backup_contents(&file).is_empty());
+}
+
+// --- The checksum line -------------------------------------------------------------------------
+
+/// The cuts of `full` at `path` that load without a report, or whose bytes the next save loses.
+/// `load_and_save` boots on the file, saves once and says whether anything was reported.
+pub(super) fn assert_no_silent_cut(
+    path: &Path,
+    full: &[u8],
+    mut load_and_save: impl FnMut() -> bool,
+) {
+    let mut silent = Vec::new();
+    for len in 0..full.len() {
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &full[..len]).unwrap();
+        let reported = load_and_save();
+        if !reported
+            || !backup_contents(path)
+                .iter()
+                .any(|held| held == &full[..len])
+        {
+            silent.push(len);
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "{} of {} cuts are silent, after bytes {silent:?}",
+        silent.len(),
+        full.len()
+    );
+}
+
+/// The samples a previous build reads: the file as written, and without its first line.
+pub(super) fn without_line_one(text: &str) -> &str {
+    let (first, rest) = text.split_once('\n').unwrap();
+    assert!(first.starts_with("# checksum: "), "{text}");
+    rest
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+struct Audio {
+    volume: u32,
+    muted: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+struct Sample {
+    runs: u32,
+    coins: u64,
+    title: String,
+    audio: Audio,
+    deaths: u32,
+}
+
+fn sample() -> Sample {
+    Sample {
+        runs: 133,
+        coins: 90210,
+        title: "Diver of the deep".into(),
+        audio: Audio {
+            volume: 85,
+            muted: true,
+        },
+        deaths: 47,
+    }
+}
+
+fn sample_game(root: &Path, persist: bool) -> Engine {
+    let builder = Engine::builder().profile::<Sample>().project_root(root);
+    let builder = if persist {
+        builder.persist_profile()
+    } else {
+        builder
+    };
+    builder.build().expect("boots")
+}
+
+fn held(engine: &Engine) -> Sample {
+    engine
+        .world()
+        .resource::<Profile<Sample>>()
+        .unwrap()
+        .get()
+        .clone()
+}
+
+fn save_sample(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Profile<Sample>>()
+        .unwrap()
+        .save();
+    engine.advance_live();
+}
+
+/// Writes the sample through the engine and returns the file's text.
+fn written_sample(dir: &Path) -> String {
+    let mut engine = sample_game(dir, true);
+    *engine
+        .world_mut()
+        .resource_mut::<Profile<Sample>>()
+        .unwrap()
+        .get_mut() = sample();
+    save_sample(&mut engine);
+    std::fs::read_to_string(dir.join("save/profile.yaml")).unwrap()
+}
+
+/// The report's entry kinds, as serialized.
+fn kinds(engine: &Engine) -> Vec<String> {
+    let value = serde_json::to_value(engine.profile_migration()).unwrap();
+    let entries = value["entries"].as_array().cloned().unwrap_or_default();
+    entries
+        .iter()
+        .map(|entry| entry["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn no_cut_of_a_profile_is_silent() {
+    let dir = fresh_dir("cuts");
+    let full = written_sample(&dir);
+    assert_no_silent_cut(&dir.join("save/profile.yaml"), full.as_bytes(), || {
+        let mut engine = sample_game(&dir, true);
+        let reported = !engine.profile_migration().is_clean();
+        save_sample(&mut engine);
+        reported
+    });
+}
+
+#[test]
+fn a_profile_without_a_good_checksum_line_is_never_refused() {
+    let dir = fresh_dir("sum-lines");
+    let full = written_sample(&dir);
+    let body = without_line_one(&full);
+    let path = dir.join("save/profile.yaml");
+    for (text, want) in [
+        (full.clone(), &[][..]),
+        (full.replace('\n', "\r\n"), &[]),
+        (body.to_string(), &[]),
+        (format!("# a note\n{body}"), &[]),
+        (
+            format!("# checksum: nonsense\n{body}"),
+            &["checksum_mismatch"],
+        ),
+        (format!("# checksum:\n{body}"), &["checksum_mismatch"]),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let engine = sample_game(&dir, true);
+        assert_eq!(held(&engine), sample(), "{text}");
+        assert_eq!(kinds(&engine), want, "{text}");
+    }
+}
+
+#[test]
+fn a_hand_edited_profile_is_reported_once_loads_and_is_copied_at_the_save() {
+    let dir = fresh_dir("sum-edit");
+    let edited = written_sample(&dir).replace("runs: 133", "runs: 400");
+    let path = dir.join("save/profile.yaml");
+    std::fs::write(&path, &edited).unwrap();
+
+    let mut reader = sample_game(&dir, false);
+    assert_eq!(kinds(&reader), ["checksum_mismatch"]);
+    save_sample(&mut reader);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    assert!(backup_contents(&path).is_empty(), "it writes nothing");
+
+    let mut engine = sample_game(&dir, true);
+    assert_eq!(kinds(&engine), ["checksum_mismatch"]);
+    assert_eq!(held(&engine).runs, 400);
+    assert!(backup_contents(&path).is_empty(), "nothing moves at load");
+    save_sample(&mut engine);
+    save_sample(&mut engine);
+    assert_eq!(backup_contents(&path), [edited.into_bytes()]);
+
+    let engine = sample_game(&dir, true);
+    assert!(kinds(&engine).is_empty(), "{:?}", kinds(&engine));
+    assert_eq!(held(&engine).runs, 400);
+}
+
+#[test]
+fn a_recording_and_a_snapshot_hold_the_profile_text_without_the_line() {
+    let dir = fresh_dir("sum-embedded");
+    written_sample(&dir);
+    let mut engine = sample_game(&dir, true);
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    let replay = dir.join("run.lrp");
+    engine
+        .set_recording(std::fs::File::create(&replay).unwrap())
+        .unwrap();
+    engine.advance_live();
+    engine.stop_recording().unwrap();
+    let bytes = std::fs::read(&replay).unwrap();
+    let header = ReplayReader::new(&bytes).unwrap().header().clone();
+    let carried = header.profile.expect("carried");
+    assert!(carried.starts_with("format: 1\n"), "{carried}");
+    let snapshot = match engine.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let text = snapshot["profile"].as_str().expect("the profile text");
+    assert!(text.starts_with("format: 1\n"), "{text}");
+}
+
+#[test]
+fn the_previous_reader_takes_a_profile_with_the_line() {
+    let dir = fresh_dir("sum-reader");
+    let full = written_sample(&dir);
+    let read = |text: &str| ludion_scene::open_profile(text).expect("parses").fields;
+    assert_eq!(read(&full), read(without_line_one(&full)));
 }

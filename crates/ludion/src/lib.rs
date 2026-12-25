@@ -2143,6 +2143,9 @@ fn report_profile_migration(engine: &ludion_engine::Engine) {
             ProfileMigrationEntry::Reset { backup, reason } => {
                 console::error_line(profile_reset_diagnostic(backup, reason));
             }
+            ProfileMigrationEntry::ChecksumMismatch => {
+                console::error_line(ludion_engine::checksum_diagnostic("profile.yaml"));
+            }
         }
     }
 }

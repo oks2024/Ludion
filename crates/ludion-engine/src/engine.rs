@@ -5785,7 +5785,7 @@ impl Engine {
             &path,
             &mut self.input_bindings_backup,
             &mut self.input_bindings_seen,
-            text,
+            &text,
             &SaveWording {
                 what: "input bindings",
                 was: "they were",
@@ -6072,7 +6072,7 @@ impl Engine {
             &path,
             &mut self.settings_backup,
             &mut self.settings_seen,
-            self.settings.emit(),
+            &self.settings.emit(),
             &SaveWording {
                 what: "player settings",
                 was: "they were",

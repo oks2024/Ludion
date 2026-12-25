@@ -4,7 +4,10 @@
 //! installs them from there and never reads or writes the file, and a restore reverts to the
 //! at-start overrides.
 
-use super::player_profile::{backup_contents, block_temps, keeps_one_replaced_file, unblock_temps};
+use super::player_profile::{
+    assert_no_silent_cut, backup_contents, block_temps, keeps_one_replaced_file, unblock_temps,
+    without_line_one,
+};
 use ludion_core::codes::code;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
@@ -193,7 +196,7 @@ fn a_captured_rebind_saves_and_a_rebuilt_engine_loads_it() {
     assert!(engine.input_bindings_save_error().is_none());
     let text = file_text(&root);
     assert!(
-        text.starts_with("format: 1\nkind: input-bindings\n"),
+        without_line_one(&text).starts_with("format: 1\nkind: input-bindings\n"),
         "{text}"
     );
     assert!(text.contains("scan:"), "{text}");
@@ -1978,4 +1981,96 @@ fn a_new_binding_still_held_stays_latched_across_a_restore() {
             assert_eq!(step_reads(&mut restored), expected, "{case}, tick {tick}");
         }
     }
+}
+
+// --- The checksum line -------------------------------------------------------------------------
+
+const TWO_OVERRIDES: &str =
+    "  scan:\n    - key: K\n    - pad: left_shoulder\n  jump:\n    - key: J\n";
+
+/// Writes a sample through the engine and returns the file's text.
+fn written_sample(root: &Path) -> String {
+    write_file(root, &overrides_file(TWO_OVERRIDES));
+    let mut engine = booted(builder(root, true, false));
+    save_now(&mut engine);
+    file_text(root)
+}
+
+fn warned(engine: &Engine) -> usize {
+    let warnings = engine.boot_warnings().iter();
+    warnings.filter(|w| w.message.contains("checksum")).count()
+}
+
+#[test]
+fn no_cut_of_the_bindings_is_silent() {
+    let root = fresh_dir("cuts");
+    let full = written_sample(&root);
+    assert_no_silent_cut(&root.join(FILE), full.as_bytes(), || {
+        let mut engine = booted(builder(&root, true, false));
+        let reported = !engine.boot_warnings().is_empty() || !codes(&engine).is_empty();
+        save_now(&mut engine);
+        reported
+    });
+}
+
+#[test]
+fn bindings_without_a_good_checksum_line_are_never_refused() {
+    let root = fresh_dir("sum-lines");
+    let full = written_sample(&root);
+    let body = without_line_one(&full);
+    for (text, want) in [
+        (full.clone(), 0),
+        (full.replace('\n', "\r\n"), 0),
+        (body.to_string(), 0),
+        (format!("# a note\n{body}"), 0),
+        (format!("# checksum: nonsense\n{body}"), 1),
+    ] {
+        write_file(&root, &text);
+        let engine = booted(builder(&root, true, false));
+        assert_eq!(scan_key(&engine), Some(Key::K), "{text}");
+        assert_eq!(warned(&engine), want, "{text}");
+        assert_eq!(engine.boot_warnings().len(), want, "{text}");
+    }
+}
+
+#[test]
+fn hand_edited_bindings_are_reported_once_load_and_are_copied_at_the_save() {
+    let root = fresh_dir("sum-edit");
+    let edited = written_sample(&root).replace("key: K", "key: L");
+    write_file(&root, &edited);
+    let path = root.join(FILE);
+
+    let mut engine = booted(builder(&root, true, false));
+    assert_eq!(warned(&engine), 1);
+    assert_eq!(scan_key(&engine), Some(Key::L));
+    assert!(backup_contents(&path).is_empty(), "nothing moves at load");
+    save_now(&mut engine);
+    save_now(&mut engine);
+    assert_eq!(backup_contents(&path), [edited.into_bytes()]);
+    assert_eq!(warned(&booted(builder(&root, true, false))), 0);
+}
+
+#[test]
+fn a_recording_holds_the_bindings_text_without_the_line() {
+    let root = fresh_dir("sum-embedded");
+    written_sample(&root);
+    let mut engine = booted(builder(&root, true, false));
+    let replay = root.join("run.lrp");
+    record(&mut engine, &replay);
+    let bytes = std::fs::read(&replay).unwrap();
+    let header = ReplayReader::new(&bytes).unwrap().header().clone();
+    let carried = header.save_docs.get("input-bindings").expect("carried");
+    assert!(carried.starts_with("format: 1\n"), "{carried}");
+}
+
+#[test]
+fn the_previous_reader_takes_bindings_with_the_line() {
+    let root = fresh_dir("sum-reader");
+    let full = written_sample(&root);
+    let read = |text: &str| {
+        ludion_scene::open_input_bindings(text)
+            .expect("parses")
+            .fields
+    };
+    assert_eq!(read(&full), read(without_line_one(&full)));
 }

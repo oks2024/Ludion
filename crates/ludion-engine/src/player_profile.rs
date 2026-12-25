@@ -24,8 +24,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use ludion_core::codes::code;
+use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::World;
+use ludion_protocol::hash::WireHash;
 use ludion_protocol::profile::{ProfileMigration, ProfileMigrationEntry};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -223,8 +226,8 @@ enum ProfileSource {
     Default,
     /// The file existed and its `format`/`kind` envelope parsed with an acceptable version — hand its
     /// stripped field map to serde. A `from_value` failure here (a retyped field) triggers the
-    /// installer's own backup.
-    Fields(Value),
+    /// installer's own backup. `damaged` is a file that does not match its checksum.
+    Fields { fields: Value, damaged: bool },
     /// The file could not be honored at all (a bad envelope, an unreadable file, or a newer-than-
     /// engine `format`) and has already been backed up (or left in place with an empty `backup`) —
     /// load `P::default()` and report the reset.
@@ -384,7 +387,10 @@ fn resolve_profile_source(
         Ok(envelope) => {
             // A value the type then rejects is marked, and a due mark wins.
             seen.read(Some(text.as_bytes()));
-            ProfileSource::Fields(envelope.fields)
+            ProfileSource::Fields {
+                fields: envelope.fields,
+                damaged: check_checksum(&text) == Checksum::Mismatch,
+            }
         }
     }
 }
@@ -851,15 +857,64 @@ pub(crate) mod rename_fails {
     }
 }
 
-/// Writes `bytes` over `path` crash-durably, after [`Seen::settle`]. The new
-/// file is on disk before anything moves, so a write that cannot be made leaves the old one in
-/// place, and a rename that fails after the backup puts it back. A failure is returned as its
-/// diagnostic's message and help.
+/// The start of the first line of a player YAML file. It is a comment, so a reader without it
+/// loads the file all the same, and any cut inside it leaves no document.
+const CHECKSUM_PREFIX: &str = "# checksum:";
+
+/// What a player file's first line says of the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Checksum {
+    /// Another first line: not checked.
+    Absent,
+    Match,
+    Mismatch,
+}
+
+fn checksum_of(body: &str) -> WireHash {
+    WireHash::of_bytes(body.replace("\r\n", "\n").as_bytes())
+}
+
+/// `text` as it goes to disk, under its checksum line.
+pub(crate) fn with_checksum(text: &str) -> String {
+    format!("{CHECKSUM_PREFIX} {}\n{text}", checksum_of(text))
+}
+
+pub(crate) fn check_checksum(text: &str) -> Checksum {
+    let (first, body) = text.split_once('\n').unwrap_or((text, ""));
+    let Some(claimed) = first.strip_prefix(CHECKSUM_PREFIX) else {
+        return Checksum::Absent;
+    };
+    if WireHash::parse(claimed.trim()) == Some(checksum_of(body)) {
+        Checksum::Match
+    } else {
+        Checksum::Mismatch
+    }
+}
+
+/// The report of a player file that loaded although it does not match its checksum.
+#[doc(hidden)]
+pub fn checksum_diagnostic(file: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::PLAYER_SAVE_CHECKSUM_MISMATCH,
+        format!(
+            "`{file}` does not match its checksum: it was edited, cut short or damaged; what could \
+             be read was loaded, and the next save first keeps a copy; a host that keeps no saves writes \
+             nothing"
+        ),
+    )
+    .with_path(file)
+    .with_help("to edit by hand without this report, delete the first line")
+}
+
+/// Writes `text` under its [checksum line](with_checksum) over `path` crash-durably, after
+/// [`Seen::settle`]. The new file is on disk before anything moves, so a write that cannot be made
+/// leaves the old one in place, and a rename that fails after the backup puts it back. A failure is
+/// returned as its diagnostic's message and help.
 pub(crate) fn write_player_file(
     path: &Path,
     pending: &mut Option<BackupMode>,
     seen: &mut Seen,
-    bytes: impl AsRef<[u8]>,
+    text: &str,
     wording: &SaveWording<'_>,
 ) -> Option<(String, String)> {
     let SaveWording {
@@ -878,8 +933,9 @@ pub(crate) fn write_player_file(
             format!("{previous}{retry_write}"),
         )
     };
-    let hash = ludion_assets::content_hash(bytes.as_ref());
-    let staged = match ludion_core::atomic::stage_durable(path, bytes.as_ref()) {
+    let bytes = with_checksum(text);
+    let hash = ludion_assets::content_hash(bytes.as_bytes());
+    let staged = match ludion_core::atomic::stage_durable(path, bytes) {
         Ok(staged) => staged,
         Err(error) => {
             mark_if_absent(path, pending);
@@ -1053,35 +1109,44 @@ where
             world.insert_resource(Profile::new(P::default()));
             (reset_report(backup, reason), pending)
         }
-        ProfileSource::Fields(fields) => match serde_json::from_value::<P>(fields.clone()) {
-            Ok(value) => {
-                // Diff the file's keys against the reserialized value's: keys only in the reserialized
-                // form were filled from defaults (the type grew); keys only in the file were dropped
-                // (the type shrank). `field_diff::diff_fields`.
-                let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
-                let report = field_drift_report(&fields, &reserialized);
-                world.insert_resource(Profile::new(value));
-                let loses = report
-                    .entries
-                    .iter()
-                    .any(|entry| matches!(entry, ProfileMigrationEntry::FieldsDropped { .. }));
-                (report, (backup && loses).then_some(BackupMode::Copy))
+        ProfileSource::Fields { fields, damaged } => {
+            match serde_json::from_value::<P>(fields.clone()) {
+                Ok(value) => {
+                    // Diff the file's keys against the reserialized value's: keys only in the reserialized
+                    // form were filled from defaults (the type grew); keys only in the file were dropped
+                    // (the type shrank). `field_diff::diff_fields`.
+                    let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
+                    let mut report = field_drift_report(&fields, &reserialized);
+                    if damaged {
+                        report.entries.push(ProfileMigrationEntry::ChecksumMismatch);
+                    }
+                    world.insert_resource(Profile::new(value));
+                    // A save would lose what these report.
+                    let loses = report.entries.iter().any(|entry| {
+                        matches!(
+                            entry,
+                            ProfileMigrationEntry::FieldsDropped { .. }
+                                | ProfileMigrationEntry::ChecksumMismatch
+                        )
+                    });
+                    (report, (backup && loses).then_some(BackupMode::Copy))
+                }
+                // A retyped field: serde is all-or-nothing on a struct, so the whole value is unloadable.
+                // Back it up (preserving the player's bytes) and start a fresh default.
+                Err(error) => {
+                    world.insert_resource(Profile::new(P::default()));
+                    let (backup, reason, pending) = back_up_or_keep(
+                        path,
+                        format!(
+                            "the saved profile no longer deserializes into the profile type: {error}"
+                        ),
+                        backup,
+                        None,
+                    );
+                    (reset_report(backup, reason), pending)
+                }
             }
-            // A retyped field: serde is all-or-nothing on a struct, so the whole value is unloadable.
-            // Back it up (preserving the player's bytes) and start a fresh default.
-            Err(error) => {
-                world.insert_resource(Profile::new(P::default()));
-                let (backup, reason, pending) = back_up_or_keep(
-                    path,
-                    format!(
-                        "the saved profile no longer deserializes into the profile type: {error}"
-                    ),
-                    backup,
-                    None,
-                );
-                (reset_report(backup, reason), pending)
-            }
-        },
+        }
     }
 }
 
@@ -1204,6 +1269,15 @@ mod tests {
         std::fs::write(&file, "OLD").unwrap();
         let hash = ludion_assets::content_hash(b"OLD");
         (file, dir.join(format!("profile.yaml.bak.{hash:016x}")))
+    }
+
+    /// A failure here makes every player file saved so far read as damaged.
+    #[test]
+    fn the_checksum_line_is_pinned() {
+        assert_eq!(
+            with_checksum("format: 1\nkind: profile\nruns: 7\n"),
+            "# checksum: dd55b07f56adbe2a\nformat: 1\nkind: profile\nruns: 7\n"
+        );
     }
 
     #[test]
@@ -1560,7 +1634,7 @@ mod tests {
             untouched: "a whole save stays on disk",
             retry_write: "; retry",
         };
-        write_player_file(path, pending, seen, b"NEW", &wording)
+        write_player_file(path, pending, seen, "NEW", &wording)
     }
 
     #[test]
@@ -1579,7 +1653,10 @@ mod tests {
         assert!(help.contains("still in place"), "{help}");
 
         assert_eq!(write(&file, &mut pending, &mut seen), None);
-        assert_eq!(std::fs::read(&file).unwrap(), b"NEW");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            with_checksum("NEW")
+        );
         assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
     }
 
