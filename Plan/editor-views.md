@@ -258,4 +258,4 @@ data. Until then they stay declared.
   the `.ludion/` context-file rule follows the same "ignore rules live twice" discipline.
 - `editor/mockups/07-meridian-v2.html` is the layout of record (columns, order, panel heads, kit
   shelf, terminal tab chrome with the context/cache chips, session strip, status bar, closed-by-default
-  Ctrl+K palette). Earlier mockups in `editor/mockups/` are prior explorations, superseded by 07.
+  Ctrl+K palette). Earlier mockups were superseded by 07 and removed; they are in the history.

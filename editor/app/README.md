@@ -94,9 +94,8 @@ The default `node scripts/check.mjs` (no flags) also runs the Tauri host's Rust 
 - `src-tauri/` — the Tauri host, in Rust; its own cargo workspace, isolated from the engine's.
 - `../protocol/` — TypeScript protocol types generated from the engine's JSON Schema snapshot;
   never hand-edit `src/protocol.d.ts`, run `npm run generate` in that package instead.
-- `../mockups/` — static HTML mockups exploring visual design directions for the same product
-  state, plus `SPEC.md`, the shared spec they're all faithful to.
-- `../design/` — design-stage assets (currently a `mockups/` subdirectory).
+- `../mockups/` — the layout of record, `07-meridian-v2.html`, and `SPEC.md`, the spec it follows.
+- `../design/` — the texts of earlier design directions.
 - `../personas/` — one Markdown file per view, describing the user it's designed for.
 
 ## Known gaps
