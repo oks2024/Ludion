@@ -1730,3 +1730,102 @@ fn a_capture_that_does_not_fit_the_map_is_cancelled_with_one_warning() {
         assert_eq!(scan_key(&engine), Some(Key::M), "{case}");
     }
 }
+
+#[test]
+fn a_twice_restored_latch_yields_to_a_new_press_as_a_once_restored_one_does() {
+    let root = fresh_dir("latch-twice");
+    let mut engine = booted(builder(&root, false, false));
+    start_capture(&mut engine);
+    // Bound while still held: the new binding has no gesture state yet.
+    inject(&mut engine, None, json!({ "kind": "key_down", "key": "F" }));
+    engine.advance_live();
+    assert_eq!(capture_result(&engine), CaptureResult::Bound);
+
+    let mut once = booted(builder(&root, false, false));
+    restore_snapshot(&mut once, snapshot_of(&mut engine));
+    let mut twice = booted(builder(&root, false, false));
+    restore_snapshot(&mut twice, snapshot_of(&mut once));
+
+    for engine in [&mut once, &mut twice] {
+        inject(engine, None, json!({ "kind": "key_up", "key": "F" }));
+        inject(engine, None, json!({ "kind": "key_down", "key": "F" }));
+        engine.advance_live();
+    }
+    assert_eq!(scans(&once), 1);
+    assert_eq!(scans(&twice), 1);
+    assert_eq!(twice.world_hash().unwrap(), once.world_hash().unwrap());
+}
+
+const CHARGE_MAP: &str = "\
+format: 1
+kind: input-actions
+actions:
+  scan:
+    kind: button
+    bindings:
+      - key: M
+  charge:
+    kind: button
+    bindings:
+      - key: H
+        gesture: hold
+";
+
+/// What a game reads of both actions, and the `WorldHash`, for a tick.
+fn step_reads(engine: &mut Engine) -> (u64, Vec<(bool, bool, u32)>) {
+    engine.advance_live();
+    let actions = engine.world().resource::<Actions>().unwrap();
+    let reads = [SCAN, ActionName::new("charge")]
+        .map(|a| (actions.pressed(a), actions.held(a), actions.held_ticks(a)))
+        .to_vec();
+    (engine.world_hash().unwrap().as_u64(), reads)
+}
+
+#[test]
+fn a_new_binding_still_held_stays_latched_across_a_restore() {
+    let root = fresh_dir("latch-new");
+    let game = || builder(&root, false, false).doc_text("input/actions.yaml", CHARGE_MAP);
+    let held = json!({ "kind": "key_down", "key": "F" });
+    let pulled = json!({
+        "kind": "gamepad_axis", "axis": "right_trigger", "value_bits": 1.0f32.to_bits()
+    });
+    let rebind = |engine: &mut Engine, binding: Value| {
+        engine
+            .world_mut()
+            .resource_mut::<Actions>()
+            .unwrap()
+            .rebind("scan", 0, serde_json::from_value(binding).unwrap())
+            .unwrap();
+    };
+    for case in ["capture", "rebind", "trigger"] {
+        let mut live = booted(game());
+        // A hold in flight keeps the gesture state, so the restore does not start fresh.
+        inject(&mut live, None, json!({ "kind": "key_down", "key": "H" }));
+        live.advance_live();
+        match case {
+            "capture" => {
+                start_capture(&mut live);
+                inject(&mut live, None, held.clone());
+                live.advance_live();
+                assert_eq!(capture_result(&live), CaptureResult::Bound);
+            }
+            "rebind" => {
+                inject(&mut live, None, held.clone());
+                live.advance_live();
+                rebind(&mut live, json!({ "key": "F" }));
+            }
+            _ => {
+                inject(&mut live, None, pulled.clone());
+                live.advance_live();
+                rebind(&mut live, json!({ "trigger": "right" }));
+            }
+        }
+        let mut restored = booted(game());
+        restore_snapshot(&mut restored, snapshot_of(&mut live));
+        for tick in 0..30 {
+            let expected = step_reads(&mut live);
+            assert!(!expected.1[0].0 && !expected.1[0].1, "{case}: latched live");
+            assert_eq!(step_reads(&mut restored), expected, "{case}, tick {tick}");
+        }
+    }
+}

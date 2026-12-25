@@ -290,6 +290,28 @@ fn a_key_pressed_on_the_first_tick_fires_normally() {
 }
 
 #[test]
+fn a_latched_key_released_and_pressed_within_one_tick_presses_as_a_fresh_layer_does() {
+    let actions = || json!({ "jump": button(json!([{ "key": "Space" }])) });
+    let mut fresh = Rig::new(actions());
+    fresh.input.apply(InputEvent::KeyDown { key: Key::Space });
+    let mut restored = Rig::new(actions());
+    restored.input = fresh.input.clone();
+    let latches = fresh.actions.snapshot_state(&fresh.input);
+    restored.actions.restore_state(latches).unwrap();
+
+    let again = [
+        InputEvent::KeyUp { key: Key::Space },
+        InputEvent::KeyDown { key: Key::Space },
+    ];
+    for rig in [&mut fresh, &mut restored] {
+        rig.tick(&again);
+    }
+    assert!(fresh.actions.pressed(name("jump")));
+    assert!(restored.actions.pressed(name("jump")));
+    assert_eq!(restored.actions.state(), fresh.actions.state());
+}
+
+#[test]
 fn a_trigger_past_press_at_creation_is_latched() {
     let mut rig = trigger_rig();
     rig.tick(&[trigger(0.9)]);

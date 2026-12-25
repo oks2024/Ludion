@@ -1082,11 +1082,12 @@ impl Actions {
         self.state.clone()
     }
 
-    /// What a snapshot carries for a layer that has not resolved: the latches its first
-    /// [`resolve`](Actions::resolve) on `input` would set, so a restore of it latches as that
-    /// resolve does. A trigger has no down edge, so each is latched, and one that is up clears
-    /// then. A wheel step is never latched. `None` once the layer has state of its own: a resolve
-    /// gave it entries, or a restore told it what was down.
+    /// The gesture state as a snapshot carries it: [`state`](Actions::state), plus, for each input
+    /// with no entry yet (a layer that has not resolved, a binding added since the last resolve),
+    /// the latch the next [`resolve`](Actions::resolve) on `input` would set, so a restore latches
+    /// as that resolve does. A trigger has no down edge, so each is latched, and one that is up
+    /// clears then. A wheel step is never latched. Nothing is added after a restore, which already
+    /// said what was down.
     ///
     /// # Example
     /// ```
@@ -1099,13 +1100,14 @@ impl Actions {
     /// })).unwrap();
     /// let mut actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
     /// let input = InputState::default();
-    /// assert!(actions.unresolved_latches(&input).is_some_and(|latches| !latches.is_idle()));
+    /// assert!(!actions.snapshot_state(&input).is_idle());
     /// actions.resolve(&input);
-    /// assert!(actions.unresolved_latches(&input).is_none());
+    /// assert_eq!(actions.snapshot_state(&input), actions.state());
     /// ```
-    pub fn unresolved_latches(&self, input: &InputState) -> Option<ActionState> {
-        if self.restored || !self.state.0.is_empty() {
-            return None;
+    pub fn snapshot_state(&self, input: &InputState) -> ActionState {
+        let mut state = self.state();
+        if self.restored {
+            return state;
         }
         let latches = self.map.inputs.iter().filter(|&&physical| match physical {
             PhysicalInput::Trigger { .. } => true,
@@ -1116,7 +1118,10 @@ impl Actions {
             latched: true,
             ..InputGesture::default()
         };
-        Some(ActionState(latches.map(|&p| (p, latched)).collect()))
+        for &physical in latches {
+            state.0.entry(physical).or_insert(latched);
+        }
+        state
     }
 
     /// Restores a gesture state, dropping entries for inputs the map does not track.
@@ -1195,7 +1200,8 @@ impl Actions {
             if untracked && level && !has_down_edge(*physical, input) {
                 gesture.latched = true;
             }
-            if !level {
+            // A down edge on a latched input means it was released and pressed within this tick.
+            if !level || has_down_edge(*physical, input) {
                 gesture.latched = false;
             }
             let now = level && !gesture.latched;

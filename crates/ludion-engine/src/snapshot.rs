@@ -565,8 +565,7 @@ fn session_doc(engine: &Engine) -> Result<SnapshotDoc, Diagnostic> {
             world
                 .resource::<InputState>()
                 .filter(|_| engine.frame().as_u64() > 0)
-                .and_then(|input| actions.unresolved_latches(input))
-                .unwrap_or_else(|| actions.state())
+                .map_or_else(|| actions.state(), |input| actions.snapshot_state(input))
         })
         .unwrap_or_default();
     doc.input_bindings = engine.input_bindings_snapshot_text();
