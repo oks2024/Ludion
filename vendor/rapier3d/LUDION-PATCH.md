@@ -23,7 +23,9 @@ stating. Everything else is byte-identical to the crates.io release; the license
   by path (`path = "../parry3d"`): a consumer never sees a root `[patch]`, so this is how the parry3d
   patch reaches it (and keeps one parry3d in the build). The features are cut to the ones Ludion
   builds, the dropped ones kept in `check-cfg`, so `--all-features` is the shipped set and never meets
-  the `simd8` + `enhanced-determinism` `compile_error!`. Upstream's test, bench and example targets are
+  the `simd8` + `enhanced-determinism` `compile_error!`. The `parry3d` dependency leaves default
+  features on: a workspace build turns them on for a member anyway, and a second feature set means a
+  second build. Upstream's test, bench and example targets are
   not built (`[lib] test = false`, `doctest = false`; only the three dev-dependencies the in-source
   tests name remain, so `clippy --all-targets` compiles them). Clippy lints are allowed: Ludion does
   not restyle upstream code. The description, documentation, repository and docs.rs features name

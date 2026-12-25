@@ -90,7 +90,6 @@ package = "ludion-parry3d"
 version = "0.30.2"
 path = "../parry3d"
 features = ["required-features"]
-default-features = false
 
 [dependencies.profiling]
 version = "1.0"

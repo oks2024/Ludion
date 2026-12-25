@@ -221,7 +221,9 @@ harfrust = { version = "=0.13.3", default-features = false, features = ["std"] }
 # Ludion by path builds the patched crates too — a root `[patch.crates-io]` would not reach it, and a
 # published Ludion depends on the published forks. `version` stays first for
 # `scripts/physics-pin-ritual.mjs` (`dev-docs/physics-pin.md`).
-rapier3d = { version = "=0.35.3", package = "ludion-rapier3d", path = "vendor/rapier3d", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism", "parallel", "serde-serialize"] }
+# Default features stay on, here and on the fork's parry3d line: members get `default` in a workspace
+# build, and a second feature set means a second build.
+rapier3d = { version = "=0.35.3", package = "ludion-rapier3d", path = "vendor/rapier3d", features = ["dim3", "f32", "std", "enhanced-determinism", "parallel", "serde-serialize"] }
 # Binary codec for the physics snapshot blob (`Plan/physics.md` W1): about 4.7x smaller and 11x
 # faster than JSON text for rapier's serialized state, which a structured `serde_json::Value`
 # cannot hold at all (the narrow phase's 128-bit solver masks overflow it). Unpinned within the 1.x

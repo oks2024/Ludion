@@ -10,7 +10,10 @@ for everything else about the crate.
 
 `rapier3d` is pinned with `=` in `[workspace.dependencies]` (`=0.35.3` today, vendored and patched under `vendor/rapier3d/`) — a pin move is a
 hash-moving event the pin-upgrade ritual (`Plan/physics.md` W4) gates, never a routine bump.
-`default-features = false`, features `dim3 f32 std enhanced-determinism parallel serde-serialize`:
+features `dim3 f32 std enhanced-determinism parallel serde-serialize`, default features left on
+(both forks: a workspace build turns `default` on for them as members, so a line that turned it off
+would give `-p` builds a second feature set and a second compile; `default` adds nothing beyond
+`dim3 f32 std` in rapier, `required-features std` in parry):
 `dim3`/`f32` are the only shape/scalar type rapier builds for us; `std` pulls `alloc`, without which
 rapier does not build the collections its solver needs; `enhanced-determinism` selects `IndexMap`/
 `IndexSet` with a fixed hasher inside the solver; `parallel` runs rapier's internal scheduler on a
@@ -21,11 +24,12 @@ pinned `"1"`) needs. Never a `simd-*` feature.
 
 `scripts/physics-features.mjs` (wired into `check.mjs`'s default lane and `ci.yml`) asserts over
 `cargo metadata --format-version 1 --locked`: exactly one `rapier3d` and one `parry3d` in the
-resolve graph; `rapier3d` resolves to exactly `alloc dim3 enhanced-determinism f32 parallel
+resolve graph; `rapier3d` resolves to exactly `alloc default dim3 enhanced-determinism f32 parallel
 serde-serialize std`; `parry3d` to exactly its recorded set, `enhanced-determinism` and `parallel`
 included; `rayon`/`rayon-core` reachable from this crate's normal dependency closure only through the
 named carve-out, the `rapier3d -> rayon` and `parry3d -> rayon` edges (both must exist), with the
-reaching path printed when anything else reaches them. The carve-out is documented in
+reaching path printed when anything else reaches them. Over `cargo tree`, it also asserts that
+`-p ludion-cli` and `--workspace` resolve both forks to the same features. The carve-out is documented in
 `Plan/deterministic-job-system.md`. It exists because clippy's denylist bans a type path in *our*
 code and has never seen inside a dependency, and cargo unifies features workspace-wide — a `simd-*`
 feature or a dropped `parallel` anywhere would silently change every build.

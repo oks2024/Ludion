@@ -33,6 +33,10 @@
 // the upstream names), and a scratch consumer of `ludion-physics` (under target/) is resolved to
 // prove a path consumer gets vendor/rapier3d and vendor/parry3d too.
 //
+// A sixth check: a `-p` build and a workspace build must resolve each fork to the same features, or
+// cargo compiles it (and everything above it) once per set. `cargo metadata` only shows the
+// workspace view, so this one reads `cargo tree`.
+//
 // Usage:  node scripts/physics-features.mjs
 //
 // Exit 0 clean, 1 on any violation (message names the exact mismatch or the dependency path),
@@ -66,11 +70,11 @@ if (values.help) {
 }
 
 // The exact feature set `rapier3d` must resolve to under `[workspace.dependencies]`'s pin
-// (`dim3 f32 std enhanced-determinism parallel serde-serialize`, `default-features = false`): those
-// six plus `alloc`, which rapier3d's own `std` feature unconditionally implies. A resolved set that
+// (`dim3 f32 std enhanced-determinism parallel serde-serialize`): those six, plus `alloc`, which
+// rapier3d's own `std` feature unconditionally implies, plus `default`, which adds nothing (it is
+// `dim3 f32 std`) and is left on so `-p` builds match workspace builds. A resolved set that
 // differs — larger (something unexpectedly on, e.g. a `simd*` feature) or smaller (a pin
-// regression, `parallel` dropped) — is exactly the silent-drift case this gate exists for. `default`
-// is on because the fork is a workspace member, and adds nothing: it is `dim3 f32 std`.
+// regression, `parallel` dropped) — is exactly the silent-drift case this gate exists for.
 const EXPECTED_RAPIER3D_FEATURES = ['alloc', 'default', 'dim3', 'enhanced-determinism', 'f32', 'parallel', 'serde-serialize', 'std'];
 
 // parry3d's feature set as `rapier3d` 0.35.3 actually resolves it today (inspected via `cargo
@@ -81,7 +85,7 @@ const EXPECTED_RAPIER3D_FEATURES = ['alloc', 'default', 'dim3', 'enhanced-determ
 // `serde_arrays`, and `rayon`, the implicit feature of parry's `parallel = ["rayon"]`). Any drift here —
 // added or missing — means the pin moved under us or parry3d's own feature wiring changed, either
 // of which is a stop-and-recheck event, not something to wave through silently. `default`
-// (`required-features std`) is on for the same reason as rapier's.
+// (`required-features std`, both already on) is on for the same reason as rapier's.
 const EXPECTED_PARRY3D_FEATURES = [
   'alloc', 'default', 'dim3', 'downcast-rs', 'ena', 'enhanced-determinism', 'f32', 'hashbrown', 'indexmap',
   'parallel', 'rayon', 'required-features', 'rstar', 'serde', 'serde-serialize', 'serde_arrays', 'slab', 'smallvec', 'std',
@@ -333,7 +337,46 @@ for (const name of ['rapier3d', 'parry3d']) {
   );
 }
 
+// 6. Both forks, same features whether the CLI alone or the whole workspace is selected.
+function treeFeatures(selection) {
+  const args = ['tree', '--locked', '-e', 'normal,build,dev', '--prefix', 'none', '-f', '{p}|{f}', ...selection];
+  const result = spawnSync('cargo', args, { cwd: REPO_ROOT, maxBuffer: 256 * 1024 * 1024, encoding: 'utf8' });
+  if (result.error) usageError(`failed to spawn cargo: ${result.error.message}`);
+  if (result.status !== 0) usageError(`cargo ${args.join(' ')} failed (exit ${result.status}):\n${result.stderr}`);
+  const found = new Map(Object.values(VENDORED).map((name) => [name, new Set()]));
+  for (const line of result.stdout.split('\n')) {
+    const [pkg, features] = line.replace(/ \(\*\)\s*$/, '').trim().split('|');
+    const set = found.get(pkg.split(' ')[0]);
+    if (!set || features === undefined) continue;
+    for (const f of features.split(',')) if (f) set.add(f);
+  }
+  return found;
+}
+
+const cliTree = treeFeatures(['-p', 'ludion-cli']);
+const workspaceTree = treeFeatures(['--workspace']);
+const splits = [];
+for (const name of Object.values(VENDORED)) {
+  const cli = [...cliTree.get(name)];
+  const workspace = [...workspaceTree.get(name)];
+  if (!cli.length || !workspace.length) fail(`no "${name}" in the cargo tree of -p ludion-cli or --workspace`);
+  if (setsEqual(cli, workspace)) continue;
+  const { missing, extra } = diffSets(workspace, cli);
+  splits.push(
+    `${name}: ` +
+    [missing.length ? `only in --workspace: ${missing.join(', ')}` : '', extra.length ? `only in -p ludion-cli: ${extra.join(', ')}` : '']
+      .filter(Boolean)
+      .join('; '),
+  );
+}
+if (splits.length) {
+  fail(
+    `-p ludion-cli and --workspace resolve different features, so the physics crates build twice.\n  ${splits.join('\n  ')}\n` +
+    'Make the dependency line that names the crate turn on what a workspace build turns on.',
+  );
+}
+
 console.log(
   `physics-features: ok — rapier3d@${rapier.version} and parry3d@${parry.version} resolved to their ` +
-  `pinned feature sets, glam/glamx on their recorded sets with no fast-math or core-simd, rayon/rayon-core reachable from ludion-physics only through rapier3d, parry3d (the parallel carve-out) and ludion-core (par's pool), and a path consumer resolves both from vendor/`,
+  `pinned feature sets, glam/glamx on their recorded sets with no fast-math or core-simd, rayon/rayon-core reachable from ludion-physics only through rapier3d, parry3d (the parallel carve-out) and ludion-core (par's pool), a path consumer resolves both from vendor/, and -p ludion-cli resolves them as --workspace does`,
 );

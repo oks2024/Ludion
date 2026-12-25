@@ -484,17 +484,19 @@
  [dependencies.glamx]
  version = "0.3"
  default-features = false
-@@ -407,7 +86,9 @@
+@@ -407,9 +86,10 @@
  default-features = false
- 
+
  [dependencies.parry3d]
 +package = "ludion-parry3d"
  version = "0.30.2"
 +path = "../parry3d"
  features = ["required-features"]
- default-features = false
- 
-@@ -451,14 +132,6 @@
+-default-features = false
+
+ [dependencies.profiling]
+ version = "1.0"
+@@ -451,14 +131,6 @@
  version = "11"
  default-features = false
  
@@ -509,7 +511,7 @@
  [dev-dependencies.serde_json]
  version = "1"
  
-@@ -473,12 +146,14 @@
+@@ -473,12 +145,14 @@
  default-features = false
  
  [lints.clippy]
