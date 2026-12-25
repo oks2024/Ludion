@@ -77,10 +77,11 @@ pub enum DiskDrift {
     Refuse,
     /// Load it through the snapshot migration: added fields fill from their serde defaults and
     /// [`last_migration`](Checkpoints::last_migration) reports them. A component must restore value
-    /// for value apart from those fields. A file that would lose anything (a component or field gone
-    /// or unreadable, a list entry, enum value or number that would change, a projectile pool gone
-    /// or too small) is refused as under [`Refuse`](DiskDrift::Refuse), which only the load can find
-    /// out.
+    /// for value apart from those fields. A file that would lose anything (a component or field
+    /// gone or unreadable, in a live entity or in what another scene left behind, a list entry, enum
+    /// value or number that would change, a projectile pool gone or too small) is refused as
+    /// [`RefusalKind::OtherBuild`], which only the load can find out. It keeps its name and stays on
+    /// offer, and the next write to it backs it up.
     Migrate,
 }
 
@@ -216,8 +217,12 @@ enum Filed {
     Restored(Vec<RestoreEntry>),
     /// Every slot is held; already reported, the file is kept.
     Full,
-    /// The restore refused, with its reason.
-    Failed(String),
+    /// The restore refused, with its reason. `loses` says the file is sound and this build would
+    /// drop something it holds.
+    Failed {
+        reason: String,
+        loses: bool,
+    },
 }
 
 /// What a world rebuild does to the checkpoint store.
@@ -255,6 +260,9 @@ pub(crate) struct CheckpointState {
     disk_drift: DiskDrift,
     /// The named files read at a persisting boot or since, by name.
     files: BTreeMap<String, CheckpointFileInfo>,
+    /// The named files that another build wrote, or whose load a recording refused, with no load
+    /// or write since: the next write backs them up. The disk slot's mark is `disk_backup`.
+    unproven: BTreeSet<String>,
     pub(crate) stamp: BuildStamp,
     /// Timed boundary captures and in-memory restores while an offline profiler is armed; `None`
     /// is disarmed, one `Option` test per operation. Host state, never hashed or snapshotted. Disk
@@ -770,6 +778,9 @@ enum DiskBackup {
     Make,
     /// A newer version's file keeps its name: the next write to it backs it up.
     Defer,
+    /// As [`Defer`](DiskBackup::Defer), for a file that loading would lose something from: the disk
+    /// slot also stays on offer.
+    Lossy,
     /// The file could not be read: the next write to it backs it up.
     Unread(std::io::Error),
 }
@@ -890,10 +901,11 @@ fn read_header(
     current: &BuildStamp,
     drift: DiskDrift,
     wait: &mut LockWait,
-) -> Result<Option<(CheckpointFileHeader, u64)>, Box<DiskRefusal>> {
+) -> Result<Option<(CheckpointFileHeader, u64, bool)>, Box<DiskRefusal>> {
     read_envelope(save_root, target, wait)?
         .map(|(file, hash)| {
-            check_envelope(&file, target, current, drift).map(|(header, _)| (header, hash))
+            check_envelope(&file, target, current, drift)
+                .map(|(header, migrates)| (header, hash, migrates))
         })
         .transpose()
 }
@@ -1158,6 +1170,7 @@ impl Engine {
             last_migration: Vec::new(),
             disk_drift: drift,
             files: BTreeMap::new(),
+            unproven: BTreeSet::new(),
             stamp,
             timing: None,
             physics_spare: Vec::new(),
@@ -1167,6 +1180,10 @@ impl Engine {
                 self.saw(&DiskTarget::Continue, found.hash);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = Some(found.slot.info);
+                    // Only a load shows that this build reads all of it.
+                    if found.migrates {
+                        state.disk_backup = Some(BackupMode::Move);
+                    }
                 }
             }
             Ok(None) => {
@@ -1218,8 +1235,11 @@ impl Engine {
             let read = read_header(self.save_root(), &target, &stamp, drift, &mut wait);
             self.keep_lock_wait(wait);
             let (refusal, header) = match read {
-                Ok(Some((header, hash))) => {
+                Ok(Some((header, hash, migrates))) => {
                     self.saw(&target, hash);
+                    if migrates && let Some(state) = self.checkpoints.as_mut() {
+                        state.unproven.insert(name.clone());
+                    }
                     (None, Some(header))
                 }
                 Ok(None) => continue,
@@ -1504,6 +1524,7 @@ impl Engine {
         }
         if let Some(state) = self.checkpoints.as_mut() {
             state.files.remove(name);
+            state.unproven.remove(name);
         }
     }
 
@@ -1663,11 +1684,12 @@ impl Engine {
         let path = target.path(self.save_root());
         let mut pending = self.checkpoints.as_ref().and_then(|state| match target {
             DiskTarget::Continue => state.disk_backup,
-            DiskTarget::File(name) => state
-                .files
-                .get(name)
-                .is_none_or(|row| row.refusal.is_some())
-                .then_some(BackupMode::Move),
+            DiskTarget::File(name) => (state.unproven.contains(name)
+                || state
+                    .files
+                    .get(name)
+                    .is_none_or(|row| row.refusal.is_some()))
+            .then_some(BackupMode::Move),
         });
         // The new file is on disk before the old one moves.
         let hash = ludion_assets::content_hash(text.as_bytes());
@@ -1707,6 +1729,9 @@ impl Engine {
             if let Some(state) = self.checkpoints.as_mut() {
                 let seen = state.seen.entry(path.clone()).or_default();
                 seen.wrote(&path, hash, false);
+                if let DiskTarget::File(name) = target {
+                    state.unproven.remove(name);
+                }
             }
             return true;
         };
@@ -2080,7 +2105,8 @@ impl Engine {
             self.report_checkpoint(key, diagnostic.clone());
             return Err(diagnostic);
         };
-        self.restore_slot(name, &slot, frame, DriftPolicy::Refuse)?;
+        self.restore_slot(name, &slot, frame, DriftPolicy::Refuse)
+            .map_err(|(diagnostic, _)| diagnostic)?;
         if let Some(state) = self.checkpoints.as_mut() {
             state.last_migration.clear();
         }
@@ -2091,14 +2117,15 @@ impl Engine {
     /// Makes the world `slot`'s, reporting the outcome under `name`.
     ///
     /// # Errors
-    /// The diagnostic already reported for a refusal (`L4204`); the world is untouched.
+    /// The diagnostic already reported for a refusal (`L4204`), and whether `policy` refused it as
+    /// a migration that would lose state; the world is untouched.
     fn restore_slot(
         &mut self,
         name: String,
         slot: &Slot,
         frame: FrameIndex,
         policy: DriftPolicy,
-    ) -> Result<Vec<RestoreEntry>, Diagnostic> {
+    ) -> Result<Vec<RestoreEntry>, (Diagnostic, bool)> {
         let key = format!("{name}@{}", frame.as_u64());
         let switch_pending = self
             .world()
@@ -2122,9 +2149,11 @@ impl Engine {
                     ),
                 )
                 .with_help("the world is untouched");
+                let loses =
+                    policy == DriftPolicy::Lossless && error.code == code::RUN_SAVE_RESUME_REFUSED;
                 self.refuse_restore(name, RefusalKind::Other, error.message);
                 self.report_checkpoint(key, diagnostic.clone());
-                return Err(diagnostic);
+                return Err((diagnostic, loses));
             }
         };
         self.set_current_scene_path(slot.scene_path.clone());
@@ -2162,6 +2191,12 @@ impl Engine {
                 "a recording is open: stop it before load_disk()".to_string(),
                 DiskBackup::Keep,
             );
+            // Nothing has loaded it, so the next write or discard over it backs it up.
+            if !self.is_playback()
+                && let Some(state) = self.checkpoints.as_mut()
+            {
+                state.disk_backup = Some(BackupMode::Move);
+            }
             return false;
         }
         let Some(state) = self.checkpoints.as_ref() else {
@@ -2198,6 +2233,7 @@ impl Engine {
         } = found;
         let name = slot.info.name.clone();
         let info = slot.info.clone();
+        let offered = slot.info.clone();
         let subject = format!("the disk checkpoint `{name}`");
         let (policy, failed_kind) = load_rules(migrates);
         match self.file_and_restore(&name, &subject, slot, frame, policy) {
@@ -2213,9 +2249,18 @@ impl Engine {
                 true
             }
             Filed::Full => false,
-            // A file that reads but no longer restores is damaged, unlike an in-memory slot.
-            Filed::Failed(reason) => {
-                self.refuse_disk(failed_kind, reason, DiskBackup::Make);
+            // Otherwise a file that reads but no longer restores is damaged, unlike an in-memory
+            // slot.
+            Filed::Failed { reason, loses } => {
+                if loses && let Some(state) = self.checkpoints.as_mut() {
+                    state.disk = Some(offered);
+                }
+                let backup = if loses {
+                    DiskBackup::Lossy
+                } else {
+                    DiskBackup::Make
+                };
+                self.refuse_disk(failed_kind, reason, backup);
                 false
             }
         }
@@ -2231,7 +2276,11 @@ impl Engine {
         }
         if self.is_recording() {
             let reason = "a recording is open: stop it before load_file()".to_string();
+            let named = self.resolve_file_name(&file);
             self.refuse_file(file, RefusalKind::Recording, reason, DiskBackup::Keep);
+            if let Some(state) = self.checkpoints.as_mut() {
+                state.unproven.insert(named);
+            }
             return false;
         }
         // Below the refusals above: a replay has no file list, so they must name what was asked.
@@ -2260,7 +2309,10 @@ impl Engine {
         let outcome = if found.live {
             match self.restore_slot(file.clone(), &found.slot, frame, policy) {
                 Ok(migration) => Filed::Restored(migration),
-                Err(_) => Filed::Failed(self.restore_refusal_reason()),
+                Err((_, loses)) => Filed::Failed {
+                    reason: self.restore_refusal_reason(),
+                    loses,
+                },
             }
         } else {
             self.file_and_restore(&file, &target.label(), found.slot, frame, policy)
@@ -2270,6 +2322,7 @@ impl Engine {
                 self.saw(&target, found.hash);
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.last_migration = migration;
+                    state.unproven.remove(&file);
                 }
                 self.set_file_row(CheckpointFileInfo {
                     name: file,
@@ -2281,8 +2334,19 @@ impl Engine {
                 true
             }
             Filed::Full => false,
-            Filed::Failed(reason) => {
-                self.refuse_file(file, failed_kind, reason, DiskBackup::Make);
+            Filed::Failed { reason, loses } => {
+                let backup = if loses {
+                    // A file that arrived after the boot has no row to keep its header.
+                    self.set_file_row(CheckpointFileInfo {
+                        name: file.clone(),
+                        refusal: None,
+                        header: Some(found.header),
+                    });
+                    DiskBackup::Lossy
+                } else {
+                    DiskBackup::Make
+                };
+                self.refuse_file(file, failed_kind, reason, backup);
                 false
             }
         }
@@ -2318,10 +2382,13 @@ impl Engine {
             return Filed::Full;
         }
         let replaced = state.slots.insert(name.clone(), slot.clone());
-        if let Ok(migration) = self.restore_slot(outcome_name.to_string(), &slot, frame, policy) {
-            self.rewrite_migrated_slot(&name, &slot, &migration);
-            return Filed::Restored(migration);
-        }
+        let loses = match self.restore_slot(outcome_name.to_string(), &slot, frame, policy) {
+            Ok(migration) => {
+                self.rewrite_migrated_slot(&name, &slot, &migration);
+                return Filed::Restored(migration);
+            }
+            Err((_, loses)) => loses,
+        };
         // The restore refused (already reported as `L4204`): the store goes back as it was.
         if let Some(state) = self.checkpoints.as_mut() {
             match replaced {
@@ -2329,7 +2396,10 @@ impl Engine {
                 None => state.slots.remove(&name),
             };
         }
-        Filed::Failed(self.restore_refusal_reason())
+        Filed::Failed {
+            reason: self.restore_refusal_reason(),
+            loses,
+        }
     }
 
     /// Brings the filed slot's document to this build's component shapes, from the world just
@@ -2418,8 +2488,9 @@ impl Engine {
 
     /// Reports a disk file that cannot be used as an `L4209` on both sinks. With
     /// [`DiskBackup::Make`] it is renamed to `<file>.bak.<hash>` and leaves `disk()` or `files()`;
-    /// when that fails, the file could not be read, or with [`DiskBackup::Defer`], it is left in
-    /// place, a named file stays listed with its refusal, and the next write backs it up.
+    /// when that fails, the file could not be read, or with [`DiskBackup::Defer`] or
+    /// [`DiskBackup::Lossy`], it is left in place, a named file stays listed with its refusal, and
+    /// the next write backs it up.
     /// [`DiskBackup::Keep`] keeps the file. Returns the reason, which says so when the file was
     /// left unbacked.
     fn reject_disk_file(
@@ -2430,10 +2501,13 @@ impl Engine {
         backup: DiskBackup,
     ) -> String {
         let mut reason = reason;
-        let defer = matches!(backup, DiskBackup::Defer);
+        let defer = matches!(backup, DiskBackup::Defer | DiskBackup::Lossy);
+        let lossy = matches!(backup, DiskBackup::Lossy);
         let (mut pending, unread) = match backup {
             DiskBackup::Keep => (None, None),
-            DiskBackup::Make | DiskBackup::Defer => (Some(BackupMode::Move), None),
+            DiskBackup::Make | DiskBackup::Defer | DiskBackup::Lossy => {
+                (Some(BackupMode::Move), None)
+            }
             DiskBackup::Unread(error) => (Some(BackupMode::Move), Some(error)),
         };
         let wanted = pending.is_some();
@@ -2474,7 +2548,9 @@ impl Engine {
                     if !self.is_playback()
                         && let Some(state) = self.checkpoints.as_mut()
                     {
-                        state.disk = None;
+                        if !lossy {
+                            state.disk = None;
+                        }
                         // Moved aside or not, what is at the path is unread.
                         state.disk_backup = Some(BackupMode::Move);
                     }
@@ -3053,6 +3129,55 @@ entities:
 
         assert!(!path.exists());
         assert!(resource(&engine).disk().is_none());
+    }
+
+    /// Writes `file` as this build does, then gives it another build's stamp. Returns its bytes.
+    fn written_by_another_build(
+        dir: &Path,
+        file: &Path,
+        write: impl FnOnce(&mut Checkpoints),
+    ) -> Vec<u8> {
+        ask(&mut persisting(dir), write);
+        let text = std::fs::read_to_string(file).unwrap();
+        let envelope: Value = serde_json::from_str(&text).unwrap();
+        let own = envelope["build"]["game_schema"].to_string();
+        let other = serde_json::to_string(&WireHash::of_bytes(b"older")).unwrap();
+        std::fs::write(file, text.replacen(&own, &other, 1)).unwrap();
+        std::fs::read(file).unwrap()
+    }
+
+    #[test]
+    fn a_failed_write_over_another_builds_file_leaves_its_backup_due() {
+        type Write = fn(&mut Checkpoints);
+        let cases: [(&str, &str, Write); 2] = [
+            ("unproven-slot", "save/checkpoint.json", |c| c.persist("a")),
+            ("unproven-named", "save/checkpoints/one.json", |c| {
+                c.persist_file("one", "one");
+            }),
+        ];
+        for (label, relative, write) in cases {
+            let dir = ludion_testkit::ScratchDir::new(&format!("checkpoint-{label}"));
+            let path = dir.join(relative);
+            let old = written_by_another_build(&dir, &path, write);
+            let mut engine = Engine::builder()
+                .project_root(dir.path())
+                .checkpoints(CheckpointConfig::default())
+                .checkpoint_disk_drift(DiskDrift::Migrate)
+                .persist_profile()
+                .build()
+                .unwrap();
+            engine
+                .load_inline_scene("format: 1\nentities: []\n")
+                .unwrap();
+            ask(&mut engine, |c| c.capture("a"));
+
+            rename_fails::during(rename_fails::plainly, || ask(&mut engine, write));
+            assert_eq!(std::fs::read(&path).unwrap(), old, "{label}");
+            assert!(backups(&path).is_empty(), "{label}");
+
+            ask(&mut engine, write);
+            assert_eq!(backups(&path), [old], "{label}");
+        }
     }
 
     #[test]

@@ -4,14 +4,15 @@
 //! registers.
 
 use super::checkpoints::{
-    Act, Script, checkpoints, edit_file, foreign_build, fresh_dir, full_hash, refused_kind, script,
-    snapshot_of,
+    Act, Script, SharedSink, checkpoints, edit_file, edit_slot, foreign_build, fresh_dir,
+    full_hash, refused_kind, script, snapshot_of,
 };
 use ludion_core::codes::code;
-use ludion_ecs::{SystemCtx, World};
+use ludion_core::ids::EntityId;
+use ludion_ecs::{EntityRefCollection, EntityRefSchema, SystemCtx, World};
 use ludion_engine::{
-    CheckpointConfig, Checkpoints, DiskDrift, Engine, ProjectileConfig, RefusalKind, RestoreEntry,
-    RestoreOutcome, spawn_projectile,
+    CheckpointConfig, Checkpoints, DiskDrift, Engine, Name, ProjectileConfig, RefusalKind,
+    RestoreEntry, RestoreOutcome, SceneSwitch, spawn_projectile,
 };
 use ludion_projectiles::ProjectileDesc;
 use ludion_sim::WorldHash;
@@ -104,6 +105,8 @@ fn director(script: Script, shots: u64) -> impl Fn(&mut World, &SystemCtx) + Sen
                     checkpoints.persist_slot_file(*file, *slot, *file);
                 }
                 Act::LoadFile(file) => checkpoints.load_file(*file),
+                Act::DiscardDisk => checkpoints.discard_disk(),
+                Act::DiscardFile(file) => checkpoints.discard_file(*file),
                 other => panic!("not scripted here: {other:?}"),
             }
         }
@@ -200,15 +203,15 @@ fn assert_restored(engine: &Engine, name: &str) {
 }
 
 /// Loads the written file `relative` (copied in after the boot, so the load is what meets it) and
-/// expects an `OtherBuild` refusal with a backup and an untouched world.
-fn refused(
+/// expects an `OtherBuild` refusal with an untouched world.
+fn refused_load(
     label: &str,
     written: &Path,
     build: Build,
     drift: DiskDrift,
     relative: &str,
     spoil: impl Fn(&Path),
-) {
+) -> (ScratchDir, Engine) {
     let load = if relative == CONTINUE {
         Act::LoadDisk
     } else {
@@ -228,10 +231,54 @@ fn refused(
         "{label}: the world is untouched"
     );
     assert_eq!(refused_kind(&engine), RefusalKind::OtherBuild, "{label}");
-    assert!(!target.exists(), "{label}: renamed away");
-    assert_eq!(backups(&dir), 1, "{label}");
     assert!(checkpoints(&engine).last_migration().is_empty(), "{label}");
     assert!(checkpoints(&engine).slots().is_empty(), "{label}");
+    (dir, engine)
+}
+
+/// A refusal that says the file is another build's: it is moved aside.
+fn refused(
+    label: &str,
+    written: &Path,
+    build: Build,
+    drift: DiskDrift,
+    relative: &str,
+    spoil: impl Fn(&Path),
+) {
+    let (dir, _engine) = refused_load(label, written, build, drift, relative, spoil);
+    assert!(!dir.join(relative).exists(), "{label}: renamed away");
+    assert_eq!(backups(&dir), 1, "{label}");
+}
+
+/// A refusal because loading would lose something: the file keeps its name and stays on offer.
+fn assert_kept(label: &str, dir: &Path, engine: &Engine, relative: &str) {
+    assert!(dir.join(relative).exists(), "{label}: keeps its name");
+    assert_eq!(backups(dir), 0, "{label}");
+    let checkpoints = checkpoints(engine);
+    if relative == CONTINUE {
+        assert!(checkpoints.disk().is_some(), "{label}");
+        assert_eq!(
+            checkpoints.disk_refusal(),
+            Some(RefusalKind::OtherBuild),
+            "{label}"
+        );
+    } else {
+        let row = checkpoints.file("one").expect("listed");
+        assert_eq!(row.refusal, Some(RefusalKind::OtherBuild), "{label}");
+        assert!(row.header.is_some(), "{label}");
+    }
+}
+
+fn refused_kept(
+    label: &str,
+    written: &Path,
+    build: Build,
+    drift: DiskDrift,
+    relative: &str,
+    spoil: impl Fn(&Path),
+) {
+    let (dir, engine) = refused_load(label, written, build, drift, relative, spoil);
+    assert_kept(label, &dir, &engine, relative);
 }
 
 #[test]
@@ -371,7 +418,7 @@ fn a_lenient_load_refuses_a_removed_component() {
     let written = write_saves("drift-removed", Build { spare: true, ..V1 });
     for (label, file) in [("named", NAMED), ("continue", CONTINUE)] {
         let label = format!("drift-removed-{label}");
-        refused(&label, &written, V1, DiskDrift::Migrate, file, |_| {});
+        refused_kept(&label, &written, V1, DiskDrift::Migrate, file, |_| {});
     }
 }
 
@@ -425,7 +472,7 @@ fn a_lenient_load_refuses_a_projectile_pool_too_small() {
     let small = Build { capacity: 2, ..V1 };
     for (label, file) in [("named", NAMED), ("continue", CONTINUE)] {
         let label = format!("drift-pool-{label}");
-        refused(&label, &written, small, DiskDrift::Migrate, file, |_| {});
+        refused_kept(&label, &written, small, DiskDrift::Migrate, file, |_| {});
     }
 }
 
@@ -571,8 +618,7 @@ where
         "{label}: the world is untouched"
     );
     assert_eq!(refused_kind(&engine), RefusalKind::OtherBuild, "{label}");
-    assert!(!target.exists(), "{label}: renamed away");
-    assert_eq!(backups(&dir), 1, "{label}");
+    assert_kept(label, &dir, &engine, NAMED);
     assert!(checkpoints(&engine).last_migration().is_empty(), "{label}");
     match checkpoints(&engine).last_restore() {
         Some(RestoreOutcome::Refused { reason, .. }) => reason.clone(),
@@ -727,4 +773,445 @@ fn a_migrated_load_is_deterministic() {
         trace
     };
     assert_eq!(trace("drift-twice-a"), trace("drift-twice-b"));
+}
+
+#[test]
+fn a_lenient_load_refuses_an_unknown_snapshot_field() {
+    let written = write_saves("drift-unknown", V1);
+    for (label, file) in [("named", NAMED), ("continue", CONTINUE)] {
+        let label = format!("drift-unknown-{label}");
+        let (dir, engine) = refused_load(&label, &written, V2, DiskDrift::Migrate, file, |path| {
+            edit_slot(path, |slot| slot["surprise"] = json!(1));
+        });
+        assert_kept(&label, &dir, &engine, file);
+        let Some(RestoreOutcome::Refused { reason, .. }) = checkpoints(&engine).last_restore()
+        else {
+            panic!("{label}: expected a refusal");
+        };
+        assert!(
+            reason.contains("unknown top-level snapshot field `surprise`"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_write_after_a_loss_refusal_backs_the_file_up() {
+    let written = write_saves("drift-kept", Build { spare: true, ..V1 });
+    for (label, file) in [("named", NAMED), ("continue", CONTINUE)] {
+        let old = std::fs::read(written.join(file)).unwrap();
+        let (load, writes) = if file == CONTINUE {
+            (
+                Act::LoadDisk,
+                vec![(5, Act::Capture("x")), (6, Act::Persist("x"))],
+            )
+        } else {
+            (Act::LoadFile("one"), vec![(6, Act::PersistFile("one"))])
+        };
+        let dir = fresh_dir(&format!("drift-kept-{label}"));
+        let mut acts = vec![(3, load)];
+        acts.extend(writes);
+        let mut engine = boot(&dir, V1, DiskDrift::Migrate, &acts);
+        std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+        std::fs::copy(written.join(file), dir.join(file)).unwrap();
+        run(&mut engine, 4);
+        assert_eq!(refused_kind(&engine), RefusalKind::OtherBuild, "{label}");
+        assert_eq!(backups(&dir), 0, "{label}: nothing moves before a write");
+        run(&mut engine, 4);
+        assert_eq!(backups(&dir), 1, "{label}");
+        let parent = dir.join(file).parent().unwrap().to_path_buf();
+        let backup = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains(".bak."))
+            .expect("a backup");
+        assert_eq!(std::fs::read(backup).unwrap(), old, "{label}");
+        assert_ne!(std::fs::read(dir.join(file)).unwrap(), old, "{label}");
+    }
+}
+
+#[test]
+fn a_build_that_reads_the_file_again_loads_it() {
+    let spare = Build { spare: true, ..V1 };
+    let written = write_saves("drift-later", spare);
+    for (label, file, load, name) in [
+        ("named", NAMED, Act::LoadFile("one"), "one"),
+        ("continue", CONTINUE, Act::LoadDisk, "a"),
+    ] {
+        let (dir, _refusing) = refused_load(
+            &format!("drift-later-{label}"),
+            &written,
+            V1,
+            DiskDrift::Migrate,
+            file,
+            |_| {},
+        );
+        let mut engine = boot(&dir, spare, DiskDrift::Migrate, &[(3, load)]);
+        run(&mut engine, 4);
+        assert_restored(&engine, name);
+    }
+}
+
+// Another build's file is unproven until a load of it succeeds, across restarts too.
+
+/// A fresh root holding `written`'s file `relative` before any boot.
+fn placed(label: &str, written: &Path, relative: &str) -> ScratchDir {
+    let dir = fresh_dir(label);
+    std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+    std::fs::copy(written.join(relative), dir.join(relative)).unwrap();
+    dir
+}
+
+/// Writes the file `relative` on frame `at`.
+fn write_to(relative: &str, at: u64) -> Vec<(u64, Act)> {
+    if relative == CONTINUE {
+        vec![(at - 1, Act::Capture("x")), (at, Act::Persist("x"))]
+    } else {
+        vec![(at, Act::PersistFile("one"))]
+    }
+}
+
+/// The bytes of each backup beside `relative`.
+fn backed_up(dir: &Path, relative: &str) -> Vec<Vec<u8>> {
+    std::fs::read_dir(dir.join(relative).parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".bak."))
+        .map(|path| std::fs::read(path).unwrap())
+        .collect()
+}
+
+const FILES: [(&str, Act); 2] = [(NAMED, Act::LoadFile("one")), (CONTINUE, Act::LoadDisk)];
+
+#[test]
+fn a_loss_refusal_still_backs_the_file_up_after_a_restart() {
+    let written = write_saves("drift-restart", Build { spare: true, ..V1 });
+    for (i, (file, load)) in FILES.into_iter().enumerate() {
+        let dir = placed(&format!("drift-restart-{i}"), &written, file);
+        let old = std::fs::read(dir.join(file)).unwrap();
+        let mut refusing = boot(&dir, V1, DiskDrift::Migrate, &[(3, load)]);
+        run(&mut refusing, 4);
+        assert_eq!(refused_kind(&refusing), RefusalKind::OtherBuild, "{file}");
+        drop(refusing);
+
+        let mut engine = boot(&dir, V1, DiskDrift::Migrate, &write_to(file, 6));
+        assert!(checkpoints(&engine).disk_refusal().is_none(), "{file}");
+        run(&mut engine, 8);
+        assert_eq!(backed_up(&dir, file), [old], "{file}");
+    }
+}
+
+#[test]
+fn another_builds_file_written_over_unloaded_is_backed_up_once() {
+    let written = write_saves("drift-unloaded", V1);
+    for (i, (file, _)) in FILES.into_iter().enumerate() {
+        let dir = placed(&format!("drift-unloaded-{i}"), &written, file);
+        let old = std::fs::read(dir.join(file)).unwrap();
+        let mut acts = write_to(file, 6);
+        acts.extend(write_to(file, 10));
+        let mut engine = boot(&dir, V2, DiskDrift::Migrate, &acts);
+        if file == NAMED {
+            let row = checkpoints(&engine).file("one").expect("listed");
+            assert_eq!(row.refusal, None);
+        }
+        run(&mut engine, 12);
+        assert_eq!(backed_up(&dir, file), [old], "{file}");
+    }
+}
+
+#[test]
+fn a_file_that_loaded_or_has_this_builds_stamp_is_written_over_without_a_backup() {
+    let written = write_saves("drift-proven", V1);
+    for (i, (file, load)) in FILES.into_iter().enumerate() {
+        for (case, build, loads) in [("loaded", V2, true), ("same", V1, false)] {
+            let dir = placed(&format!("drift-proven-{case}-{i}"), &written, file);
+            let mut acts = write_to(file, 6);
+            if loads {
+                acts.push((3, load.clone()));
+            }
+            let mut engine = boot(&dir, build, DiskDrift::Migrate, &acts);
+            run(&mut engine, 8);
+            if loads {
+                assert!(
+                    matches!(
+                        checkpoints(&engine).last_restore(),
+                        Some(RestoreOutcome::Restored { .. })
+                    ),
+                    "{file}"
+                );
+            }
+            assert!(backed_up(&dir, file).is_empty(), "{case} {file}");
+        }
+    }
+}
+
+// A file refused because the session records is not loaded, so the next write keeps it.
+
+/// [`boot`]s the file `relative` of `written` and refuses its `load` under a session recording.
+fn refused_while_recorded(
+    label: &str,
+    written: &Path,
+    relative: &str,
+    acts: &[(u64, Act)],
+) -> (ScratchDir, Engine) {
+    let dir = placed(label, written, relative);
+    let mut engine = boot(&dir, V1, DiskDrift::Refuse, acts);
+    engine.set_recording(SharedSink::default()).unwrap();
+    run(&mut engine, 4);
+    assert_eq!(refused_kind(&engine), RefusalKind::Recording, "{relative}");
+    (dir, engine)
+}
+
+#[test]
+fn a_write_after_a_recording_refusal_backs_the_file_up() {
+    let written = write_saves("drift-recorded", V1);
+    for (i, (file, load)) in FILES.into_iter().enumerate() {
+        let mut acts = write_to(file, 6);
+        acts.push((3, load));
+        let old = std::fs::read(written.join(file)).unwrap();
+        let label = format!("drift-recorded-{i}");
+        let (dir, mut engine) = refused_while_recorded(&label, &written, file, &acts);
+        run(&mut engine, 4);
+        assert_eq!(backed_up(&dir, file), [old], "{file}");
+    }
+}
+
+#[test]
+fn a_load_after_a_recording_refusal_leaves_nothing_to_back_up() {
+    let written = write_saves("drift-recorded-loaded", V1);
+    for (i, (file, load)) in FILES.into_iter().enumerate() {
+        let mut acts = write_to(file, 10);
+        acts.extend([(3, load.clone()), (6, load)]);
+        let label = format!("drift-recorded-loaded-{i}");
+        let (dir, mut engine) = refused_while_recorded(&label, &written, file, &acts);
+        engine.stop_recording().unwrap();
+        run(&mut engine, 8);
+        assert!(
+            matches!(
+                checkpoints(&engine).last_restore(),
+                Some(RestoreOutcome::Restored { .. })
+            ),
+            "{file}"
+        );
+        assert!(backed_up(&dir, file).is_empty(), "{file}");
+    }
+}
+
+#[test]
+fn a_discarded_disk_slot_of_another_build_is_moved_aside_and_a_named_file_is_deleted() {
+    let written = write_saves("drift-discard", V1);
+    let dir = placed("drift-discard-load", &written, NAMED);
+    std::fs::copy(written.join(CONTINUE), dir.join(CONTINUE)).unwrap();
+    let old = std::fs::read(dir.join(CONTINUE)).unwrap();
+    let acts = [(3, Act::DiscardDisk), (4, Act::DiscardFile("one"))];
+    run(&mut boot(&dir, V2, DiskDrift::Migrate, &acts), 6);
+    assert!(!dir.join(CONTINUE).exists() && !dir.join(NAMED).exists());
+    assert_eq!(backed_up(&dir, CONTINUE), [old]);
+    assert!(backed_up(&dir, NAMED).is_empty());
+}
+
+// What a scene left behind: the run marks a door in district A, moves to B and saves there.
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct DoorV1 {
+    open: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct DoorRenamed {
+    #[serde(default)]
+    ajar: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct DoorRetyped {
+    open: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct DoorAdded {
+    open: bool,
+    #[serde(default)]
+    creaks: u32,
+}
+
+/// One reference of each shape. The writer leaves `maybe` pointing at nothing a return could find,
+/// so the record holds it cleared.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct Links {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<EntityRefSchema>")]
+    maybe: Option<EntityId>,
+    #[schemars(with = "EntityRefCollection<Vec<EntityRefSchema>>")]
+    all: Vec<EntityId>,
+    #[schemars(with = "EntityRefSchema")]
+    must: EntityId,
+}
+
+fn link(world: &mut World) {
+    let named = |world: &World, name: &str| {
+        world
+            .entities()
+            .find(|&id| matches!(world.get::<Name>(id), Ok(Some(found)) if found.0 == name))
+            .expect("authored")
+    };
+    let (door, gate) = (named(world, "door"), named(world, "gate-from-b"));
+    let nobody = world.spawn();
+    let links = Links {
+        maybe: Some(nobody),
+        all: vec![door, gate],
+        must: gate,
+    };
+    world.insert(door, links).unwrap();
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Doors {
+    V1,
+    Renamed,
+    Retyped,
+    Gone,
+    Added,
+}
+
+const DISTRICT_A: &str = "format: 1\nname: district-a\nseed: 1\nentities:\n  - name: door\n    components:\n      Residue: {}\n      Door:\n        open: false\n  - name: gate-from-b\n    components:\n      Transform:\n        translation:\n          - 5.0\n          - 0.0\n          - 0.0\n";
+
+const DISTRICT_B: &str = "format: 1\nname: district-b\nseed: 2\nentities:\n  - name: gate-from-a\n    components:\n      Transform:\n        translation:\n          - 40.0\n          - 0.0\n          - 0.0\n";
+
+fn switch_to(world: &mut World, path: &str, anchor: &str) {
+    if let Some(switch) = world.resource_mut::<SceneSwitch>() {
+        switch.request(path.to_string(), anchor.to_string(), Vec::new());
+    }
+}
+
+/// Boots `doors` in district B, or in A with `start_in_a`. A writer opens the door on frame 2 and
+/// leaves on frame 3; `back` returns to A on that frame.
+fn district(
+    dir: &Path,
+    doors: Doors,
+    writer: bool,
+    back: Option<u64>,
+    acts: &[(u64, Act)],
+) -> Engine {
+    std::fs::write(dir.join("a.yaml"), DISTRICT_A).unwrap();
+    std::fs::write(dir.join("b.yaml"), DISTRICT_B).unwrap();
+    let director = director(script(acts), 0);
+    let mut engine = Engine::builder()
+        .project_root(dir)
+        .persist_profile()
+        .checkpoints(CheckpointConfig { max_slots: 4 })
+        .checkpoint_disk_drift(DiskDrift::Migrate)
+        .components(move |registry| {
+            registry.register::<Links>("Links")?;
+            match doors {
+                Doors::V1 => registry.register::<DoorV1>("Door"),
+                Doors::Renamed => registry.register::<DoorRenamed>("Door"),
+                Doors::Retyped => registry.register::<DoorRetyped>("Door"),
+                Doors::Gone => Ok(()),
+                Doors::Added => registry.register::<DoorAdded>("Door"),
+            }
+        })
+        .system("director", director)
+        .system("travel", move |world: &mut World, ctx: &SystemCtx| {
+            let frame = ctx.frame.as_u64();
+            if writer && frame == 2 {
+                for (door,) in world.query::<(&mut DoorV1,)>() {
+                    door.open = true;
+                }
+                link(world);
+            }
+            if writer && frame == 3 {
+                switch_to(world, "b.yaml", "gate-from-a");
+            }
+            if back == Some(frame) {
+                switch_to(world, "a.yaml", "gate-from-b");
+            }
+        })
+        .build()
+        .expect("boots");
+    let start = if writer { DISTRICT_A } else { DISTRICT_B };
+    engine.load_inline_scene(start).unwrap();
+    engine
+}
+
+/// The writer's files: the Continue file (slot `a`) and the named live file `one`, both saved in B.
+fn write_district(label: &str) -> ScratchDir {
+    let dir = fresh_dir(label);
+    let acts = [
+        (6, Act::Capture("a")),
+        (7, Act::Persist("a")),
+        (8, Act::PersistFile("one")),
+    ];
+    run(&mut district(&dir, Doors::V1, true, None, &acts), 10);
+    let saved = std::fs::read_to_string(dir.join(NAMED)).unwrap();
+    for held in [r#""open":true"#, r#""maybe":null"#, r#""refs""#] {
+        assert!(saved.contains(held), "{held}: {saved}");
+    }
+    dir
+}
+
+#[test]
+fn a_lenient_load_refuses_a_residue_record_it_would_lose() {
+    let written = write_district("drift-residue");
+    for (case, doors) in [
+        ("renamed", Doors::Renamed),
+        ("retyped", Doors::Retyped),
+        ("gone", Doors::Gone),
+    ] {
+        for (kind, file, load) in [
+            ("named", NAMED, Act::LoadFile("one")),
+            ("continue", CONTINUE, Act::LoadDisk),
+        ] {
+            let label = format!("drift-residue-{case}-{kind}");
+            let dir = fresh_dir(&label);
+            // `Gone` cannot read district A, so no build here starts in it.
+            let mut engine = district(&dir, doors, false, None, &[(3, load)]);
+            std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+            std::fs::copy(written.join(file), dir.join(file)).unwrap();
+            let control_dir = fresh_dir(&format!("{label}-control"));
+            let mut control = district(&control_dir, doors, false, None, &[]);
+            assert_eq!(
+                run(&mut engine, 6),
+                run(&mut control, 6),
+                "{label}: the world is untouched"
+            );
+            assert_eq!(refused_kind(&engine), RefusalKind::OtherBuild, "{label}");
+            assert_kept(&label, &dir, &engine, file);
+            let Some(RestoreOutcome::Refused { reason, .. }) = checkpoints(&engine).last_restore()
+            else {
+                unreachable!("checked above");
+            };
+            assert!(
+                reason.contains("Door") && reason.contains("district-a"),
+                "{label}: {reason}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lenient_load_takes_a_residue_record_that_gained_a_field() {
+    let written = write_district("drift-residue-added");
+    let dir = fresh_dir("drift-residue-added-load");
+    let mut engine = district(
+        &dir,
+        Doors::Added,
+        false,
+        Some(12),
+        &[(3, Act::LoadFile("one"))],
+    );
+    std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+    std::fs::copy(written.join(NAMED), dir.join(NAMED)).unwrap();
+    run(&mut engine, 6);
+    assert_restored(&engine, "one");
+    run(&mut engine, 12);
+    assert_eq!(
+        snapshot_of(&mut engine)["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|entity| entity["components"].get("Door"))
+            .cloned(),
+        Some(json!({ "open": true, "creaks": 0 }))
+    );
 }

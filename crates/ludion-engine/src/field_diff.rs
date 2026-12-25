@@ -30,16 +30,30 @@ pub(crate) fn diff_fields(before: &Value, after: &Value) -> (Vec<String>, Vec<St
 /// Whether `after` still holds everything `before` does: extra object keys are allowed at any depth,
 /// arrays must have the same length and hold each element, and scalars must be equal.
 pub(crate) fn contains(after: &Value, before: &Value) -> bool {
+    holds(after, before, false)
+}
+
+/// [`contains`], except that `after` may also leave out an object member that is `null` in
+/// `before`: a residue capture writes a cleared reference as `null` into a field whose serializer
+/// may omit it.
+pub(crate) fn contains_cleared(after: &Value, before: &Value) -> bool {
+    holds(after, before, true)
+}
+
+fn holds(after: &Value, before: &Value, null_may_go: bool) -> bool {
     match (before, after) {
-        (Value::Object(before), Value::Object(after)) => before
-            .iter()
-            .all(|(key, before)| after.get(key).is_some_and(|after| contains(after, before))),
+        (Value::Object(before), Value::Object(after)) => {
+            before.iter().all(|(key, before)| match after.get(key) {
+                Some(after) => holds(after, before, null_may_go),
+                None => null_may_go && before.is_null(),
+            })
+        }
         (Value::Array(before), Value::Array(after)) => {
             before.len() == after.len()
                 && before
                     .iter()
                     .zip(after)
-                    .all(|(before, after)| contains(after, before))
+                    .all(|(before, after)| holds(after, before, null_may_go))
         }
         _ => before == after,
     }

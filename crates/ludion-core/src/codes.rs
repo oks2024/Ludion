@@ -431,8 +431,8 @@ pub mod code {
     /// previous file stays (or is in its backup) and the next request retries. An error.
     pub const CHECKPOINT_DISK_WRITE_FAILED: DiagnosticCode = DiagnosticCode::new("L4208");
     /// `L4209` — a disk checkpoint or checkpoint file was not loaded; it was backed up (or kept: a
-    /// newer version's file, at boot for a named file, while a recording is open, or when the backup
-    /// fails) and the world is untouched. A warning.
+    /// newer version's file, one a migrating load would lose state from, at boot for a named file,
+    /// while a recording is open, or when the backup fails) and the world is untouched. A warning.
     pub const CHECKPOINT_DISK_LOAD_REFUSED: DiagnosticCode = DiagnosticCode::new("L4209");
     /// `L4210` — a `checkpoint.*` command reached an engine that did not opt in with `.checkpoints()`.
     pub const CHECKPOINTS_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L4210");
@@ -6986,12 +6986,14 @@ pool), does not match its `body_hash` or `head_hash` checksum, holds an invalid 
 cleanly (`load_disk` only). The file is renamed to
 `checkpoint.json.bak.<hash>` (a file of a newer format keeps its name, and the next write or discard
 moves it there first) and `disk()` reads `None`, so a menu stops offering it; the world is
-untouched. A file that cannot be read is left where it is, and the next write or discard moves it
-aside first (`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in
-place, and the next write retries it and writes nothing until it succeeds.
+untouched. Under `DiskDrift::Migrate`, a file that would lose something on load is not damaged: it
+keeps its name, `disk()` still offers it, and the next write or discard moves it aside first. A file
+that cannot be read is left where it is, and the next write or discard moves it aside first
+(`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in place, and the
+next write retries it and writes nothing until it succeeds.
 
-While a `RunRecording` is open the load is refused too, with the file kept and no backup: stop the
-recording first (a replay never reads disk).
+While a `RunRecording` is open the load is refused too, with the file kept: stop the recording
+first (a replay never reads disk). The next write over it backs it up first.
 
 `Checkpoints::disk_refusal()` is the `kind` (`OtherBuild`, `Unreadable` or `Recording`). After a
 `load_disk`, `Checkpoints::last_restore()` is `Refused` with the same `kind`.

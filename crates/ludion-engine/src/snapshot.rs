@@ -1236,11 +1236,10 @@ fn refuses_loss(policy: DriftPolicy) -> bool {
 fn is_lossy(entry: &RestoreEntry) -> bool {
     match entry {
         RestoreEntry::ComponentUnregistered { .. }
-        | RestoreEntry::ComponentUndeserializable { .. } => true,
+        | RestoreEntry::ComponentUndeserializable { .. }
+        | RestoreEntry::SnapshotFieldUnknown { .. } => true,
         RestoreEntry::ComponentMigrated { removed, .. } => !removed.is_empty(),
-        RestoreEntry::EngineVersionDiffers { .. } | RestoreEntry::SnapshotFieldUnknown { .. } => {
-            false
-        }
+        RestoreEntry::EngineVersionDiffers { .. } => false,
     }
 }
 
@@ -1333,8 +1332,8 @@ fn rebuild_ids(doc: &SnapshotDoc) -> Result<ludion_ecs::World, Diagnostic> {
 ///
 /// An empty report means a clean, lossless restore. Under [`DriftPolicy::Refuse`] any report entry
 /// is instead an `L1401` error, raised before the engine is touched; under
-/// [`DriftPolicy::Lossless`] only a dropped component or field is, or a component that would not
-/// restore value for value apart from the fields it gained.
+/// [`DriftPolicy::Lossless`] only a dropped component or field is, or a component, live or in the
+/// residue, that would not restore value for value apart from the fields it gained.
 ///
 /// # Errors
 /// `L3008` for a genuinely malformed snapshot document — a wrong envelope shape, an unparseable
@@ -1649,16 +1648,25 @@ fn restore_decoded(
         install_columns(engine.registry(), &mut world, columns)?;
     }
     engine.restore_end(RestorePhase::Columns);
+    if lossless {
+        check_residue(engine.registry(), &doc.residue, &mut lost);
+    }
     let mut blocking = entries.iter().filter(|entry| match policy {
         DriftPolicy::Migrate => false,
         DriftPolicy::Refuse => true,
         DriftPolicy::Lossless => is_lossy(entry),
     });
     if let Some(first) = blocking.next() {
+        let first = match first {
+            RestoreEntry::SnapshotFieldUnknown { field } => {
+                format!("unknown top-level snapshot field `{field}`")
+            }
+            other => format!("{other:?}"),
+        };
         return Err(Diagnostic::new(
             code::RUN_SAVE_RESUME_REFUSED,
             format!(
-                "restoring would change the run: {} schema drift(s), first: {first:?}",
+                "restoring would change the run: {} schema drift(s), first: {first}",
                 1 + blocking.count()
             ),
         ));
@@ -1889,6 +1897,33 @@ fn restore_decoded(
     }
 
     Ok(RestoreReport { entries })
+}
+
+/// Names in `lost` each residue component this build would not give back value for value. They are
+/// tried in a throwaway world: the restored one's ids and resources stay as they are.
+fn check_residue(
+    registry: &ludion_ecs::Registry,
+    residue: &[SceneResidueDoc],
+    lost: &mut Vec<String>,
+) {
+    let mut probe = ludion_ecs::World::new();
+    for scene in residue {
+        for record in &scene.records {
+            let entity = probe.spawn();
+            for (name, value) in &record.bag {
+                let kept = registry
+                    .deserialize_insert(name, value, &mut probe, entity)
+                    .is_ok()
+                    && matches!(
+                        registry.serialize(name, &probe, entity),
+                        Ok(Some(after)) if crate::field_diff::contains_cleared(&after, value)
+                    );
+                if !kept {
+                    lost.push(format!("{name} kept by scene `{}`", scene.scene));
+                }
+            }
+        }
+    }
 }
 
 /// Migrates one snapshotted component onto `entity`, pushing a [`RestoreEntry`] for any drift.
