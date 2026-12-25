@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 use std::process::{Command as ProcCommand, Output};
 
+use ludion_core::require_gpu::FORBID_GPU_ENV;
 use ludion_engine::Engine;
 use ludion_protocol::Command as WireCommand;
 use ludion_protocol::command::SimSetSpeedParams;
@@ -440,6 +441,8 @@ fn profile_whose_report_cannot_be_written_names_the_old_trace() {
         .arg("--perfetto")
         .arg(&perfetto.0)
         .env("WGPU_BACKEND", "noop")
+        // Safe: noop offers no adapter, so the child still cannot reach a GPU.
+        .env_remove(FORBID_GPU_ENV)
         .output()
         .expect("failed to run the ludion binary");
 

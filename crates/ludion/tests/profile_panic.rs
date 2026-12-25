@@ -10,6 +10,7 @@ use std::process::{Command, Output, Stdio};
 use ludion::LaunchRoots;
 use ludion::embed::{Embedded, StartOptions};
 use ludion::prelude::*;
+use ludion_core::require_gpu::FORBID_GPU_ENV;
 
 const CHILD_DIR: &str = "LUDION_PROFILE_PANIC_DIR";
 const CHILD_FRAME: &str = "LUDION_PROFILE_PANIC_FRAME";
@@ -76,6 +77,8 @@ fn profile_panicking_on(dir: &Path, frame: u64) -> Output {
         .env(CHILD_DIR, dir)
         .env(CHILD_FRAME, frame.to_string())
         .env("WGPU_BACKEND", "noop")
+        // Safe: noop offers no adapter, so the child still cannot reach a GPU.
+        .env_remove(FORBID_GPU_ENV)
         .stdin(Stdio::null())
         .output()
         .unwrap()
