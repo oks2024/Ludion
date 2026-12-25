@@ -188,8 +188,12 @@ queue.music_stop(90); // fade out over 90 ticks, then idle
 - **Fades are in sim ticks**, converted with the engine's tick rate; `0` is instant.
 - **A world rebuild stops the music** with a 10 ms fade-out (`scene.load`, a district switch, a
   restore), so the game's own `music_play` after the rebuild restarts it.
-- **A bad track is `L5003`** (missing, not Ogg Vorbis, Opus-in-Ogg, a sample rate below 8000 Hz, or a
-  decode error): a warning, once per file version, and nothing plays. Encode with
+- **A bad track is `L5003`** (missing, not Ogg Vorbis, Opus-in-Ogg, a sample rate below 8000 Hz,
+  headers announcing more than the engine takes, or a decode error): a warning, once per file
+  version, and nothing plays. A file joined from several streams plays each in turn while sample
+  rate and channel count stay the same, and loops from the first. At a stream the engine does not
+  take on, the track ends (it loops and replays) and one `L5003` gives the reason. A set compares
+  such a stem's length by its last stream alone. Encode with
   `ffmpeg -i in.wav -c:a libvorbis -q:a 5 out.ogg`.
 - **Verify it in text.** `audio_messages` shows `MusicPlay { track, gain, looping, fade_frames }`,
   `MusicSet`, `MusicStemGain` and `MusicStop { fade_frames }` stamped with the frame, and `audio_stream`

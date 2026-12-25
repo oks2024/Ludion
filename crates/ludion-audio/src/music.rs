@@ -19,13 +19,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
-use lewton::inside_ogg::OggStreamReader;
 use lewton::samples::InterleavedSamples;
 use ludion_core::audio::MUSIC_STEMS_MAX;
 use ludion_core::codes::code;
 use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 
+use super::ogg_stream::{StreamError, VorbisStream};
 use super::{Envelope, STAMP_RECHECK, Stamped, VoiceCommand};
 
 /// Interleaved device samples per chunk.
@@ -105,6 +105,20 @@ fn length_frames(path: &Path) -> Option<u64> {
     let page = bytes.windows(4).rposition(|w| w == b"OggS")?;
     let granule = u64::from_le_bytes(bytes.get(page + 6..page + 14)?.try_into().ok()?);
     (granule != u64::MAX).then_some(granule)
+}
+
+fn cut_warning(path: &Path, why: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::MUSIC_TRACK_UNPLAYABLE,
+        format!(
+            "music track `{}` ends before its file does: {why}",
+            path.display()
+        ),
+    )
+    .with_help(
+        "re-encode the file as one stream, e.g. \
+         `ffmpeg -i in.ogg -map 0:a:0 -c:a libvorbis -q:a 5 out.ogg`",
+    )
 }
 
 /// A stem that opened and matches the set.
@@ -199,21 +213,29 @@ pub(crate) fn check_set(
 
 /// An open Ogg Vorbis file, read packet by packet.
 struct Track {
-    reader: OggStreamReader<BufReader<File>>,
+    reader: VorbisStream<BufReader<File>>,
     path: PathBuf,
     /// Whether a packet since the last (re)open carried samples — the guard that keeps a looping
     /// empty file from reopening forever.
     produced: bool,
     /// Frames returned since the last (re)open.
     frames: u64,
+    /// The joined stream being read, and the `frames` at which it began.
+    stream: (u32, u64),
+    /// Why the stream ended before the file did, until the feed takes it to warn.
+    cut: Option<String>,
 }
 
 impl Track {
     fn open(path: PathBuf) -> Result<Track, Diagnostic> {
         let file = File::open(&path).map_err(|error| unplayable(&path, &error.to_string()))?;
-        let reader = OggStreamReader::new(BufReader::new(file))
-            .map_err(|error| unplayable(&path, &format!("not readable as Ogg Vorbis ({error})")))?;
-        let rate = reader.ident_hdr.audio_sample_rate;
+        let reader = VorbisStream::open(BufReader::new(file)).map_err(|error| match error {
+            StreamError::Refused(cause) => unplayable(&path, &cause),
+            StreamError::Unreadable(error) => {
+                unplayable(&path, &format!("not readable as Ogg Vorbis ({error})"))
+            }
+        })?;
+        let rate = reader.sample_rate();
         if rate < ludion_assets::MIN_SAMPLE_RATE {
             let floor = ludion_assets::MIN_SAMPLE_RATE;
             return Err(unplayable(
@@ -228,23 +250,22 @@ impl Track {
             path,
             produced: false,
             frames: 0,
+            stream: (0, 0),
+            cut: None,
         })
     }
 
     fn rate(&self) -> u32 {
-        self.reader.ident_hdr.audio_sample_rate
+        self.reader.sample_rate()
     }
 
     fn channels(&self) -> usize {
-        usize::from(self.reader.ident_hdr.audio_channels)
+        usize::from(self.reader.channels())
     }
 
     /// The next packet's interleaved samples, or `None` at the end of the stream.
     fn next_packet(&mut self) -> Result<Option<Vec<f32>>, Diagnostic> {
-        match self
-            .reader
-            .read_dec_packet_generic::<InterleavedSamples<f32>>()
-        {
+        match self.reader.next_packet::<InterleavedSamples<f32>>() {
             Ok(Some(packet)) => {
                 let mut samples = packet.samples;
                 let channels = self.channels().max(1);
@@ -252,16 +273,24 @@ impl Track {
                 // This clamp covers a one-page stream, where it does not. Mid-stream the granule
                 // tracks the decoded position, so nothing is cut here. A start-trimmed stream loses
                 // its excess from the tail of its first page, not its head.
-                if let Some(end) = self.reader.get_last_absgp() {
-                    let room = end.saturating_sub(self.frames) as usize;
+                // Granule positions start over in each joined stream.
+                if self.stream.0 != self.reader.joined() {
+                    self.stream = (self.reader.joined(), self.frames);
+                }
+                if let Some(end) = self.reader.position() {
+                    let room = end.saturating_sub(self.frames - self.stream.1) as usize;
                     samples.truncate(samples.len().min(room * channels));
                 }
                 self.frames += (samples.len() / channels) as u64;
                 self.produced |= !samples.is_empty();
                 Ok(Some(samples))
             }
-            Ok(None) => Ok(None),
-            Err(error) => Err(unplayable(
+            Ok(None) => {
+                self.cut = self.reader.cut().map(str::to_string);
+                Ok(None)
+            }
+            Err(StreamError::Refused(cause)) => Err(unplayable(&self.path, &cause)),
+            Err(StreamError::Unreadable(error)) => Err(unplayable(
                 &self.path,
                 &format!("decode failed mid-stream ({error})"),
             )),
@@ -269,7 +298,9 @@ impl Track {
     }
 
     fn reopen(&mut self) -> Result<(), Diagnostic> {
+        let cut = self.cut.take();
         *self = Track::open(self.path.clone())?;
+        self.cut = cut;
         Ok(())
     }
 }
@@ -450,6 +481,8 @@ pub(crate) struct MusicFeed {
     live: usize,
     /// Files that failed, by the stamp they failed at: one warning per file version.
     failed: HashMap<String, Stamped>,
+    /// Files warned about for ending early; they still play.
+    cut: HashMap<String, Stamped>,
     /// The `L5006` texts already printed per set id, so a set resent every tick warns once.
     mismatch_shown: HashMap<String, Vec<String>>,
     /// How long a failure's stamp is trusted before it is read again.
@@ -472,6 +505,7 @@ impl MusicFeed {
             slots: txs.map(Slot::new),
             live: 0,
             failed: HashMap::new(),
+            cut: HashMap::new(),
             mismatch_shown: HashMap::new(),
             recheck: STAMP_RECHECK,
         }
@@ -560,6 +594,30 @@ impl MusicFeed {
             Stamped::read(&self.content_root.join(name)),
         );
         true
+    }
+
+    /// Warns once per file version for each stem of slot `ix` found to end early. Returns whether it
+    /// warned.
+    fn note_cuts(&mut self, ix: usize) -> bool {
+        let Some(current) = &mut self.slots[ix].current else {
+            return false;
+        };
+        let mut warned = false;
+        for stem in &mut current.stems {
+            let Some(why) = stem.track.cut.take() else {
+                continue;
+            };
+            if let Some(told) = self.cut.get_mut(&stem.name)
+                && told.is_current(&self.content_root, &stem.name, self.recheck)
+            {
+                continue;
+            }
+            console::error_line(cut_warning(&stem.track.path, &why));
+            let stamped = Stamped::read(&stem.track.path);
+            self.cut.insert(stem.name.clone(), stamped);
+            warned = true;
+        }
+        warned
     }
 
     pub(crate) fn play(
@@ -800,7 +858,9 @@ impl MusicFeed {
             if self.slots[ix].tx.is_full() {
                 return;
             }
-            if let Some((name, diagnostic)) = stage(&mut self.slots[ix]) {
+            let failure = stage(&mut self.slots[ix]);
+            self.note_cuts(ix);
+            if let Some((name, diagnostic)) = failure {
                 self.slots[ix].clear();
                 self.note_failure(&name, &diagnostic);
                 return;
@@ -1293,6 +1353,310 @@ mod tests {
         let crc = ogg_crc(&bytes[..length]);
         bytes[22..26].copy_from_slice(&crc.to_le_bytes());
         bytes
+    }
+
+    /// A stream of `count` small packets that is not Vorbis.
+    fn foreign_stream(serial: u32, count: usize) -> Vec<u8> {
+        let mut writer = ogg::PacketWriter::new(Vec::new());
+        for n in 0..count {
+            let end = if n + 1 == count {
+                ogg::PacketWriteEndInfo::EndStream
+            } else {
+                ogg::PacketWriteEndInfo::EndPage
+            };
+            let data = b"not vorbis".to_vec().into_boxed_slice();
+            writer.write_packet(data, serial, end, 0).unwrap();
+        }
+        writer.into_inner()
+    }
+
+    /// The first Ogg page of `bytes`, and the rest.
+    fn first_page(bytes: &[u8]) -> (&[u8], &[u8]) {
+        let lacing = usize::from(bytes[26]);
+        let body: usize = bytes[27..27 + lacing].iter().map(|&n| usize::from(n)).sum();
+        bytes.split_at(27 + lacing + body)
+    }
+
+    /// Every sample of `path`, and the error that ended it.
+    fn play_out(path: PathBuf) -> (Vec<f32>, Option<Diagnostic>) {
+        let mut track = Track::open(path).unwrap();
+        let mut samples = Vec::new();
+        loop {
+            match track.next_packet() {
+                Ok(Some(packet)) => samples.extend(packet),
+                Ok(None) => return (samples, None),
+                Err(error) => return (samples, Some(error)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_multiplexed_from_the_start_changes_no_sample() {
+        let root = scratch_root("multiplexed");
+        let tone = std::fs::read(testdata().join(TONE)).unwrap();
+        let foreign = foreign_stream(u32::from_le_bytes(tone[14..18].try_into().unwrap()) ^ 1, 3);
+        // Both first pages, then the streams' other pages in turn.
+        let (head, tail) = first_page(&tone);
+        let (next, tail) = first_page(tail);
+        let (other_head, other_tail) = first_page(&foreign);
+        let (other_next, other_last) = first_page(other_tail);
+        let muxed = [head, other_head, next, other_next, tail, other_last].concat();
+        std::fs::write(root.join("muxed.ogg"), muxed).unwrap();
+        let (alone, _) = play_out(testdata().join(TONE));
+        let (samples, error) = play_out(root.join("muxed.ogg"));
+        assert!(error.is_none(), "{error:?}");
+        assert!(samples == alone, "{} and {}", samples.len(), alone.len());
+    }
+
+    /// A scratch root with `tone` and `chained.ogg`: the tone, then the streams of `rest`.
+    fn chained_root(name: &str, rest: &[Vec<u8>]) -> PathBuf {
+        let root = scratch_root(name);
+        let tone = std::fs::read(testdata().join(TONE)).unwrap();
+        std::fs::write(
+            root.join("chained.ogg"),
+            [&tone[..], &rest.concat()].concat(),
+        )
+        .unwrap();
+        std::fs::write(root.join("tone.ogg"), tone).unwrap();
+        root
+    }
+
+    fn sweep() -> Vec<u8> {
+        std::fs::read(testdata().join("sweep-stereo-44k.ogg")).unwrap()
+    }
+
+    /// A short stream under another serial than the tone's: the file's last page is then not the
+    /// first stream's.
+    fn other_stream() -> Vec<u8> {
+        let tone = std::fs::read(testdata().join(TONE)).unwrap();
+        foreign_stream(u32::from_le_bytes(tone[14..18].try_into().unwrap()) ^ 1, 3)
+    }
+
+    /// The sweep's packets as a stream of its own under `serial`, each packet passed to `edit`.
+    fn rewritten(serial: u32, edit: impl Fn(usize, &mut Vec<u8>)) -> Vec<u8> {
+        let mut reader = ogg::PacketReader::new(std::io::Cursor::new(sweep()));
+        let mut writer = ogg::PacketWriter::new(Vec::new());
+        let mut index = 0;
+        while let Some(mut packet) = reader.read_packet().unwrap() {
+            let end = if packet.last_in_stream() {
+                ogg::PacketWriteEndInfo::EndStream
+            } else if packet.last_in_page() {
+                ogg::PacketWriteEndInfo::EndPage
+            } else {
+                ogg::PacketWriteEndInfo::NormalPacket
+            };
+            let position = packet.absgp_page();
+            edit(index, &mut packet.data);
+            writer
+                .write_packet(packet.data.into_boxed_slice(), serial, end, position)
+                .unwrap();
+            index += 1;
+        }
+        writer.into_inner()
+    }
+
+    fn drain(path: PathBuf) -> (Vec<f32>, Option<String>) {
+        let mut track = Track::open(path).unwrap();
+        let mut samples = Vec::new();
+        while let Some(packet) = track.next_packet().unwrap() {
+            samples.extend(packet);
+        }
+        assert!(track.next_packet().unwrap().is_none(), "it stays ended");
+        (samples, track.cut)
+    }
+
+    /// A stream of exactly `frames` under `serial`: audio packets of the sweep, repeated as needed,
+    /// eight to a page, the last page's granule position at `frames`.
+    fn resized(serial: u32, frames: u64) -> Vec<u8> {
+        use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
+        use lewton::header::{read_header_ident, read_header_setup};
+
+        let mut reader = ogg::PacketReader::new(std::io::Cursor::new(sweep()));
+        let packets: Vec<Vec<u8>> =
+            std::iter::from_fn(|| reader.read_packet().unwrap().map(|p| p.data)).collect();
+        let (headers, audio) = packets.split_at(3);
+        let ident = read_header_ident(&headers[0]).unwrap();
+        let sizes = (ident.blocksize_0, ident.blocksize_1);
+        let setup = read_header_setup(&headers[2], ident.audio_channels, sizes).unwrap();
+
+        let mut writer = ogg::PacketWriter::new(Vec::new());
+        let mut write = |data: &[u8], end, position| {
+            writer
+                .write_packet(data.to_vec().into_boxed_slice(), serial, end, position)
+                .unwrap();
+        };
+        write(&headers[0], ogg::PacketWriteEndInfo::EndPage, 0);
+        write(&headers[1], ogg::PacketWriteEndInfo::NormalPacket, 0);
+        write(&headers[2], ogg::PacketWriteEndInfo::EndPage, 0);
+        let mut window = PreviousWindowRight::new();
+        // Only packets of one window shape, which may follow each other in any order: the first
+        // byte's low bits give a packet's mode and its neighbours' block sizes.
+        let shape = audio[audio.len() / 2][0] & 0x0f;
+        let steady = audio.iter().filter(|data| data[0] & 0x0f == shape);
+        let mut position = 0;
+        for (index, data) in steady.cycle().enumerate() {
+            let decoded: InterleavedSamples<f32> =
+                read_audio_packet_generic(&ident, &setup, data, &mut window).unwrap();
+            position += (decoded.samples.len() / 2) as u64;
+            if position >= frames {
+                write(data, ogg::PacketWriteEndInfo::EndStream, frames);
+                break;
+            }
+            let end = if index % 8 == 7 {
+                ogg::PacketWriteEndInfo::EndPage
+            } else {
+                ogg::PacketWriteEndInfo::NormalPacket
+            };
+            write(data, end, position);
+        }
+        writer.into_inner()
+    }
+
+    /// Each stream plays as it does alone.
+    #[test]
+    fn a_joined_file_of_one_format_plays_each_stream_whole() {
+        let root = scratch_root("joined");
+        let tone = std::fs::read(testdata().join(TONE)).unwrap();
+        // Frames of each: half a second, one and a half, a quarter.
+        let half = (tone.clone(), 22_050);
+        let swept = (sweep(), 22_050);
+        let long = (resized(77, 66_150), 66_150);
+        let short = (resized(78, 11_025), 11_025);
+        let alone = |bytes: &[u8]| {
+            std::fs::write(root.join("alone.ogg"), bytes).unwrap();
+            drain(root.join("alone.ogg")).0
+        };
+        for (name, streams) in [
+            ("tone-sweep", vec![&half, &swept]),
+            ("sweep-tone", vec![&swept, &half]),
+            ("longer-first", vec![&long, &half]),
+            ("shorter-last", vec![&swept, &half, &short]),
+            ("longer-middle", vec![&short, &long, &swept]),
+            ("same-serial", vec![&half, &half]),
+        ] {
+            let mut expected = Vec::new();
+            for (bytes, frames) in &streams {
+                let samples = alone(bytes);
+                assert_eq!(samples.len(), 2 * frames, "{name}");
+                expected.extend(samples);
+            }
+            let streams: Vec<&[u8]> = streams.iter().map(|(bytes, _)| bytes.as_slice()).collect();
+            std::fs::write(root.join("joined.ogg"), streams.concat()).unwrap();
+            let (played, cut) = drain(root.join("joined.ogg"));
+            assert_eq!(cut, None, "{name}");
+            assert!(played == expected, "{name}: {} samples", played.len());
+
+            // Two passes: the loop starts again at the first stream.
+            let (mut feed, rx) = feed(root.clone(), 44100, 2);
+            feed.play("joined.ogg", 1.0, true, 0).unwrap();
+            let looped = collect(&mut feed, &rx, 2 * expected.len() + 4096);
+            let again = &looped[expected.len()..2 * expected.len()];
+            assert!(again == &looped[..expected.len()], "{name} loops over all");
+            assert!(feed.failed.is_empty() && feed.cut.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_joined_stream_the_engine_does_not_take_ends_the_track_which_loops_and_is_told_once() {
+        let (alone, _) = play_out(testdata().join(TONE));
+        let tone = std::fs::read(testdata().join(TONE)).unwrap();
+        let serial = u32::from_le_bytes(tone[14..18].try_into().unwrap()) ^ 1;
+        // Of the identification header: byte 11 is the channel count, bytes 12..16 the rate.
+        let other_rate = rewritten(serial, |index, data| {
+            if index == 0 {
+                data[12..16].copy_from_slice(&48_000u32.to_le_bytes());
+            }
+        });
+        let other_channels = rewritten(serial, |index, data| {
+            if index == 0 {
+                data[11] = 1;
+            }
+        });
+        let hostile = rewritten(serial, |index, data| {
+            if index == 1 {
+                *data = b"\x03vorbis\0\0\0\0\xff\xff\xff\xff".to_vec();
+            }
+        });
+        for (name, rest, why) in [
+            ("other-rate", other_rate, "48000 Hz"),
+            ("other-channels", other_channels, "with 1 channels"),
+            ("hostile", hostile, "4294967295 comments"),
+            ("not-vorbis", other_stream(), "not readable"),
+        ] {
+            let root = chained_root(name, &[rest]);
+            let (played, cut) = drain(root.join("chained.ogg"));
+            assert!(played == alone, "{name}: {} samples", played.len());
+            assert!(
+                cut.as_ref().is_some_and(|cut| cut.contains(why)),
+                "{name}: {cut:?}"
+            );
+
+            let (mut feed, rx) = feed(root.clone(), 44100, 2);
+            feed.play("chained.ogg", 1.0, true, 0).unwrap();
+            let looped = collect(&mut feed, &rx, 150_000);
+            assert!(looped[alone.len()..2 * alone.len() - 2] == looped[..alone.len() - 2]);
+            assert!(feed.is_feeding() && feed.failed.is_empty(), "{name}");
+            assert_eq!(feed.cut.len(), 1, "{name}");
+
+            // Once: the tail plays out, and the track can be played again.
+            for _ in 0..2 {
+                feed.stop(0);
+                feed.play("chained.ogg", 1.0, false, 0).unwrap();
+                while rx.try_recv().is_ok() {}
+                let once = collect(&mut feed, &rx, usize::MAX);
+                assert!(!feed.is_feeding());
+                assert!(once.len() > 40_000, "{name}: {}", once.len());
+            }
+        }
+    }
+
+    #[test]
+    fn an_early_end_is_told_once_per_file_version() {
+        let root = chained_root("cut-rewarn", &[other_stream()]);
+        let once = play_out(testdata().join(TONE)).0.len();
+        let (mut feed, _rx) = feed(root.clone(), 44100, 2);
+        feed.recheck = Duration::ZERO;
+        // Plays two loops by the refill's two steps, with no ring to fill: warnings told.
+        let warnings = |feed: &mut MusicFeed| {
+            feed.stop(0);
+            feed.play("chained.ogg", 1.0, true, 0).unwrap();
+            let live = feed.live;
+            let (mut warned, mut played) = (0, 0);
+            while played <= 2 * once {
+                assert!(stage(&mut feed.slots[live]).is_none());
+                warned += usize::from(feed.note_cuts(live));
+                let stem = &mut feed.slots[live].current.as_mut().unwrap().stems[0];
+                played += stem.staging.len();
+                stem.staging.clear();
+            }
+            warned
+        };
+        assert_eq!(warnings(&mut feed), 1);
+        assert_eq!(warnings(&mut feed), 0, "the same file again");
+        let tone = std::fs::read(testdata().join(TONE)).unwrap();
+        let longer = [&tone[..], &other_stream(), &tone].concat();
+        std::fs::write(root.join("chained.ogg"), longer).unwrap();
+        assert_eq!(warnings(&mut feed), 1, "a changed file");
+    }
+
+    /// A set reads a stem's length from the file's last page, so it compares a joined file by its
+    /// last stream: two copies of one agree.
+    #[test]
+    fn a_set_of_joined_stems_plays_loops_crossfades_and_retargets() {
+        let root = chained_root("joined-set", &[sweep()]);
+        std::fs::copy(root.join("chained.ogg"), root.join("copy.ogg")).unwrap();
+        let stems = set_of(&["chained.ogg", "copy.ogg"]);
+        check_set(&root, "set", &stems).expect("two copies agree");
+        let (mut feed, rxs) = feed2(root.clone(), 44100, 2);
+        feed.set("set", &stems, 0).unwrap();
+        assert!(collect(&mut feed, &rxs[0], 200_000).len() >= 200_000);
+        feed.crossfade("other", &set_of(&["copy.ogg"]), 30).unwrap();
+        assert!(collect(&mut feed, &rxs[1], 200_000).len() >= 200_000);
+        let (txs, rxs) = rings();
+        feed.retarget(48000, 2, txs);
+        feed.resume(0).expect("still playing");
+        assert!(collect(&mut feed, &rxs[1], 200_000).len() >= 200_000);
+        assert!(feed.failed.is_empty() && feed.cut.is_empty());
     }
 
     #[test]

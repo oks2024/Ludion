@@ -23,3 +23,4 @@ crossbeam-channel.workspace = true
 cpal.workspace = true
 # Ogg Vorbis decode for streamed music.
 lewton.workspace = true
+ogg.workspace = true

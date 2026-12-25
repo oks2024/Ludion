@@ -29,6 +29,11 @@ decoding (`ludion-assets` owns `load_wav`) or how a host wires the channel up (t
   page, because a proper fix must buffer the first page and neither lewton nor this code exposes
   "this is the last page"; `is_feeding` includes staged samples so a
   once track's tail drains; `Converter::retarget` rebuilds on a reopened track's changed format.
+- `crates/ludion-audio/src/ogg_stream.rs` — `VorbisStream`, what `Track` reads: a file's
+  stream and those joined after it, packet by packet, as lewton does, with a joined stream's headers
+  checked before lewton parses them; one the engine does not take on ends the track.
+- `crates/ludion-audio/src/ogg_guard.rs` — the limits on what a Vorbis header may ask lewton to
+  allocate, checked before lewton parses it.
 - `crates/ludion-core/src/audio.rs` — the shared types this crate receives: `AudioEvent` (sound path
   + gain + pan + category, `AudioEvent::new` defaulting to a centred `Sfx`), `AudioMessage` (one-shot / loop sync /
   loop stop / blanket stop / music play / music stop), `LoopId`, `AudioCategory`, and `CategoryGains` (the mixdown the game

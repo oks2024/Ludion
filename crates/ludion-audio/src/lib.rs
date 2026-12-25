@@ -48,6 +48,8 @@
 
 mod dsp;
 mod music;
+mod ogg_guard;
+mod ogg_stream;
 mod reverb;
 
 use std::collections::{HashMap, VecDeque};

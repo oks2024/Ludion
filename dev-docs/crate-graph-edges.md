@@ -35,7 +35,7 @@ ludion-ai              → core, ecs  [schemars, serde, serde_json]
 ludion-assets          → core  [crossbeam-channel(watch), ktx2, notify(watch), png, serde,
       xxhash-rust]
     dev: (none)  [serde_json]
-ludion-audio           → assets, core  [cpal, crossbeam-channel, lewton]
+ludion-audio           → assets, core  [cpal, crossbeam-channel, lewton, ogg]
 ludion-camera          → core, ecs, scene  [schemars, serde, serde_json]
 ludion-cli             → ludion, assets{watch}, client, cook, core, ecs, engine, font{bake}, gen,
       import, mesh-edit, protocol, renderer, scene, sculpt, server, sim, spatial, sprite, terrain,

@@ -132,6 +132,8 @@ cpal = "0.15"
 # Pure-Rust Ogg Vorbis decoder for streamed music (`ludion-audio` only — the decoder lives in the
 # sink, so nothing sim-side gains it). Chosen over symphonia (MPL-2.0, a whole codec stack).
 lewton = "0.10"
+# The page reader lewton is built on, for the checks that run before it.
+ogg = "0.8"
 # Lean PNG IO for render readback — preferred over `image` to keep the dependency tree small.
 # The encoder writes no timestamp/ancillary chunks, so identical pixels produce identical bytes.
 png = "0.18"
