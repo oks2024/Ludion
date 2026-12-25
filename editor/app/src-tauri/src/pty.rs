@@ -459,6 +459,7 @@ impl<S: PtyEventSink> PtyRegistry<S> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> Vec<String> {
         self.sessions.lock().unwrap().keys().cloned().collect()
     }
@@ -555,11 +556,6 @@ pub fn pty_resize(
 #[tauri::command]
 pub fn pty_kill(state: tauri::State<'_, AppPtyRegistry>, id: String) -> Result<(), String> {
     state.kill(&id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn pty_list(state: tauri::State<'_, AppPtyRegistry>) -> Vec<String> {
-    state.list()
 }
 
 /// Atomically write `<cwd>/.ludion/editor-context.json` (the editor→agent context

@@ -90,8 +90,8 @@ agent loop the engine already serves.
 
 ## Implementation contracts (chosen by the orchestrator — hold these fixed)
 
-- **Tauri PTY commands:** `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, `pty_list` (live-session
-  ids for frontend reconciliation), plus `write_editor_context` (atomic write of the context file).
+- **Tauri PTY commands:** `pty_spawn`, `pty_write`, `pty_resize`, `pty_kill`, plus
+  `write_editor_context` (atomic write of the context file).
 - **Tauri PTY events:** `pty://output` (payload is **base64** — PTY bytes are not guaranteed valid
   UTF-8; decode in the frontend before feeding xterm.js), `pty://exit` (carries the child's exit
   status / signal so the tab can flip its status chip and offer restart).

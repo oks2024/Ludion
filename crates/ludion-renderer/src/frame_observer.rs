@@ -1,9 +1,9 @@
 //! The clock-free seam through which a frame reports its preparation phases.
 //!
 //! A [`FrameObserver`] is called at the boundaries of each named span of frame preparation: the CPU
-//! phases that build the frame's uploads and draws, and the GPU phases ([`FramePhase::is_gpu`]) that
-//! submit uploads and bakes. The trait has no clock — the implementor owns it, as with every observer
-//! in the engine.
+//! phases that build the frame's uploads and draws, and the GPU phases ([`FramePhase::Upload`],
+//! [`FramePhase::GiBake`], [`FramePhase::ProbeBake`]) that submit uploads and bakes. The trait has
+//! no clock — the implementor owns it, as with every observer in the engine.
 //!
 //! GPU work is asynchronous, so a GPU phase fences (a device poll) after its work iff the observer's
 //! [`fences`](FrameObserver::fences) says so: the GPU time then lands in the phase that submitted it
@@ -83,14 +83,6 @@ impl FramePhase {
             FramePhase::Draws => "draws",
             FramePhase::ProbeBake => "probe_bake",
         }
-    }
-
-    /// Whether the phase submits GPU work, and so fences for an observer that [`fences`](FrameObserver::fences).
-    pub fn is_gpu(self) -> bool {
-        matches!(
-            self,
-            FramePhase::Upload | FramePhase::GiBake | FramePhase::ProbeBake
-        )
     }
 }
 

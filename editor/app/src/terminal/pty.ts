@@ -72,10 +72,6 @@ export function ptyKill(id: string): Promise<void> {
   return invoke('pty_kill', { id });
 }
 
-export function ptyList(): Promise<string[]> {
-  return invoke('pty_list');
-}
-
 export function writeEditorContext(cwd: string, json: string): Promise<void> {
   return invoke('write_editor_context', { cwd, json });
 }

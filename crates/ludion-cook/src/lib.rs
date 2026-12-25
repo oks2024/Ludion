@@ -40,11 +40,6 @@ mod mips;
 
 pub use ktx2_write::write_ktx2;
 
-/// The BC7 encoder preset (`intel_tex_2`): `opaque_basic`, or `alpha_basic` for a map with any
-/// alpha below 255.
-pub const BC7_PRESET: &str = "opaque_basic";
-/// The ASTC encoder preset (`ctt-astcenc`, the reference astcenc).
-pub const ASTC_PRESET: &str = "medium";
 /// The encoder crates and the exact versions the cooked bytes depend on.
 pub const ENCODER_VERSIONS: [(&str, &str); 2] =
     [("intel_tex_2", "0.5.0"), ("ctt-astcenc", "0.6.0")];

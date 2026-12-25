@@ -69,10 +69,6 @@ export function listSessions(viewId: string): readonly TermSession[] {
   return byView.get(viewId) ?? [];
 }
 
-export function hasSession(id: string): boolean {
-  return byId.has(id);
-}
-
 /** A fresh, collision-proof session id for a view (also the PTY id and the sink-file suffix). */
 export function nextTermId(viewId: string): string {
   return `${viewId}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;

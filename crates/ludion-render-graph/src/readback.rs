@@ -600,25 +600,6 @@ impl<S> StreamReadback<S> {
         (self.layout.width, self.layout.height)
     }
 
-    /// Drops every in-flight readback and frees its slot, keeping the ring itself — for a caller
-    /// that stops streaming but must not lose the ring's `PhysicalCache`, which is the frame
-    /// graph's whole set of textures.
-    ///
-    /// A pending slot's staging buffer is replaced rather than unmapped: dropping the buffer is
-    /// exactly what dropping the ring did to a pending entry, and it needs no map to have completed
-    /// (unmapping one that has not is a validation error). A ring with nothing in flight touches no
-    /// GPU resource at all, so the steady-state cost of calling this every idle pass is one length
-    /// test.
-    pub fn discard_pending(&mut self, gpu: &Gpu) {
-        if self.slots.pending.is_empty() {
-            return;
-        }
-        for Pending { slot, .. } in self.slots.pending.drain(..) {
-            self.buffers[slot] = staging_buffer(&gpu.device, &self.layout);
-        }
-        self.slots.next_slot = 0;
-    }
-
     /// Non-blocking drain of every completed readback, delivering the newest and unmapping the
     /// older ones, or `None` if the oldest is still in flight (or the ring is empty). Advances map
     /// callbacks with a non-blocking `poll(Poll)` first, then takes completed channels from the

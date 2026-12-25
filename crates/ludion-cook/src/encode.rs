@@ -27,6 +27,7 @@ impl Encoder {
                     ColorSpace::Srgb => astc::Profile::LdrSrgb,
                     ColorSpace::Linear => astc::Profile::Ldr,
                 };
+                // `medium`: the preset of the reference astcenc.
                 let config =
                     astc::config_init(profile, 4, 4, 1, astc::Preset::Medium, astc::Flags::empty())
                         .map_err(|error| CookError::Encoder(error.to_string()))?;
@@ -42,6 +43,7 @@ impl Encoder {
         let padded = pad_to_blocks(level);
         match self {
             Encoder::Bc7 { alpha } => {
+                // `opaque_basic`, or `alpha_basic` for a map with any alpha below 255.
                 let settings = if *alpha {
                     tex::bc7::alpha_basic_settings()
                 } else {

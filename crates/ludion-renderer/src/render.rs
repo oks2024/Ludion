@@ -2149,13 +2149,6 @@ impl Renderer {
         ring.try_collect(&self.gpu)
     }
 
-    /// Drops `ring`'s in-flight readbacks while keeping the ring — for a caller that stops streaming
-    /// but still renders (a window with no subscriber), whose frames come out of the graph textures
-    /// the ring holds.
-    pub fn discard_streamed(&self, ring: &mut StreamReadback<FrameIndex>) {
-        ring.discard_pending(&self.gpu);
-    }
-
     /// Renders `scene` once with per-pass timestamp queries and returns the timings as JSON — one
     /// entry per scheduled pass (`scene`, the bloom pyramid's eleven, `composite`, plus whatever the
     /// scene's [`PostChain`] adds), in scheduled order.
