@@ -35,7 +35,7 @@ use crate::player_profile::{
     remove_after_backup,
 };
 use crate::restore_observer::RestorePhase;
-use crate::run_save::{BuildStamp, FormatProbe};
+use crate::run_save::{BuildStamp, FormatProbe, head_hash};
 use crate::snapshot::{DriftPolicy, StructuredSnapshot};
 
 /// The disk slot's path under the save root.
@@ -628,13 +628,40 @@ struct Envelope<S> {
     /// The hash of the bytes of `slot` as they are on disk; a file without it is not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_hash: Option<WireHash>,
+    /// The hash of the other fields a load uses; a file without it is not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head_hash: Option<WireHash>,
     slot: S,
+}
+
+impl<S> Envelope<S> {
+    /// `game_frame` and `summary` are left out: a load uses neither. The list and its order are
+    /// frozen for a `format`: changing either needs a new one.
+    fn hash_of_head(&self) -> WireHash {
+        let frame = self.frame.to_string();
+        let count = self.authored_names.len().to_string();
+        let live = self.live.to_string();
+        let fields = [
+            ("name", Some(self.name.as_str())),
+            ("frame", Some(frame.as_str())),
+            ("scene", self.scene.as_deref()),
+            ("scene_path", self.scene_path.as_deref()),
+            ("live", Some(live.as_str())),
+            ("authored_names", Some(count.as_str())),
+        ];
+        let names = self.authored_names.iter();
+        head_hash(
+            fields
+                .into_iter()
+                .chain(names.map(|name| ("authored_name", Some(name.as_str())))),
+        )
+    }
 }
 
 /// The envelope text for `slot`, whose snapshot document is `doc` (trailing newline).
 fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: bool) -> String {
     let doc = to_raw_value(doc).expect("a JSON value always serializes");
-    let file = Envelope {
+    let mut file = Envelope {
         format: CHECKPOINT_FORMAT,
         build: build.clone(),
         name: slot.info.name.clone(),
@@ -646,8 +673,10 @@ fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: boo
         summary: summary.to_string(),
         live,
         body_hash: Some(WireHash::of_bytes(doc.get().as_bytes())),
+        head_hash: None,
         slot: doc,
     };
+    file.head_hash = Some(file.hash_of_head());
     let mut text = serde_json::to_string(&file).expect("a JSON value always serializes");
     text.push('\n');
     text
@@ -831,7 +860,10 @@ fn check_envelope(
             })?;
             let damaged = file
                 .body_hash
-                .is_some_and(|hash| hash != WireHash::of_bytes(file.slot.get().as_bytes()));
+                .is_some_and(|hash| hash != WireHash::of_bytes(file.slot.get().as_bytes()))
+                || file
+                    .head_hash
+                    .is_some_and(|hash| hash != file.hash_of_head());
             if damaged {
                 let reason = format!("{label} is damaged: its contents do not match its checksum");
                 return Err((RefusalKind::Unreadable, reason));
@@ -2739,7 +2771,7 @@ mod tests {
                 r#"{{"format":1,"build":{{"engine_version":"0.1.0","game_schema":{schema},"#,
                 r#""projectiles":null}},"name":"b_to_c","frame":40,"game_frame":{game_frame},"#,
                 r#""scene":"hub","scene_path":"scenes/hub.yaml","authored_names":["a","b"],"#,
-                r#""body_hash":{body_hash},"slot":{slot}}}"#,
+                r#""body_hash":{body_hash},"head_hash":{head_hash},"slot":{slot}}}"#,
                 "\n"
             ),
             schema = serde_json::to_string(&build.game_schema).unwrap(),
@@ -2747,9 +2779,41 @@ mod tests {
             body_hash =
                 serde_json::to_string(&WireHash::of_bytes(document(&held).to_string().as_bytes()))
                     .unwrap(),
+            head_hash = serde_json::to_string(&head_hash([
+                ("name", Some("b_to_c")),
+                ("frame", Some("40")),
+                ("scene", Some("hub")),
+                ("scene_path", Some("scenes/hub.yaml")),
+                ("live", Some("false")),
+                ("authored_names", Some("2")),
+                ("authored_name", Some("a")),
+                ("authored_name", Some("b")),
+            ]))
+            .unwrap(),
             slot = document(&held),
         );
         assert_eq!(encode(&held, &document(&held), &build, "", false), expected);
+    }
+
+    /// A failure here makes every checkpoint saved so far read as damaged.
+    #[test]
+    fn the_head_hash_of_a_checkpoint_is_pinned() {
+        let file = Envelope {
+            format: 1,
+            build: stamp("0.1.0"),
+            name: "b_to_c".to_string(),
+            frame: 40,
+            game_frame: 37,
+            scene: Some("hub".to_string()),
+            scene_path: None,
+            authored_names: vec!["a".to_string(), "b".to_string()],
+            summary: String::new(),
+            live: false,
+            body_hash: None,
+            head_hash: None,
+            slot: (),
+        };
+        assert_eq!(file.hash_of_head().to_string(), "12f2c0956af8d254");
     }
 
     #[test]

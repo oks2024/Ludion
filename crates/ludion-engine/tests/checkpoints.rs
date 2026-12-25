@@ -1121,8 +1121,12 @@ pub(super) fn edit_file(path: &Path, edit: impl FnOnce(&mut Value)) {
 
 /// Changes one digit of the `Tally` sum a save holds, as a flipped bit would.
 pub(super) fn change_a_digit(path: &Path) {
+    change_the_digit_after(path, "\"sum\":");
+}
+
+pub(super) fn change_the_digit_after(path: &Path, key: &str) {
     let mut bytes = std::fs::read(path).unwrap();
-    let key = b"\"sum\":";
+    let key = key.as_bytes();
     let at = bytes.windows(key.len()).position(|w| w == key).unwrap() + key.len();
     bytes[at] = if bytes[at] == b'9' {
         b'8'
@@ -1130,6 +1134,13 @@ pub(super) fn change_a_digit(path: &Path) {
         bytes[at] + 1
     };
     std::fs::write(path, bytes).unwrap();
+}
+
+/// Replaces the first `from` in the file's text, as damage outside the world would.
+pub(super) fn change_text(path: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "no {from} in {text}");
+    std::fs::write(path, text.replacen(from, to, 1)).unwrap();
 }
 
 /// Edits the slot document and drops the checksum, so only the restore can refuse it.
@@ -1182,6 +1193,73 @@ fn a_disk_slot_without_a_body_hash_still_loads() {
     });
     let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadDisk)])));
     assert_eq!(trace(&mut engine, 4)[3], captured);
+}
+
+/// An envelope field and what damages it.
+pub(super) type Edit = (&'static str, fn(&Path));
+
+/// [`persist_a`] in a scene loaded from a file, so the envelope holds a `scene_path`.
+fn persist_a_from_a_file(dir: &Path) -> WorldHash {
+    std::fs::write(dir.join("hub.yaml"), HUB).unwrap();
+    let acts = script(&[(10, Act::Capture("a")), (12, Act::Persist("a"))]);
+    let mut engine = persisting(dir, acts).build().expect("boots");
+    assert!(load(&mut engine, "hub.yaml"));
+    trace(&mut engine, 14)[10]
+}
+
+#[test]
+fn a_disk_slot_with_a_changed_head_field_is_damaged() {
+    let edits: [Edit; 6] = [
+        ("frame", |file| change_the_digit_after(file, "\"frame\":")),
+        ("scene_path", |file| {
+            change_text(
+                file,
+                "\"scene_path\":\"hub.yaml",
+                "\"scene_path\":\"hub.yamk",
+            );
+        }),
+        ("name", |file| {
+            change_text(file, "\"name\":\"a\"", "\"name\":\"b\"");
+        }),
+        ("scene", |file| {
+            change_text(file, "\"scene\":\"hub\"", "\"scene\":\"hvb\"");
+        }),
+        ("authored_names", |file| {
+            change_text(
+                file,
+                "\"authored_names\":[\"crate0",
+                "\"authored_names\":[\"crate9",
+            );
+        }),
+        ("live", |file| {
+            change_text(file, "\"body_hash\"", "\"live\":true,\"body_hash\"");
+        }),
+    ];
+    for (field, edit) in edits {
+        let label = format!("head-{field}");
+        let dir = fresh_dir(&label);
+        persist_a_from_a_file(&dir);
+        boot_refuses_the_file_in(&dir, &label, RefusalKind::Unreadable, "checksum", edit);
+    }
+}
+
+#[test]
+fn a_disk_slot_without_a_head_hash_or_any_hash_still_loads() {
+    for (label, keys) in [
+        ("disk-no-head-hash", &["head_hash"][..]),
+        ("disk-no-hashes", &["head_hash", "body_hash"][..]),
+    ] {
+        let dir = fresh_dir(label);
+        let captured = persist_a(&dir);
+        edit_file(&checkpoint_file(&dir), |file| {
+            for key in keys {
+                let removed = file.as_object_mut().unwrap().remove(*key);
+                assert!(removed.is_some(), "{label}: {key}");
+            }
+        });
+        let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadDisk)])));
+        assert_eq!(trace(&mut engine, 4)[3], captured, "{label}");
+    }
 }
 
 #[test]
@@ -1260,9 +1338,19 @@ fn a_newer_disk_slot_stays(label: &str, spoil: fn(&Path)) {
 fn boot_refuses(label: &str, kind: RefusalKind, fragment: &str, spoil: impl Fn(&Path)) {
     let dir = fresh_dir(label);
     persist_a(&dir);
-    spoil(&checkpoint_file(&dir));
+    boot_refuses_the_file_in(&dir, label, kind, fragment, spoil);
+}
 
-    let mut engine = boot(persisting(&dir, script(&[])));
+fn boot_refuses_the_file_in(
+    dir: &Path,
+    label: &str,
+    kind: RefusalKind,
+    fragment: &str,
+    spoil: impl Fn(&Path),
+) {
+    spoil(&checkpoint_file(dir));
+
+    let mut engine = boot(persisting(dir, script(&[])));
     let held = checkpoints(&engine);
     assert!(held.disk().is_none(), "{label}");
     let error = held.disk_error().expect("refused at boot");
@@ -1277,8 +1365,8 @@ fn boot_refuses(label: &str, kind: RefusalKind, fragment: &str, spoil: impl Fn(&
         held.last_restore().is_none(),
         "{label}: nothing was restored"
     );
-    assert!(!checkpoint_file(&dir).exists(), "{label}: renamed away");
-    assert_eq!(backups(&dir).len(), 1, "{label}");
+    assert!(!checkpoint_file(dir).exists(), "{label}: renamed away");
+    assert_eq!(backups(dir).len(), 1, "{label}");
 
     let control_dir = fresh_dir(&format!("{label}-control"));
     let mut control = boot(game(&control_dir, 4, script(&[])));

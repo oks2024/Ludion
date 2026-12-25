@@ -331,7 +331,7 @@ fn a_suspend_does_not_move_the_world_hash() {
 
 use ludion_core::rng::DeterministicRng;
 use ludion_engine::ResumeOutcome;
-use ludion_protocol::command::InputInjectParams;
+use ludion_protocol::command::{InputInjectParams, SceneLoadParams};
 use ludion_sim::{InputState, Key};
 use serde_json::json;
 
@@ -849,7 +849,7 @@ fn a_resume_in_the_tick_of_a_failed_suspend_is_refused() {
 
 // --- refused, unreadable and damaged files ----------------------------------------------------
 
-use super::checkpoints::change_a_digit;
+use super::checkpoints::{Edit, change_a_digit, change_text, change_the_digit_after};
 use super::player_profile::{backups_of, block_backup, block_temps, temp_files, unblock_temps};
 use ludion_engine::RefusalKind;
 
@@ -972,6 +972,87 @@ fn a_file_without_a_body_hash_still_resumes() {
     let mut b = boot_on(&dir);
     assert_eq!(pending(&b).unwrap().refusal, None);
     resumed(&mut b);
+}
+
+/// [`suspended_run`] in a scene loaded from a file, so the session has a scene path.
+fn suspended_run_from_a_file(dir: &Path) {
+    write(dir, "hub.yaml", TALLY_HUB);
+    let mut a = tally_game(dir, true)
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    a.execute(Command::SceneLoad(SceneLoadParams {
+        path: "hub.yaml".into(),
+    }))
+    .unwrap();
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+}
+
+#[test]
+fn a_suspended_run_holds_the_scene_path_only_when_the_session_has_one() {
+    let dir = fresh_dir("scene-path");
+    suspended_run_from_a_file(&dir);
+    assert_eq!(read_envelope(&dir)["scene_path"], "hub.yaml");
+    let dir = fresh_dir("no-scene-path");
+    suspended_run(&dir, false);
+    assert!(read_envelope(&dir).get("scene_path").is_none());
+}
+
+#[test]
+fn a_changed_head_field_is_refused_as_damaged_and_backed_up() {
+    let edits: [Edit; 3] = [
+        ("frame", |file| change_the_digit_after(file, "\"frame\":")),
+        ("scene", |file| {
+            change_text(file, "\"scene\":\"hub\"", "\"scene\":\"hvb\"");
+        }),
+        ("scene_path", |file| {
+            change_text(
+                file,
+                "\"scene_path\":\"hub.yaml",
+                "\"scene_path\":\"hub.yamk",
+            );
+        }),
+    ];
+    for (field, edit) in edits {
+        let dir = fresh_dir(&format!("head-{field}"));
+        suspended_run_from_a_file(&dir);
+        let file = suspend_file(&dir);
+        edit(&file);
+        let bytes = std::fs::read(&file).unwrap();
+
+        let mut b = boot_on(&dir);
+        let info = pending(&b).expect("the envelope still reads");
+        assert_eq!(info.refusal, Some(RefusalKind::Unreadable), "{field}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes, "boot moves nothing");
+
+        let reason = resume_refused(&mut b, RefusalKind::Unreadable);
+        assert!(reason.contains("checksum"), "{field}: {reason}");
+        assert!(!file.exists(), "{field}");
+        assert_kept(&file, &bytes);
+        assert!(pending(&b).is_none(), "{field}");
+    }
+}
+
+#[test]
+fn a_file_without_a_head_hash_or_any_hash_still_resumes() {
+    for keys in [&["head_hash"][..], &["head_hash", "body_hash"][..]] {
+        let dir = fresh_dir(&format!("no-{}-hashes", keys.len()));
+        suspended_run(&dir, false);
+        let mut value = read_envelope(&dir);
+        for key in keys {
+            assert!(
+                value.as_object_mut().unwrap().remove(*key).is_some(),
+                "{key}"
+            );
+        }
+        std::fs::write(suspend_file(&dir), serde_json::to_string(&value).unwrap()).unwrap();
+
+        let mut b = boot_on(&dir);
+        assert_eq!(pending(&b).unwrap().refusal, None);
+        resumed(&mut b);
+    }
 }
 
 #[test]

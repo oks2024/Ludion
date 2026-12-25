@@ -3602,7 +3602,8 @@ impl Engine {
             }
         };
         // The new file is on disk before the old one moves.
-        let (staged, hash) = match crate::run_save::stage(path, &info, snapshot) {
+        let stage = crate::run_save::stage(path, &info, self.current_scene_path(), snapshot);
+        let (staged, hash) = match stage {
             Ok(staged) => staged,
             Err(message) => {
                 self.run_save_failed(message);

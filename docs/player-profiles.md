@@ -216,8 +216,9 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
 - **Never written over unkept:** `suspend()` and `discard()` first back up a file that is refused,
   unread, or changed since this session read or wrote it (a synced folder can bring one in). If the backup
   fails, nothing is written or deleted (`L1400`, naming the path to move away).
-- **Checksum:** the file carries `body_hash` over the bytes of `snapshot`; any edit to them reads
-  as damaged. To load a file edited by hand, remove `body_hash`.
+- **Checksums:** `body_hash` covers the bytes of `snapshot`, `head_hash` the envelope's `frame`,
+  `scene` and `scene_path`; a mismatch reads as damaged. A file without one is not checked against
+  it: to load a file edited by hand, remove both.
 - **A resume restores in place:** the world is rebuilt as on `engine.restore`, held keys and pending
   injected input are cleared (the next key-down is a fresh press edge), the file is deleted and
   `pending()` is `None`: one suspend gives one resume. The file is renamed to

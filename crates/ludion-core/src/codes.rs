@@ -6796,7 +6796,7 @@ The engine refused the suspended run (`save/suspend.json`), at boot or when a ga
 
   - it was written by another engine build or a changed game schema (the build stamp differs);
   - its envelope `format` is newer than this build reads;
-  - the file is unreadable or unparsable, or its contents do not match its `body_hash` checksum;
+  - the file is unreadable or unparsable, or its contents do not match its `body_hash` or `head_hash` checksum;
   - restoring it would only work with drift (dropped or migrated components, an unknown field);
   - there is no suspended run (`resume()`);
   - a `.resuming` file is in the way or the file cannot be renamed (`resume()`);
@@ -6817,7 +6817,7 @@ place is backed up before the next `suspend()` or `discard()` replaces or delete
 where the file is.
 
 Fix: start a new run. The backup can be inspected by hand; a file edited by hand loads after
-removing `body_hash`. For a changed file, `resume()` again. For an open recording, call
+removing `body_hash` and `head_hash`. For a changed file, `resume()` again. For an open recording, call
 `RunRecording::stop()`, then `resume()` again.",
     },
     CodeEntry {
@@ -6961,7 +6961,7 @@ Fix: check the save root is writable and has free space.",
         explanation: "\
 At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the file is garbled, was
 written by a newer format or a different build (engine version, component or data schemas, projectile
-pool), does not match its `body_hash` checksum, holds an invalid name, or no longer restores
+pool), does not match its `body_hash` or `head_hash` checksum, holds an invalid name, or no longer restores
 cleanly (`load_disk` only). The file is renamed to
 `checkpoint.json.bak.<hash>` (a file of a newer format keeps its name, and the next write or discard
 moves it there first) and `disk()` reads `None`, so a menu stops offering it; the world is

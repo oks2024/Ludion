@@ -446,10 +446,51 @@ struct RunSaveFile {
     frame: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scene: Option<String>,
+    /// The path of the session's scene as the engine holds it, absent without one. A resume does
+    /// not use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scene_path: Option<String>,
     /// The hash of the bytes of `snapshot` as they are on disk; a file without it is not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_hash: Option<WireHash>,
+    /// The [`head_hash`] of `frame`, `scene` and `scene_path`; a file without it is not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head_hash: Option<WireHash>,
     snapshot: Box<RawValue>,
+}
+
+impl RunSaveFile {
+    fn hash_of_head(&self) -> WireHash {
+        // Frozen for a `format`: another list or order needs a new one.
+        let frame = self.frame.to_string();
+        head_hash([
+            ("frame", Some(frame.as_str())),
+            ("scene", self.scene.as_deref()),
+            ("scene_path", self.scene_path.as_deref()),
+        ])
+    }
+}
+
+/// The checksum of the envelope fields a load uses beside the world. Names and values go in with
+/// their length in front, so two fields cannot trade characters; absent and empty differ. An absent
+/// field is hashed too, so the byte layout and each caller's field list are frozen for a `format`:
+/// changing either needs a new one.
+pub(crate) fn head_hash<'a>(
+    fields: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> WireHash {
+    fn put(bytes: &mut Vec<u8>, text: &str) {
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    let mut bytes = Vec::new();
+    for (name, value) in fields {
+        put(&mut bytes, name);
+        bytes.push(u8::from(value.is_some()));
+        if let Some(value) = value {
+            put(&mut bytes, value);
+        }
+    }
+    WireHash::of_bytes(&bytes)
 }
 
 /// The one field read from an envelope that does not parse, to tell a newer format from damage.
@@ -459,16 +500,19 @@ pub(crate) struct FormatProbe {
 }
 
 /// The envelope text for a captured `snapshot` (trailing newline).
-pub(crate) fn encode(info: &SuspendInfo, snapshot: Value) -> String {
+pub(crate) fn encode(info: &SuspendInfo, scene_path: Option<&str>, snapshot: Value) -> String {
     let snapshot = to_raw_value(&snapshot).expect("a JSON value always serializes");
-    let file = RunSaveFile {
+    let mut file = RunSaveFile {
         format: RUN_SAVE_FORMAT,
         build: info.saved_at_build.clone(),
         frame: info.frame.as_u64(),
         scene: info.scene.clone(),
+        scene_path: scene_path.map(str::to_string),
         body_hash: Some(WireHash::of_bytes(snapshot.get().as_bytes())),
+        head_hash: None,
         snapshot,
     };
+    file.head_hash = Some(file.hash_of_head());
     let mut text = serde_json::to_string(&file).expect("a JSON value always serializes");
     text.push('\n');
     text
@@ -479,9 +523,10 @@ pub(crate) fn encode(info: &SuspendInfo, snapshot: Value) -> String {
 pub(crate) fn stage(
     path: &Path,
     info: &SuspendInfo,
+    scene_path: Option<&str>,
     snapshot: Value,
 ) -> Result<(Staged, u64), String> {
-    let text = encode(info, snapshot);
+    let text = encode(info, scene_path, snapshot);
     let hash = ludion_assets::content_hash(text.as_bytes());
     ludion_core::atomic::stage_durable(path, text)
         .map(|staged| (staged, hash))
@@ -730,6 +775,12 @@ pub(crate) fn read(
             });
         }
     };
+    let damaged = file
+        .body_hash
+        .is_some_and(|hash| hash != WireHash::of_bytes(file.snapshot.get().as_bytes()))
+        || file
+            .head_hash
+            .is_some_and(|hash| hash != file.hash_of_head());
     let info = SuspendInfo {
         frame: FrameIndex::new(file.frame),
         scene: file.scene,
@@ -740,10 +791,7 @@ pub(crate) fn read(
         Err(newer())
     } else if let Some(reason) = stamp_mismatch(&info.saved_at_build, current) {
         Err(refusal(RefusalKind::OtherBuild, reason, false))
-    } else if file
-        .body_hash
-        .is_some_and(|hash| hash != WireHash::of_bytes(file.snapshot.get().as_bytes()))
-    {
+    } else if damaged {
         Err(refusal(
             RefusalKind::Unreadable,
             "the suspended run file is damaged: its contents do not match its checksum".to_string(),
@@ -934,7 +982,7 @@ mod tests {
             refusal: None,
         };
         let snapshot = json!({ "frame": 8, "input": {"held": 1}, "pending_input": [1], "rng": 3 });
-        std::fs::write(&path, encode(&info, snapshot.clone())).unwrap();
+        std::fs::write(&path, encode(&info, None, snapshot.clone())).unwrap();
         let saved = read(&path, &here, &mut LockWait::default())
             .unwrap()
             .unwrap();
@@ -951,11 +999,11 @@ mod tests {
         assert_eq!(foreign.kind, RefusalKind::OtherBuild);
         assert!(!foreign.keep_in_place);
 
-        std::fs::write(&path, encode(&info, json!({ "rng": 3 }))).unwrap();
+        std::fs::write(&path, encode(&info, None, json!({ "rng": 3 }))).unwrap();
         let reason = refused(&here).reason;
         assert!(reason.contains("no frame"), "{reason}");
 
-        let newer = encode(&info, snapshot).replacen("\"format\":1", "\"format\":2", 1);
+        let newer = encode(&info, None, snapshot).replacen("\"format\":1", "\"format\":2", 1);
         std::fs::write(&path, newer).unwrap();
         let newer = refused(&here);
         assert!(newer.reason.contains("newer version"), "{}", newer.reason);
@@ -965,6 +1013,34 @@ mod tests {
             Some(RefusalKind::OtherBuild)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn head_fields_cannot_trade_characters_and_absent_is_not_empty() {
+        let hash = |a, b| head_hash([("a", a), ("b", b)]);
+        // The same bytes without the lengths.
+        assert_ne!(
+            hash(Some("x"), Some("b\u{1}y")),
+            hash(Some("xb\u{1}"), Some("y"))
+        );
+        assert_ne!(hash(None, Some("x")), hash(Some(""), Some("x")));
+        assert_ne!(hash(Some("x"), None), hash(None, Some("x")));
+    }
+
+    /// A failure here makes every run saved so far read as damaged.
+    #[test]
+    fn the_head_hash_of_a_run_save_is_pinned() {
+        let file = RunSaveFile {
+            format: 1,
+            build: stamp("0.1.0", 1),
+            frame: 40,
+            scene: Some("hub".to_string()),
+            scene_path: None,
+            body_hash: None,
+            head_hash: None,
+            snapshot: to_raw_value(&json!({})).unwrap(),
+        };
+        assert_eq!(file.hash_of_head().to_string(), "a8ed7ab252d0af70");
     }
 
     fn hashes(entries: &[(&str, u64)]) -> BTreeMap<String, WireHash> {
