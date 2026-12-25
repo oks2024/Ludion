@@ -82,6 +82,7 @@ To scale it: the file is about `1.8 MB + keyframes x 177 KiB`, so a `keyframe_ev
 - **Never write hashed state from `active()`.** In a replay the resource is non-persisting, so `active()` differs from the live run.
 - **A sim system reading `PlaybackInput` diverges the playback**; it is for presentation systems, which detect a playback by the resource's presence (`ReplayPlayback::playing()` is `None` in the replayed world, as in `--replay-verify`; `Engine::playing()` is the host's check).
 - **Read `RunSave::pending()` before `start()`**: a replay and a playback see `None`.
+- **Do not play a recording on an engine older than its recorder**: one that predates a snapshot's key capture accepts the file and drifts.
 
 ## Next
 

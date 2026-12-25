@@ -259,6 +259,13 @@ struct SnapshotDoc {
     /// anti-aliasing, the window or the disk. Never in a checkpoint slot, never hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<String>,
+    /// A key capture in progress and the last one's result, present only when a capture is open or
+    /// the result is not `Idle`. Restored only by `engine.restore` and a replay seek, never by a
+    /// run-save resume or a checkpoint. Never hashed, and left out of the wire schema: opaque to
+    /// clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    input_capture: Option<Value>,
     /// The live entities, in ascending slot-index order, with their components.
     entities: Vec<EntityDoc>,
     /// The full generational-allocator state (dead-slot generations + free-list order), present
@@ -564,6 +571,9 @@ fn session_doc(engine: &Engine) -> Result<SnapshotDoc, Diagnostic> {
         .unwrap_or_default();
     doc.input_bindings = engine.input_bindings_snapshot_text();
     doc.settings = engine.settings_snapshot_text();
+    doc.input_capture = world
+        .resource::<ludion_sim::actions::Actions>()
+        .and_then(ludion_sim::actions::Actions::capture_state);
     Ok(doc)
 }
 
@@ -642,6 +652,7 @@ fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnos
         actions: ActionState::default(),
         input_bindings: None,
         settings: None,
+        input_capture: None,
         entities,
         allocator: engine.world().allocator_state(),
         spawn_order: engine.world().spawn_order(),
@@ -1432,6 +1443,11 @@ fn restore_decoded(
         RestoreMode::Session(_) => Some(std::mem::take(&mut doc.actions)),
         RestoreMode::Resume | RestoreMode::Checkpoint(..) => None,
     };
+    let input_capture = match &mode {
+        // A resumed run's holds only the end of one that was open.
+        RestoreMode::Session(_) | RestoreMode::Resume => doc.input_capture.take(),
+        RestoreMode::Checkpoint(..) => None,
+    };
     let listed = doc
         .entities
         .iter()
@@ -1672,6 +1688,7 @@ fn restore_decoded(
         input: doc.input,
         pending_input: doc.pending_input,
         actions,
+        input_capture,
         preferences,
         arrived_by_restart: doc.arrived_by_restart,
         render_extent,

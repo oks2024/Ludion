@@ -17927,8 +17927,9 @@ mod tests {
             ),
             (
                 "ludion-sim/src/rebind.rs",
-                1,
-                "L4272: a locked action refuses a rebind, but an override naming it is only dropped",
+                2,
+                "L4272: a locked action refuses a rebind, but an override naming it is only dropped; \
+                 L4271: a capture that does not fit a restore is only cancelled",
             ),
             ("ludion-core/src/diagnostics.rs", 1, "its own unit test"),
             ("ludion-protocol/src/lib.rs", 1, "a wire-shape test fixture"),

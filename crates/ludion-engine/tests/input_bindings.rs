@@ -1424,3 +1424,309 @@ fn bindings_replaced_after_the_load_or_our_save_are_kept_once() {
         keeps_one_replaced_file(&root.join(FILE), &mut || save_now(&mut engine));
     }
 }
+
+// ───────────────────────────── a key capture across a restore ─────────────────────────────
+
+fn start_capture(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Actions>()
+        .unwrap()
+        .capture("scan", CaptureSlot::Keyboard, CaptureOptions::default())
+        .unwrap();
+}
+
+fn capture_result(engine: &Engine) -> CaptureResult {
+    engine
+        .world()
+        .resource::<Actions>()
+        .unwrap()
+        .capture_result()
+        .clone()
+}
+
+fn restore_snapshot(engine: &mut Engine, snapshot: Value) {
+    engine
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+}
+
+/// Presses `F` to feed the capture, then again to scan with it: the hashes of every tick.
+fn press_f_twice(engine: &mut Engine) -> Vec<u64> {
+    let mut hashes = Vec::new();
+    for kind in ["key_down", "key_up", "key_down", "key_up"] {
+        inject(engine, None, json!({ "kind": kind, "key": "F" }));
+        engine.advance_live();
+        hashes.push(engine.world_hash().unwrap().as_u64());
+    }
+    hashes
+}
+
+#[test]
+fn a_restore_continues_an_open_capture() {
+    let root = fresh_dir("capture-open");
+    let started = || {
+        let mut engine = booted(builder(&root, false, false));
+        start_capture(&mut engine);
+        engine.advance_live();
+        engine
+    };
+    let mut uninterrupted = started();
+    let expected = press_f_twice(&mut uninterrupted);
+    assert_eq!(scan_key(&uninterrupted), Some(Key::F));
+    assert_eq!(scans(&uninterrupted), 1);
+    let overrides = |engine: &Engine| {
+        engine
+            .world()
+            .resource::<Actions>()
+            .unwrap()
+            .overrides()
+            .clone()
+    };
+
+    let mut same = started();
+    let snapshot = snapshot_of(&mut same);
+    same.world_mut()
+        .resource_mut::<Actions>()
+        .unwrap()
+        .cancel_capture();
+    restore_snapshot(&mut same, snapshot.clone());
+    let mut fresh = booted(builder(&root, false, false));
+    restore_snapshot(&mut fresh, snapshot);
+
+    for mut engine in [same, fresh] {
+        assert_eq!(capture_result(&engine), CaptureResult::Pending);
+        assert_eq!(press_f_twice(&mut engine), expected);
+        assert_eq!(overrides(&engine), overrides(&uninterrupted));
+        assert_eq!(capture_result(&engine), CaptureResult::Bound);
+    }
+}
+
+#[test]
+fn a_replay_seek_continues_an_open_capture() {
+    let root = fresh_dir("capture-seek");
+    let path = root.join("session.lrp");
+    let mut engine = booted(builder(&root, false, false));
+    start_capture(&mut engine);
+    engine
+        .set_recording(std::fs::File::create(&path).unwrap())
+        .unwrap();
+    let mut live = std::collections::BTreeMap::new();
+    for _ in 0..360 {
+        let event = match engine.frame().as_u64() {
+            320 | 330 => Some("key_down"),
+            322 => Some("key_up"),
+            _ => None,
+        };
+        if let Some(kind) = event {
+            inject(&mut engine, None, json!({ "kind": kind, "key": "F" }));
+        }
+        engine.advance_live();
+        live.insert(engine.frame().as_u64(), engine.world_hash().unwrap());
+    }
+    assert_eq!(scans(&engine), 1);
+    engine.stop_recording().unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    let seek = ReplayReader::new(&bytes)
+        .unwrap()
+        .seek(ludion_core::time::FrameIndex::new(350))
+        .unwrap();
+    let (keyframe, snapshot) = seek.keyframe.expect("a keyframe");
+    assert_eq!(keyframe.as_u64(), 300);
+    let mut recon = booted(builder(&root, false, false));
+    restore_snapshot(&mut recon, snapshot);
+    for record in seek.deltas {
+        let left = 350 - recon.frame().as_u64();
+        if left == 0 {
+            break;
+        }
+        match record {
+            ReplayRecord::Input { frame, event } => {
+                inject(&mut recon, Some(frame.as_u64()), event);
+            }
+            ReplayRecord::Command { mut command, .. } => {
+                if let Command::SimStep(step) = &mut command {
+                    step.ticks = step.ticks.min(left);
+                }
+                recon.execute(command).unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(recon.frame().as_u64(), 350);
+    assert_eq!(scan_key(&recon), Some(Key::F), "the sought capture bound");
+    assert_eq!(recon.world_hash().unwrap(), live[&350]);
+}
+
+/// An engine whose capture of `scan` waits on the conflict with `jump`'s `Space`.
+fn conflicted(root: &Path) -> Engine {
+    let mut engine = booted(builder(root, false, false));
+    start_capture(&mut engine);
+    tap(&mut engine, "Space");
+    assert!(matches!(
+        capture_result(&engine),
+        CaptureResult::Conflict { .. }
+    ));
+    engine
+}
+
+#[test]
+fn a_restore_continues_a_waiting_conflict() {
+    let root = fresh_dir("capture-conflict");
+    let snapshot = snapshot_of(&mut conflicted(&root));
+    let mut fresh = booted(builder(&root, false, false));
+    restore_snapshot(&mut fresh, snapshot);
+    assert_eq!(
+        capture_result(&fresh),
+        CaptureResult::Conflict {
+            with: "jump".into()
+        }
+    );
+    let actions = fresh.world_mut().resource_mut::<Actions>().unwrap();
+    actions.resolve_conflict(Resolve::Swap).unwrap();
+    assert_eq!(actions.bindings("scan").unwrap()[0].key, Some(Key::Space));
+    assert_eq!(actions.bindings("jump").unwrap()[0].key, Some(Key::M));
+}
+
+#[test]
+fn a_restore_keeps_a_finished_capture_result() {
+    let root = fresh_dir("capture-bound");
+    let mut engine = booted(builder(&root, false, false));
+    start_capture(&mut engine);
+    tap(&mut engine, "F");
+    assert_eq!(capture_result(&engine), CaptureResult::Bound);
+    let snapshot = snapshot_of(&mut engine);
+    let mut fresh = booted(builder(&root, false, false));
+    restore_snapshot(&mut fresh, snapshot);
+    assert_eq!(capture_result(&fresh), CaptureResult::Bound);
+}
+
+#[test]
+fn an_untouched_capture_is_not_snapshotted_and_restores_none() {
+    let root = fresh_dir("capture-none");
+    let mut engine = booted(builder(&root, false, false));
+    engine.advance_live();
+    let snapshot = snapshot_of(&mut engine);
+    assert!(snapshot.get("input_capture").is_none());
+
+    start_capture(&mut engine);
+    restore_snapshot(&mut engine, snapshot);
+    assert_eq!(capture_result(&engine), CaptureResult::Idle);
+    tap(&mut engine, "F");
+    assert_eq!(scan_key(&engine), Some(Key::M));
+}
+
+fn resume_run(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .resume();
+    engine.advance_live();
+    let resumed = engine
+        .world()
+        .resource::<RunSave>()
+        .unwrap()
+        .last_resume()
+        .cloned();
+    assert!(
+        matches!(resumed, Some(ResumeOutcome::Resumed { .. })),
+        "{resumed:?}"
+    );
+}
+
+fn run_save_capture_game(root: &Path) -> EngineBuilder {
+    builder(root, false, false)
+        .profile::<Save>()
+        .persist_profile()
+        .run_save()
+}
+
+/// Suspends `engine` and resumes its run in a new one.
+fn suspend_and_resume(root: &Path, mut engine: Engine) -> Engine {
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .suspend();
+    engine.advance_live();
+    drop(engine);
+    let mut fresh = booted(run_save_capture_game(root));
+    resume_run(&mut fresh);
+    fresh
+}
+
+#[test]
+fn a_run_save_resume_ends_an_open_capture_as_cancelled() {
+    for conflict in [false, true] {
+        let root = fresh_dir("capture-resume");
+        let mut a = booted(run_save_capture_game(&root));
+        start_capture(&mut a);
+        if conflict {
+            tap(&mut a, "Space");
+            assert!(matches!(capture_result(&a), CaptureResult::Conflict { .. }));
+        }
+        let mut b = suspend_and_resume(&root, a);
+        assert_eq!(capture_result(&b), CaptureResult::Cancelled, "{conflict}");
+        let diagnostics = b.world().resource::<Diagnostics>().unwrap();
+        assert_eq!(diagnostics.reported(code::INPUT_STATE_INVALID).count(), 0);
+        tap(&mut b, "F");
+        assert_eq!(scan_key(&b), Some(Key::M), "nothing is bound");
+    }
+}
+
+#[test]
+fn a_run_save_resume_brings_no_finished_capture_back() {
+    let root = fresh_dir("capture-resume-bound");
+    let mut a = booted(run_save_capture_game(&root));
+    start_capture(&mut a);
+    tap(&mut a, "F");
+    assert_eq!(capture_result(&a), CaptureResult::Bound);
+    let b = suspend_and_resume(&root, a);
+    assert_eq!(capture_result(&b), CaptureResult::Idle);
+}
+
+#[test]
+fn a_capture_that_does_not_fit_the_map_is_cancelled_with_one_warning() {
+    let root = fresh_dir("capture-misfit");
+    let open = {
+        let mut engine = booted(builder(&root, false, false));
+        start_capture(&mut engine);
+        snapshot_of(&mut engine)
+    };
+    let waiting = snapshot_of(&mut conflicted(&root));
+    let edited = |snapshot: &Value, pointer: &str, value: Value| {
+        let mut snapshot = snapshot.clone();
+        *snapshot.pointer_mut(pointer).expect(pointer) = value;
+        snapshot
+    };
+    let cases = [
+        edited(&open, "/input_capture", json!(5)),
+        edited(&open, "/input_capture/pending/name", json!("gone")),
+        edited(&open, "/input_capture/pending/slot", json!({ "index": 9 })),
+        edited(&open, "/input_capture/result", json!("bound")),
+        edited(&waiting, "/input_capture/pending/conflict/target", json!(9)),
+        edited(
+            &waiting,
+            "/input_capture/pending/conflict/other",
+            json!("gone"),
+        ),
+        edited(
+            &waiting,
+            "/input_capture/pending/conflict/other_binding",
+            json!({ "key": "Z" }),
+        ),
+    ];
+    for (case, snapshot) in cases.into_iter().enumerate() {
+        let expected = format!("restore@{} /input_capture L4271", snapshot["frame"]);
+        let mut engine = booted(builder(&root, false, false));
+        restore_snapshot(&mut engine, snapshot);
+        assert_eq!(capture_result(&engine), CaptureResult::Cancelled, "{case}");
+        let diagnostics = engine.world().resource::<Diagnostics>().unwrap();
+        let keys: Vec<&str> = diagnostics.reported(code::INPUT_STATE_INVALID).collect();
+        assert_eq!(keys, [expected.as_str()], "{case}");
+        tap(&mut engine, "F");
+        assert_eq!(scan_key(&engine), Some(Key::M), "{case}");
+    }
+}

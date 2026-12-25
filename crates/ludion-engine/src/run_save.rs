@@ -779,6 +779,14 @@ fn parse_snapshot(raw: &RawValue) -> Result<(FrameIndex, Value), String> {
         object.remove("input");
         object.remove("pending_input");
         object.remove("actions");
+        // No press is left to bind, and a menu waiting for a final result goes on.
+        if object
+            .remove("input_capture")
+            .is_some_and(|capture| capture.get("pending").is_some())
+        {
+            let ended = serde_json::json!({ "result": "cancelled" });
+            object.insert("input_capture".to_owned(), ended);
+        }
     }
     Ok((FrameIndex::new(frame), snapshot))
 }
@@ -795,6 +803,26 @@ mod tests {
             projectiles: None,
             components: None,
         }
+    }
+
+    #[test]
+    fn a_resumed_snapshot_holds_no_input_and_ends_an_open_capture() {
+        let resumed = |capture: &str| {
+            let text = format!(
+                r#"{{"frame":3,"input":{{}},"pending_input":[],"actions":[],"input_capture":{capture},"rng":1}}"#
+            );
+            parse_snapshot(&RawValue::from_string(text).unwrap())
+                .unwrap()
+                .1
+        };
+        assert_eq!(
+            resumed(r#"{"result":"bound"}"#),
+            serde_json::json!({ "frame": 3, "rng": 1 })
+        );
+        assert_eq!(
+            resumed(r#"{"result":"pending","pending":{}}"#),
+            serde_json::json!({ "frame": 3, "rng": 1, "input_capture": { "result": "cancelled" } })
+        );
     }
 
     #[test]

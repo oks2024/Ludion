@@ -27,6 +27,8 @@
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, Severity};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::actions::{
     ActionDoc, ActionKind, ActionMap, Actions, BindingDoc, Gesture, InputActionsDoc,
@@ -35,7 +37,8 @@ use crate::actions::{
 use crate::input::{GamepadButton, InputState, Key};
 
 /// Which binding a capture replaces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CaptureSlot {
     /// Binding `i` (any device class); `i == len` appends.
     Index(usize),
@@ -47,7 +50,7 @@ pub enum CaptureSlot {
 }
 
 /// How a capture ends early and what the new binding inherits.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureOptions {
     /// Keys that cancel the capture (default `[Escape]`).
     pub cancel_keys: Vec<Key>,
@@ -68,7 +71,8 @@ impl Default for CaptureOptions {
 }
 
 /// Where a capture stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CaptureResult {
     /// No capture has run.
     Idle,
@@ -99,7 +103,7 @@ pub enum Resolve {
     Keep,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Conflict {
     target: usize,
     candidate: BindingDoc,
@@ -109,12 +113,20 @@ pub(crate) struct Conflict {
 }
 
 /// A capture in progress.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PendingCapture {
     name: String,
     slot: CaptureSlot,
     options: CaptureOptions,
     conflict: Option<Conflict>,
+}
+
+/// A capture and its result, as a snapshot carries them.
+#[derive(Serialize, Deserialize)]
+struct CaptureState {
+    result: CaptureResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<PendingCapture>,
 }
 
 type SourceKey = (
@@ -585,6 +597,93 @@ impl Actions {
         self.capture = None;
         self.capture_result = CaptureResult::Bound;
         Ok(())
+    }
+
+    /// The capture in progress and its result, for a snapshot; `None` when no capture has run.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_sim::actions::{ActionMap, Actions, InputActionsDoc};
+    /// use ludion_sim::rebind::{CaptureOptions, CaptureResult, CaptureSlot};
+    ///
+    /// let doc: InputActionsDoc = serde_json::from_value(serde_json::json!({
+    ///     "actions": { "jump": { "kind": "button", "bindings": [{ "key": "Space" }] } }
+    /// })).unwrap();
+    /// let map = ActionMap::compile(&doc, TickRate::DEFAULT).unwrap();
+    /// let mut actions = Actions::new(map.clone());
+    /// assert!(actions.capture_state().is_none());
+    /// actions.capture("jump", CaptureSlot::Keyboard, CaptureOptions::default()).unwrap();
+    ///
+    /// let mut restored = Actions::new(map);
+    /// restored.restore_capture(actions.capture_state().unwrap()).unwrap();
+    /// assert_eq!(*restored.capture_result(), CaptureResult::Pending);
+    /// ```
+    pub fn capture_state(&self) -> Option<Value> {
+        if self.capture.is_none() && self.capture_result == CaptureResult::Idle {
+            return None;
+        }
+        serde_json::to_value(CaptureState {
+            result: self.capture_result.clone(),
+            pending: self.capture.clone(),
+        })
+        .ok()
+    }
+
+    /// Continues what [`capture_state`](Actions::capture_state) returned. Restore the overrides
+    /// first: changing them cancels a capture.
+    ///
+    /// # Errors
+    /// `L4271` (a warning) when the state is unreadable or does not fit the map in force. There is
+    /// then no capture and the result is `Cancelled`.
+    pub fn restore_capture(&mut self, state: Value) -> Result<(), Diagnostic> {
+        let state = serde_json::from_value::<CaptureState>(state)
+            .ok()
+            .filter(|state| self.capture_fits(state));
+        let Some(state) = state else {
+            self.capture = None;
+            self.capture_result = CaptureResult::Cancelled;
+            return Err(Diagnostic::new(
+                code::INPUT_STATE_INVALID,
+                "the restored input capture does not fit the loaded input map, so it is cancelled",
+            )
+            .with_severity(Severity::Warning)
+            .with_path("/input_capture")
+            .with_help(
+                "start the capture again, or restore a snapshot taken with this input map",
+            ));
+        };
+        self.capture = state.pending;
+        self.capture_result = state.result;
+        Ok(())
+    }
+
+    fn capture_fits(&self, state: &CaptureState) -> bool {
+        let Some(cap) = &state.pending else {
+            return !matches!(
+                state.result,
+                CaptureResult::Pending | CaptureResult::Conflict { .. }
+            );
+        };
+        let Ok(action) = self.editable(&cap.name) else {
+            return false;
+        };
+        let len = action.bindings.len();
+        if action.kind != ActionKind::Button || matches!(cap.slot, CaptureSlot::Index(i) if i > len)
+        {
+            return false;
+        }
+        match (&state.result, &cap.conflict) {
+            (CaptureResult::Pending, None) => true,
+            (CaptureResult::Conflict { with }, Some(conflict)) => {
+                *with == conflict.other
+                    && conflict.target <= len
+                    && self
+                        .action_doc(&conflict.other)
+                        .is_ok_and(|other| other.bindings.contains(&conflict.other_binding))
+            }
+            _ => false,
+        }
     }
 
     /// Runs after the gesture step of [`resolve`](Actions::resolve): ends or advances a pending

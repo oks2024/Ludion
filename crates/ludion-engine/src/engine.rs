@@ -5647,6 +5647,7 @@ impl Engine {
     /// Puts a restored snapshot's overrides and gesture state onto the fresh world's `Actions`:
     /// the overrides first (they may rebuild the map, which filters state), then the gestures. A
     /// gesture state the map cannot continue (`L4271`) is reported and the layer stays fresh.
+    /// A key capture goes in last, since applying overrides cancels one.
     ///
     /// An idle state is restored too, so the next tick does not latch an input that goes to level
     /// on it. A frame 0 snapshot, or an older one of a layer that never resolved, is idle as well:
@@ -5655,6 +5656,7 @@ impl Engine {
         &mut self,
         overrides: Option<ludion_sim::actions::InputBindingsDoc>,
         state: Option<ludion_sim::actions::ActionState>,
+        capture: Option<serde_json::Value>,
         frame: FrameIndex,
     ) {
         let mut reports = Vec::new();
@@ -5686,6 +5688,11 @@ impl Engine {
             && let Err(d) = actions.restore_state(state)
         {
             reports.push(("/actions", d));
+        }
+        if let Some(capture) = capture
+            && let Err(d) = actions.restore_capture(capture)
+        {
+            reports.push(("/input_capture", d));
         }
         for (path, diagnostic) in reports {
             let key = format!(
@@ -10309,6 +10316,9 @@ pub(crate) struct RestoredWorld {
     /// The snapshot's `Actions` gesture state, idle included; `None` for a resume or a checkpoint,
     /// whose layer starts fresh. Restored into the world's `Actions` once the overrides are in.
     pub actions: Option<ludion_sim::actions::ActionState>,
+    /// The snapshot's key capture ([`Actions::capture_state`](ludion_sim::actions::Actions::capture_state));
+    /// `None` when it carries none, and for a resume or a checkpoint.
+    pub input_capture: Option<serde_json::Value>,
     /// The preferences the restore installs; none for a checkpoint.
     pub preferences: Preferences,
     /// Whether the snapshot was taken on the boundary a scene restart landed at: installed onto the
@@ -10388,6 +10398,7 @@ pub(crate) enum Rebuild {
         input: Box<InputState>,
         pending_input: ludion_sim::InputScript,
         actions: Option<ludion_sim::actions::ActionState>,
+        input_capture: Option<Box<serde_json::Value>>,
         preferences: Box<Preferences>,
         profile: Option<String>,
         arrived_by_restart: bool,
@@ -10457,6 +10468,7 @@ impl Engine {
                 input: Box::new(restored.input),
                 pending_input: restored.pending_input,
                 actions: restored.actions,
+                input_capture: restored.input_capture.map(Box::new),
                 preferences: Box::new(restored.preferences),
                 profile: restored.profile,
                 arrived_by_restart: restored.arrived_by_restart,
@@ -10700,6 +10712,7 @@ impl Engine {
         }
         if let Rebuild::Restore {
             actions,
+            input_capture,
             preferences,
             ..
         } = &mut kind
@@ -10707,6 +10720,7 @@ impl Engine {
             self.restore_actions(
                 preferences.input_bindings.take(),
                 actions.take(),
+                input_capture.take().map(|capture| *capture),
                 self.driver.frame(),
             );
         }
