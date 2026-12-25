@@ -311,7 +311,8 @@ Metres and degrees. A value outside its range is `L4150`, at `/{field}` (`/cover
 | `spot_spacing` | 0.8 | two held spots on one place are at least this far apart along it | above 0 |
 | `hold_drift` | 0.4 | the farthest a hold follows its place from where it was claimed; under `join_offset` a re-joined wall may lose holds | 0 or above |
 
-`Cover::set_config` replaces the config; the next `cover_update` rebuilds.
+`Cover::set_config` replaces the config; the next `cover_update` rebuilds. A config set at run time comes back
+with every restore (`ludion docs checkpoints`, § Settings changed at run time).
 
 ## Holding a spot
 

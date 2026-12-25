@@ -1937,7 +1937,8 @@ impl Engine {
         }
     }
 
-    fn build_slot(&self, name: &str, physics_buffer: Vec<u8>) -> Result<Slot, Diagnostic> {
+    fn build_slot(&mut self, name: &str, physics_buffer: Vec<u8>) -> Result<Slot, Diagnostic> {
+        self.report_unsnapshotted_settings();
         let snapshot = crate::snapshot::capture_structured(self, physics_buffer)?;
         Ok(Slot {
             info: self.live_info(name),
@@ -2609,6 +2610,7 @@ impl Engine {
                 game_clock,
                 arrived_by_restart: restored.arrived_by_restart,
                 profile_text,
+                configs: Box::new(restored.configs),
             },
         });
         Ok(())

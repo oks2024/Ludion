@@ -100,7 +100,7 @@
 //! without presentation entities omits both and serializes byte-identically to before.
 
 use ludion_core::codes::code;
-use ludion_core::diagnostics::Diagnostic;
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::ids::EntityId;
 use ludion_core::rng::DeterministicRng;
 use ludion_core::time::{FrameIndex, GameClock};
@@ -114,6 +114,7 @@ use ludion_sim::actions::{ActionState, InputGesture, PhysicalInput};
 use ludion_sim::{DriverRestore, InputScript, InputState, RunState, Speed};
 use ludion_spatial::SpatialIndex;
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -266,6 +267,20 @@ struct SnapshotDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     input_capture: Option<Value>,
+    /// The nav settings, present only when they differ from the builder's: a setting the game
+    /// changed at run time. Absent restores the builder's. Left out of the wire schema: opaque to
+    /// clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    nav_config: Option<Value>,
+    /// The cover settings, as [`nav_config`](Self::nav_config).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    cover_config: Option<Value>,
+    /// The perception settings, as [`nav_config`](Self::nav_config).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    perception_config: Option<Value>,
     /// The live entities, in ascending slot-index order, with their components.
     entities: Vec<EntityDoc>,
     /// The full generational-allocator state (dead-slot generations + free-list order), present
@@ -652,6 +667,25 @@ fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnos
         input_bindings: None,
         settings: None,
         input_capture: None,
+        nav_config: engine.world().resource::<crate::Nav>().and_then(|nav| {
+            let builder = engine.nav_config.as_ref().map(comparable_nav);
+            changed_setting(&comparable_nav(nav.config()), builder.as_ref(), |c| {
+                c.validate().is_ok()
+            })
+        }),
+        cover_config: engine.world().resource::<crate::Cover>().and_then(|cover| {
+            changed_setting(cover.config(), engine.cover_config.as_ref(), |c| {
+                c.validate().is_ok()
+            })
+        }),
+        perception_config: engine
+            .world()
+            .resource::<crate::PerceptionConfig>()
+            .and_then(|config| {
+                changed_setting(config, engine.perception_config.as_ref(), |c| {
+                    c.validate().is_ok()
+                })
+            }),
         entities,
         allocator: engine.world().allocator_state(),
         spawn_order: engine.world().spawn_order(),
@@ -695,6 +729,119 @@ fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnos
         unknown: BTreeMap::new(),
     };
     Ok(doc)
+}
+
+/// The value a snapshot carries for a setting: the live one, when the game changed it at run time.
+/// One that `valid` refuses is left out: JSON has no non-finite number, and no restore would take
+/// it.
+fn changed_setting<T: Serialize + PartialEq>(
+    live: &T,
+    builder: Option<&T>,
+    valid: impl FnOnce(&T) -> bool,
+) -> Option<Value> {
+    if Some(live) == builder || !valid(live) {
+        return None;
+    }
+    serde_json::to_value(live).ok()
+}
+
+/// With `classes`, the single-agent fields are ignored and unchecked, but a non-finite one never
+/// equals itself and is written as `null`: the default stands in.
+fn comparable_nav(config: &crate::NavConfig) -> crate::NavConfig {
+    let mut config = config.clone();
+    if config.classes.is_empty() {
+        return config;
+    }
+    let default = crate::NavConfig::default();
+    for (field, default) in [
+        (&mut config.agent_radius, default.agent_radius),
+        (&mut config.agent_height, default.agent_height),
+        (&mut config.max_step, default.max_step),
+        (&mut config.max_slope_deg, default.max_slope_deg),
+    ] {
+        if !field.is_finite() {
+            *field = default;
+        }
+    }
+    config.max_water_depth = config.max_water_depth.filter(|depth| depth.is_finite());
+    config
+}
+
+/// Decodes and validates a setting a snapshot carries; the diagnostic points into `/{field}`.
+fn read_setting<T: DeserializeOwned>(
+    value: &Value,
+    field: &str,
+    code: DiagnosticCode,
+    validate: fn(&T) -> Result<(), Diagnostic>,
+) -> Result<T, Diagnostic> {
+    let config: T = serde_json::from_value(value.clone()).map_err(|error| {
+        Diagnostic::new(code, format!("snapshot `{field}` does not decode: {error}"))
+            .with_path(format!("/{field}"))
+    })?;
+    validate(&config).map_err(|mut diagnostic| {
+        diagnostic.message = format!("snapshot `{field}`: {}", diagnostic.message);
+        diagnostic.path = Some(format!(
+            "/{field}{}",
+            diagnostic.path.as_deref().unwrap_or_default()
+        ));
+        diagnostic
+    })?;
+    Ok(config)
+}
+
+fn read_nav_config(value: &Value) -> Result<crate::NavConfig, Diagnostic> {
+    read_setting(
+        value,
+        "nav_config",
+        code::NAV_CONFIG_INVALID,
+        crate::NavConfig::validate,
+    )
+}
+
+fn read_cover_config(value: &Value) -> Result<crate::CoverConfig, Diagnostic> {
+    read_setting(
+        value,
+        "cover_config",
+        code::COVER_CONFIG_INVALID,
+        crate::CoverConfig::validate,
+    )
+}
+
+fn read_perception_config(value: &Value) -> Result<crate::PerceptionConfig, Diagnostic> {
+    read_setting(
+        value,
+        "perception_config",
+        code::PERCEPTION_CONFIG_INVALID,
+        crate::PerceptionConfig::validate,
+    )
+}
+
+/// Replaces the builder's value in `config` with the snapshot's. A value that does not read
+/// refuses a strict restore; otherwise the builder's stays and `invalid` says why.
+fn restore_setting<T>(
+    config: &mut Option<T>,
+    stored: Option<Value>,
+    read: fn(&Value) -> Result<T, Diagnostic>,
+    policy: DriftPolicy,
+    invalid: &mut Vec<Diagnostic>,
+) -> Result<(), Diagnostic> {
+    let Some(value) = stored else {
+        return Ok(());
+    };
+    match read(&value) {
+        Ok(stored) => *config = Some(stored),
+        Err(refused) if refuses_loss(policy) => {
+            return Err(Diagnostic::new(
+                code::RUN_SAVE_RESUME_REFUSED,
+                format!(
+                    "restoring would lose a run-time setting: {}",
+                    refused.message
+                ),
+            ));
+        }
+        Err(warning) => invalid.push(warning),
+    }
+    Ok(())
 }
 
 fn snapshot_value(doc: &SnapshotDoc) -> Result<Value, Diagnostic> {
@@ -1438,6 +1585,28 @@ fn restore_decoded(
         },
         RestoreMode::Checkpoint(..) => crate::engine::Preferences::default(),
     };
+    let mut configs = engine.builder_configs();
+    restore_setting(
+        &mut configs.nav,
+        doc.nav_config.take(),
+        read_nav_config,
+        policy,
+        &mut invalid,
+    )?;
+    restore_setting(
+        &mut configs.cover,
+        doc.cover_config.take(),
+        read_cover_config,
+        policy,
+        &mut invalid,
+    )?;
+    restore_setting(
+        &mut configs.perception,
+        doc.perception_config.take(),
+        read_perception_config,
+        policy,
+        &mut invalid,
+    )?;
     let actions = match &mode {
         RestoreMode::Session(_) => Some(std::mem::take(&mut doc.actions)),
         RestoreMode::Resume | RestoreMode::Checkpoint(..) => None,
@@ -1688,6 +1857,7 @@ fn restore_decoded(
         pending_input: doc.pending_input,
         actions,
         input_capture,
+        configs,
         preferences,
         arrived_by_restart: doc.arrived_by_restart,
         render_extent,

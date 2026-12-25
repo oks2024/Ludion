@@ -27,7 +27,7 @@ fn entity(name: &str, at: [f32; 3], components: &str) -> String {
 }
 
 /// A guard at the origin with the given zones (block YAML at 10) and `memory` YAML (at 8, may be empty).
-fn guard(zones: &str, memory: &str) -> String {
+pub(crate) fn guard(zones: &str, memory: &str) -> String {
     let memory = if memory.is_empty() {
         String::new()
     } else {
@@ -40,11 +40,11 @@ fn guard(zones: &str, memory: &str) -> String {
     )
 }
 
-const WIDE: &str =
+pub(crate) const WIDE: &str =
     "          - name: wide\n            range: 40.0\n            half_angle_deg: 80.0\n";
 
 /// A player-class target with one unblockable point at its origin.
-fn target(name: &str, at: [f32; 3]) -> String {
+pub(crate) fn target(name: &str, at: [f32; 3]) -> String {
     let class = "player";
     entity(
         name,
@@ -64,7 +64,7 @@ fn wall() -> String {
     )
 }
 
-fn scene(entities: &[String]) -> String {
+pub(crate) fn scene(entities: &[String]) -> String {
     let mut out = String::from(
         "format: 1\nseed: 1\nphysics:\n  space: free\n  layers:\n    - name: cover_high\nentities:\n",
     );
@@ -176,7 +176,7 @@ fn hold_window(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-const ONE_SECOND: &str = "          forget_sight_s: 1.0\n";
+pub(crate) const ONE_SECOND: &str = "          forget_sight_s: 1.0\n";
 
 #[test]
 fn the_ghost_keeps_its_position_after_line_of_sight_breaks() {

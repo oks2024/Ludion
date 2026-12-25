@@ -1725,9 +1725,10 @@ impl EngineBuilder {
             engine.projectile_draw.visuals = visuals;
         }
         engine.install_projectiles();
-        engine.install_nav();
-        engine.install_cover();
-        engine.install_perception();
+        let configs = engine.builder_configs();
+        engine.install_nav(configs.nav.as_ref());
+        engine.install_cover(configs.cover.as_ref());
+        engine.install_perception(configs.perception.as_ref());
         engine.install_localization();
         engine.install_dialogue();
         engine.install_sequences();

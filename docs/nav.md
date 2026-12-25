@@ -74,10 +74,11 @@ the rest, `L1529` on a walker) are `ludion docs nav-flyers`. `NavSteering { velo
 - **The grid reads the last completed physics step**: a static spawned at tick N is in the grid from
   N + 1. A static added, moved or removed costs one region rebuild the next tick, in entity order —
   rooms assembled at runtime need nothing extra. `request_full_rebuild` after a change the diff
-  cannot see (a `physics.layers` edit); `set_config` rebuilds too.
+  cannot see (a `physics.layers` edit); `set_config` rebuilds too. A config set at run time comes back
+  with every restore (`ludion docs checkpoints`, § Settings changed at run time).
 - **Derived state.** The grid and the fields never enter `WorldHash` or a snapshot. A checkpoint
   restore keeps the grid, fields and coarse layer when the restored world's static colliders
-  (shape, pose, layers), layer table and nav config equal the departing world's; any other restore
+  (shape, pose, layers), layer table and nav config (the one it restores) equal the departing world's; any other restore
   re-samples, and an in-process one keeps the group-route coarse layer when the re-sampled grid is
   identical. A kept nav can show departed-only entries in its debug views (`sector_graph`, the
   `nav` flow overlay) until they are evicted. Walkers hold still (zero velocity) until the grid

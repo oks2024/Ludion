@@ -2596,7 +2596,10 @@ impl Engine {
     /// keyframe half of [`write_record`](Engine::write_record). A no-op between boundaries. Returns
     /// the skip diagnostic when the keyframe was skipped (see
     /// [`keyframe_or_skip`](Engine::keyframe_or_skip)).
-    fn free_run_keyframe(&self, recorder: &mut Recorder) -> Result<Option<Diagnostic>, Diagnostic> {
+    fn free_run_keyframe(
+        &mut self,
+        recorder: &mut Recorder,
+    ) -> Result<Option<Diagnostic>, Diagnostic> {
         let current = self.frame();
         if current.as_u64() >= recorder.last_keyframe.as_u64() + recorder.keyframe_interval {
             crate::recording::flush_pending_ticks(recorder, current).map_err(io_to_diagnostic)?;
@@ -2612,10 +2615,11 @@ impl Engine {
     /// delta and input records continue, and a replay seeks from the nearest earlier keyframe. Any
     /// other capture failure is returned as an error.
     fn keyframe_or_skip(
-        &self,
+        &mut self,
         recorder: &mut Recorder,
         frame: FrameIndex,
     ) -> Result<Option<Diagnostic>, Diagnostic> {
+        self.report_unsnapshotted_settings();
         match crate::snapshot::capture(self) {
             Ok(snapshot) => {
                 crate::recording::write_keyframe(recorder, frame, &snapshot)
@@ -3586,6 +3590,7 @@ impl Engine {
         mark: &mut Option<BackupMode>,
         known: &mut Option<u64>,
     ) -> bool {
+        self.report_unsnapshotted_settings();
         let snapshot = match crate::snapshot::capture(self) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -5397,11 +5402,40 @@ impl Engine {
         }
     }
 
+    pub(crate) fn builder_configs(&self) -> SimConfigs {
+        SimConfigs {
+            nav: self.nav_config.clone(),
+            cover: self.cover_config.clone(),
+            perception: self.perception_config.clone(),
+        }
+    }
+
+    /// Reports a live setting a capture leaves out because no restore would take it. Only
+    /// perception's is a plain resource; the others are validated on the way in.
+    pub(crate) fn report_unsnapshotted_settings(&mut self) {
+        let Some(Err(mut diagnostic)) = self
+            .world()
+            .resource::<crate::PerceptionConfig>()
+            .map(crate::PerceptionConfig::validate)
+        else {
+            return;
+        };
+        diagnostic.message = format!(
+            "snapshot leaves `perception_config` out, so a restore gets the builder's: {}",
+            diagnostic.message
+        );
+        crate::diagnostics::report_full(
+            self.world_mut(),
+            "snapshot perception_config".to_owned(),
+            diagnostic,
+        );
+    }
+
     /// Installs the configured [`Nav`](crate::Nav) into the current world unless it already holds one
     /// (one a `carry_resource` moved across a switch). Called after every world (re)build, so a
     /// restored world gets a fresh grid; a no-op for a game that configured none.
-    pub(crate) fn install_nav(&mut self) {
-        let Some(config) = &self.nav_config else {
+    pub(crate) fn install_nav(&mut self, config: Option<&crate::NavConfig>) {
+        let Some(config) = config else {
             return;
         };
         if self.driver.world().resource::<crate::Nav>().is_some() {
@@ -5415,8 +5449,8 @@ impl Engine {
     /// Installs the configured [`Cover`](crate::Cover) into the current world unless it already
     /// holds one. Called after every world (re)build, so a restored world gets fresh places; a
     /// no-op for a game that configured none.
-    pub(crate) fn install_cover(&mut self) {
-        let Some(config) = &self.cover_config else {
+    pub(crate) fn install_cover(&mut self, config: Option<&crate::CoverConfig>) {
+        let Some(config) = config else {
             return;
         };
         if self.driver.world().resource::<crate::Cover>().is_some() {
@@ -5429,7 +5463,7 @@ impl Engine {
 
     /// Whether what is derived from the departing world's statics holds for `restored`: the layer
     /// table and every static collider (shape, pose, layers, flags) are unchanged. Walks every
-    /// static. A restore drops a runtime `set_config`, so the caller also compares configs.
+    /// static. A restore brings its own settings, so the caller also compares configs.
     fn statics_carry(&self, restored: &World, restored_physics: Option<&ScenePhysics>) -> bool {
         use ludion_physics::PhysicsWorld;
         self.scene_physics.as_ref() == restored_physics
@@ -5752,8 +5786,8 @@ impl Engine {
     /// [`PerceptionResults`](crate::PerceptionResults) into the current world. Called after every
     /// world (re)build; the results are derived, so a restored world starts empty and the next
     /// `perception_update` fills them. A no-op for a game that configured none.
-    pub(crate) fn install_perception(&mut self) {
-        let Some(config) = &self.perception_config else {
+    pub(crate) fn install_perception(&mut self, config: Option<&crate::PerceptionConfig>) {
+        let Some(config) = config else {
             return;
         };
         let world = self.driver.world_mut();
@@ -9475,6 +9509,7 @@ impl Engine {
         let mut recorder = Recorder::new(writer, keyframe_interval, self.frame());
         crate::recording::write_inline_docs(&mut recorder, self.frame(), &self.doc_texts)
             .map_err(io_to_diagnostic)?;
+        self.report_unsnapshotted_settings();
         let snapshot = crate::snapshot::capture(self)?;
         crate::recording::write_keyframe(&mut recorder, self.frame(), &snapshot)
             .map_err(io_to_diagnostic)?;
@@ -9672,9 +9707,9 @@ impl Engine {
 
     /// Writes one delta record and, if due, one keyframe (`Some` carries the diagnostic of a keyframe
     /// skipped for an `L0007` capture failure). Split from [`record`](Engine::record) so
-    /// `recorder` is a local (disjoint from the `&self` reads it needs).
+    /// `recorder` is a local (disjoint from what it needs of `self`).
     fn write_record(
-        &self,
+        &mut self,
         recorder: &mut Recorder,
         command: Option<&ludion_protocol::Command>,
         drain_frame: FrameIndex,
@@ -10278,6 +10313,15 @@ pub(crate) struct Preferences {
     pub settings: Option<crate::settings::SettingsDoc>,
 }
 
+/// The builder settings a game may change at run time. A restore installs the snapshot's where it
+/// carries one.
+#[derive(Clone)]
+pub(crate) struct SimConfigs {
+    pub nav: Option<crate::NavConfig>,
+    pub cover: Option<crate::CoverConfig>,
+    pub perception: Option<crate::PerceptionConfig>,
+}
+
 /// The exact pieces a snapshot restores into an [`Engine`] — used by [`crate::snapshot`].
 pub(crate) struct RestoredWorld {
     pub driver: SimDriver,
@@ -10319,6 +10363,8 @@ pub(crate) struct RestoredWorld {
     /// The snapshot's key capture ([`Actions::capture_state`](ludion_sim::actions::Actions::capture_state));
     /// `None` when it carries none, and for a resume or a checkpoint.
     pub input_capture: Option<serde_json::Value>,
+    /// The settings the restored world runs under.
+    pub configs: SimConfigs,
     /// The preferences the restore installs; none for a checkpoint.
     pub preferences: Preferences,
     /// Whether the snapshot was taken on the boundary a scene restart landed at: installed onto the
@@ -10399,6 +10445,7 @@ pub(crate) enum Rebuild {
         pending_input: ludion_sim::InputScript,
         actions: Option<ludion_sim::actions::ActionState>,
         input_capture: Option<Box<serde_json::Value>>,
+        configs: Box<SimConfigs>,
         preferences: Box<Preferences>,
         profile: Option<String>,
         arrived_by_restart: bool,
@@ -10422,6 +10469,7 @@ pub(crate) enum Rebuild {
         game_clock: GameClock,
         arrived_by_restart: bool,
         profile_text: Option<String>,
+        configs: Box<SimConfigs>,
     },
 }
 
@@ -10469,6 +10517,7 @@ impl Engine {
                 pending_input: restored.pending_input,
                 actions: restored.actions,
                 input_capture: restored.input_capture.map(Box::new),
+                configs: Box::new(restored.configs),
                 preferences: Box::new(restored.preferences),
                 profile: restored.profile,
                 arrived_by_restart: restored.arrived_by_restart,
@@ -10587,6 +10636,13 @@ impl Engine {
                 }
             }
         }
+        // A restore runs under its snapshot's settings, any other rebuild under the builder's.
+        let configs = match &kind {
+            Rebuild::Restore { configs, .. } | Rebuild::Checkpoint { configs, .. } => {
+                (**configs).clone()
+            }
+            Rebuild::Load { .. } | Rebuild::Switch { .. } => self.builder_configs(),
+        };
         // A checkpoint restore that changes nothing the grid and the places are derived from keeps
         // them, warm caches included; the comparison walks every static and resting mover, so only
         // this row pays for it.
@@ -10596,10 +10652,10 @@ impl Engine {
         let carry_nav = statics_kept
             && departed_nav
                 .as_ref()
-                .is_some_and(|departed| self.nav_config.as_ref() == Some(departed.config()));
+                .is_some_and(|departed| configs.nav.as_ref() == Some(departed.config()));
         let kept_cover = departed_cover.filter(|departed| {
             statics_kept
-                && self.cover_config.as_ref() == Some(departed.config())
+                && configs.cover.as_ref() == Some(departed.config())
                 && self.movers_carry(driver.world())
         });
         self.restore_end(RestorePhase::Carry);
@@ -10648,7 +10704,7 @@ impl Engine {
                 self.driver.world_mut().insert_resource(departed.carried());
             }
             departed => {
-                self.install_nav();
+                self.install_nav(configs.nav.as_ref());
                 if let Some(departed) = departed
                     && let Some(nav) = self.driver.world_mut().resource_mut::<crate::Nav>()
                 {
@@ -10660,11 +10716,11 @@ impl Engine {
             Some(cover) => {
                 self.driver.world_mut().insert_resource(cover);
             }
-            None => self.install_cover(),
+            None => self.install_cover(configs.cover.as_ref()),
         }
         self.restore_end(RestorePhase::Nav);
         self.restore_begin(RestorePhase::Services);
-        self.install_perception();
+        self.install_perception(configs.perception.as_ref());
         self.install_localization();
         self.install_dialogue();
         self.install_sequences();

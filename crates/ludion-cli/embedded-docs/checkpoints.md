@@ -39,6 +39,7 @@ Requests are drained at the frame boundary, never mid-tick, so no system sees a 
 | RNG stream | rewinds | an exact replay of the moment; reseed after `last_restore()` for fresh rolls |
 | physics solver, projectile pool, spatial indexes, animation walk, follower motions | rewinds | exact continuation |
 | scene and its residue | rewinds | a slot from another district performs that switch |
+| nav, cover and perception settings changed at run time | rewinds | they decide what follows; § Settings changed at run time |
 | sim `frame` | **keeps counting** | replay stays linear; input stays frame-addressed |
 | `GameClock` | **rebased** | `game_frame(now)` equals the slot's, so every `started` stamp stays valid |
 | held input, injected input | kept; no edge re-fires | the hand is still on the pad |
@@ -51,6 +52,12 @@ Requests are drained at the frame boundary, never mid-tick, so no system sees a 
 Prefab, map and kit texts already read stay held across a restore, and so does a failed read: an edited or newly created file reaches a later spawn only after `asset.reload` of it.
 
 The rebuild's audio stop applies: music and loops fade out, so restart music from `last_restore()`. Every entity is cut for interpolation on the restore tick. A `SceneChanged` event with kind `restore` and the slot's scene path is pushed for tools.
+
+## Settings changed at run time
+
+A `NavConfig`, `CoverConfig` or `PerceptionConfig` changed at run time (`set_config`, or writing the `PerceptionConfig` resource) comes back with every restore: `engine.restore`, a replay seek, a checkpoint from memory or disk and a run-save resume. One never changed is not stored, so it follows the builder, also after an edit under `ludion dev`; a changed one wins over an edited builder value until the scene is loaded again. A setting inserted where the builder set none comes back too, but one removed at run time returns with a restore.
+
+A perception config that does not validate is left out of the capture and reported (`L4220`). A stored value this build cannot take refuses a run-save resume and a disk load (`L1401` names the setting); `engine.restore` uses the builder's and reports it. An engine that predates these settings refuses such a save or disk file and ignores them on `engine.restore`, with a report. One exception: under `DiskDrift::Migrate`, it loads a disk file whose game schema or projectile config differs from its own without them; `last_migration()` names each as `SnapshotFieldUnknown`.
 
 ## Drain order
 

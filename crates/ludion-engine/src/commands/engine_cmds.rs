@@ -18,6 +18,7 @@ pub(crate) fn describe(engine: &mut Engine) -> Result<ResponseBody, Diagnostic> 
 /// `engine.snapshot` — the serialized engine state (world + RNG + frame + scene/seed), which restore
 /// can reconstruct exactly.
 pub(crate) fn snapshot(engine: &mut Engine) -> Result<ResponseBody, Diagnostic> {
+    engine.report_unsnapshotted_settings();
     let snapshot = crate::snapshot::capture(engine)?;
     engine.write_scene_session();
     Ok(ResponseBody::Snapshot { snapshot })

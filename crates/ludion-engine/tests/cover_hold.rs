@@ -30,7 +30,7 @@ use crate::cover_rest::moving_engine;
 /// The default `rest_ticks` plus the two ticks a spawned body takes to be seen.
 const FROM_SPAWN: u64 = 17;
 /// A point of the standing line on the `-z` side of a wall at the origin.
-const AT_WALL: [f32; 3] = [0.0, 0.0, -0.65];
+pub(crate) const AT_WALL: [f32; 3] = [0.0, 0.0, -0.65];
 
 // --- the rig ---------------------------------------------------------------------------------
 
@@ -97,7 +97,7 @@ fn hash(engine: &mut Engine) -> u64 {
 }
 
 /// The spot of the standing line through `point`.
-fn spot_at(engine: &Engine, point: [f32; 3]) -> CoverSpot {
+pub(crate) fn spot_at(engine: &Engine, point: [f32; 3]) -> CoverSpot {
     cover(engine)
         .spot_at(point, 0.3)
         .unwrap_or_else(|| panic!("no place at {point:?}: {:#?}", cover(engine).places()))
@@ -110,7 +110,7 @@ fn length(engine: &Engine, place: u64) -> f32 {
 }
 
 /// A holder named `name` wanting `want`.
-fn holder(engine: &mut Engine, name: &str, want: Option<CoverSpot>) -> EntityId {
+pub(crate) fn holder(engine: &mut Engine, name: &str, want: Option<CoverSpot>) -> EntityId {
     let world = engine.world_mut();
     let id = world.spawn();
     world.insert(id, Name(name.to_owned())).unwrap();
@@ -131,7 +131,7 @@ fn held(engine: &Engine, id: EntityId) -> CoverHolder {
         .clone()
 }
 
-fn want(engine: &mut Engine, id: EntityId, want: Option<CoverSpot>) {
+pub(crate) fn want(engine: &mut Engine, id: EntityId, want: Option<CoverSpot>) {
     engine
         .world_mut()
         .component_mut::<CoverHolder>(id)
@@ -165,7 +165,7 @@ fn near(a: [f32; 3], b: [f32; 3], within: f32) -> bool {
     (0..3).all(|i| (a[i] - b[i]).abs() <= within)
 }
 
-fn statics() -> Vec<Thing> {
+pub(crate) fn statics() -> Vec<Thing> {
     vec![floor(), wall("a", 0.0, 0.0)]
 }
 

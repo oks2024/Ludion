@@ -219,6 +219,7 @@ The `perception` trace channel (`ludion docs verify-loop`) prints what changed, 
 - **An empty `blocked_by` means nothing can block the point:** no ray is cast and it is seen through walls. (An include-less physics filter would hit everything; the engine never builds one.)
 - A world with no `PhysicsWorld` (no colliders) casts no rays: every in-wedge point is seen.
 - A facing never `look`s: the zone follows the entity's rotation, so a body that never turns sees only along its start direction.
+- A `PerceptionConfig` written at run time comes back with every restore (`ludion docs checkpoints`, § Settings changed at run time).
 - Results are not hashed or snapshotted; a restored world fills them on the next tick. Records are, because they are entities (so are `SightSampleRecord`s).
 - Records are runtime entities: `scene.save` of a *running* world writes them like any spawned entity. A dead source keeps its record until it ages out.
 - **A staggered or deferred guard's `sensed_now` blinks:** only fresh samples refresh memory, so `sensed_now` is false on ticks the guard is not evaluated. Read `visible` and `evaluated_tick` from the results, or `last_sensed_tick` from the record.

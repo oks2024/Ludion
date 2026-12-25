@@ -41,6 +41,7 @@ Then check a saved file with `cargo run -- --replay-verify save/replays/run-1.lr
 - **A name** is 1 to 128 of `[A-Za-z0-9._-]` and does not start with `.`.
 - **Failures** are `L1402` (a name, a write or the finalize failed, or `start` during a `--record` session) and `L1403` (a zero `keyframe_every` or a `dir` outside the save root fails the build). `ludion explain L1402`.
 - **Checkpoint slots** (`ludion docs checkpoints`) ride each keyframe, so a seek inside a held window works; the replay reproduces every capture and restore.
+- **Nav, cover and perception settings changed at run time** ride each keyframe too (`ludion docs checkpoints`).
 - **`keyframe_every`** trades file size for verify grain: a keyframe is a full snapshot, so a shorter interval is a larger file and a finer `--replay-verify` (see Size).
 
 ## Suspend and resume
@@ -82,7 +83,7 @@ To scale it: the file is about `1.8 MB + keyframes x 177 KiB`, so a `keyframe_ev
 - **Never write hashed state from `active()`.** In a replay the resource is non-persisting, so `active()` differs from the live run.
 - **A sim system reading `PlaybackInput` diverges the playback**; it is for presentation systems, which detect a playback by the resource's presence (`ReplayPlayback::playing()` is `None` in the replayed world, as in `--replay-verify`; `Engine::playing()` is the host's check).
 - **Read `RunSave::pending()` before `start()`**: a replay and a playback see `None`.
-- **Do not play a recording on an engine older than its recorder**: one that predates a snapshot's key capture accepts the file and drifts.
+- **Do not play a recording on an engine older than its recorder**: one that predates a snapshot's key capture or run-time settings accepts the file and drifts.
 
 ## Next
 
