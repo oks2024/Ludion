@@ -56,12 +56,15 @@ pub enum ProfileMigrationEntry {
         fields: Vec<String>,
     },
     /// The saved file could not be honored at all — a malformed envelope, a value that no longer
-    /// deserializes into the current profile type, or a newer-than-engine `format` — so it was
-    /// **backed up** and a fresh `P::default()` profile started. The player's bytes are preserved in
-    /// the backup, never destroyed, and the game still boots. Diagnostic code `L1121`.
+    /// deserializes into the current profile type, or a newer-than-engine `format` — so a fresh
+    /// `P::default()` profile started, and the game still boots. The file is renamed to a backup,
+    /// or left in place when [`backup`](ProfileMigrationEntry::Reset::backup) is empty. Diagnostic
+    /// code `L1121`.
     Reset {
         /// The path (or file name) the original save was renamed to, e.g.
-        /// `profile.yaml.bak.<content-hash>`.
+        /// `profile.yaml.bak.<content-hash>`. Empty when the file was left in place (it could not
+        /// be read, its backup failed, or this host keeps no saves), and when there was no file to
+        /// keep.
         backup: String,
         /// Why the file could not be honored (the envelope/deserialize/version failure text).
         reason: String,

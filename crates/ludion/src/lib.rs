@@ -2151,7 +2151,7 @@ fn report_profile_migration(engine: &ludion_engine::Engine) {
 /// old file was moved to, empty when it could not be.
 fn profile_reset_diagnostic(backup: &str, reason: &str) -> Diagnostic {
     let help = if backup.is_empty() {
-        "started a fresh default profile".to_string()
+        "started a fresh default profile; any old file was left where it is".to_string()
     } else {
         format!("backed up to `{backup}` and started a fresh default profile")
     };
@@ -2584,10 +2584,14 @@ mod host_diagnostic_tests {
     }
 
     #[test]
-    fn profile_reset_without_a_backup_says_only_that_it_started_fresh() {
+    fn profile_reset_without_a_backup_says_the_old_file_stayed() {
         let rendered = profile_reset_diagnostic("", "bad envelope").to_string();
         assert!(!rendered.contains("backed up"), "{rendered}");
         assert!(rendered.contains("fresh default profile"), "{rendered}");
+        assert!(
+            rendered.contains("any old file was left where it is"),
+            "{rendered}"
+        );
     }
 
     #[test]
