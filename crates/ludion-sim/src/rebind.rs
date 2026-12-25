@@ -365,11 +365,33 @@ impl Actions {
         self.edit(name, default)
     }
 
-    /// Drops every override.
+    /// Drops every override, and asks the host to forget the ones it holds for actions this map
+    /// lacks ([`take_reset_all_request`](Actions::take_reset_all_request)).
     pub fn reset_all(&mut self) {
         // The defaults compiled when the layer was built, so this cannot fail.
         let _ = self.rebuild(InputBindingsDoc::default());
         self.cancel_capture();
+        self.reset_all_requested = true;
+    }
+
+    /// Whether a [`reset_all`](Actions::reset_all) is waiting; clears it.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_sim::actions::{ActionMap, Actions, InputActionsDoc};
+    ///
+    /// let doc: InputActionsDoc = serde_json::from_value(serde_json::json!({
+    ///     "actions": { "jump": { "kind": "button", "bindings": [{ "key": "Space" }] } }
+    /// })).unwrap();
+    /// let mut actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
+    ///
+    /// actions.reset_all();
+    /// assert!(actions.take_reset_all_request());
+    /// assert!(!actions.take_reset_all_request());
+    /// ```
+    pub fn take_reset_all_request(&mut self) -> bool {
+        std::mem::take(&mut self.reset_all_requested)
     }
 
     /// Applies a player's overrides leniently, replacing the current ones: each action is judged on

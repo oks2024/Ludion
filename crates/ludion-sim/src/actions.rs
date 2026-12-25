@@ -1007,6 +1007,7 @@ pub struct Actions {
     pub(crate) base: InputActionsDoc,
     pub(crate) overrides: InputBindingsDoc,
     pub(crate) save_requested: bool,
+    pub(crate) reset_all_requested: bool,
     /// Set by `restore_state`: the next resolve latches nothing, as the restored state is the
     /// whole truth about what was down.
     restored: bool,
@@ -1023,6 +1024,7 @@ impl Actions {
             base: map.doc.clone(),
             overrides: InputBindingsDoc::default(),
             save_requested: false,
+            reset_all_requested: false,
             restored: false,
             capture: None,
             capture_result: crate::rebind::CaptureResult::Idle,

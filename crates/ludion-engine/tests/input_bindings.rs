@@ -1389,6 +1389,119 @@ fn a_rebind_the_resumed_map_lacks_returns_with_the_map() {
     assert_eq!(key_of(&engine, "jump"), Some(Key::J));
 }
 
+// --- "Reset all" forgets the rebinds set aside too --------------------------------------------
+
+/// `jump` rebound to J, then set aside by a load whose map lacks it.
+fn jump_set_aside(root: &Path, builder: EngineBuilder) -> Engine {
+    write_map(root, true);
+    let mut engine = booted(builder);
+    rebind(&mut engine, "jump", Key::J);
+    write_map(root, false);
+    engine.load_inline_scene(SCENE).unwrap();
+    engine
+}
+
+fn reset_all(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Actions>()
+        .unwrap()
+        .reset_all();
+}
+
+fn map_returns(root: &Path, engine: &mut Engine) {
+    write_map(root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+}
+
+#[test]
+fn a_reset_of_everything_forgets_a_rebind_set_aside() {
+    let root = fresh_dir("reset-aside");
+    let game = Engine::builder()
+        .components(|reg| reg.register::<Scans>("Scans"))
+        .input_actions()
+        .project_root(root.join("content"))
+        .save_root(root.path());
+    let mut engine = jump_set_aside(&root, game);
+    reset_all(&mut engine);
+    engine.advance_live();
+    map_returns(&root, &mut engine);
+    assert_eq!(key_of(&engine, "jump"), Some(Key::Space));
+}
+
+#[test]
+fn a_reset_and_a_load_on_one_frame_boundary_forget_it_too() {
+    let root = fresh_dir("reset-boundary");
+    let mut engine = jump_set_aside(&root, disk_map_game(&root));
+    reset_all(&mut engine);
+    map_returns(&root, &mut engine);
+    assert_eq!(key_of(&engine, "jump"), Some(Key::Space));
+}
+
+#[test]
+fn a_rebind_after_the_reset_stays_and_the_set_aside_one_does_not() {
+    let root = fresh_dir("reset-then-rebind");
+    let mut engine = jump_set_aside(&root, disk_map_game(&root));
+    reset_all(&mut engine);
+    rebind(&mut engine, "scan", Key::G);
+    engine.advance_live();
+    map_returns(&root, &mut engine);
+    assert_eq!(key_of(&engine, "jump"), Some(Key::Space));
+    assert_eq!(key_of(&engine, "scan"), Some(Key::G));
+    // The request is spent: the next set-aside rebind returns as any does.
+    rebind(&mut engine, "jump", Key::K);
+    write_map(&root, false);
+    engine.load_inline_scene(SCENE).unwrap();
+    engine.advance_live();
+    map_returns(&root, &mut engine);
+    assert_eq!(key_of(&engine, "jump"), Some(Key::K));
+}
+
+fn reset_on_r(world: &mut World, _ctx: &SystemCtx) {
+    let pressed = world
+        .resource::<InputState>()
+        .is_some_and(|input| input.was_pressed(Key::R));
+    if pressed && let Some(actions) = world.resource_mut::<Actions>() {
+        actions.reset_all();
+    }
+}
+
+/// A replayed run's reset is the recording's, not the player's.
+#[test]
+fn a_replayed_reset_of_everything_leaves_the_players_set_aside_rebind() {
+    let root = fresh_dir("reset-playback");
+    write_map(&root, false);
+    std::fs::write(root.join("content/hub.yaml"), SCENE).unwrap();
+    let game = || {
+        disk_map_game(&root)
+            .system("reset_on_r", reset_on_r)
+            .persist_profile()
+            .run_recordings(RunRecordingConfig::default())
+            .replay_playback(ReplayPlaybackConfig::default())
+    };
+    let mut recorder = booted(game());
+    recorder
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    recorder.advance_live();
+    tap(&mut recorder, "R");
+    recorder
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    recorder.advance_live();
+
+    write_file(&root, &overrides_file("  jump:\n    - key: J\n"));
+    let mut player = booted(game());
+    play(&mut player, "hub.yaml");
+    play_out(&mut player);
+    map_returns(&root, &mut player);
+    assert_eq!(key_of(&player, "jump"), Some(Key::J));
+}
+
 // --- A file that appears after the start -------------------------------------------------------
 
 const LATE: &str = "  scan:\n    - key: F\n";

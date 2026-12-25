@@ -4657,6 +4657,8 @@ impl Engine {
             resolved,
             return_text,
         } = plan;
+        // The player's own reset, before the list is set apart from the replay's.
+        self.forget_reset_rebinds();
         let saved = SavedHost {
             doc_texts: std::mem::replace(&mut self.doc_texts, doc_texts),
             profile_off_disk: self.profile_off_disk,
@@ -4875,6 +4877,8 @@ impl Engine {
         // After the reload, so the live input map is back. With no scene loaded at all the layer
         // still needs installing.
         self.install_input_actions();
+        // A replayed reset still waiting must not reach the player's list.
+        self.forget_reset_rebinds();
         self.input_overrides_refused = input_overrides_refused;
         if let Some(overrides) = input_overrides {
             self.carry_input_overrides(overrides, "load");
@@ -5641,6 +5645,19 @@ impl Engine {
             .map(|actions| actions.overrides().clone())
     }
 
+    /// Empties the set-aside list after an `Actions::reset_all`. Runs at the frame boundary, and
+    /// before the list is read or the world holding the request is replaced.
+    fn forget_reset_rebinds(&mut self) {
+        if self
+            .driver
+            .world_mut()
+            .resource_mut::<ludion_sim::actions::Actions>()
+            .is_some_and(ludion_sim::actions::Actions::take_reset_all_request)
+        {
+            self.input_overrides_refused = Default::default();
+        }
+    }
+
     /// Puts the session's overrides onto a rebuilt world's `Actions`, which holds the at-start
     /// ones. An entry its map no longer takes is reported and dropped, and set aside if the map
     /// does not define its action. A set-aside entry whose action is back is applied, or reported
@@ -5753,6 +5770,7 @@ impl Engine {
     /// consumed silently. A failure is a non-fatal `L4278` on both sinks (the `drain_profile` pair)
     /// and the previous whole file stays.
     fn drain_input_bindings(&mut self) {
+        self.forget_reset_rebinds();
         let Some(text) = crate::input_bindings::drain_save(self.driver.world_mut()) else {
             return;
         };
@@ -10553,6 +10571,7 @@ impl Engine {
             mut kind,
         } = prepared;
         self.restore_begin(RestorePhase::Carry);
+        self.forget_reset_rebinds();
         // A session restore is another session's state, and its snapshot holds none of these. A
         // run-save resume (no gesture state) keeps the machine's own.
         if matches!(
