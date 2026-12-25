@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DOCS_TESTS, classify, testSelection } from './check-scope.mjs';
+import { DOCS_TESTS, UNLOADABLE_SCENES, classify, sceneVerdict, testSelection } from './check-scope.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -36,6 +37,122 @@ test('--deps adds every dependent, vigil through the facade and fuzz through its
   assert.equal(s.fuzz, true);
   assert.equal(s.mobile, true);
   assert.equal(s.schema, true);
+});
+
+test('a crate selects the workspace check for its dependents; prose and docs do not', () => {
+  assert.equal(classify(['crates/ludion-core/src/lib.rs'], WS).dependents, true);
+  assert.equal(classify(['README.md', 'dev-docs/determinism.md'], WS).dependents, false);
+  assert.equal(classify(['docs/scenes.md'], WS).dependents, false);
+  // --deps lints every dependent, so the check would only repeat it.
+  assert.equal(classify(['crates/ludion-core'], WS, { deps: true }).dependents, false);
+});
+
+test('the private game is checked for a crate the facade depends on', () => {
+  assert.equal(classify(['crates/ludion-core'], WS).vigilDependents, true);
+  assert.equal(classify(['crates/ludion'], WS).vigilDependents, true);
+  assert.equal(classify(['crates/ludion-scene'], WS).vigilDependents, false);
+  assert.equal(classify(['games/breakout/src/main.rs'], WS).vigilDependents, false);
+  // In scope itself, its clippy step already compiles it.
+  assert.equal(classify(['crates/ludion-core', 'games/vigil/src/lib.rs'], WS).vigilDependents, false);
+});
+
+function sceneTree() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'check-scope-'));
+  const put = (rel, text) => {
+    mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  };
+  put('examples/g/a.yaml', 'entities: []\n');
+  put('examples/g/sub/b.yaml', '# kind: in a comment\nentities: []\n');
+  put('examples/g/m.mesh.yaml', 'kind: mesh\n');
+  put('examples/g/n.txt', 'x\n');
+  put('examples/g/.ludion/cache.yaml', 'entities: []\n');
+  put('examples/g/goldens/c.yaml', 'entities: []\n');
+  return root;
+}
+
+test('a gallery scene is checked, a folder gives its scenes, a `kind:` document is not one', (t) => {
+  const root = sceneTree();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scenes = (...paths) => classify(paths, WS, { root }).scenes;
+  assert.deepEqual(scenes('examples/g/a.yaml'), ['examples/g/a.yaml']);
+  assert.deepEqual(scenes('examples/g'), ['examples/g/a.yaml', 'examples/g/sub/b.yaml']);
+  assert.deepEqual(scenes('examples/g', 'examples/g/a.yaml'), ['examples/g/a.yaml', 'examples/g/sub/b.yaml']);
+  assert.deepEqual(scenes('examples/g/m.mesh.yaml', 'examples/g/n.txt'), []);
+});
+
+test('a deleted scene is named, not run', (t) => {
+  const root = sceneTree();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const s = classify(['examples/g/gone.yaml', 'examples/g/gone.png'], WS, { root });
+  assert.deepEqual(s.scenes, []);
+  assert.deepEqual(s.goneScenes, ['examples/g/gone.yaml']);
+});
+
+test('a deleted folder of scenes is named, not out of scope', (t) => {
+  const root = sceneTree();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(classify(['examples/g/old/', 'examples/h'], WS, { root }).goneScenes, ['examples/g/old', 'examples/h']);
+});
+
+test("a game's scene is not a gallery scene and selects the game", () => {
+  const s = classify(['games/breakout/scenes/main.yaml'], WS);
+  assert.deepEqual(s.scenes, []);
+  assert.deepEqual(s.packages, ['breakout']);
+});
+
+test('the scenes check-scene cannot load are seven, existing, and each says why', () => {
+  const listed = Object.entries(UNLOADABLE_SCENES);
+  assert.equal(listed.length, 7, 'this list only shrinks');
+  for (const [scene, { expect, why }] of listed) {
+    assert.ok(existsSync(path.join(ROOT, scene)), scene);
+    assert.ok(expect.length && expect.every(([code, name]) => /^L\d{4}$/.test(code) && name), scene);
+    assert.ok(why.trim(), scene);
+  }
+});
+
+const RIBBON = 'examples/gallery/trails/ribbon-trail.yaml';
+const NO_TRAIL = 'error[L1013]: no component named `Trail` is registered\n';
+const STAGED = 'examples/gallery/staged/world-tweens-mesh.yaml';
+// An indented line is the cause under an error, not an error of its own.
+const unreadable = (kind, asset) => `error[L1101]: ${kind} \`${asset}\`: could not read asset \`${asset}\` (at \`x\\y\`)\n  error[L9999]: because\n`;
+const ASSEMBLY = unreadable('assembly', 'voxels/humanoid.assembly.yaml');
+const LANTERN = unreadable('voxel model', 'voxels/lantern.voxel.yaml');
+
+test('a listed scene failing as listed passes with a note', () => {
+  const v = sceneVerdict(STAGED, false, ASSEMBLY + LANTERN + LANTERN);
+  assert.deepEqual(v, { ok: true, note: `${STAGED} (${UNLOADABLE_SCENES[STAGED].why})` });
+});
+
+test('a second fault with a listed code is red', () => {
+  const typo = sceneVerdict(RIBBON, false, `${NO_TRAIL}error[L1013]: no component named \`Transfrom\` is registered\n  help: registered components are: Transform, \`Trail\`\n`);
+  assert.equal(typo.ok, false);
+  assert.match(typo.error, /Transfrom/);
+  const asset = sceneVerdict(STAGED, false, ASSEMBLY + LANTERN + unreadable('voxel model', 'voxels/gone.voxel.yaml'));
+  assert.equal(asset.ok, false);
+  assert.match(asset.error, /voxels\/gone\.voxel\.yaml/);
+});
+
+test('an expected error that is gone is red', () => {
+  const v = sceneVerdict(STAGED, false, ASSEMBLY);
+  assert.equal(v.ok, false);
+  assert.match(v.error, /L1101.*voxels\/lantern\.voxel\.yaml/);
+});
+
+test('a listed scene that passes or dies without an error is red', () => {
+  const passes = sceneVerdict(RIBBON, true, '');
+  assert.equal(passes.ok, false);
+  assert.match(passes.error, /delete its line/);
+  const panic = sceneVerdict(RIBBON, false, 'thread panicked\n');
+  assert.equal(panic.ok, false);
+  assert.match(panic.error, /panicked/);
+});
+
+test('an unlisted scene gives check-scene its own verdict', () => {
+  assert.deepEqual(sceneVerdict('examples/scenes/x.yaml', true, ''), { ok: true });
+  const red = sceneVerdict('examples/scenes/x.yaml', false, 'error[L1013]: nope\n');
+  assert.equal(red.ok, false);
+  assert.match(red.error, /L1013/);
 });
 
 test('the protocol crate brings the schema-drift gate along', () => {

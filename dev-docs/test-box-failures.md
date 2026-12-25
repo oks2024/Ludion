@@ -56,6 +56,21 @@ be performed on a file with a user-mapped section open"* when another process ho
   If the lock stays busy the prune does nothing and warns, so the run is slow but correct. It prints one
   line per pruned profile. `cargo clean` remains the manual tool. `ludion-audio`'s own
   sink-lifecycle tests run on a fake output and so never pay it.
+- **Incremental caches fill the disk:** cargo never removes `target/<profile>/incremental`. Once a
+  run, after the first test build, `check.mjs` picks this checkout's folders older than 3 days, then
+  the oldest until those left are under 40 GB (`LUDION_INCREMENTAL_MAX_GB`), and warns under 30 GB
+  free. It only lists them (one line at the summary, the list in `incremental-prune.log` beside the step
+  logs) unless `LUDION_INCREMENTAL_PRUNE=on`, exactly, which removes them. By hand:
+  `node scripts/deps-prune.mjs --incremental target` lists (`--list` says the same) and `--remove`
+  removes; the variable plays no part there.
+  It only removes `<target>/<profile>/incremental/<crate>-<hash>`, and keeps the newest folder of each
+  crate and any changed in the last 10 minutes, so more than the limit can stay (it says so). It runs
+  under cargo's lock, the one the `deps` prune takes, with one wait of at most 2 minutes; a busy or
+  lost lock removes nothing further. It leaves alone a target outside the checkout (`CARGO_TARGET_DIR`)
+  or of a checkout nested in it, anything reached or held through a link or junction, a profile
+  without `.cargo-lock`, and on Windows a folder with an open file. A folder is renamed `.pruned-*`
+  before it is deleted; a later run removes what is left of one. Other targets (fuzz, editor host)
+  are not pruned.
 - **A GPU test that ABORTs with `0xc0000409` (os error 1282) and prints nothing** is usually the NVIDIA
   driver killing the process after a TDR, not a Rust panic. Confirm in the Application event log:
   `Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddHours(-1)} | ? { $_.Message -match 'TDR has been detected' }`

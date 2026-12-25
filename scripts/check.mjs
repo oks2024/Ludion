@@ -49,8 +49,12 @@
 //   --scope <paths>  a coder's inner loop over the gates the named paths reach (scripts/check-scope.mjs):
 //                    the cheap node gates always; clippy, nextest and doctests over the paths' own
 //                    crates (`-p`); vigil, the editor host, fuzz, the frontend, schema-drift, the
-//                    drift gates and the script tests only when a path falls under them. `--deps`
-//                    adds every crate that depends on a named one (vigil, through the facade). Never
+//                    drift gates and the script tests only when a path falls under them. A scoped
+//                    crate also gets `cargo check --workspace --all-targets` (`dependents`, and
+//                    `vigil-dependents` in vigil for what the facade depends on): the dependents are
+//                    compiled, their tests are not run. A gallery scene under `examples/` is run
+//                    through `check-scene` (`scene-check`). `--deps` lints and tests every crate
+//                    that depends on a named one (vigil, through the facade). Never
 //                    a commit gate: the default suite runs before the commit lands. A `docs/` path
 //                    builds ludion-cli (the mirror check) and runs only the tests that read `docs/`.
 //                    `--fail-fast` stops the cargo chain and nextest at the first red. Logs and
@@ -73,11 +77,15 @@
 // delete or weaken a gate. Every run appends its timings to target/check-history.jsonl and the
 // summary compares the total against the last green run of the same mode.
 //
+// Old incremental caches of this checkout's target are only listed, in one summary line, unless
+// `LUDION_INCREMENTAL_PRUNE=on` (exactly), which removes those older than 3 days, then the oldest while the
+// rest is above `LUDION_INCREMENTAL_MAX_GB` (40); dev-docs/test-box-failures.md has the rules.
+//
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
 import {
   rmSync, mkdirSync, createWriteStream, readFileSync, writeFileSync, appendFileSync,
-  readdirSync, existsSync, unlinkSync, copyFileSync, constants as fsConstants,
+  readdirSync, existsSync, unlinkSync, copyFileSync, statfsSync, constants as fsConstants,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -86,10 +94,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { acquireLock, pruneScopeTemps } from './check-lock.mjs';
-import { classify, loadWorkspace, testSelection } from './check-scope.mjs';
+import { classify, loadWorkspace, sceneVerdict, testSelection } from './check-scope.mjs';
+import { importLanes } from './check-lanes.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { killTree, spawnTool } from './kill-tree.mjs';
-import { pruneDeps } from './deps-prune.mjs';
+import { cargoLocks, describeIncremental, incrementalSettings, pruneDeps, pruneIncremental } from './deps-prune.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A scoped run keeps its logs and scratch per process, so concurrent scoped runs and a default run
@@ -105,7 +114,7 @@ const LOCK = path.join(REPO_ROOT, 'target', 'check.lock');
 // and deletes every `.o` no executable names (scripts/deps-prune.mjs); `cargo clean` remains the manual tool.
 const DEPS_WARN_FILES = Number(process.env.LUDION_DEPS_WARN_FILES ?? 40000);
 const depsEntries = {};
-async function pruneBloatedDeps(label) {
+async function pruneBloatedDeps(label, locks) {
   if (process.platform !== 'darwin') return;
   const target = path.join(REPO_ROOT, 'target');
   let profiles;
@@ -116,18 +125,65 @@ async function pruneBloatedDeps(label) {
   }
   for (const profile of profiles) {
     const deps = path.join(target, profile, 'deps');
-    const result = await pruneDeps(deps, { threshold: DEPS_WARN_FILES });
+    const result = await pruneDeps(deps, { threshold: DEPS_WARN_FILES, locks });
     if (!result) continue;
     if (profile === 'debug') depsEntries[label] = { entries: result.after, busy: result.busy };
     if (result.before <= DEPS_WARN_FILES) continue;
     if (result.busy) {
-      console.log(`${YELLOW}check: cargo's lock on target/${profile} stayed busy, so target/${profile}/deps was not pruned (${result.before} entries) and the tests run slow.${RST}`);
+      const why = result.cannot ? `cannot be taken (${result.cannot})` : 'stayed busy';
+      console.log(`${YELLOW}check: cargo's lock on target/${profile} ${why}, so target/${profile}/deps was not pruned (${result.before} entries) and the tests run slow.${RST}`);
       continue;
     }
     console.log(`${DIM}check: pruned ${result.removed} unreferenced objects from target/${profile}/deps (${result.before} -> ${result.after} entries)${RST}`);
     if (result.after > DEPS_WARN_FILES) {
       console.log(`${YELLOW}check: target/${profile}/deps still holds ${result.after} entries (limit ${DEPS_WARN_FILES}) after pruning — macOS device lookups slow down. Run \`cargo clean\`.${RST}`);
     }
+  }
+}
+
+// Cargo never removes old incremental caches either. Once a run, after the first test build, those of
+// this checkout's target past their age and size limits are listed, or removed when the environment says
+// so (scripts/deps-prune.mjs).
+const LOW_DISK_BYTES = 30 * 2 ** 30;
+let incrementalPruned = false;
+// What a listing found removable, said again at the summary: the line above the tests scrolls away.
+let incrementalReminder = null;
+async function pruneStaleIncremental(locks) {
+  if (incrementalPruned) return;
+  incrementalPruned = true;
+  const target = path.resolve(REPO_ROOT, process.env.CARGO_TARGET_DIR || process.env.CARGO_BUILD_TARGET_DIR || 'target');
+  const settings = incrementalSettings(process.env);
+  if (settings.error) {
+    console.log(`${YELLOW}check: ${settings.error}, so no incremental cache was removed.${RST}`);
+  } else {
+    const options = { checkout: REPO_ROOT, ...settings };
+    const said = describeIncremental(await pruneIncremental(target, { ...options, locks }), options);
+    let listed = '';
+    if (settings.dryRun && said.list.length) {
+      const log = path.join(LOG_DIR, 'incremental-prune.log');
+      writeFileAtomic(log, `${said.list.join('\n')}\n`);
+      listed = `; list in ${path.relative(REPO_ROOT, log)}`;
+    }
+    console.log(`${DIM}check: ${said.summary}${listed}${RST}`);
+    if (listed) incrementalReminder = `${said.summary}${listed}`;
+    for (const warning of said.warnings) console.log(`${YELLOW}check: ${warning}.${RST}`);
+  }
+  try {
+    const { bavail, bsize } = statfsSync(target);
+    if (bavail * bsize < LOW_DISK_BYTES) console.log(`${YELLOW}check: only ${(bavail * bsize / 2 ** 30).toFixed(1)} GB free on the volume of ${target}.${RST}`);
+  } catch {
+    // no target folder, or a volume that cannot say
+  }
+}
+
+/** The prunes that follow a test build, under one set of cargo locks and one wait. */
+async function pruneAfterTestBuild(label, built) {
+  const locks = cargoLocks(120_000);
+  try {
+    if (built) await pruneBloatedDeps(label, locks);
+    await pruneStaleIncremental(locks);
+  } finally {
+    await locks.releaseAll();
   }
 }
 
@@ -251,10 +307,11 @@ const SCOPE_GATES = scope && {
   'vigil-fmt': scope.vigil, 'vigil-node': scope.vigilNode, 'vigil-lab': scope.vigilNode,
   'voxel-kit': scope.scripts, 'commit-wrapper': scope.scripts, 'gate-scripts': scope.scripts, 'pin-ritual': scope.scripts,
   heavy: scope.packages.length > 0 || scope.docs || scope.vigil || scope.drift,
-  bins: scope.vigil || scope.drift || scope.packages.includes('ludion'),
+  bins: scope.vigil || scope.drift || scope.packages.includes('ludion') || scope.scenes.length > 0,
   drift: scope.drift, 'check-docs': scope.drift || scope.packages.includes('ludion'),
   clippy: scope.packages.length > 0 || scope.docs, doctest: scope.libs.length > 0, vigil: scope.vigil, mobile: scope.mobile,
   tauri: scope.tauri, fuzz: scope.fuzz,
+  dependents: scope.dependents, 'vigil-dependents': scope.vigilDependents, 'scene-check': scope.scenes.length > 0,
 };
 const inScope = (gate) => !SCOPE_GATES || SCOPE_GATES[gate];
 const outOfScope = (name) => skipped(name, 'out of scope');
@@ -432,6 +489,9 @@ const clippyStep = { name: 'clippy', cmd: 'cargo', args: ['clippy', ...CLIPPY_SE
 // vigil's own workspace: the same commands as the root's, run from games/vigil/ so its
 // `.cargo/config.toml` (the shared `target/`) and `.config/nextest.toml` apply.
 const vigilFmtStep = { name: 'vigil-fmt', cmd: 'cargo', args: ['fmt', '--all', '--', '--check'], cwd: VIGIL, log: 'vigil-fmt.log' };
+// A scoped run compiles what depends on its crates; a run over the whole workspace already does.
+const dependentsStep = { name: 'dependents', cmd: 'cargo', args: ['check', '--workspace', '--all-targets'], log: 'dependents.log' };
+const vigilDependentsStep = { ...dependentsStep, name: 'vigil-dependents', cwd: VIGIL, log: 'vigil-dependents.log' };
 const vigilClippyStep = { name: 'vigil-clippy', cmd: 'cargo', args: ['clippy', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings'], cwd: VIGIL, log: 'vigil-clippy.log' };
 // The test lane, in two shapes.
 //
@@ -544,9 +604,10 @@ const fuzzTestStep = { name: 'fuzz-test', cmd: 'cargo', args: ['test', ...FUZZ_M
 
 // The gate scripts' own tests (ci/scripts/gate-scripts.test.mjs): the canary's probes, that no gate
 // writes a tracked file (schema-drift's own test runs in the node lane), the single-run lock, and the
-// `--scope` path classifier (scripts/check-scope.test.mjs); and the replay comparer's.
+// `--scope` path classifier (scripts/check-scope.test.mjs); the sync's lane order
+// (scripts/check-lanes.test.mjs); and the replay comparer's.
 // Mirrors ci.yml's `Gate script tests` step.
-const gateScriptsStep = { name: 'gate-scripts', cmd: 'node', args: ['--test', 'ci/scripts/gate-scripts.test.mjs', 'scripts/check-scope.test.mjs', 'scripts/replay-diff.test.mjs'], log: 'gate-scripts.log' };
+const gateScriptsStep = { name: 'gate-scripts', cmd: 'node', args: ['--test', 'ci/scripts/gate-scripts.test.mjs', 'scripts/check-scope.test.mjs', 'scripts/check-lanes.test.mjs', 'scripts/replay-diff.test.mjs'], log: 'gate-scripts.log' };
 // Needs editor/protocol's installed dependencies, so it runs in the node lane behind the npm-deps verdict.
 const schemaDriftTestStep = { name: 'schema-drift-test', cmd: 'node', args: ['--test', 'ci/scripts/schema-drift.test.mjs'], log: 'schema-drift-test.log' };
 
@@ -669,30 +730,24 @@ async function ignoredStep(name, binary, timeoutMin, cwd) {
 // The engine workspace's single `target/` serializes every cargo build behind one exclusive lock,
 // so the cargo chain (clippy → test → doctest → mobile) is the long pole. Everything else that
 // needs the workspace's code runs off a prebuilt binary beside it.
-async function heavyLane() {
-  // shader-drift goes first and stands alone: stale bindings may break the renderer's build, and
-  // the gate's own message is the better report than the compile error that follows.
-  const out = [await runStep(shaderDriftStep)];
-  // Only vigil carries `[[import]]` tables and only the drift gates and check-docs run the binaries,
-  // so a scoped run over root crates alone needs neither the build nor the sync.
-  if (!inScope('bins')) {
-    out.push(outOfScope('bins'));
-    return [...out, ...[...DRIFT_GATES, 'vigil-textures', 'check-docs'].map(outOfScope), ...await cargoChain(Promise.resolve(outOfScope('import-sync')))];
-  }
-  const bins = await runStep(binsStep);
-  out.push(bins);
-  const copied = bins.ok ? copyBins() : null;
+//
+// The heavy lane, as `importLanes` (scripts/check-lanes.mjs) takes it: shader-drift goes first and
+// stands alone (stale bindings may break the renderer's build, and the gate's own message is the
+// better report than the compile error that follows), then `bins`, then the derived-import sync.
+// Only vigil carries `[[import]]` tables and only the drift gates and check-docs run the binaries,
+// so a scoped run over root crates alone needs neither the build nor the sync.
+const heavyLane = () => ({
+  shaderDrift: shaderDriftStep,
+  bins: inScope('bins') ? binsStep : null,
+  copyBins,
   // The derived import trees must be fresh before the test step; the sync runs off the copied
   // binary, so it overlaps clippy rather than waiting for it.
-  const syncDone = copied
-    ? runStep({ ...importSyncStep, env: { LUDION_BIN: copied.ludion } })
-    : Promise.resolve(skipped('import-sync', 'bins failed'));
-  const [binResults, cargoResults] = await Promise.all([
-    copied ? binLane(copied, syncDone) : [...DRIFT_GATES, 'vigil-textures', 'check-docs'].map((n) => skipped(n, 'bins failed')),
+  importSync: (copied) => ({ ...importSyncStep, env: { LUDION_BIN: copied.ludion } }),
+  rest: async (copied, syncDone) => (await Promise.all([
+    copied ? binLane(copied, syncDone) : [...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check'].map((n) => (inScope('bins') ? skipped(n, 'bins failed') : outOfScope(n))),
     cargoChain(syncDone),
-  ]);
-  return [...out, ...binResults, ...cargoResults];
-}
+  ])).flat(),
+});
 
 // Copies the built binaries out of `target/`; the lanes that spawn them use the copies.
 function copyBins() {
@@ -719,30 +774,72 @@ async function binLane(copied, syncDone) {
   // Vigil is Lore-only: its texture-set gate is skipped with the game, and is not in DRIFT_GATES (ci.yml mirrors those).
   out.push(!hasVigil ? vigilAbsent('vigil-textures') : (inScope('drift') || scope.packages.some((p) => ['ludion-texgen', 'ludion-cli'].includes(p))) ? await runStep({ name: 'vigil-textures', cmd: 'node', args: ['scripts/vigil-texture-drift.mjs'], env, log: 'vigil-textures.log' }) : outOfScope('vigil-textures'));
   out.push(inScope('check-docs') ? await runStep({ name: 'check-docs', cmd: copied.helloPaddle, args: checkDocsArgs, log: 'smoke-check-docs.log' }) : outOfScope('check-docs'));
+  out.push(await sceneCheck(copied.ludion));
   return out;
+}
+
+// `check-scene` over the scope's gallery scenes, one at a time; the summary names what was not checked.
+async function sceneCheck(ludion) {
+  if (!scope) return skipped('scene-check', 'scope only');
+  const gone = scope.goneScenes.map((scene) => `${scene} (deleted)`);
+  if (!scope.scenes.length) return gone.length ? skipped('scene-check', `not checked: ${gone.join(', ')}`) : outOfScope('scene-check');
+  const errors = [];
+  const notes = [...gone];
+  let ms = 0;
+  for (const scene of scope.scenes) {
+    const r = await runStep({ name: 'scene-check', cmd: ludion, args: ['check-scene', scene], log: 'scene-check.log' });
+    ms += r.ms;
+    const v = sceneVerdict(scene, r.ok, r.output);
+    if (!v.ok) errors.push(v.error);
+    else if (v.note) notes.push(v.note);
+  }
+  const note = notes.length ? `not checked: ${notes.join(', ')}` : undefined;
+  return { ...verdict('scene-check', 'scene-check.log', errors.length === 0, errors.join('\n') || `${scope.scenes.length} scene(s)\n${note ?? ''}\n`), ms, note };
 }
 
 // A compile failure in clippy makes the test build a redundant recompile-failure; a test failure
 // leaves doctest and mobile independent, so they still run.
 const VIGIL_CARGO_STEPS = ['vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest'];
-const failFastSkips = (red, names) => names.map((n) => (hasVigil || !VIGIL_CARGO_STEPS.includes(n) ? skipped(n, `${red} failed (--fail-fast)`) : vigilAbsent(n)));
+// Skips each named step for `reason`; vigil's say instead that the game is absent.
+const skipAll = (names, reason) => names.map((n) => (hasVigil || !n.startsWith('vigil-') ? skipped(n, reason) : vigilAbsent(n)));
+const failFastSkips = (red, names) => skipAll(names, `${red} failed (--fail-fast)`);
+const AFTER_CLIPPY = ['vigil-dependents', 'test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'];
+
+function rootDependents() {
+  if (!scope) return skipped('dependents', 'clippy --workspace compiles everything');
+  if (values.deps && scope.packages.length) return skipped('dependents', '--deps lints them');
+  return inScope('dependents') ? runStep(dependentsStep) : outOfScope('dependents');
+}
+
+function vigilDependents() {
+  if (!hasVigil) return vigilAbsent('vigil-dependents');
+  if (!scope || (scope.vigil && scope.packages.length)) return skipped('vigil-dependents', 'vigil-clippy compiles it');
+  return inScope('vigil-dependents') ? runStep(vigilDependentsStep) : outOfScope('vigil-dependents');
+}
+
+// A red `dependents` does not stop clippy: its lints on the scoped crates are a separate answer, even
+// when a compile error makes the two repeat each other.
 async function cargoChain(syncDone) {
   const root = inScope('clippy');
+  const dependents = await rootDependents();
+  if (FAIL_FAST && !dependents.ok) return [dependents, await syncDone, ...failFastSkips('dependents', ['clippy', ...AFTER_CLIPPY])];
   const clippy = root ? await runStep(clippyStep) : outOfScope('clippy');
-  if (!clippy.ok) return [clippy, await syncDone, ...['test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'].map((n) => (hasVigil || !VIGIL_CARGO_STEPS.includes(n) ? skipped(n, 'clippy failed') : vigilAbsent(n)))];
+  if (!clippy.ok) return [dependents, clippy, await syncDone, ...skipAll(AFTER_CLIPPY, 'clippy failed')];
   const useNextest = await hasNextest();
   const synced = await syncDone;
+  const vigilCheck = await vigilDependents();
+  if (FAIL_FAST && !vigilCheck.ok) return [dependents, clippy, synced, vigilCheck, ...failFastSkips('vigil-dependents', AFTER_CLIPPY.slice(1))];
   if (noGpu && !useNextest) {
     const missing = verdict('test', 'test.log', false, '--no-gpu runs the nextest `no-gpu` profile: install cargo-nextest (`cargo install cargo-nextest --locked`)');
-    return [clippy, synced, skipped('test-build', 'no cargo-nextest'), missing, skipped('doctest', 'no cargo-nextest'), ...VIGIL_CARGO_STEPS.map((n) => (hasVigil ? skipped(n, 'no cargo-nextest') : vigilAbsent(n))), await runStep(mobileStep())];
+    return [dependents, clippy, synced, vigilCheck, skipped('test-build', 'no cargo-nextest'), missing, skipped('doctest', 'no cargo-nextest'), ...VIGIL_CARGO_STEPS.map((n) => (hasVigil ? skipped(n, 'no cargo-nextest') : vigilAbsent(n))), await runStep(mobileStep())];
   }
-  const out = [clippy, synced];
+  const out = [dependents, clippy, synced, vigilCheck];
   if (root) {
     const build = await runStep(testBuildStep(useNextest));
     out.push(build);
+    await pruneAfterTestBuild('test', build.ok);
     let test;
     if (build.ok) {
-      await pruneBloatedDeps('test');
       test = await runStep(noGpu ? noGpuStep : useNextest ? nextestStep(fpsGate) : cargoTestStep(fpsGate));
     } else {
       test = skipped('test', 'test-build failed');
@@ -769,9 +866,9 @@ async function vigilChain(useNextest) {
   const clippy = await runStep(vigilClippyStep);
   if (!clippy.ok) return [clippy, skipped('vigil-test-build', 'vigil-clippy failed'), skipped('vigil-test', 'vigil-clippy failed'), skipped('vigil-doctest', 'vigil-clippy failed')];
   const build = await runStep(vigilTestBuildStep(useNextest));
+  await pruneAfterTestBuild('vigil-test', build.ok);
   let test;
   if (build.ok) {
-    await pruneBloatedDeps('vigil-test');
     test = await runStep(vigilTestStep(noGpu ? 'no-gpu' : useNextest ? 'nextest' : 'cargo'));
   } else {
     test = skipped('vigil-test', 'vigil-test-build failed');
@@ -908,14 +1005,15 @@ function printHistory() {
 }
 
 // ── reporting ───────────────────────────────────────────────────────────────
-const ORDER = ['privacy', 'size', 'claude-md', 'ecs-budget', 'lists-in-step', 'diagnostic-prints', 'atomic-writes', 'schedule-comments', 'physics-features', 'fmt', 'vigil-fmt', 'voxel-kit', 'vigil-node', 'vigil-lab', 'commit-wrapper', 'pin-ritual', 'shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'clippy', 'test-build', 'test', 'doctest', 'vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest', 'mobile', 'tauri-fmt', 'tauri-clippy', 'tauri-test', 'fuzz-fmt', 'fuzz-clippy', 'fuzz-test', 'gate-scripts', 'npm-deps', 'oxlint', 'tsc', 'vitest', 'schema-drift', 'schema-drift-test', 'fps-gate', 'denylist', 'package', 'doc', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak'];
+const ORDER = ['privacy', 'size', 'claude-md', 'ecs-budget', 'lists-in-step', 'diagnostic-prints', 'atomic-writes', 'schedule-comments', 'physics-features', 'fmt', 'vigil-fmt', 'voxel-kit', 'vigil-node', 'vigil-lab', 'commit-wrapper', 'pin-ritual', 'shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'dependents', 'vigil-dependents', 'clippy', 'test-build', 'test', 'doctest', 'vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest', 'mobile', 'tauri-fmt', 'tauri-clippy', 'tauri-test', 'fuzz-fmt', 'fuzz-clippy', 'fuzz-test', 'gate-scripts', 'npm-deps', 'oxlint', 'tsc', 'vitest', 'schema-drift', 'schema-drift-test', 'fps-gate', 'denylist', 'package', 'doc', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak'];
 const YELLOW = '\x1b[33m'; const GREEN = '\x1b[32m'; const RED = '\x1b[31m'; const DIM = '\x1b[2m'; const BOLD = '\x1b[1m'; const RST = '\x1b[0m';
 
 function line(r) {
   const name = r.name.padEnd(16);
   if (r.skipped) return `${DIM}⊘ ${name} skipped (${r.reason})${RST}`;
   const secs = `${(r.ms / 1000).toFixed(1)}s`.padStart(7);
-  return r.ok ? `${GREEN}✓${RST} ${name}${DIM}${secs}${RST}` : `${RED}✗ ${name}${secs}${RST}`;
+  const note = r.note ? `  ${YELLOW}${r.note}${RST}` : '';
+  return r.ok ? `${GREEN}✓${RST} ${name}${DIM}${secs}${RST}${note}` : `${RED}✗ ${name}${secs}${RST}`;
 }
 
 function report(results, totalMs, previous) {
@@ -937,6 +1035,8 @@ function report(results, totalMs, previous) {
     for (const s of slow) console.log(`  ${DIM}  ${s.trim()}${RST}`);
     console.log('');
   }
+
+  if (incrementalReminder) console.log(`  ${YELLOW}${incrementalReminder}${RST}\n`);
 
   const failures = sorted.filter((r) => !r.ok && !r.skipped);
   const total = `${(totalMs / 1000).toFixed(1)}s`;
@@ -1051,8 +1151,15 @@ async function main() {
     // No build lock among these, so each gets a lane of its own.
     const vigilLane = (step) => (hasVigil ? single(step) : Promise.resolve([vigilAbsent(step.name)]));
     const gate = (step, lane = single) => (inScope(step.name) ? lane(step) : Promise.resolve([outOfScope(step.name)]));
-    lanes.push(gate(fmtStep), gate(vigilFmtStep, vigilLane), gate(voxelKitStep), gate(vigilNodeStep, vigilLane), gate(vigilLabStep, vigilLane), gate(commitWrapperStep), gate(gateScriptsStep), gate(pinRitualStep), gate(physicsFeaturesStep));
-    lanes.push(inScope('heavy') ? heavyLane() : Promise.resolve(['shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'clippy', 'test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'].map(outOfScope)));
+    lanes.push(gate(fmtStep), gate(vigilFmtStep, vigilLane), gate(voxelKitStep), gate(commitWrapperStep), gate(gateScriptsStep), gate(pinRitualStep), gate(physicsFeaturesStep));
+    // vigil's node gates read the trees the sync replaces, so they are lanes that wait for it.
+    lanes.push(...importLanes({
+      run: runStep,
+      skipped,
+      heavy: inScope('heavy') ? heavyLane() : null,
+      idle: ['shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'dependents', 'vigil-dependents', 'clippy', 'test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'].map(outOfScope),
+      readers: [vigilNodeStep, vigilLabStep].map((step) => () => gate(step, vigilLane)),
+    }));
     lanes.push(inScope('tauri') ? tauriLane() : Promise.resolve(['tauri-fmt', 'tauri-clippy', 'tauri-test'].map(outOfScope)));
     // detached workspace, own target/ and lock
     lanes.push(inScope('fuzz') ? runChainAll([fuzzFmtStep, fuzzClippyStep, fuzzTestStep]) : Promise.resolve(['fuzz-fmt', 'fuzz-clippy', 'fuzz-test'].map(outOfScope)));

@@ -73,11 +73,23 @@ saturated box; kept apart, the nextest groups stay exact by binary id.
 readers; a src unit test or a vigil test that reads `docs/` is caught only by the default suite.
 `--fail-fast` (scope only, opt-in) stops the cargo chain and nextest at the first red.
 
+A scope compiles what depends on its crates (`cargo check --workspace --all-targets`, and the same in
+vigil for what the facade depends on); it does not run the dependents' tests. It compiles neither `fuzz/`
+(unless `--deps` reaches one of its dependencies) nor code behind a feature no member enables. A gallery
+scene in scope goes through `check-scene`; `UNLOADABLE_SCENES` in `check-scope.mjs` names those it cannot
+load alone, each with the errors it must give.
+Two scoped runs at once may both sync the derived imports: run such scopes one after another.
+Compiling the dependents (root and vigil together) costs, on the reference box nearly idle, with 6 jobs and
+no debug info (2026-12-25): 5 s warm; after one line in ludion-core 67 s incremental, 124 s without. A
+default run skips both steps, since its clippy over each whole workspace compiles the same code.
+
 ### Wall time
 
 The default `check.mjs` run is about 756 s on the reference 32-core box (it was 914 s before the sync
 fingerprint, 2026-11-01). The critical path is roughly the total: import-sync → test → doctest →
 vigil-clippy → vigil-test → mobile → fps-gate. The root test step (~390 s) is the largest.
+`vigil-node` and `vigil-lab` start only once import-sync has ended, so no gate of theirs reads a derived
+tree while it is replaced (`scripts/check-lanes.mjs`).
 The importer fingerprint is source-derived (`crates/ludion-import/build/fingerprint.rs`), so a
 ludion-cli-only rebuild no longer re-imports vigil's kits; an edit inside the importer's closure does. Time a run
 only on a tree with no foreign dirty crates: the `ludion-cli` `dev` and `new` tests build a scratch

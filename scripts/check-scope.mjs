@@ -1,15 +1,19 @@
 // `check.mjs --scope <paths...>`: which gates a change to the named paths needs. A scoped run is the
 // coder's inner loop, never a substitute for the default suite before a commit lands — it gives up
-// everything a path cannot name: the dependents of a changed crate (unless `--deps`), generated
-// files whose generator lives in an engine crate, and the timing baselines of a full run. A `docs/`
-// path builds ludion-cli (the embedded-mirror check) and runs only the `DOCS_TESTS` tests.
+// everything a path cannot name: the tests of the dependents of a changed crate (unless `--deps`; a
+// scope only compiles them), generated files whose generator lives in an engine crate, and the timing
+// baselines of a full run. A `docs/` path builds ludion-cli (the embedded-mirror check) and runs only
+// the `DOCS_TESTS` tests. A gallery scene under `examples/` is also run through `check-scene`.
 //
 // Paths are named explicitly, like `commit.mjs`'s: a shared checkout's dirty set mixes several
 // instances' work, so `git status` cannot say whose change this run is for.
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Paths no gate reads beyond the cheap node gates that run in every mode.
 const PROSE_ROOTS = ['Plan/', 'Plan-Private/', 'dev-docs/', 'licenses/', 'infra/', 'ci/teamcity/', '.exarch/', '.claude/'];
@@ -25,6 +29,57 @@ export const DOCS_TESTS = [
   ['ludion-scene', 'kind_precheck'],
   ['ludion-protocol', 'strict_sweep'],
 ];
+
+// Gallery scenes `check-scene` cannot load on its own, with what it fails with: each error as its
+// code and the thing it names. Any other error, or one of these gone, turns the step red. They still
+// run when in scope. The list only shrinks.
+const AT_GALLERY_ROOT = 'its assets are at the gallery root, and check-scene roots at the scene folder';
+const OPT_IN_TRAIL = 'it names the opt-in `Trail` component, which ludion-cli does not register';
+const unread = (...assets) => assets.map((asset) => ['L1101', asset]);
+const GALLERY_ATLAS = ['L1151', 'sprites/gallery.atlas.yaml'];
+const HUMANOID = 'voxels/humanoid.assembly.yaml';
+const LANTERN = 'voxels/lantern.voxel.yaml';
+const KIT = ['crate', 'floor-tile', 'pillar-base', 'pillar-cap', 'pillar', 'wall-trim', 'wall'].map((m) => `meshes/kit/${m}.mesh.yaml`);
+export const UNLOADABLE_SCENES = {
+  'examples/gallery/staged/effects-on-a-playhead.yaml': { expect: [...unread(HUMANOID), GALLERY_ATLAS], why: AT_GALLERY_ROOT },
+  'examples/gallery/staged/ground-marker-layers.yaml': { expect: [GALLERY_ATLAS], why: AT_GALLERY_ROOT },
+  'examples/gallery/staged/static-kit.yaml': {
+    expect: unread(...KIT, 'characters/mannequin.assembly.yaml', 'voxels/horde-figure.voxel.yaml', LANTERN, 'voxels/tree.voxel.yaml', 'assets/decal-hazard-stripes.png'),
+    why: AT_GALLERY_ROOT,
+  },
+  'examples/gallery/staged/ui-text-decorations.yaml': { expect: [['L1254', 'body']], why: AT_GALLERY_ROOT },
+  'examples/gallery/staged/world-tweens-mesh.yaml': { expect: unread(HUMANOID, LANTERN), why: AT_GALLERY_ROOT },
+  'examples/gallery/trails/ribbon-trail.yaml': { expect: [['L1013', 'Trail']], why: OPT_IN_TRAIL },
+  'examples/gallery/trails/weapon-trail.yaml': { expect: [['L1013', 'Trail']], why: OPT_IN_TRAIL },
+};
+
+// The step's verdict on one scene from how `check-scene` ended: `{ ok: true }`, `{ ok: true, note }`
+// for a listed scene failing as listed, or `{ ok: false, error }`.
+export function sceneVerdict(scene, passed, output) {
+  const listed = UNLOADABLE_SCENES[scene];
+  if (!listed) return passed ? { ok: true } : { ok: false, error: `${scene}:\n${output}` };
+  if (passed) return { ok: false, error: `${scene}: check-scene loads it now; delete its line from UNLOADABLE_SCENES in scripts/check-scope.mjs\n` };
+  // Top-level errors only: an indented one is the cause printed under its error.
+  const errors = output.match(/^error\b.*$/gm) ?? [];
+  if (!errors.length) return { ok: false, error: `${scene}: check-scene failed without an error:\n${output}` };
+  // The name alone, not the message: the rest of it carries paths and the OS's own words.
+  const is = (line, [code, name]) => line.startsWith(`error[${code}]`) && line.includes(`\`${name}\``);
+  const unexpected = [...new Set(errors.filter((line) => !listed.expect.some((e) => is(line, e))))];
+  const gone = listed.expect.filter((e) => !errors.some((line) => is(line, e))).map(([code, name]) => `expected ${code} naming \`${name}\`, not reported`);
+  if (!unexpected.length && !gone.length) return { ok: true, note: `${scene} (${listed.why})` };
+  return { ok: false, error: `${scene}: does not fail as UNLOADABLE_SCENES in scripts/check-scope.mjs says:\n${[...unexpected, ...gone].join('\n')}\n` };
+}
+
+// The scene files at or under `rel`: every `.yaml` with no top-level `kind:`.
+function scenesAt(root, rel) {
+  const abs = path.join(root, rel);
+  if (statSync(abs).isDirectory()) {
+    return readdirSync(abs, { withFileTypes: true })
+      .filter((e) => !(e.isDirectory() && ['.ludion', 'target', 'goldens', 'node_modules'].includes(e.name)))
+      .flatMap((e) => scenesAt(root, `${rel}/${e.name}`));
+  }
+  return rel.endsWith('.yaml') && !/^kind\s*:/m.test(readFileSync(abs, 'utf8')) ? [rel] : [];
+}
 
 // The root workspace's members, read from `cargo metadata` (no build, no build lock), and the root
 // crates the detached fuzz workspace depends on by path.
@@ -44,11 +99,13 @@ export function loadWorkspace(repoRoot) {
 // Classifies repo-relative, `/`-separated paths. Returns the selection, or `{ error }` naming a path
 // whose reach is the whole workspace (a manifest, the lockfile, toolchain or lint config, vendored
 // crates) or that no rule claims — either needs the default suite.
-export function classify(paths, { members, fuzzDeps }, { deps = false } = {}) {
+export function classify(paths, { members, fuzzDeps }, { deps = false, root = REPO_ROOT } = {}) {
   const s = {
     packages: new Set(), vigil: false, vigilNode: false, tauri: false, fuzz: false,
     frontend: false, schema: false, scripts: false, drift: false, docs: false,
   };
+  const scenes = new Set();
+  const goneScenes = new Set();
   const byDepth = [...members].sort((a, b) => b.dir.length - a.dir.length);
   for (const raw of paths) {
     const p = raw.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
@@ -71,7 +128,13 @@ export function classify(paths, { members, fuzzDeps }, { deps = false } = {}) {
       continue;
     }
     if (under('docs') || under('crates/ludion-cli/embedded-docs')) { s.docs = true; continue; }
-    if (under('examples')) { s.drift = true; continue; }
+    if (under('examples')) {
+      s.drift = true;
+      if (existsSync(path.join(root, p))) for (const scene of scenesAt(root, p)) scenes.add(scene);
+      // No extension: a folder, whose scenes can no longer be listed.
+      else if (p.endsWith('.yaml') || !path.extname(p)) goneScenes.add(p);
+      continue;
+    }
     // A vendored physics fork is a member, but a patch to it moves every physics result.
     const member = under('vendor') ? undefined : byDepth.find((m) => under(m.dir));
     if (member) {
@@ -94,8 +157,16 @@ export function classify(paths, { members, fuzzDeps }, { deps = false } = {}) {
   }
   if (s.packages.has('ludion-protocol')) s.schema = true;
   const libs = members.filter((m) => m.lib && s.packages.has(m.name)).map((m) => m.name);
+  // What the facade depends on, itself included: the private game's reach into this workspace.
+  const facade = new Set(['ludion']);
+  for (const name of facade) for (const d of members.find((m) => m.name === name)?.deps ?? []) facade.add(d);
   return {
     ...s,
+    scenes: [...scenes].sort(),
+    goneScenes: [...goneScenes].sort(),
+    // With `deps`, clippy already covers every dependent.
+    dependents: !deps && s.packages.size > 0,
+    vigilDependents: !s.vigil && [...s.packages].some((p) => facade.has(p)),
     packages: [...s.packages].sort(),
     libs: libs.sort(),
     mobile: s.packages.has('ludion') || s.packages.has('ludion-assets'),
