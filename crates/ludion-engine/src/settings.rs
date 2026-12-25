@@ -247,14 +247,16 @@ impl SettingsDoc {
 /// honored is renamed aside (`settings.yaml.bak.<hash>`) and defaults start with one `L4340`; every
 /// other problem is repaired field by field with an `L4341`/`L4342` warning each.
 ///
-/// The [`BackupMode`] is `Some` when nothing may replace the file until `settle_backup` succeeds:
-/// the backup failed, or an unknown key was dropped, which a write would lose, so the file is
-/// copied first.
+/// The [`BackupMode`] is `Some` when `settle_backup` must succeed before anything replaces what is
+/// at `path`: nothing there has been read (no file, or a bad one that was moved aside or could not
+/// be), or an unknown key was dropped, which a write would lose, so the file is copied first.
 pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
     let mut diagnostics = Vec::new();
     let mut unread = None;
     let refused = match read_player_file(path) {
-        PlayerFile::Missing => return (SettingsDoc::default(), diagnostics, None),
+        PlayerFile::Missing => {
+            return (SettingsDoc::default(), diagnostics, Some(BackupMode::Move));
+        }
         PlayerFile::Text(text) => match parse(&text, &mut diagnostics) {
             Ok((doc, dropped_key)) => {
                 return (doc, diagnostics, dropped_key.then_some(BackupMode::Copy));
@@ -268,8 +270,12 @@ pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupM
             reason
         }
     };
-    let (diagnostic, pending) = reset(path, &refused, unread);
-    (SettingsDoc::default(), vec![diagnostic], pending)
+    let diagnostic = reset(path, &refused, unread);
+    (
+        SettingsDoc::default(),
+        vec![diagnostic],
+        Some(BackupMode::Move),
+    )
 }
 
 /// Parses embedded text (a replay header's `save_docs` entry) the way [`load`] parses the file, but
@@ -300,12 +306,8 @@ fn unreadable(error: &std::io::Error) -> String {
     format!("it could not be read: {error}")
 }
 
-/// Backs the file up and builds the one `L4340`, returning the backup still pending.
-fn reset(
-    path: &Path,
-    reason: &str,
-    unread: Option<std::io::Error>,
-) -> (Diagnostic, Option<BackupMode>) {
+/// Backs the file up and builds the one `L4340`.
+fn reset(path: &Path, reason: &str, unread: Option<std::io::Error>) -> Diagnostic {
     let mut pending = Some(BackupMode::Move);
     let (kept, help) = match backup_at_load(path, &mut pending, unread) {
         Ok(Some(name)) => (
@@ -333,7 +335,7 @@ fn reset(
             ),
         ),
     };
-    (reset_diagnostic(reason, &kept, &help), pending)
+    reset_diagnostic(reason, &kept, &help)
 }
 
 const FRESH_FILE_HELP: &str =

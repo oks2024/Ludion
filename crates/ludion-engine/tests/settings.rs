@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::player_profile::{backup_contents, block_temps, unblock_temps};
 use crossbeam_channel::{bounded, unbounded};
 use ludion_core::audio::{AudioMessage, Bus, MixLayer};
 use ludion_core::time::FrameIndex;
@@ -1377,4 +1378,93 @@ fn a_clamped_value_or_a_game_bus_makes_no_copy() {
         .unwrap();
     save_now(&mut engine);
     assert_eq!(backups(&dir), 0);
+}
+
+// --- A file that appears after the start -------------------------------------------------------
+
+fn persisting_settings(root: &Path) -> Engine {
+    Engine::builder()
+        .save_root(root)
+        .persist_settings()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn settings_that_appear_after_the_start_are_backed_up_before_the_first_save() {
+    let root = scratch("late");
+    let mut engine = persisting_settings(&root);
+    write_settings(&root, &music_file(0.25));
+
+    save_now(&mut engine);
+    assert_eq!(
+        backup_contents(&file(&root)),
+        [music_file(0.25).into_bytes()]
+    );
+    let saved = std::fs::read_to_string(file(&root)).unwrap();
+    assert!(!saved.contains("0.25"), "{saved}");
+}
+
+#[test]
+fn settings_that_appear_after_a_bad_file_was_moved_aside_are_backed_up() {
+    let (root, path, _) = unreadable("late-after-reset");
+    let mut engine = persisting_settings(&root);
+    assert!(!path.exists(), "moved aside");
+    write_settings(&root, &music_file(0.25));
+
+    save_now(&mut engine);
+    let mut both = [UNREADABLE.to_vec(), music_file(0.25).into_bytes()];
+    both.sort();
+    assert_eq!(backup_contents(&path), both);
+}
+
+#[test]
+fn settings_that_appear_after_a_failed_first_save_are_backed_up() {
+    let root = scratch("late-after-failure");
+    let mut engine = persisting_settings(&root);
+    block_temps(&file(&root));
+    save_now(&mut engine);
+    unblock_temps(&file(&root));
+    write_settings(&root, &music_file(0.25));
+
+    save_now(&mut engine);
+    assert_eq!(
+        backup_contents(&file(&root)),
+        [music_file(0.25).into_bytes()]
+    );
+}
+
+#[test]
+fn a_first_start_makes_no_backup_of_its_own_settings() {
+    let root = scratch("late-own");
+    let mut engine = persisting_settings(&root);
+    save_now(&mut engine);
+    engine
+        .load_inline_scene("format: 1\nentities: []\n")
+        .unwrap();
+    save_now(&mut engine);
+    assert_eq!(backups(&root), 0);
+}
+
+#[test]
+fn two_engines_on_one_empty_folder_move_the_settings_a_bounded_number_of_times() {
+    let root = scratch("late-two");
+    let mut a = persisting_settings(&root);
+    let mut b = persisting_settings(&root);
+    let save = |engine: &mut Engine, tenths: u8| {
+        engine
+            .world_mut()
+            .resource_mut::<Settings>()
+            .unwrap()
+            .request_bus_volume(Bus::Music, f32::from(tenths) / 10.0);
+        save_now(engine);
+    };
+    for round in 0..3 {
+        save(&mut a, 2 * round + 1);
+        save(&mut b, 2 * round + 2);
+    }
+    // One for the file that arrived under `b`.
+    assert_eq!(backups(&root), 1);
+    let left = std::fs::read_to_string(file(&root)).unwrap();
+    assert!(left.contains("0.6"), "the last writer stands: {left}");
 }

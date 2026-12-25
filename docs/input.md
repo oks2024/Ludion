@@ -270,7 +270,8 @@ file that cannot be read stays where it is at boot; the next `save()` moves it a
 `.bak.<hash>` if it reads by then, else to `.bak.unread-<n>`). If a backup fails the file is left in
 place, and each `save()` retries it first, writing nothing (`L4278`)
 until it succeeds. A boot that drops a saved entry (`L4272`–`L4274`) copies the file to the same
-kind of `.bak` before the first save rewrites it.
+kind of `.bak` before the first save rewrites it. A file that appears after the start is moved to
+`.bak.<hash>` before the first save.
 
 The file is read once, at build, as the **overrides at start**, which a fresh `Actions` starts from. A carried
 one (a scene switch, a checkpoint) keeps its own, and the overrides in force, saved or not, carry over a

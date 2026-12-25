@@ -959,6 +959,16 @@ pub(super) fn temp_files(path: &Path) -> Vec<String> {
         .collect()
 }
 
+/// What every backup of `path` holds, sorted.
+pub(super) fn backup_contents(path: &Path) -> Vec<Vec<u8>> {
+    let mut held: Vec<Vec<u8>> = backups_of(path)
+        .into_iter()
+        .map(|name| std::fs::read(path.with_file_name(name)).unwrap())
+        .collect();
+    held.sort();
+    held
+}
+
 /// Requests a save and ticks once, so the frame boundary drains it.
 fn save_now(engine: &mut Engine) {
     engine
@@ -1527,4 +1537,110 @@ fn in_place_playback_sees_an_empty_profile_load() {
 
     engine.stop_playback();
     assert_eq!(disk_report(&engine).len(), 1, "back after the playback");
+}
+
+// --- A file that appears after the start -------------------------------------------------------
+
+fn persisting_profile(dir: &Path) -> Engine {
+    let mut engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(dir)
+        .persist_profile()
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    engine
+}
+
+#[test]
+fn a_profile_that_appears_after_the_start_is_backed_up_before_the_first_save() {
+    let dir = fresh_dir("late");
+    let file = dir.join("save/profile.yaml");
+    let mut engine = persisting_profile(&dir);
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+
+    save_now(&mut engine);
+    assert_eq!(backup_contents(&file), [UNLOCKED_V1.as_bytes()]);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("runs: 0"), "{saved}");
+}
+
+#[test]
+fn a_profile_that_appears_after_a_bad_one_was_moved_aside_is_backed_up() {
+    let dir = fresh_dir("late-after-reset");
+    let file = dir.join("save/profile.yaml");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    std::fs::write(&file, UNREADABLE).unwrap();
+    let mut engine = persisting_profile(&dir);
+    assert!(!file.exists(), "moved aside");
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+
+    save_now(&mut engine);
+    let mut both = [UNREADABLE.to_vec(), UNLOCKED_V1.as_bytes().to_vec()];
+    both.sort();
+    assert_eq!(backup_contents(&file), both);
+}
+
+#[test]
+fn a_profile_that_appears_after_a_failed_first_save_is_backed_up() {
+    let dir = fresh_dir("late-after-failure");
+    let file = dir.join("save/profile.yaml");
+    let mut engine = persisting_profile(&dir);
+    block_temps(&file);
+    save_now(&mut engine);
+    assert!(engine.profile_save_error().is_some());
+    unblock_temps(&file);
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+
+    save_now(&mut engine);
+    assert_eq!(backup_contents(&file), [UNLOCKED_V1.as_bytes()]);
+}
+
+#[test]
+fn a_first_start_makes_no_backup_of_its_own_profile() {
+    let dir = fresh_dir("late-own");
+    let mut engine = persisting_profile(&dir);
+    save_now(&mut engine);
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    save_now(&mut engine);
+    save_now(&mut engine);
+    assert!(backups_of(&dir.join("save/profile.yaml")).is_empty());
+}
+
+#[test]
+fn two_engines_on_one_empty_folder_move_the_profile_a_bounded_number_of_times() {
+    let dir = fresh_dir("late-two");
+    let file = dir.join("save/profile.yaml");
+    let mut a = persisting_profile(&dir);
+    let mut b = persisting_profile(&dir);
+    let save = |engine: &mut Engine, runs: u32| {
+        let profile = engine.world_mut().resource_mut::<Profile<SaveV1>>();
+        profile.unwrap().get_mut().runs = runs;
+        save_now(engine);
+    };
+    for round in 0..3 {
+        save(&mut a, 2 * round + 1);
+        save(&mut b, 2 * round + 2);
+    }
+    // One for the file that arrived under `b`.
+    assert_eq!(backups_of(&file).len(), 1);
+    let left = std::fs::read_to_string(&file).unwrap();
+    assert!(left.contains("runs: 6"), "the last writer stands: {left}");
+}
+
+#[test]
+fn a_host_that_keeps_no_saves_leaves_a_late_profile_alone() {
+    let dir = fresh_dir("late-no-persist");
+    let file = dir.join("save/profile.yaml");
+    let mut engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(&dir)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+
+    save_now(&mut engine);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
+    assert!(backups_of(&file).is_empty());
 }

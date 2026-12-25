@@ -32,12 +32,16 @@ pub(crate) const INPUT_BINDINGS_PATH: &str = "save/input-bindings.yaml";
 /// honored is renamed aside (`input-bindings.yaml.bak.<hash>`) and the defaults start with one
 /// `L4277`.
 ///
-/// The [`BackupMode`] is `Some` when the backup failed: nothing may replace the file until
-/// `settle_backup` succeeds.
+/// The [`BackupMode`] is `Some` when `settle_backup` must succeed before anything replaces what is
+/// at `path`, because nothing there has been read: no file, or a bad one that was moved aside or
+/// could not be.
 pub(crate) fn load(path: &Path) -> (InputBindingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
     let mut unread = None;
     let refused = match read_player_file(path) {
-        PlayerFile::Missing => return (InputBindingsDoc::default(), Vec::new(), None),
+        PlayerFile::Missing => {
+            let pending = Some(BackupMode::Move);
+            return (InputBindingsDoc::default(), Vec::new(), pending);
+        }
         PlayerFile::Text(text) => match parse(&text) {
             Ok(doc) => return (doc, Vec::new(), None),
             Err(reason) => reason,
@@ -49,8 +53,12 @@ pub(crate) fn load(path: &Path) -> (InputBindingsDoc, Vec<Diagnostic>, Option<Ba
             reason
         }
     };
-    let (diagnostic, pending) = reset(path, &refused, unread);
-    (InputBindingsDoc::default(), vec![diagnostic], pending)
+    let diagnostic = reset(path, &refused, unread);
+    (
+        InputBindingsDoc::default(),
+        vec![diagnostic],
+        Some(BackupMode::Move),
+    )
 }
 
 /// Parses embedded text (a replay header's `save_docs` entry) the way [`load`] parses the file, but
@@ -111,12 +119,8 @@ fn unreadable(error: &std::io::Error) -> String {
     format!("it could not be read: {error}")
 }
 
-/// Backs the file up and builds the one `L4277`, returning the backup still pending.
-fn reset(
-    path: &Path,
-    reason: &str,
-    unread: Option<std::io::Error>,
-) -> (Diagnostic, Option<BackupMode>) {
+/// Backs the file up and builds the one `L4277`.
+fn reset(path: &Path, reason: &str, unread: Option<std::io::Error>) -> Diagnostic {
     let mut pending = Some(BackupMode::Move);
     let (kept, help) = match backup_at_load(path, &mut pending, unread) {
         Ok(Some(name)) => (
@@ -144,7 +148,7 @@ fn reset(
             ),
         ),
     };
-    (reset_diagnostic(reason, &kept, &help), pending)
+    reset_diagnostic(reason, &kept, &help)
 }
 
 const FRESH_FILE_HELP: &str = "nothing is required: the next `Actions::save()` writes a fresh file";

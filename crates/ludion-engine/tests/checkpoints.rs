@@ -9,7 +9,7 @@
 //! game system issues them from hashed state: the same script on a replaying engine regenerates the
 //! same requests.
 
-use super::player_profile::block_backup;
+use super::player_profile::{backup_contents, block_backup};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
@@ -1991,4 +1991,165 @@ fn a_seek_from_before_a_load_reaches_the_live_hashes_past_a_capture() {
     });
     let sought = seek_and_drive(&dir, &acts, &bytes);
     assert_eq!(sought, live);
+}
+
+// --- A disk slot that appears after the start ---------------------------------------------------
+
+/// The bytes of a disk slot another session wrote.
+fn another_sessions_slot(name: &str) -> Vec<u8> {
+    let dir = fresh_dir(name);
+    persist_a(&dir);
+    std::fs::read(checkpoint_file(&dir)).unwrap()
+}
+
+fn arrive(dir: &Path, bytes: &[u8]) {
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    std::fs::write(checkpoint_file(dir), bytes).unwrap();
+}
+
+#[test]
+fn a_disk_slot_that_appears_after_the_start_is_backed_up_before_a_persist() {
+    let old = another_sessions_slot("late-source");
+    let dir = fresh_dir("disk-late");
+    let acts = script(&[(3, Act::Capture("b")), (5, Act::Persist("b"))]);
+    let mut engine = boot(persisting(&dir, acts));
+    arrive(&dir, &old);
+
+    trace(&mut engine, 8);
+    assert_eq!(
+        backup_contents(&checkpoint_file(&dir)),
+        std::slice::from_ref(&old)
+    );
+    assert_ne!(std::fs::read(checkpoint_file(&dir)).unwrap(), old);
+}
+
+#[test]
+fn a_disk_slot_that_appears_after_the_start_is_backed_up_by_a_discard() {
+    let old = another_sessions_slot("late-discard-source");
+    let dir = fresh_dir("disk-late-discard");
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::DiscardDisk)])));
+    arrive(&dir, &old);
+
+    trace(&mut engine, 6);
+    assert_eq!(backup_contents(&checkpoint_file(&dir)), [old]);
+    assert!(!checkpoint_file(&dir).exists());
+}
+
+#[test]
+fn a_disk_slot_written_after_a_discard_is_backed_up_before_a_persist() {
+    let old = another_sessions_slot("late-after-discard-source");
+    let dir = fresh_dir("disk-late-after-discard");
+    let acts = script(&[
+        (2, Act::Capture("b")),
+        (3, Act::Persist("b")),
+        (5, Act::DiscardDisk),
+        (9, Act::Persist("b")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    trace(&mut engine, 7);
+    assert!(!checkpoint_file(&dir).exists());
+    arrive(&dir, &old);
+
+    trace(&mut engine, 5);
+    assert_eq!(backup_contents(&checkpoint_file(&dir)), [old]);
+}
+
+#[test]
+fn a_disk_slot_that_appears_after_a_load_found_none_is_backed_up() {
+    let old = another_sessions_slot("late-after-load-source");
+    let dir = fresh_dir("disk-late-after-load");
+    let acts = script(&[
+        (2, Act::Capture("b")),
+        (3, Act::Persist("b")),
+        (7, Act::LoadDisk),
+        (11, Act::Persist("b")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    trace(&mut engine, 5);
+    std::fs::remove_file(checkpoint_file(&dir)).unwrap();
+    trace(&mut engine, 4);
+    arrive(&dir, &old);
+
+    trace(&mut engine, 5);
+    assert_eq!(backup_contents(&checkpoint_file(&dir)), [old]);
+}
+
+#[test]
+fn a_disk_slot_that_appears_after_a_bad_one_was_moved_aside_is_backed_up() {
+    let old = another_sessions_slot("late-after-reset-source");
+    let dir = fresh_dir("disk-late-after-reset");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    not_json(&checkpoint_file(&dir));
+    let bad = std::fs::read(checkpoint_file(&dir)).unwrap();
+    let acts = script(&[(3, Act::Capture("b")), (5, Act::Persist("b"))]);
+    let mut engine = boot(persisting(&dir, acts));
+    assert!(!checkpoint_file(&dir).exists(), "moved aside");
+    arrive(&dir, &old);
+
+    trace(&mut engine, 8);
+    let mut both = [bad, old];
+    both.sort();
+    assert_eq!(backup_contents(&checkpoint_file(&dir)), both);
+}
+
+#[test]
+fn a_disk_slot_that_appears_after_a_failed_first_persist_is_backed_up() {
+    use super::player_profile::{block_temps, unblock_temps};
+    let old = another_sessions_slot("late-after-failure-source");
+    let dir = fresh_dir("disk-late-after-failure");
+    let acts = script(&[
+        (3, Act::Capture("b")),
+        (5, Act::Persist("b")),
+        (12, Act::Persist("b")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    block_temps(&checkpoint_file(&dir));
+    trace(&mut engine, 8);
+    assert!(checkpoints(&engine).disk_error().is_some());
+    unblock_temps(&checkpoint_file(&dir));
+    arrive(&dir, &old);
+
+    trace(&mut engine, 8);
+    assert_eq!(backup_contents(&checkpoint_file(&dir)), [old]);
+}
+
+#[test]
+fn a_first_start_makes_no_backup_of_its_own_disk_slot() {
+    let dir = fresh_dir("disk-late-own");
+    let acts = script(&[
+        (3, Act::Capture("a")),
+        (5, Act::Persist("a")),
+        (7, Act::Persist("a")),
+        (12, Act::Capture("a")),
+        (14, Act::Persist("a")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    trace(&mut engine, 10);
+    engine.load_inline_scene(NEXT).unwrap();
+    trace(&mut engine, 10);
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert!(backups(&dir).is_empty());
+}
+
+#[test]
+fn two_engines_on_one_empty_folder_move_the_disk_slot_a_bounded_number_of_times() {
+    let dir = fresh_dir("disk-late-two");
+    // Apart by a tick, so no two saves are of the same frame.
+    let engine = |first: u64| {
+        let acts = [first, first + 6, first + 12]
+            .into_iter()
+            .flat_map(|at| [(at, Act::Capture("a")), (at + 2, Act::Persist("a"))])
+            .collect::<Vec<_>>();
+        boot(persisting(&dir, script(&acts)))
+    };
+    let (mut a, mut b) = (engine(2), engine(3));
+    for _ in 0..3 {
+        trace(&mut a, 6);
+        trace(&mut b, 6);
+    }
+    // One for the file that arrived under `b`.
+    assert_eq!(backups(&dir).len(), 1);
+    let left: Value =
+        serde_json::from_slice(&std::fs::read(checkpoint_file(&dir)).unwrap()).unwrap();
+    assert_eq!(left["frame"], 16, "the last writer stands");
 }

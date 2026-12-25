@@ -31,7 +31,7 @@ use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
 use crate::player_profile::{
     BackupAt, BackupMode, CommitFailed, backup_at_load, commit_or_put_back, is_absent,
-    settle_backup,
+    mark_if_absent, settle_backup,
 };
 use crate::restore_observer::RestorePhase;
 use crate::run_save::{BuildStamp, FormatProbe};
@@ -243,8 +243,8 @@ pub(crate) struct CheckpointState {
     pub(crate) disk_error: Option<Diagnostic>,
     /// The kind of the `L4209` in `disk_error`.
     pub(crate) disk_refusal: Option<RefusalKind>,
-    /// `Some` while the refused bytes of the disk slot are not backed up: a write backs them up
-    /// first. A named file's row says the same through its `refusal`.
+    /// `Some` while what is at the disk slot's path has not been read: a write or a discard backs
+    /// it up first. A named file's row says the same through its `refusal`, or by its absence.
     disk_backup: Option<BackupMode>,
     /// What the last disk load migrated.
     last_migration: Vec<RestoreEntry>,
@@ -1104,7 +1104,13 @@ impl Engine {
                     state.disk = Some(found.slot.info);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if self.persisting()
+                    && let Some(state) = self.checkpoints.as_mut()
+                {
+                    state.disk_backup = Some(BackupMode::Move);
+                }
+            }
             Err(refusal) => {
                 let (kind, reason) = (refusal.kind, refusal.reason.clone());
                 self.reject_disk_file(&DiskTarget::Continue, kind, reason, refusal.backup());
@@ -1431,7 +1437,7 @@ impl Engine {
     fn discard_disk_slot(&mut self) {
         let persisting = self.persisting();
         if persisting {
-            // Refused bytes are the only copy until their backup is made.
+            // Unread bytes are the only copy until their backup is made.
             let path = DiskTarget::Continue.path(self.save_root());
             let mut pending = self.checkpoints.as_ref().and_then(|s| s.disk_backup);
             if let Err(error) = settle_backup(&path, &mut pending, BackupAt::Write) {
@@ -1451,9 +1457,9 @@ impl Engine {
             && let Some(state) = self.checkpoints.as_mut()
         {
             state.disk = None;
-            // A host that deletes nothing still holds the bytes to back up.
+            // A host that deletes nothing keeps what it had to back up.
             if persisting {
-                state.disk_backup = None;
+                state.disk_backup = Some(BackupMode::Move);
             }
         }
         self.clear_disk_error();
@@ -1547,6 +1553,7 @@ impl Engine {
             Ok(staged) => staged,
             Err(error) => {
                 let message = write_failed(target, &slot.info.name, &path, &error);
+                self.mark_disk_slot_if_absent(target, &path);
                 self.disk_write_failed(target, message);
                 return false;
             }
@@ -1582,6 +1589,7 @@ impl Engine {
             self.report_write_failure(message, help.to_string());
             return false;
         }
+        self.mark_disk_slot_if_absent(target, &path);
         // A menu would offer a Continue that fails.
         if let DiskTarget::Continue = target
             && !self.is_playback()
@@ -1605,6 +1613,13 @@ impl Engine {
             None => self.disk_write_failed(target, message),
         }
         false
+    }
+
+    /// [`mark_if_absent`] for a failed write of the disk slot.
+    fn mark_disk_slot_if_absent(&mut self, target: &DiskTarget, path: &Path) {
+        if let (DiskTarget::Continue, Some(state)) = (target, self.checkpoints.as_mut()) {
+            mark_if_absent(path, &mut state.disk_backup);
+        }
     }
 
     /// Writes held slot `name` to the disk slot (a persisting host only) and updates `disk`.
@@ -2016,7 +2031,7 @@ impl Engine {
             Ok(None) => {
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = None;
-                    state.disk_backup = None;
+                    state.disk_backup = Some(BackupMode::Move);
                 }
                 self.refuse_restore(
                     DISK_REFUSAL_NAME.to_string(),
@@ -2296,7 +2311,8 @@ impl Engine {
                         && let Some(state) = self.checkpoints.as_mut()
                     {
                         state.disk = None;
-                        state.disk_backup = pending;
+                        // Moved aside or not, what is at the path is unread.
+                        state.disk_backup = Some(BackupMode::Move);
                     }
                 }
                 DiskTarget::File(name) if pending.is_none() => self.remove_file_row(name),

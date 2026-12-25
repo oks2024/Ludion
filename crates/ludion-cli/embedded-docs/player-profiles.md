@@ -112,6 +112,8 @@ you what the load did:
   `profile.yaml.bak.unread-<n>`). A folder at that path is never moved. If the
   backup itself fails, the file is left in place and nothing replaces it: each `save()` retries the
   backup first and reports `L1122`, naming the path to move away, until it succeeds.
+  A file that appears after the start (a synced folder still arriving) is moved to `.bak.<hash>`
+  before the first save.
 
 `format:` is the engine's envelope version: it protects a save from an older **engine**, not from an
 older build of your game, which loads a newer save by dropping what it does not know (and copying

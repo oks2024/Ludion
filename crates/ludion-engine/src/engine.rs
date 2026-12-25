@@ -288,7 +288,8 @@ pub struct Engine {
     profile_migration: ProfileMigration,
     /// The report of the last profile load that read disk, mirrored by [`ProfileLoad`](crate::ProfileLoad).
     profile_disk_report: ProfileMigration,
-    /// `Some` while bytes a save would destroy are not backed up: a save backs them up first.
+    /// `Some` while what is at the profile's path has not been read, or a save would drop part of
+    /// it: a save backs it up first.
     profile_backup: Option<BackupMode>,
     /// [`profile_backup`](Engine::profile_backup) for the settings file.
     settings_backup: Option<BackupMode>,

@@ -4,6 +4,7 @@
 //! installs them from there and never reads or writes the file, and a restore reverts to the
 //! at-start overrides.
 
+use super::player_profile::{backup_contents, block_temps, unblock_temps};
 use ludion_core::codes::code;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
@@ -1333,4 +1334,79 @@ fn a_set_aside_entry_survives_a_run_save_resume() {
     write_map(&root, true);
     engine.load_inline_scene(SCENE).unwrap();
     assert_eq!(key_of(&engine, "jump"), Some(Key::J));
+}
+
+// --- A file that appears after the start -------------------------------------------------------
+
+const LATE: &str = "  scan:\n    - key: F\n";
+
+#[test]
+fn bindings_that_appear_after_the_start_are_backed_up_before_the_first_save() {
+    let root = fresh_dir("late");
+    let mut engine = booted(builder(&root, true, false));
+    write_file(&root, &overrides_file(LATE));
+
+    save_now(&mut engine);
+    assert_eq!(
+        backup_contents(&root.join(FILE)),
+        [overrides_file(LATE).into_bytes()]
+    );
+    assert!(!file_text(&root).contains("key: F"));
+}
+
+#[test]
+fn bindings_that_appear_after_a_bad_file_was_moved_aside_are_backed_up() {
+    let root = fresh_dir("late-after-reset");
+    let (path, _) = write_unreadable(&root);
+    let mut engine = booted(builder(&root, true, false));
+    assert!(!path.exists(), "moved aside");
+    write_file(&root, &overrides_file(LATE));
+
+    save_now(&mut engine);
+    let mut both = [UNREADABLE.to_vec(), overrides_file(LATE).into_bytes()];
+    both.sort();
+    assert_eq!(backup_contents(&path), both);
+}
+
+#[test]
+fn bindings_that_appear_after_a_failed_first_save_are_backed_up() {
+    let root = fresh_dir("late-after-failure");
+    let path = root.join(FILE);
+    let mut engine = booted(builder(&root, true, false));
+    block_temps(&path);
+    save_now(&mut engine);
+    unblock_temps(&path);
+    write_file(&root, &overrides_file(LATE));
+
+    save_now(&mut engine);
+    assert_eq!(backup_contents(&path), [overrides_file(LATE).into_bytes()]);
+}
+
+#[test]
+fn a_first_start_makes_no_backup_of_its_own_bindings() {
+    let root = fresh_dir("late-own");
+    let mut engine = booted(builder(&root, true, false));
+    save_now(&mut engine);
+    engine.load_inline_scene(SCENE).unwrap();
+    save_now(&mut engine);
+    assert_eq!(backups(&root), 0);
+}
+
+#[test]
+fn two_engines_on_one_empty_folder_move_the_bindings_a_bounded_number_of_times() {
+    let root = fresh_dir("late-two");
+    let mut a = booted(builder(&root, true, false));
+    let mut b = booted(builder(&root, true, false));
+    let save = |engine: &mut Engine, key: Key| {
+        rebind(engine, "jump", key);
+        save_now(engine);
+    };
+    for (ours, theirs) in [(Key::G, Key::H), (Key::J, Key::K), (Key::L, Key::U)] {
+        save(&mut a, ours);
+        save(&mut b, theirs);
+    }
+    // One for the file that arrived under `b`.
+    assert_eq!(backups(&root), 1);
+    let left = file_text(&root);
+    assert!(left.contains("key: U"), "the last writer stands: {left}");
 }

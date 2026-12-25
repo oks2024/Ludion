@@ -300,9 +300,10 @@ impl ProfileKind {
     /// renames the file aside; any other engine leaves it in place and reports an empty `backup`, so
     /// a test or replay never moves the developer's save. Never panics on file contents.
     ///
-    /// The [`BackupMode`] is `Some` when nothing may replace the file until [`settle_backup`]
-    /// succeeds: a backup was due and failed, or (persisting only) fields were dropped, which a
-    /// save would rewrite without, so the file is copied first.
+    /// The [`BackupMode`] is `Some` when [`settle_backup`] must succeed before anything replaces
+    /// what is at `path`. Persisting only: nothing there has been read (no file, or a bad one that
+    /// was moved aside or could not be), or fields were dropped, which a save would rewrite without,
+    /// so the file is copied first.
     pub(crate) fn load(
         &self,
         path: &Path,
@@ -413,8 +414,9 @@ fn back_up_or_keep(
             None,
         );
     }
-    let mut pending = Some(BackupMode::Move);
-    match backup_at_load(path, &mut pending, unread) {
+    // Moved aside, gone or still there: nothing at `path` has been read, so the mark stays.
+    let pending = Some(BackupMode::Move);
+    match backup_at_load(path, &mut pending.clone(), unread) {
         Ok(name) => (name.unwrap_or_default(), reason, pending),
         Err(error) if error.deferred => (
             String::new(),
@@ -625,6 +627,17 @@ pub(crate) fn settle_backup(
     Ok(name)
 }
 
+pub(crate) fn is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// After a failed write: with nothing at `path`, whatever appears there has not been read.
+pub(crate) fn mark_if_absent(path: &Path, pending: &mut Option<BackupMode>) {
+    if is_absent(path) {
+        *pending = Some(BackupMode::Move);
+    }
+}
+
 /// [`settle_backup`] for a file being loaded. `unread` is the load's own read error: the file is
 /// then not read again, since a second read that succeeded would move a good save aside.
 pub(crate) fn backup_at_load(
@@ -650,10 +663,6 @@ pub(crate) struct SaveWording<'a> {
     pub untouched: &'a str,
     /// What follows the kept file in a failed write's help.
     pub retry_write: &'a str,
-}
-
-pub(crate) fn is_absent(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// A rename over the target that failed.
@@ -770,7 +779,10 @@ pub(crate) fn write_player_file(
     let due = *pending;
     let staged = match ludion_core::atomic::stage_durable(path, bytes.as_ref()) {
         Ok(staged) => staged,
-        Err(error) => return Some(failed(error, (*untouched).to_string())),
+        Err(error) => {
+            mark_if_absent(path, pending);
+            return Some(failed(error, (*untouched).to_string()));
+        }
     };
     match settle_backup(path, pending, BackupAt::Write) {
         Err(error) => Some((
@@ -794,6 +806,7 @@ pub(crate) fn write_player_file(
                 *pending = due;
                 "the previous file is still in place".to_string()
             } else {
+                mark_if_absent(path, pending);
                 match backup {
                     Some(backup) => format!("the previous file is kept as `{backup}`"),
                     None => (*untouched).to_string(),
@@ -849,7 +862,11 @@ where
     match source {
         ProfileSource::Default => {
             world.insert_resource(Profile::new(P::default()));
-            (ProfileMigration::default(), None)
+            // A file that appears later (a synced folder still arriving) has not been read.
+            (
+                ProfileMigration::default(),
+                backup.then_some(BackupMode::Move),
+            )
         }
         ProfileSource::Reset {
             backup,
@@ -1307,5 +1324,6 @@ mod tests {
         let (_, help) = failure.expect("the write failed");
         assert!(!file.exists());
         assert!(help.contains("profile.yaml.bak."), "{help}");
+        assert_eq!(pending, Some(BackupMode::Move), "nothing stands there");
     }
 }
