@@ -2388,13 +2388,18 @@ pub mod code {
     pub const RENDER_GPU_ERROR: DiagnosticCode = DiagnosticCode::new("L2010");
 
     /// `L2011` — the GPU device was lost (driver reset, sleep, a removed adapter). Raised by
-    /// `ludion-render-graph`; sticky — every later render on that device returns it again.
+    /// `ludion-render-graph`; sticky — every later render on that device returns it again. A loss
+    /// that a device poll meets panics inside wgpu instead (verified in its source for Vulkan).
     pub const RENDER_DEVICE_LOST: DiagnosticCode = DiagnosticCode::new("L2011");
 
     /// `L2012` — a render extent is outside what the renderer can allocate: an output or scaled
     /// render axis of 0 px, or a scaled render axis past the pinned 2D texture limit. Raised by
     /// `ludion-renderer`'s `FrameSize::validate`.
     pub const RENDER_EXTENT_INVALID: DiagnosticCode = DiagnosticCode::new("L2012");
+
+    /// `L2013` — the GPU finished no work for 60 seconds while the engine waited for it. Raised
+    /// by `ludion-render-graph`'s `Gpu::wait`.
+    pub const RENDER_GPU_STALLED: DiagnosticCode = DiagnosticCode::new("L2013");
 
     /// `L2101` — a scene contains more than one `Camera` without a `RenderView`, so the renderer cannot
     /// choose which one frames the shot. Raised by `ludion-engine`'s extract; the JSON Pointer names the
@@ -12225,7 +12230,8 @@ The GPU device the renderer was using is gone: a driver reset (Windows TDR), the
 external GPU was removed, or the driver crashed. Every later render on that device fails with this
 same code — the loss is permanent for the process, and recovery is not supported. A windowed game
 ends itself with this printed; a headless host stops rendering and keeps simulating, saying why once
-on the `log` channel.
+on the `log` channel. A loss that strikes while the engine is waiting for the GPU can instead end
+in a panic inside wgpu that names `Device::poll` (seen in its source for Vulkan).
 
 Fix: restart the host (`ludion serve`, the game, or `ludion dev`). If it recurs under load, the
 GPU driver or hardware is unstable, or another process is starving the GPU long enough to trip the
@@ -12247,6 +12253,22 @@ The message names the output extent, the scale-derived render extent and the lim
 
 Fix: lower `render.size`, `--scale` (`render.scale`), or `--width/--height` until `output x scale`
 fits. Scale 4 on a 4K output is 15360 px and does not.",
+    },
+    CodeEntry {
+        code: code::RENDER_GPU_STALLED,
+        severity: Severity::Error,
+        title: "the GPU stopped finishing work",
+        explanation: "\
+The GPU finished no work for 60 seconds while the engine waited for it. The device was not reported
+lost, but nothing it was given comes back: a submit that never ends, or a driver that stopped
+answering. Other programs on the machine may be affected too. Every later render on that device fails
+with this same code.
+
+The wait counts one-second slices rather than reading a clock, so a machine that slept does not
+trigger it, and a software rasterizer is never held to it.
+
+Fix: the last change of the scene is the likely cause; undo it, then restart the host (`ludion serve`,
+the game, or `ludion dev`). Restart the machine if the screen stays frozen.",
     },
     CodeEntry {
         code: code::RENDER_MULTIPLE_CAMERAS,
@@ -17049,6 +17071,7 @@ mod tests {
         code::RENDER_GPU_ERROR,
         code::RENDER_DEVICE_LOST,
         code::RENDER_EXTENT_INVALID,
+        code::RENDER_GPU_STALLED,
         code::RENDER_MULTIPLE_CAMERAS,
         code::RENDER_NO_CAMERA,
         code::GI_VOLUME_CELL_BUDGET_EXCEEDED,

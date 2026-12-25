@@ -148,7 +148,7 @@ pub(crate) fn run_f32_kernel(
         pass.dispatch_workgroups(out_len as u32, 1, 1);
     }
     enc.copy_buffer_to_buffer(&storage, 0, &readback, 0, bytes);
-    gpu.queue().submit(Some(enc.finish()));
+    gpu.submit(enc.finish());
     readback
         .slice(..)
         .map_async(wgpu::MapMode::Read, |r| r.unwrap());

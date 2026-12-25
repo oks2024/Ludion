@@ -591,8 +591,8 @@ impl Embedded {
         Injector(self.intake.clone())
     }
 
-    /// Where the engine reports a fatal render fault (a lost device `L2011`, a dead surface
-    /// `L2007`): holds at most one diagnostic at a time; the sender drops with the engine.
+    /// Where the engine reports a fatal render fault (a lost device `L2011`, a stalled GPU `L2013`,
+    /// a dead surface `L2007`): holds at most one diagnostic at a time; the sender drops with the engine.
     pub(crate) fn render_fault(&self) -> Receiver<Diagnostic> {
         self.render_fault.clone()
     }

@@ -142,12 +142,7 @@ impl ReportedDiagnostics {
     /// render faults have a set of their own, so no number of render failures hides one; a new one
     /// is printed even when that set is full, as each pauses the sim or ends the rendering.
     pub(crate) fn first_print(&mut self, key: &str, fault: DiagnosticCode) -> FirstPrint {
-        let fatal = [
-            code::SYSTEM_PANICKED,
-            code::RENDER_DEVICE_LOST,
-            code::WINDOW_PRESENTATION_UNAVAILABLE,
-        ]
-        .contains(&fault);
+        let fatal = fault == code::SYSTEM_PANICKED || ludion_renderer::ends_rendering(fault);
         let latched = if fatal {
             &mut self.latched_faults
         } else {
@@ -238,6 +233,7 @@ mod tests {
         for code in [
             code::SYSTEM_PANICKED,
             code::RENDER_DEVICE_LOST,
+            code::RENDER_GPU_STALLED,
             code::WINDOW_PRESENTATION_UNAVAILABLE,
         ] {
             let key = code.as_str();

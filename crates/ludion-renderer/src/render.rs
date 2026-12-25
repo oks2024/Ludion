@@ -1851,7 +1851,7 @@ impl Renderer {
         self.cull_stats
             .borrow_mut()
             .as_mut()
-            .map_or_else(Vec::new, |ring| ring.collect(self.gpu.device(), wait))
+            .map_or_else(Vec::new, |ring| ring.collect(&self.gpu, wait))
     }
 
     /// Arms or disarms the per-cascade split of the sun's cascaded shadow pass. Armed, a frame timed
@@ -1879,7 +1879,7 @@ impl Renderer {
         self.meter_readback
             .borrow_mut()
             .as_mut()
-            .map_or_else(Vec::new, |ring| ring.collect(self.gpu.device(), wait))
+            .map_or_else(Vec::new, |ring| ring.collect(&self.gpu, wait))
     }
 
     /// The post chain a main-frame scene runs: the scene's authored effects, masked by the machine's
@@ -2066,22 +2066,19 @@ impl Renderer {
     /// ends on.
     ///
     /// # Errors
-    /// `L2011` when the wait fails: the device was lost.
+    /// `L2013` when the GPU stops finishing work during the wait, `L2011` if the device is lost as
+    /// well or the poll fails (see [`Gpu::wait`]).
     pub fn wait_idle(&self) -> Result<(), Diagnostic> {
-        self.gpu
-            .device()
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map(drop)
-            .map_err(|error| {
-                Diagnostic::new(
-                    ludion_core::codes::code::RENDER_DEVICE_LOST,
-                    format!("the GPU device was lost while waiting for idle ({error})"),
-                )
-                .with_help(
-                    "the GPU device was lost (driver reset/TDR, sleep, removed eGPU); restart the \
+        self.gpu.wait()?.map_err(|error| {
+            Diagnostic::new(
+                ludion_core::codes::code::RENDER_DEVICE_LOST,
+                format!("the GPU device was lost while waiting for idle ({error})"),
+            )
+            .with_help(
+                "the GPU device was lost (driver reset/TDR, sleep, removed eGPU); restart the \
                      host — recovery is not supported",
-                )
-            })
+            )
+        })
     }
 
     /// Non-blocking-drains the oldest completed per-pass timing sample from `ring`, or `None` while
@@ -2334,8 +2331,8 @@ impl Renderer {
         observer.begin(phase);
         let out = work();
         if observer.fences() {
-            // A lost device surfaces at execute, as it does unobserved.
-            let _ = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
+            // A lost or stalled device surfaces at execute, as it does unobserved.
+            let _ = self.gpu.wait();
         }
         observer.end(phase);
         out
@@ -2431,6 +2428,10 @@ impl Renderer {
             return Ok(Vec::new());
         }
         let recorder = self.prepare_frame(scene, FrameSize::native(64, 64), None)?;
+        // No frame is drawn here to refuse what the preparation failed at.
+        if let Some(fault) = self.gpu.take_fault() {
+            return Err(fault);
+        }
         let Some(cubes) = self.probes.cubes() else {
             return Ok(Vec::new());
         };
@@ -3082,7 +3083,7 @@ impl Renderer {
             });
         // Queue order puts the copies after any earlier frame and before this frame's own passes.
         if let Some(copies) = StaticCopy::encode(device, &static_copies) {
-            self.gpu.queue().submit(Some(copies));
+            self.gpu.submit(copies);
         }
         end_phase(&mut observer, FramePhase::Cull);
         begin_phase(&mut observer, FramePhase::Draws);
@@ -9231,7 +9232,7 @@ pub(crate) fn copy_levels_staged(
             },
         );
     }
-    gpu.queue().submit(Some(encoder.finish()));
+    gpu.submit(encoder.finish());
 }
 
 /// How many taps a material sampler filters an oblique surface with. 16 is the ceiling wgpu exposes and

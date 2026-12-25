@@ -163,7 +163,7 @@ impl Presenter {
                 (&up.bind_group, rect)
             }),
         );
-        self.gpu.queue().submit([encoder.finish()]);
+        self.gpu.submit(encoder.finish());
         device_fault(&self.gpu)?;
         self.gpu.queue().present(surface_texture);
         Ok(())

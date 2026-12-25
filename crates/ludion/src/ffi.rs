@@ -40,8 +40,8 @@
 //! its verdict to the console; a foreign argument only warns. The same build binds the wire listener
 //! on loopback `9411`, as [`launch`](crate::launch) does. An argv mode, a wire `engine.shutdown` or a
 //! failed boot ends the engine while the app stays alive: `ludion_ended` is how a host learns that
-//! and stops. A fatal render fault (a lost device, a dead surface) counts too: the engine prints
-//! it, `ludion_ended` turns true, and `ludion_stop` then returns 1.
+//! and stops. A fatal render fault (a lost or stalled GPU, a dead surface) counts too: the engine
+//! prints it, `ludion_ended` turns true, and `ludion_stop` then returns 1.
 //!
 //! Only UIKit is named as a surface kind: every other shell uses the Rust API.
 //!
@@ -485,8 +485,8 @@ fn transition_queued(result: Result<(), Diagnostic>) -> bool {
 }
 
 /// Whether the engine has ended on its own — an argv mode finished, a wire `engine.shutdown`, a
-/// failed boot, a fatal render fault (a lost device, a dead surface; printed by the engine and
-/// reported by [`ludion_stop`] as a failure); `false` for a null handle or a live engine. The
+/// failed boot, a fatal render fault (a lost or stalled GPU, a dead surface; printed by the engine
+/// and reported by [`ludion_stop`] as a failure); `false` for a null handle or a live engine. The
 /// handle still needs [`ludion_stop`].
 ///
 /// # Safety

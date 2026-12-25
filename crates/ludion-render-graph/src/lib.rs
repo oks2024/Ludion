@@ -66,6 +66,7 @@ pub mod readback;
 pub mod resource;
 pub mod schedule;
 pub mod timings;
+mod wait;
 
 pub use blit::{Blit, SurfaceSetup};
 pub use execute::{

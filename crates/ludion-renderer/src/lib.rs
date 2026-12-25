@@ -142,7 +142,7 @@ pub use ludion_render_graph::PresentOutcome;
 pub use mesh::{max_mesh_indices, max_mesh_vertices};
 pub use presenter::{
     PresentBackend, PresentPacket, PresentSettings, Presenter, PresenterNote, TickStamp,
-    WindowBackend,
+    WindowBackend, ends_rendering,
 };
 pub use probe::{MAX_PROBES, ProbeData, ProbeVolume, probe_rank};
 pub use probe_capture::{

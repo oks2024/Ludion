@@ -80,7 +80,7 @@ use ludion_render_graph::{Gpu, engine_limits};
 
 use crate::cluster::packed_spot;
 use crate::compute_shader::ComputeShader;
-use crate::gi_bin::{BinBuild, build_bin};
+use crate::gi_bin::{BinBuild, LightBin, build_bin};
 use crate::scene::{
     GiData, GiLightPoses, MAX_GI_TEXTURE_AXIS, PointLightData, SpotLightData, SunData,
     WorldVoxelGrid,
@@ -163,6 +163,82 @@ fn bake_submit_box(count: [u32; 3], rays: u32, budget: u64, weight: u32) -> [u32
     let y = along(fit(u64::from(cx) * depth * rays), cy, wy);
     let x = along(fit(u64::from(y.min(cy)) * depth * rays), cx, wx);
     [x, y, z]
+}
+
+/// The march's box over `bin`: its fullest cell is the longest light list a hit sums.
+fn march_submit_box(
+    bin: &LightBin,
+    bounce: bool,
+    count: [u32; 3],
+    rays: u32,
+    budget: u64,
+) -> [u32; 3] {
+    let weight = bake_ray_weight(bin.fullest_cell(), bounce);
+    bake_submit_box(count, rays, budget, weight)
+}
+
+/// The most submits of one bake in flight. Each unfinished one holds memory that grows with their
+/// number, and Metal blocks a submit, without any limit, past a few thousand command buffers.
+const BAKE_SUBMITS_PER_WAIT: u32 = 256;
+
+/// Whether the bake waits for the GPU after its `submitted`th submit.
+fn bake_wait_due(submitted: u32) -> bool {
+    submitted.is_multiple_of(BAKE_SUBMITS_PER_WAIT)
+}
+
+/// What a bake makes of its wait: a failed poll is the bake's own failure. wgpu 30 produces none
+/// for a wait without a submission index; the arm holds if that changes.
+fn bake_wait_outcome(
+    waited: Result<Result<(), wgpu::PollError>, Diagnostic>,
+) -> Result<(), Diagnostic> {
+    waited?.map_err(|error| {
+        Diagnostic::new(
+            code::RENDER_READBACK_FAILED,
+            format!("the GI bake did not finish: the device poll failed: {error}"),
+        )
+        .with_help(
+            "this frame was not drawn and the next one bakes again; if it recurs, check GPU driver \
+             stability",
+        )
+    })
+}
+
+/// One bake's submits, counted across the march, the reach masks and the filter.
+struct BakeSubmits {
+    submitted: u32,
+    /// Why the bake ended early; nothing is submitted past it.
+    failed: Option<Diagnostic>,
+}
+
+impl BakeSubmits {
+    fn new(failed: Option<Diagnostic>) -> BakeSubmits {
+        BakeSubmits {
+            submitted: 0,
+            failed,
+        }
+    }
+
+    /// Runs `submit`, then `wait` when one is due; `false` ends the bake.
+    fn step(
+        &mut self,
+        submit: impl FnOnce(),
+        wait: impl FnOnce() -> Result<(), Diagnostic>,
+    ) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        submit();
+        self.submitted += 1;
+        if bake_wait_due(self.submitted) {
+            self.failed = wait().err();
+        }
+        self.failed.is_none()
+    }
+
+    /// [`step`](BakeSubmits::step) on the GPU.
+    fn submit(&mut self, gpu: &Gpu, commands: wgpu::CommandBuffer) -> bool {
+        self.step(|| gpu.submit(commands), || bake_wait_outcome(gpu.wait()))
+    }
 }
 
 /// Each submit's first probe and workgroup counts for boxes of `tile` probes over a `count`
@@ -501,7 +577,12 @@ impl GiBake {
             return self.unlit();
         };
 
-        let (baked, _) = self.bake_or_cached(gpu, &input);
+        // A bake that failed still has every resource the frame's passes expect, unfinished, so
+        // the frame is refused rather than drawn from them.
+        let (baked, _, failed) = self.bake_or_cached(gpu, &input);
+        if let Some(failed) = failed {
+            gpu.fail_frame(failed);
+        }
         let (sample_origin, sample_scale) = probe_sampling(input.gi);
         let sample_origin = (Vec3::from(sample_origin) - input.origin).to_array();
         ResolvedGi {
@@ -536,7 +617,13 @@ impl GiBake {
     /// cache), but [`resolve_and_read`](GiBake::resolve_and_read) carries it into
     /// [`GiReadback::bake_cached`], the `--dump-gi` header's "is something thrashing the bake"
     /// signal (`Plan/gi-wave3-dynamic-injection.md` §3.1, §10).
-    fn bake_or_cached(&self, gpu: &Gpu, input: &BakeInput<'_>) -> (Baked, bool) {
+    ///
+    /// The last value is why a bake ended early; such a bake is not cached.
+    fn bake_or_cached(
+        &self,
+        gpu: &Gpu,
+        input: &BakeInput<'_>,
+    ) -> (Baked, bool, Option<Diagnostic>) {
         let (grid_hash, spacing_bits) = (input.grid.hash, input.gi.probe_spacing.to_bits());
         let signature = lights_signature(input.lights, input.spots, input.sun);
         let bounce_enabled = input.gi.bounce > 0.0;
@@ -561,7 +648,7 @@ impl GiBake {
         match hit {
             Some(baked) => {
                 self.stale.set(false);
-                (baked, true)
+                (baked, true, None)
             }
             None => {
                 // Under a hold, a *content* miss with a cache present serves the volumes that cache
@@ -574,18 +661,20 @@ impl GiBake {
                     && structural_match(cached)
                 {
                     self.stale.set(true);
-                    return (cached.baked.clone(), true);
+                    return (cached.baked.clone(), true, None);
                 }
                 self.stale.set(false);
-                let baked = self.bake(gpu, input, bounce_enabled);
-                *self.cache.borrow_mut() = Some(Cached {
-                    grid_hash,
-                    spacing_bits,
-                    lights_signature: signature,
-                    bounce_enabled,
-                    baked: baked.clone(),
-                });
-                (baked, false)
+                let (baked, failed) = self.bake(gpu, input, bounce_enabled);
+                if failed.is_none() {
+                    *self.cache.borrow_mut() = Some(Cached {
+                        grid_hash,
+                        spacing_bits,
+                        lights_signature: signature,
+                        bounce_enabled,
+                        baked: baked.clone(),
+                    });
+                }
+                (baked, false, failed)
             }
         }
     }
@@ -601,13 +690,17 @@ impl GiBake {
     /// `GiReadback`.
     ///
     /// # Errors
-    /// `L2005` if a staging buffer cannot be mapped.
+    /// `L2005` if a staging buffer cannot be mapped or the bake's poll fails; `L2013` if the GPU
+    /// stopped finishing work.
     pub(crate) fn resolve_and_read(
         &self,
         gpu: &Gpu,
         input: &BakeInput<'_>,
     ) -> Result<GiReadback, Diagnostic> {
-        let (baked, bake_cached) = self.bake_or_cached(gpu, input);
+        let (baked, bake_cached, failed) = self.bake_or_cached(gpu, input);
+        if let Some(failed) = failed {
+            return Err(failed);
+        }
         let visibility = read_probe_texture(gpu, &baked.probes)?;
         let bounce = match &baked.bounce {
             None => None,
@@ -645,7 +738,12 @@ impl GiBake {
     /// caps every axis at [`MAX_GI_TEXTURE_AXIS`] and reports `L2105` before the renderer is handed
     /// a count, so an oversized volume cannot reach here. Skipping the bake instead would leave a
     /// scene that authored and validated a `GiVolume` silently unlit.
-    fn bake(&self, gpu: &Gpu, input: &BakeInput<'_>, bounce_enabled: bool) -> Baked {
+    fn bake(
+        &self,
+        gpu: &Gpu,
+        input: &BakeInput<'_>,
+        bounce_enabled: bool,
+    ) -> (Baked, Option<Diagnostic>) {
         #[cfg(test)]
         self.bakes.set(self.bakes.get() + 1);
 
@@ -701,7 +799,14 @@ impl GiBake {
         let bin_build = self.bin_build.get();
         let bin = build_bin(input.grid, input.grid.origin, &lights, bin_build);
 
-        let weight = bake_ray_weight(bin.fullest_cell(), bounce_enabled);
+        #[cfg(not(test))]
+        let budget = BAKE_PROBE_RAYS_PER_SUBMIT;
+        #[cfg(test)]
+        let budget = self
+            .submit_budget
+            .get()
+            .unwrap_or(BAKE_PROBE_RAYS_PER_SUBMIT);
+        let march = march_submit_box(&bin, bounce_enabled, input.gi.count, input.rays, budget);
 
         // wgpu rejects a zero-sized buffer binding, and naga sizes a runtime array as exactly one
         // element; an empty scene uploads a single zeroed light the shader never reaches, because
@@ -835,14 +940,7 @@ impl GiBake {
             })
         };
 
-        #[cfg(not(test))]
-        let budget = BAKE_PROBE_RAYS_PER_SUBMIT;
-        #[cfg(test)]
-        let budget = self
-            .submit_budget
-            .get()
-            .unwrap_or(BAKE_PROBE_RAYS_PER_SUBMIT);
-        let march = bake_submit_box(input.gi.count, input.rays, budget, weight);
+        let mut submits = BakeSubmits::new(gpu.stall());
         for ([x, y, z], groups) in submit_boxes(input.gi.count, march) {
             params.offset = [x, y, z, 0];
             let params_buf = {
@@ -866,7 +964,9 @@ impl GiBake {
                 pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
                 pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
             }
-            gpu.queue().submit(Some(encoder.finish()));
+            if !submits.submit(gpu, encoder.finish()) {
+                break;
+            }
         }
 
         #[cfg(not(test))]
@@ -881,9 +981,18 @@ impl GiBake {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        self.write_reach(gpu, &params, &occupancy_view, &reach, input.gi.count, tile);
+        self.write_reach(
+            gpu,
+            &mut submits,
+            &params,
+            &occupancy_view,
+            &reach,
+            input.gi.count,
+            tile,
+        );
         let (texture, bounce) = self.smooth(
             gpu,
+            &mut submits,
             &params,
             &reach,
             input.gi.count,
@@ -892,22 +1001,25 @@ impl GiBake {
             (texture, bounce),
         );
 
-        Baked {
+        let baked = Baked {
             probes: texture,
             bounce,
             hits,
             reach,
             rays: input.rays,
             count: input.gi.count,
-        }
+        };
+        (baked, submits.failed)
     }
 
     /// Dispatches the `reach` entry over the lattice, one submit per `tile` box: one
     /// neighbour-reachability mask per probe into `reach`. `params` is the bake's own uniform
     /// (`offset` is overwritten per submit).
+    #[allow(clippy::too_many_arguments)]
     fn write_reach(
         &self,
         gpu: &Gpu,
+        submits: &mut BakeSubmits,
         params: &GiBakeParams,
         occupancy_view: &wgpu::TextureView,
         reach: &wgpu::Buffer,
@@ -958,7 +1070,9 @@ impl GiBake {
                 pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
                 pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
             }
-            gpu.queue().submit(Some(encoder.finish()));
+            if !submits.submit(gpu, encoder.finish()) {
+                break;
+            }
         }
     }
 
@@ -971,6 +1085,7 @@ impl GiBake {
     fn smooth(
         &self,
         gpu: &Gpu,
+        submits: &mut BakeSubmits,
         params: &GiBakeParams,
         reach: &wgpu::Buffer,
         count: [u32; 3],
@@ -1055,7 +1170,9 @@ impl GiBake {
                     pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
                     pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
                 }
-                gpu.queue().submit(Some(encoder.finish()));
+                if !submits.submit(gpu, encoder.finish()) {
+                    break;
+                }
             }
             std::mem::swap(&mut src, &mut dst);
         }
@@ -1371,7 +1488,7 @@ fn fallback_volume(device: &wgpu::Device, label: &str) -> wgpu::TextureView {
 }
 
 /// The blocking readback path for a baked probe volume: copies `texture` to a staging buffer,
-/// `poll(Wait)`, and decodes its `Rgba16Float` texels to `f32`, flat-indexed `x + w·(y + h·z)`
+/// [`Gpu::wait`], and decodes its `Rgba16Float` texels to `f32`, flat-indexed `x + w·(y + h·z)`
 /// (`WorldVoxelGrid`'s own flat order). Mirrors `ludion-render-graph`'s blocking pixel readback, but a
 /// probe volume is a 3D f16 texture rather than a 2D RGBA8 render target, so it cannot reuse that
 /// path's row layout.
@@ -1417,14 +1534,13 @@ pub(crate) fn read_probe_texture(
         },
         size,
     );
-    gpu.queue().submit(Some(encoder.finish()));
+    gpu.submit(encoder.finish());
 
     let (tx, rx) = std::sync::mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
+    gpu.wait()?
         .map_err(|error| map_failure(format!("device poll failed: {error}")))?;
     match rx.recv() {
         Ok(Ok(())) => {}
@@ -1497,6 +1613,7 @@ mod tests {
     use crate::quality::QualityParams;
     use crate::voxel_bake::VoxelBake;
     use ludion_core::math::glam::{Mat4, Vec3};
+    use std::cell::Cell;
 
     /// The ray count every fixture below bakes at, named rather than defaulted.
     ///
@@ -2706,6 +2823,119 @@ mod tests {
         assert_eq!(bake_submit_box([1000, 1000, 40], 64, 1, weight), WORKGROUP);
     }
 
+    /// Every submit of a bake over `count`: the march, the reach masks and the filter.
+    fn bake_submits(count: [u32; 3], rays: u32, weight: u32) -> u32 {
+        let boxes = |weight| {
+            let tile = bake_submit_box(count, rays, BAKE_PROBE_RAYS_PER_SUBMIT, weight);
+            submit_boxes(count, tile).count() as u32
+        };
+        boxes(weight) + boxes(1) * (1 + GI_FILTER_PASSES)
+    }
+
+    /// Plays a bake of `submits` submits: the waits made and the most submits in flight.
+    fn play_bake(submits: u32) -> (u32, u32) {
+        let (in_flight, most, waits) = (Cell::new(0u32), Cell::new(0u32), Cell::new(0u32));
+        let mut bake = BakeSubmits::new(None);
+        for _ in 0..submits {
+            let going = bake.step(
+                || {
+                    in_flight.set(in_flight.get() + 1);
+                    most.set(most.get().max(in_flight.get()));
+                },
+                || {
+                    in_flight.set(0);
+                    waits.set(waits.get() + 1);
+                    Ok(())
+                },
+            );
+            assert!(going);
+        }
+        (waits.get(), most.get())
+    }
+
+    #[test]
+    fn a_long_bake_waits_often_enough_to_bound_the_submits_in_flight() {
+        let weight = bake_ray_weight(10_000, true);
+        let submits = bake_submits([1024, 1024, 2], FULL_RAYS, weight);
+        assert_eq!(submits, 2_608);
+        assert_eq!(play_bake(submits), (10, 256));
+        assert_eq!(play_bake(32_768), (128, 256));
+    }
+
+    #[test]
+    fn an_ordinary_bake_never_waits() {
+        for count in [[16, 8, 16], [64, 16, 64], [128, 32, 128], [256, 24, 256]] {
+            for lights in [0, 64, 256] {
+                let submits = bake_submits(count, FULL_RAYS, bake_ray_weight(lights, true));
+                assert_eq!(
+                    play_bake(submits).0,
+                    0,
+                    "{count:?}, {lights} lights: {submits}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_wait_ends_the_bake() {
+        let stall = || Diagnostic::new(code::RENDER_GPU_STALLED, "stalled");
+        let submits = Cell::new(0u32);
+        let mut bake = BakeSubmits::new(None);
+        let going = (0..1000)
+            .take_while(|_| bake.step(|| submits.set(submits.get() + 1), || Err(stall())))
+            .count();
+        assert_eq!((going, submits.get()), (255, 256));
+        assert!(!bake.step(|| submits.set(submits.get() + 1), || Ok(())));
+        assert_eq!(submits.get(), 256);
+        assert_eq!(bake.failed.unwrap().code, code::RENDER_GPU_STALLED);
+
+        let mut after = BakeSubmits::new(Some(stall()));
+        assert!(!after.step(|| panic!("a stalled GPU is given nothing"), || Ok(())));
+    }
+
+    #[test]
+    fn a_poll_error_that_is_no_timeout_fails_the_bake_as_l2005() {
+        let mut bake = BakeSubmits::new(None);
+        let submits = (0..1000)
+            .take_while(|_| {
+                bake.step(
+                    || {},
+                    || bake_wait_outcome(Ok(Err(wgpu::PollError::WrongSubmissionIndex(2, 1)))),
+                )
+            })
+            .count();
+        assert_eq!(submits, 255);
+        let failed = bake.failed.expect("the bake failed");
+        assert_eq!(failed.code, code::RENDER_READBACK_FAILED);
+        assert!(
+            failed.message.contains("bake did not finish"),
+            "{}",
+            failed.message
+        );
+    }
+
+    #[test]
+    fn the_march_box_shrinks_with_the_fullest_light_bin() {
+        let grid = slab_grid(2);
+        let lights: Vec<Light> = (0..BAKE_LIGHTS_PER_BUDGETED_RAY * 4)
+            .map(|_| premultiplied(&point_light(Vec3::new(8.0, 6.0, 8.0), Vec3::ONE, 1.0, 4.0)))
+            .collect();
+        let bin = build_bin(&grid, grid.origin, &lights, BinBuild::Culled);
+        let (count, budget) = ([64, 64, 64], 1 << 20);
+        assert_eq!(
+            march_submit_box(&bin, true, count, FULL_RAYS, budget),
+            bake_submit_box(count, FULL_RAYS, budget, 4)
+        );
+        assert_eq!(
+            march_submit_box(&bin, false, count, FULL_RAYS, budget),
+            bake_submit_box(count, FULL_RAYS, budget, 1)
+        );
+        assert_ne!(
+            bake_submit_box(count, FULL_RAYS, budget, 4),
+            bake_submit_box(count, FULL_RAYS, budget, 1)
+        );
+    }
+
     #[test]
     fn the_submit_boxes_tile_the_lattice_exactly() {
         for count in [
@@ -3408,8 +3638,19 @@ mod tests {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        bake.write_reach(&gpu, &params, &occupancy, &reach, count, [8, 8, 8]);
-        let (out, bounce) = bake.smooth(&gpu, &params, &reach, count, [8, 8, 8], 1, (spike, None));
+        let mut submits = BakeSubmits::new(None);
+        let tile = [8, 8, 8];
+        bake.write_reach(&gpu, &mut submits, &params, &occupancy, &reach, count, tile);
+        let (out, bounce) = bake.smooth(
+            &gpu,
+            &mut submits,
+            &params,
+            &reach,
+            count,
+            tile,
+            1,
+            (spike, None),
+        );
         assert!(bounce.is_none(), "no bounce in, none out");
         let probes = read_probes(&gpu, &out);
         let at = |x: usize, y: usize, z: usize| probes[x + 5 * (y + 5 * z)][0];

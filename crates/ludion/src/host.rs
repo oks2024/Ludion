@@ -135,8 +135,8 @@ pub fn host_scene(engine: Engine, addr: &str, opts: HostOptions) -> ExitCode {
 /// ending on its own — a failed boot, a wire or in-process `engine.shutdown` — then stops it and
 /// returns its exit code. The one wait every headless shell shares; it installs the process's Ctrl-C
 /// handler, so a host calls it at most once. A `supervisor` message ([`stdin_closed`], or a channel
-/// that never fires) stops it the same way. A fatal render fault (a lost device, a dead surface),
-/// which the engine has printed, stops it with a failure exit code.
+/// that never fires) stops it the same way. A fatal render fault (a lost or stalled GPU, a dead
+/// surface), which the engine has printed, stops it with a failure exit code.
 #[cfg(any(feature = "wire", not(feature = "window"), test))]
 pub(crate) fn host_until_stopped(
     embedded: Embedded,

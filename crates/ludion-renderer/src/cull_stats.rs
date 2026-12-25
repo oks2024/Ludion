@@ -8,6 +8,8 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use ludion_render_graph::Gpu;
+
 /// One view's counts for one frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CullViewCount {
@@ -177,13 +179,14 @@ impl CullStatsRing {
 
     /// Drains the finished samples. With `wait`, blocks until every filed sample has finished;
     /// without, takes only those the GPU already completed. A failed map drops its sample.
-    pub(crate) fn collect(&mut self, device: &wgpu::Device, wait: bool) -> Vec<Vec<CullViewCount>> {
+    pub(crate) fn collect(&mut self, gpu: &Gpu, wait: bool) -> Vec<Vec<CullViewCount>> {
         self.map_encoded();
-        let _ = device.poll(if wait {
-            wgpu::PollType::wait_indefinitely()
+        // A failed or stalled wait returns what is there; a stall is sticky and fails the next render.
+        if wait {
+            let _ = gpu.wait();
         } else {
-            wgpu::PollType::Poll
-        });
+            let _ = gpu.device().poll(wgpu::PollType::Poll);
+        }
         let mut out = std::mem::take(&mut self.ready);
         for slot in &mut self.slots {
             let State::Mapping(meta, rx) = std::mem::replace(&mut slot.state, State::Free) else {

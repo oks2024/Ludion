@@ -265,7 +265,7 @@ fn bake(gpu: &Gpu) -> (wgpu::TextureView, wgpu::TextureView) {
             DETAIL_SIZE.div_ceil(wz),
         );
     }
-    gpu.queue().submit(Some(encoder.finish()));
+    gpu.submit(encoder.finish());
     (
         coverage.create_view(&wgpu::TextureViewDescriptor::default()),
         detail,

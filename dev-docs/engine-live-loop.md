@@ -38,11 +38,11 @@ pair, pushes the command into the intake channel, and blocks on the returned one
 perturb determinism — the property `ludion-server`'s `tests/phase4.rs` replay criterion actually
 proves. It happens only when the world may have changed; the dirty-flag and latest-wins staging
 rules belong to `ludion devdocs frame-streaming`. One latch is engine-side: a missing GPU adapter
-(`L2003`), a lost device (`L2011`) or a dead window surface (`L2007`) **latches** `gpu_unavailable`
-until a *new* `frames` subscription opens (via `Subscriptions::frames_opened`'s epoch counter), so
+(`L2003`), a lost device (`L2011`), a stalled GPU (`L2013`) or a dead window surface (`L2007`)
+**latches** `gpu_unavailable` until a *new* `frames` subscription opens (via `Subscriptions::frames_opened`'s epoch counter), so
 an adapterless host does not re-request the adapter every pass; a new subscription also clears
-the logged-error latch, so a reconnecting client is told why the stream is dead. The last two are
-also reported once to an armed host (`Engine::arm_render_fault_notify`), which ends a windowed or
+the logged-error latch, so a reconnecting client is told why the stream is dead. The last three
+(`ludion_renderer::ends_rendering`) are also reported once to an armed host (`Engine::arm_render_fault_notify`), which ends a windowed or
 headless game; the sim never ends itself (`Engine::queue_render_fault` is the test seam that raises
 one). Every failure but a missing adapter becomes a deduplicated error-level `Event::Log` on the
 `log` channel — the event is logged once per distinct failure text, reset by a success or a

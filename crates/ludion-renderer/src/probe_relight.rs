@@ -197,7 +197,8 @@ impl ProbeRelight {
     ///
     /// # Errors
     /// `L2010` if the device cannot poll or the readback buffer cannot map, or a fault the GPU
-    /// reported meanwhile (`L2010` / `L2011`, as [`Gpu::take_fault`] gives it).
+    /// reported meanwhile (`L2010` / `L2011`, as [`Gpu::take_fault`] gives it); `L2013` if the GPU
+    /// stopped finishing work.
     pub(crate) fn measure(
         &self,
         gpu: &Gpu,
@@ -257,12 +258,12 @@ impl ProbeRelight {
                 depth_or_array_layers: 1,
             },
         );
-        gpu.queue().submit(Some(encoder.finish()));
+        gpu.submit(encoder.finish());
         let (tx, rx) = std::sync::mpsc::channel();
         staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let poll = device.poll(wgpu::PollType::wait_indefinitely());
+        let poll = gpu.wait()?;
         // A fault the GPU raised is the cause of any poll or map failure below, so it wins.
         let mapped = match poll {
             Ok(_) => rx

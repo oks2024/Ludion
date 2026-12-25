@@ -160,7 +160,7 @@ impl SkyView {
                 label: Some("sky view"),
             });
         self.record(&mut encoder, None);
-        queue.submit(Some(encoder.finish()));
+        gpu.submit(encoder.finish());
         self.count.set(self.count.get() + 1);
     }
 

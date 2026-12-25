@@ -326,7 +326,7 @@ impl Ibl {
             },
         );
 
-        gpu.queue().submit(Some(encoder.finish()));
+        gpu.submit(encoder.finish());
 
         (cube_view(&irradiance), cube_view(&specular), specular)
     }
@@ -466,7 +466,7 @@ impl Ibl {
             },
         );
 
-        gpu.queue().submit(Some(encoder.finish()));
+        gpu.submit(encoder.finish());
     }
 }
 
@@ -671,7 +671,7 @@ fn compute_brdf(gpu: &Gpu, pipeline: &wgpu::ComputePipeline) -> (wgpu::TextureVi
         let [wx, wy, _] = shader_gen::IBL_BRDF_WORKGROUP_SIZE;
         pass.dispatch_workgroups(BRDF_SIZE.div_ceil(wx), BRDF_SIZE.div_ceil(wy), 1);
     }
-    gpu.queue().submit(Some(encoder.finish()));
+    gpu.submit(encoder.finish());
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some("ibl brdf view"),
         dimension: Some(wgpu::TextureViewDimension::D2),

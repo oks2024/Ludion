@@ -3,7 +3,7 @@
 //! Two paths, per `engine-architecture.md` §3 and risk-register row 2:
 //!
 //! - `read_texture_to_image` — the **blocking** path used by lockstep / CLI rendering. A single
-//!   `device.poll(Wait)` deliberately stalls until the copy is mapped, because the answer must
+//!   [`Gpu::wait`] deliberately stalls until the copy is mapped, because the answer must
 //!   correspond to an exact frame. This is the correct, non-flaky behavior for `ludion render`.
 //! - [`StreamReadback`] — the **3-deep async** ring live streaming uses. Up to three frames'
 //!   readbacks are in flight at once (`map_async`), so no single frame stalls the render thread:
@@ -113,7 +113,7 @@ fn copy_texture_to_buffer(
     );
 }
 
-/// The blocking readback path: copy `texture` to a staging buffer, `poll(Wait)`, and return packed
+/// The blocking readback path: copy `texture` to a staging buffer, [`Gpu::wait`], and return packed
 /// texels (RGBA8 for a present target). Used by `ludion render` and any lockstep caller.
 ///
 /// # Errors
@@ -132,7 +132,7 @@ pub(crate) fn read_texture_to_image(
             label: Some("ludion-render-graph readback copy"),
         });
     copy_texture_to_buffer(&mut encoder, texture, &buffer, &layout);
-    gpu.queue.submit([encoder.finish()]);
+    gpu.submit(encoder.finish());
 
     let (tx, rx) = std::sync::mpsc::channel();
     buffer
@@ -141,8 +141,7 @@ pub(crate) fn read_texture_to_image(
             let _ = tx.send(result);
         });
     // Deliberate stall: block until the GPU finishes and the map callback fires.
-    gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
+    gpu.wait()?
         .map_err(|error| map_failure(format!("device poll failed: {error}")))?;
 
     match rx.recv() {
@@ -198,7 +197,7 @@ const SUBMIT_TRACE_REPORT_INTERVAL: u64 = 300;
 /// it names nothing on its own. These are the parts that can each independently be the spike.
 #[derive(Clone, Copy)]
 enum Segment {
-    /// `device.poll(wait)` in the ring-full stall: the blocking wait for the in-flight maps.
+    /// [`Gpu::wait`] in the ring-full stall: the blocking wait for the in-flight maps.
     StallPoll,
     /// The row-unpad memcpy of the frame that stall freed.
     StallUnpad,
@@ -659,8 +658,7 @@ impl<S> StreamReadback<S> {
     /// returns the newest. Used when the ring is full (the latency cap): one wait empties it.
     fn collect_after_stall(&mut self, gpu: &Gpu) -> Result<(S, RenderedImage), Diagnostic> {
         let watch = Watch::start(self.traced());
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
+        gpu.wait()?
             .map_err(|error| map_failure(format!("device poll failed: {error}")))?;
         self.trace_segment(Segment::StallPoll, watch);
         let watch = Watch::start(self.traced());
@@ -686,8 +684,7 @@ impl<S> StreamReadback<S> {
             .pop_front()
             .expect("collect_oldest_blocking called with no pending readback");
         let watch = Watch::start(self.traced());
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
+        gpu.wait()?
             .map_err(|error| map_failure(format!("device poll failed: {error}")))?;
         match rx.recv() {
             Ok(Ok(())) => {}
@@ -915,7 +912,7 @@ impl Gpu {
             self.stream_track(ring, slot, output_texture, encoder, stamp);
         } else {
             let watch = Watch::start(traced);
-            self.queue.submit([encoder.finish()]);
+            self.submit(encoder.finish());
             ring.trace_segment(Segment::Submit, watch);
         }
         // After the frame's own submit, so the blit samples finished pixels.
@@ -977,7 +974,7 @@ impl Gpu {
     ) {
         copy_texture_to_buffer(&mut encoder, output, &ring.buffers[slot], &ring.layout);
         let watch = Watch::start(ring.traced());
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder.finish());
         ring.trace_segment(Segment::Submit, watch);
         let (tx, rx) = std::sync::mpsc::channel();
         ring.buffers[slot]

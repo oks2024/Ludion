@@ -15,6 +15,7 @@
 //! ([`crate::graph`], [`schedule`](mod@crate::schedule)) stays backend-free.
 
 use std::borrow::Cow;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ludion_assets::cooked::{CompressedFormat, CookTarget};
@@ -25,6 +26,7 @@ use crate::graph::{PassKind, ResourceKind};
 use crate::readback::{self, Watch};
 use crate::resource::{ResourceId, TextureDesc, TextureFormat};
 use crate::schedule::{Aliasing, Schedule};
+use crate::wait::{stall_fault, stall_limit, take_over};
 
 /// A GPU context: adapter, device, queue, and the graph's pipelines.
 ///
@@ -47,23 +49,71 @@ pub struct Gpu {
     pub(crate) timestamps_supported: bool,
     /// The BC/ASTC compression features the adapter offered and the device requested.
     compression: wgpu::Features,
-    faults: Arc<Mutex<GpuFaults>>,
+    pub(crate) faults: Arc<Mutex<GpuFaults>>,
+    /// The failure [`Gpu::fail_frame`] left for this context's next check; never shared, so the
+    /// context beside this one cannot take it.
+    pub(crate) failed: Mutex<Option<Diagnostic>>,
+    /// Submits that have reported their end: the progress a long [`Gpu::wait`] sees.
+    pub(crate) finished_submits: Arc<AtomicU64>,
+    /// The wait slices without progress that make a stall; `None` waits for ever.
+    pub(crate) stall_limit: Option<u32>,
 }
 
-/// The device's uncaptured errors and its loss, filled by the callbacks [`Gpu`] installs and drained
-/// by [`Gpu::take_fault`].
+/// The device's uncaptured errors, its loss and its stall, filled by the callbacks [`Gpu`] installs
+/// and by [`Gpu::wait`], and drained by [`Gpu::take_fault`].
 #[derive(Default)]
-struct GpuFaults {
+pub(crate) struct GpuFaults {
     /// Validation / out-of-memory / internal error messages since the last take, oldest first.
-    validation: Vec<String>,
+    pub(crate) validation: Vec<String>,
     /// Messages past [`MAX_PENDING_FAULTS`], counted so a runaway loop cannot grow the sink.
     dropped: usize,
     /// Why the device was lost; once set it is never cleared.
-    lost: Option<String>,
+    pub(crate) lost: Option<String>,
+    /// Whether the GPU stopped finishing work; once set it is never cleared.
+    pub(crate) stalled: bool,
 }
 
 /// The most validation messages kept between two [`Gpu::take_fault`] calls.
 const MAX_PENDING_FAULTS: usize = 8;
+
+impl GpuFaults {
+    /// [`Gpu::take_fault`] over the sink itself.
+    pub(crate) fn take(&mut self) -> Option<Diagnostic> {
+        if let Some(reason) = &self.lost {
+            return Some(
+                Diagnostic::new(
+                    code::RENDER_DEVICE_LOST,
+                    format!("the GPU device was lost ({reason})"),
+                )
+                .with_help(
+                    "the GPU device was lost (driver reset/TDR, sleep, removed eGPU); restart the \
+                     host — recovery is not supported",
+                ),
+            );
+        }
+        if self.stalled {
+            return Some(stall_fault());
+        }
+        if self.validation.is_empty() {
+            return None;
+        }
+        let mut message = self.validation.drain(..).collect::<Vec<_>>().join("; ");
+        if self.dropped > 0 {
+            message = format!("{message}; and {} more", self.dropped);
+            self.dropped = 0;
+        }
+        Some(
+            Diagnostic::new(
+                code::RENDER_GPU_ERROR,
+                format!("the GPU rejected the renderer's work: {message}"),
+            )
+            .with_help(
+                "the renderer issued work the GPU rejected; this is an engine bug — attach the \
+                 message",
+            ),
+        )
+    }
+}
 
 /// The largest 2D texture extent the engine's device is pinned to — the WebGPU floor, so a device
 /// that has only the floor (iOS) renders what a workstation GPU does.
@@ -113,7 +163,7 @@ pub struct RenderedImage {
 }
 
 /// Locks the fault sink; a callback that panicked mid-push leaves plain strings, still usable.
-fn lock_faults(faults: &Mutex<GpuFaults>) -> MutexGuard<'_, GpuFaults> {
+pub(crate) fn lock_faults(faults: &Mutex<GpuFaults>) -> MutexGuard<'_, GpuFaults> {
     faults.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -304,10 +354,8 @@ impl Gpu {
         })?;
 
         let info = adapter.get_info();
-        ludion_core::require_gpu::assert_hardware_adapter(
-            &info.name,
-            via_fallback || info.device_type == wgpu::DeviceType::Cpu,
-        );
+        let software = via_fallback || info.device_type == wgpu::DeviceType::Cpu;
+        ludion_core::require_gpu::assert_hardware_adapter(&info.name, software);
         let timestamps_supported = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let compression = adapter.features() & COMPRESSION_FEATURES;
         let first_instance = adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE;
@@ -358,6 +406,8 @@ impl Gpu {
             timestamps_supported,
             compression,
             faults,
+            Arc::new(AtomicU64::new(0)),
+            stall_limit(software),
         ))
     }
 
@@ -372,6 +422,8 @@ impl Gpu {
         timestamps_supported: bool,
         compression: wgpu::Features,
         faults: Arc<Mutex<GpuFaults>>,
+        finished_submits: Arc<AtomicU64>,
+        stall_limit: Option<u32>,
     ) -> Gpu {
         let (gradient_pipeline, vignette_pipeline, vignette_bind_group_layout) =
             build_pipelines(&device);
@@ -400,6 +452,9 @@ impl Gpu {
             timestamps_supported,
             compression,
             faults,
+            failed: Mutex::new(None),
+            finished_submits,
+            stall_limit,
         }
     }
 
@@ -420,49 +475,21 @@ impl Gpu {
             self.timestamps_supported,
             self.compression,
             Arc::clone(&self.faults),
+            Arc::clone(&self.finished_submits),
+            self.stall_limit,
         ))
     }
 
     /// Takes the fault the device has reported, if any: a lost device (`L2011`, sticky — every later
-    /// call returns it again) or the validation / out-of-memory errors gathered since the last take,
-    /// joined (`L2010`, cleared once taken).
+    /// call returns it again), else a stalled GPU (`L2013`, sticky, see [`Gpu::wait`]), else the
+    /// validation / out-of-memory errors gathered since the last take, joined (`L2010`, cleared once
+    /// taken), else what [`Gpu::fail_frame`] left (once).
     ///
     /// Every submitting `Gpu` method calls this on entry and on exit, and a pending fault replaces
     /// the method's own result: an `L2005` readback failure is the symptom, this is the cause. Work
-    /// submitted straight through [`Gpu::device`] / [`Gpu::queue`] (the GI bake) surfaces at the next
-    /// such call.
+    /// submitted outside them ([`Gpu::submit`]) surfaces at the next such call.
     pub fn take_fault(&self) -> Option<Diagnostic> {
-        let mut faults = lock_faults(&self.faults);
-        if let Some(reason) = &faults.lost {
-            return Some(
-                Diagnostic::new(
-                    code::RENDER_DEVICE_LOST,
-                    format!("the GPU device was lost ({reason})"),
-                )
-                .with_help(
-                    "the GPU device was lost (driver reset/TDR, sleep, removed eGPU); restart the \
-                     host — recovery is not supported",
-                ),
-            );
-        }
-        if faults.validation.is_empty() {
-            return None;
-        }
-        let mut message = faults.validation.drain(..).collect::<Vec<_>>().join("; ");
-        if faults.dropped > 0 {
-            message = format!("{message}; and {} more", faults.dropped);
-            faults.dropped = 0;
-        }
-        Some(
-            Diagnostic::new(
-                code::RENDER_GPU_ERROR,
-                format!("the GPU rejected the renderer's work: {message}"),
-            )
-            .with_help(
-                "the renderer issued work the GPU rejected; this is an engine bug — attach the \
-                 message",
-            ),
-        )
+        take_over(&self.faults, &self.failed)
     }
 
     /// Runs `body` between two [`take_fault`](Gpu::take_fault) checks: a fault already pending
@@ -565,7 +592,7 @@ impl Gpu {
                     label: Some("ludion-render-graph frame"),
                 });
             self.record_passes(schedule, &frame.textures, &mut encoder, None);
-            self.queue.submit([encoder.finish()]);
+            self.submit(encoder.finish());
 
             let output_view = &frame.textures[schedule.aliasing.assignment[output.index()]];
             readback::read_texture_to_image(
@@ -801,7 +828,7 @@ impl Gpu {
                     label: Some("ludion-render-graph external frame"),
                 });
             self.record_external_passes(schedule, &frame, &mut encoder, recorder, None, None);
-            self.queue.submit([encoder.finish()]);
+            self.submit(encoder.finish());
 
             let output_view = &frame.textures[schedule.aliasing.assignment[output.index()]];
             readback::read_texture_to_image(
@@ -888,7 +915,7 @@ impl Gpu {
                     },
                 );
             }
-            self.queue.submit([encoder.finish()]);
+            self.submit(encoder.finish());
             Ok(())
         })
     }

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use ludion_core::codes::code;
 use ludion_core::console;
-use ludion_core::diagnostics::Diagnostic;
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::time::FrameIndex;
 use ludion_render_graph::{FrameSinks, Gpu, PresentOutcome, PresentTarget, StreamReadback};
 
@@ -109,7 +109,7 @@ pub struct PresentPacket {
 /// What the presenter sends back to the sim thread.
 #[derive(Debug)]
 pub enum PresenterNote {
-    /// A permanent fault (`L2007` dead surface, `L2011` lost device); the presenter has stopped presenting.
+    /// A permanent fault ([`ends_rendering`]); the presenter has stopped presenting.
     Fault(Diagnostic),
     /// The renderer's probe resolve changed.
     Probes(ProbeResolve),
@@ -124,7 +124,8 @@ pub trait PresentBackend: Send {
     /// Renders `packet` into the backend's own output, applying its settings first.
     ///
     /// # Errors
-    /// Whatever the render raises (`L2007`/`L2011` are fatal to the presenter; anything else is logged).
+    /// Whatever the render raises (what [`ends_rendering`] names is fatal to the presenter;
+    /// anything else is logged).
     fn render(&mut self, packet: &PresentPacket) -> Result<(), Diagnostic>;
     /// Presents the last rendered output; blocks at the display's rate. A no-op before the first
     /// render. Returns [`PresentOutcome::Skipped`] when nothing was presented and the call did not
@@ -146,6 +147,13 @@ pub trait PresentBackend: Send {
     fn frame_latency(&self) -> Option<u32> {
         None
     }
+
+    /// Whether the GPU under this backend stalled: its surface is then never released, because
+    /// releasing one waits for the GPU without a limit.
+    fn stalled(&self) -> bool {
+        false
+    }
+
     /// The meshes the backend's renderer draws nothing for.
     fn refused_meshes(&self) -> Vec<RefusedMesh> {
         Vec::new()
@@ -197,7 +205,14 @@ impl Presenter {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
                 .name("ludion-presenter".to_owned())
-                .spawn(move || run_loop(&shared, backend, &notes_tx, trace, look.as_deref()))
+                .spawn(move || {
+                    let mut backend = backend;
+                    run_loop(&shared, backend.as_mut(), &notes_tx, trace, look.as_deref());
+                    // Leaked: the process is on its way out, and the release would hang it.
+                    if backend.stalled() {
+                        std::mem::forget(backend);
+                    }
+                })
                 .expect("spawning the presenter thread")
         };
         Presenter {
@@ -244,9 +259,22 @@ impl Drop for Presenter {
     }
 }
 
-/// The diagnostics that end presenting: a dead surface, a rejected GPU, a lost device.
-fn is_fatal(diag: &Diagnostic) -> bool {
-    diag.code == code::WINDOW_PRESENTATION_UNAVAILABLE || diag.code == code::RENDER_DEVICE_LOST
+/// Whether a failure with the code `fault` ends the rendering for good: a dead window surface
+/// (`L2007`), a lost device (`L2011`) or a stalled GPU (`L2013`).
+///
+/// # Example
+/// ```
+/// use ludion_core::codes::code;
+/// assert!(ludion_renderer::ends_rendering(code::RENDER_GPU_STALLED));
+/// assert!(!ludion_renderer::ends_rendering(code::RENDER_READBACK_FAILED));
+/// ```
+pub fn ends_rendering(fault: DiagnosticCode) -> bool {
+    [
+        code::WINDOW_PRESENTATION_UNAVAILABLE,
+        code::RENDER_DEVICE_LOST,
+        code::RENDER_GPU_STALLED,
+    ]
+    .contains(&fault)
 }
 
 /// The presenter loop — the renderer crate's one wall-clock site, reading `Instant::now` only to
@@ -254,7 +282,7 @@ fn is_fatal(diag: &Diagnostic) -> bool {
 #[allow(clippy::disallowed_methods)]
 fn run_loop(
     shared: &Shared,
-    mut backend: Box<dyn PresentBackend>,
+    backend: &mut dyn PresentBackend,
     notes: &Sender<PresenterNote>,
     mut trace: Option<PresentTrace>,
     look: Option<&LookMotion>,
@@ -512,7 +540,7 @@ fn report(
     last_error: &mut Option<String>,
     diag: Diagnostic,
 ) -> bool {
-    if is_fatal(&diag) {
+    if ends_rendering(diag.code) {
         let _ = notes.send(PresenterNote::Fault(diag));
         return true;
     }
@@ -738,6 +766,10 @@ impl WindowBackend {
 }
 
 impl PresentBackend for WindowBackend {
+    fn stalled(&self) -> bool {
+        self.renderer.gpu().stall().is_some()
+    }
+
     fn render(&mut self, packet: &PresentPacket) -> Result<(), Diagnostic> {
         self.apply(&packet.settings);
         if self.ring.is_none() || self.ring_size != Some(packet.size) {
@@ -793,6 +825,7 @@ impl PresentBackend for WindowBackend {
 #[allow(clippy::disallowed_methods)] // tests stamp ticks on the wall clock
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use crate::scene::{MeshInstance, MeshShape};
     use ludion_core::ids::EntityId;
@@ -1333,10 +1366,19 @@ mod tests {
 
     #[test]
     fn a_fatal_render_error_is_a_fault_note_and_presenting_stops() {
-        struct Dying(Arc<Mutex<Log>>);
+        assert_presenter_ends_on(code::RENDER_DEVICE_LOST);
+    }
+
+    #[test]
+    fn a_stalled_gpu_ends_the_presenter() {
+        assert_presenter_ends_on(code::RENDER_GPU_STALLED);
+    }
+
+    fn assert_presenter_ends_on(fatal: DiagnosticCode) {
+        struct Dying(Arc<Mutex<Log>>, DiagnosticCode);
         impl PresentBackend for Dying {
             fn render(&mut self, _: &PresentPacket) -> Result<(), Diagnostic> {
-                Err(Diagnostic::new(code::RENDER_DEVICE_LOST, "lost"))
+                Err(Diagnostic::new(self.1, "gone"))
             }
             fn present(&mut self) -> Result<PresentOutcome, Diagnostic> {
                 self.0.lock().unwrap().presents += 1;
@@ -1353,15 +1395,61 @@ mod tests {
             }
         }
         let log = Arc::new(Mutex::new(Log::default()));
-        let presenter = Presenter::spawn(Box::new(Dying(Arc::clone(&log))), None);
+        let presenter = Presenter::spawn(Box::new(Dying(Arc::clone(&log), fatal)), None);
         presenter.publish(packet(0));
         let mut notes = Vec::new();
         until("a fault note", || {
             notes.extend(presenter.take_notes());
             !notes.is_empty()
         });
-        assert!(matches!(&notes[0], PresenterNote::Fault(d) if d.code == code::RENDER_DEVICE_LOST));
+        assert!(matches!(&notes[0], PresenterNote::Fault(d) if d.code == fatal));
         assert_eq!(log.lock().unwrap().presents, 0);
+    }
+
+    #[test]
+    fn only_a_stalled_backend_is_kept_at_close() {
+        struct Held {
+            stalled: bool,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+        impl PresentBackend for Held {
+            fn render(&mut self, _: &PresentPacket) -> Result<(), Diagnostic> {
+                Ok(())
+            }
+            fn present(&mut self) -> Result<PresentOutcome, Diagnostic> {
+                Ok(PresentOutcome::Presented)
+            }
+            fn probe_resolve(&self) -> Option<ProbeResolve> {
+                None
+            }
+            fn reload_shader(&mut self, _: &str, _: String) -> Result<u64, Diagnostic> {
+                Ok(0)
+            }
+            fn idle(&self) -> bool {
+                false
+            }
+            fn stalled(&self) -> bool {
+                self.stalled
+            }
+        }
+        for stalled in [false, true] {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let backend = Held {
+                stalled,
+                dropped: Arc::clone(&dropped),
+            };
+            drop(Presenter::spawn(Box::new(backend), None));
+            assert_eq!(
+                dropped.load(Ordering::Acquire),
+                !stalled,
+                "stalled: {stalled}"
+            );
+        }
     }
 
     #[test]

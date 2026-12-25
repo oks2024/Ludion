@@ -804,9 +804,9 @@ struct EgressState {
     /// never on the wire client's schedule — the present shares no slot with the stream and waits on
     /// nothing.
     last_presented: Option<FrameIndex>,
-    /// Set once a render reports no GPU adapter (`L2003`), a lost device (`L2011`) or a dead window
-    /// surface (`L2007`); suppresses further render attempts until a new frame subscription opens,
-    /// so a dead GPU is not re-extracted every pass.
+    /// Set once a render reports no GPU adapter (`L2003`), a lost device (`L2011`), a stalled GPU
+    /// (`L2013`) or a dead window surface (`L2007`); suppresses further render attempts until a new
+    /// frame subscription opens, so a dead GPU is not re-extracted every pass.
     gpu_unavailable: bool,
     /// The `frames_opened` epoch last observed — a change means a new frame subscription opened, which
     /// clears [`gpu_unavailable`](EgressState::gpu_unavailable) so the adapter is retried.
@@ -847,8 +847,8 @@ fn observe_frames_epoch(state: &mut EgressState, epoch: u64) {
 /// the top of [`emit_egress`], so [`plan_egress`] is a pure function of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EgressInput {
-    /// A latched missing adapter, lost device or dead surface: nothing may be rendered until a new
-    /// frame subscription retries it.
+    /// A latched missing adapter, lost or stalled device, or dead surface: nothing may be rendered
+    /// until a new frame subscription retries it.
     gpu_unavailable: bool,
     /// Somebody wants the *streamed* image — a `frames` subscriber, or the armed profiler, which
     /// measures only frames that are actually produced.
@@ -959,8 +959,8 @@ fn discard_undeliverable_events(engine: &mut Engine, has_transport: bool) {
 /// subscriber nor its slot — so a window keeps redrawing while a wedged wire client waits, and a
 /// windowed host with nobody subscribed pays no sim-side render and no readback at all.
 ///
-/// A lost device (`L2011`) or a dead window surface (`L2007`) latches the same no-render state and
-/// is printed here, then reported once to an armed host ([`Engine::arm_render_fault_notify`]),
+/// A lost device (`L2011`), a stalled GPU (`L2013`) or a dead window surface (`L2007`) latches the
+/// same no-render state and is printed here, then reported once to an armed host ([`Engine::arm_render_fault_notify`]),
 /// which ends the session; the sim never ends itself.
 ///
 /// Any render failure but a missing GPU — a missing texture (`L1101`), a bad extract — is *loud*:
@@ -1100,11 +1100,11 @@ fn absorb_render_failure(engine: &mut Engine, state: &mut EgressState, diag: Dia
         state.gpu_unavailable = true;
         return;
     }
-    // A lost device (`L2011`) or a dead window surface (`L2007`) never recovers: latch no-render so
-    // the dead GPU is not re-extracted every pass, and tell an armed host once. The session keeps
-    // simulating; ending it is the window host's call, never the sim thread's.
-    let fatal =
-        diag.code == code::RENDER_DEVICE_LOST || diag.code == code::WINDOW_PRESENTATION_UNAVAILABLE;
+    // A lost or stalled device (`L2011`, `L2013`) or a dead window surface (`L2007`) never
+    // recovers: latch no-render so the dead GPU is not re-extracted every pass, and tell an armed
+    // host once. The session keeps simulating; ending it is the window host's call, never the sim
+    // thread's.
+    let fatal = ludion_renderer::ends_rendering(diag.code);
     if fatal {
         state.gpu_unavailable = true;
     }
@@ -1867,6 +1867,11 @@ mod tests {
     #[test]
     fn a_lost_device_latches_no_render_and_reports_once() {
         assert_fatal(fault(code::RENDER_DEVICE_LOST));
+    }
+
+    #[test]
+    fn a_stalled_gpu_latches_no_render_and_reports_once() {
+        assert_fatal(fault(code::RENDER_GPU_STALLED));
     }
 
     #[test]

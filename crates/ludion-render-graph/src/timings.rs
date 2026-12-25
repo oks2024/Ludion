@@ -259,10 +259,9 @@ impl Gpu {
                 );
             }
         }
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder.finish());
         // Metal has not written the last pass's end stamp until the frame's command buffer completes.
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
+        self.wait()?
             .map_err(|error| timing_failure(format!("device poll failed: {error}")))?;
 
         let mut resolve = self
@@ -278,7 +277,7 @@ impl Gpu {
             0,
             u64::from(query_count) * QUERY_BYTES,
         );
-        self.queue.submit([resolve.finish()]);
+        self.submit(resolve.finish());
 
         let (tx, rx) = std::sync::mpsc::channel();
         map_buffer
@@ -286,8 +285,7 @@ impl Gpu {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
+        self.wait()?
             .map_err(|error| timing_failure(format!("device poll failed: {error}")))?;
         match rx.recv() {
             Ok(Ok(())) => {}

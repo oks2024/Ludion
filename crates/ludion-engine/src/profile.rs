@@ -1547,7 +1547,7 @@ fn profile_gpu(
 /// # Errors
 /// `L4007` if a system panics on one of its ticks, `L4023` if one does not run, `L1101`/`L2101`…
 /// if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
-/// `L2011` if the device is lost while a frame is awaited.
+/// `L2011` if the device is lost while a frame is awaited, `L2013` if the GPU stops finishing work.
 ///
 /// # Example
 /// ```no_run

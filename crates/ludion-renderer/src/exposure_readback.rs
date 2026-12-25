@@ -7,6 +7,8 @@
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use ludion_render_graph::Gpu;
+
 /// One metered frame's verdict, as the `exposure_meter` pass wrote it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeterReading {
@@ -157,13 +159,14 @@ impl MeterRing {
 
     /// Drains the finished samples in filing order. With `wait`, blocks until every filed sample
     /// has finished; without, takes only those the GPU already completed.
-    pub(crate) fn collect(&mut self, device: &wgpu::Device, wait: bool) -> Vec<MeterReading> {
+    pub(crate) fn collect(&mut self, gpu: &Gpu, wait: bool) -> Vec<MeterReading> {
         self.map_encoded();
-        let _ = device.poll(if wait {
-            wgpu::PollType::wait_indefinitely()
+        // A failed or stalled wait returns what is there; a stall is sticky and fails the next render.
+        if wait {
+            let _ = gpu.wait();
         } else {
-            wgpu::PollType::Poll
-        });
+            let _ = gpu.device().poll(wgpu::PollType::Poll);
+        }
         let mut out: Vec<(u64, MeterReading)> = Vec::new();
         for slot in &mut self.slots {
             let State::Mapping(meta, rx) = std::mem::replace(&mut slot.state, State::Free) else {

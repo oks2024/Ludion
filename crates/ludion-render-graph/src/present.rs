@@ -339,7 +339,7 @@ impl PresentTarget {
         );
         self.blit
             .draw(&mut encoder, &view, Some((&bind_group, rect)));
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder.finish());
         gpu.queue.present(surface_texture);
         Ok(PresentOutcome::Presented)
     }

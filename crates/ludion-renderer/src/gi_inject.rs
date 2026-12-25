@@ -612,7 +612,7 @@ impl GiInject {
             });
             self.dispatch(&mut compute, &frame, &bind);
         }
-        gpu.queue().submit(Some(encoder.finish()));
+        gpu.submit(encoder.finish());
 
         read_probe_texture(gpu, &texture)
     }

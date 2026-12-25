@@ -188,7 +188,7 @@ impl<S> PassTimingRing<S> {
                     label: Some("ludion-render-graph pass timing resolve"),
                 });
             self.record_resolve(&mut encoder, slot, queries);
-            gpu.queue.submit([encoder.finish()]);
+            gpu.submit(encoder.finish());
             let (tx, rx) = std::sync::mpsc::channel();
             self.slots[slot]
                 .map

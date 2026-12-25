@@ -7679,10 +7679,10 @@ impl Engine {
         self.shutdown_notify = Some(notify);
     }
 
-    /// Arms the host channel a fatal render fault is reported on: a lost device (`L2011`) or a dead
-    /// window surface (`L2007`). The live loop stops rendering, prints the fault and reports it
-    /// once, so the host can end the session; the host does not print it. A host installs this
-    /// before the engine moves onto the sim thread.
+    /// Arms the host channel a fatal render fault is reported on: a lost device (`L2011`), a stalled
+    /// GPU (`L2013`) or a dead window surface (`L2007`). The live loop stops rendering, prints the
+    /// fault and reports it once, so the host can end the session; the host does not print it. A
+    /// host installs this before the engine moves onto the sim thread.
     pub fn arm_render_fault_notify(&mut self, notify: crossbeam_channel::Sender<Diagnostic>) {
         self.render_fault_notify = Some(notify);
     }
@@ -7958,8 +7958,8 @@ impl Engine {
     ///
     /// # Errors
     /// `L2003`/`L2004` if no GPU is available; a collapsed extract diagnostic (`L1101`/`L2101`…) if the
-    /// world cannot be extracted; `L2005` on a readback failure. A dead window surface (`L2007`) or
-    /// lost device (`L2011`) on the presenter arrives through
+    /// world cannot be extracted; `L2005` on a readback failure. A dead window surface (`L2007`), a
+    /// lost device (`L2011`) or a stalled GPU (`L2013`) on the presenter arrives through
     /// [`take_queued_render_fault`](Engine::take_queued_render_fault).
     ///
     /// While the live profiler is armed this also times the two host spans of the frame

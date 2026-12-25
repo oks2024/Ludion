@@ -640,8 +640,8 @@ fn is_temp_name(name: &str) -> bool {
 /// with tight rows (the layout of a stored entry).
 ///
 /// # Errors
-/// A GPU fault (`L2010` / `L2011`), or `L2005`-class failure to poll or map the readback: a fault
-/// the device reported is the cause and wins.
+/// A GPU fault (`L2010` / `L2011`), a stalled GPU (`L2013`), or `L2005`-class failure to poll or map
+/// the readback: a fault the device reported is the cause and wins.
 pub(crate) fn read_slot(
     gpu: &Gpu,
     array: &wgpu::Texture,
@@ -677,12 +677,12 @@ pub(crate) fn read_slot(
                     depth_or_array_layers: 6,
                 },
             );
-            gpu.queue().submit(Some(encoder.finish()));
+            gpu.submit(encoder.finish());
             let (tx, rx) = std::sync::mpsc::channel();
             buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-            let poll = device.poll(wgpu::PollType::wait_indefinitely());
+            let poll = gpu.wait()?;
             let mapped = match poll {
                 Ok(_) => rx
                     .recv()

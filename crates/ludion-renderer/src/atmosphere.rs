@@ -134,7 +134,7 @@ impl Atmosphere {
                 1,
             );
         }
-        gpu.queue().submit(Some(encoder.finish()));
+        gpu.submit(encoder.finish());
 
         let sky_view = SkyView::new(device, [&transmittance, &multiscatter], &sampler);
         let bind_group = sky_group(device, layout, [&transmittance, sky_view.view()], &sampler);

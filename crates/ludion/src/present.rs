@@ -123,8 +123,8 @@ impl StopTimer {
 ///
 /// A window or surface that could not be created is `L2007`; no adapter that can present to the
 /// surface is `L2003`/`L2004`; whatever `Server::bind` returns if the address is taken or
-/// malformed. A device lost (`L2011`) or a surface that dies (`L2007`) once the game is running
-/// ends it the same graceful way: the diagnostic is printed and the exit code is
+/// malformed. A device lost (`L2011`), a GPU that stalls (`L2013`) or a surface that dies (`L2007`)
+/// once the game is running ends it the same graceful way: the diagnostic is printed and the exit code is
 /// [`ExitCode::FAILURE`].
 pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowRole) -> ExitCode {
     let event_loop = match EventLoop::<HostEvent>::with_user_event().build() {
