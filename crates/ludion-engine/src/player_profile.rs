@@ -652,8 +652,99 @@ pub(crate) struct SaveWording<'a> {
     pub retry_write: &'a str,
 }
 
-/// [`settle_backup`] at [`BackupAt::Write`], then writes `bytes` over `path` crash-durably. A
-/// failure is returned as its diagnostic's message and help.
+pub(crate) fn is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// A rename over the target that failed.
+pub(crate) struct CommitFailed {
+    pub error: io::Error,
+    /// The file the backup had moved is under its own name again.
+    pub put_back: bool,
+}
+
+/// [`commit`] after the backup step answered `backup`. When it fails and that backup had taken the
+/// file away, the file is moved back, unless something stands at `path` by then.
+pub(crate) fn commit_or_put_back(
+    staged: ludion_core::atomic::Staged,
+    path: &Path,
+    backup: Option<&str>,
+) -> Result<(), CommitFailed> {
+    // A copy, or one that already stood there, leaves the file in place.
+    let moved = backup.filter(|_| is_absent(path));
+    commit(staged, path).map_err(|error| CommitFailed {
+        error,
+        put_back: moved.is_some_and(|name| {
+            crate::run_save::put_back(&path.with_file_name(name), path).is_ok()
+        }),
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs on the target between the backup and the rename over it, so a test can make that
+    /// rename fail.
+    pub(crate) static BEFORE_COMMIT: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// [`Staged::commit`](ludion_core::atomic::Staged::commit) of the write staged for `path`.
+#[cfg_attr(not(test), expect(unused_variables))]
+pub(crate) fn commit(staged: ludion_core::atomic::Staged, path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_COMMIT.get() {
+        hook(path);
+    }
+    staged.commit()
+}
+
+/// The hooks of [`BEFORE_COMMIT`].
+#[cfg(test)]
+pub(crate) mod rename_fails {
+    use std::path::Path;
+
+    fn siblings(path: &Path, part: &str) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|found| found.to_string_lossy().contains(part))
+            .collect()
+    }
+
+    /// The staged bytes are gone, so the rename finds nothing.
+    pub(crate) fn plainly(path: &Path) {
+        for temp in siblings(path, ".tmp") {
+            std::fs::remove_file(temp).unwrap();
+        }
+    }
+
+    /// [`plainly`], and another program writes the path first.
+    pub(crate) fn after_a_file_arrived(path: &Path) {
+        plainly(path);
+        std::fs::write(path, b"arrived").unwrap();
+    }
+
+    /// [`plainly`], and the backup is gone, so it cannot be put back.
+    pub(crate) fn after_the_backup_went(path: &Path) {
+        plainly(path);
+        for backup in siblings(path, ".bak.") {
+            std::fs::remove_file(backup).unwrap();
+        }
+    }
+
+    /// Runs `write` with `hook` at its commit.
+    pub(crate) fn during<T>(hook: fn(&Path), write: impl FnOnce() -> T) -> T {
+        super::BEFORE_COMMIT.set(Some(hook));
+        let made = write();
+        super::BEFORE_COMMIT.set(None);
+        made
+    }
+}
+
+/// Writes `bytes` over `path` crash-durably, after [`settle_backup`] at [`BackupAt::Write`].
+/// The new file is on disk before anything moves, so a write that cannot be made leaves the old
+/// one in place, and a rename that fails after the backup puts it back. A failure is returned
+/// as its diagnostic's message and help.
 pub(crate) fn write_player_file(
     path: &Path,
     pending: &mut Option<BackupMode>,
@@ -667,6 +758,20 @@ pub(crate) fn write_player_file(
         untouched,
         retry_write,
     } = wording;
+    let failed = |error: io::Error, previous: String| {
+        (
+            format!(
+                "the {what} could not be written to `{}`: {error}",
+                path.display()
+            ),
+            format!("{previous}{retry_write}"),
+        )
+    };
+    let due = *pending;
+    let staged = match ludion_core::atomic::stage_durable(path, bytes.as_ref()) {
+        Ok(staged) => staged,
+        Err(error) => return Some(failed(error, (*untouched).to_string())),
+    };
     match settle_backup(path, pending, BackupAt::Write) {
         Err(error) => Some((
             format!(
@@ -679,21 +784,23 @@ pub(crate) fn write_player_file(
                 error.blocked.display()
             ),
         )),
-        Ok(backup) => ludion_core::atomic::write_durable(path, bytes.as_ref())
-            .err()
-            .map(|error| {
-                let previous = match backup {
+        Ok(backup) => {
+            let Err(CommitFailed { error, put_back }) =
+                commit_or_put_back(staged, path, backup.as_deref())
+            else {
+                return None;
+            };
+            let previous = if put_back {
+                *pending = due;
+                "the previous file is still in place".to_string()
+            } else {
+                match backup {
                     Some(backup) => format!("the previous file is kept as `{backup}`"),
                     None => (*untouched).to_string(),
-                };
-                (
-                    format!(
-                        "the {what} could not be written to `{}`: {error}",
-                        path.display()
-                    ),
-                    format!("{previous}{retry_write}"),
-                )
-            }),
+                }
+            };
+            Some(failed(error, previous))
+        }
     }
 }
 
@@ -1142,5 +1249,63 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write(path: &Path, pending: &mut Option<BackupMode>) -> Option<(String, String)> {
+        let wording = SaveWording {
+            what: "player profile",
+            was: "it was",
+            retry_backup: "retry",
+            untouched: "a whole save stays on disk",
+            retry_write: "; retry",
+        };
+        write_player_file(path, pending, b"NEW", &wording)
+    }
+
+    #[test]
+    fn a_rename_that_fails_after_a_backup_puts_the_file_back() {
+        let (file, backup) = old_save("put-back");
+        let mut pending = Some(BackupMode::Move);
+
+        let failure = rename_fails::during(rename_fails::plainly, || write(&file, &mut pending));
+
+        let (_, help) = failure.expect("the write failed");
+        assert_eq!(std::fs::read(&file).unwrap(), b"OLD");
+        assert!(!backup.exists());
+        assert_eq!(pending, Some(BackupMode::Move), "due again");
+        assert!(help.contains("still in place"), "{help}");
+
+        assert_eq!(write(&file, &mut pending), None);
+        assert_eq!(std::fs::read(&file).unwrap(), b"NEW");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
+    }
+
+    #[test]
+    fn a_file_that_appeared_before_the_put_back_is_not_replaced() {
+        let (file, backup) = old_save("put-back-arrived");
+        let mut pending = Some(BackupMode::Move);
+
+        let failure = rename_fails::during(rename_fails::after_a_file_arrived, || {
+            write(&file, &mut pending)
+        });
+
+        let (_, help) = failure.expect("the write failed");
+        assert_eq!(std::fs::read(&file).unwrap(), b"arrived");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
+        assert!(help.contains("profile.yaml.bak."), "{help}");
+    }
+
+    #[test]
+    fn a_put_back_that_fails_names_the_backup() {
+        let (file, _) = old_save("put-back-gone");
+        let mut pending = Some(BackupMode::Move);
+
+        let failure = rename_fails::during(rename_fails::after_the_backup_went, || {
+            write(&file, &mut pending)
+        });
+
+        let (_, help) = failure.expect("the write failed");
+        assert!(!file.exists());
+        assert!(help.contains("profile.yaml.bak."), "{help}");
     }
 }

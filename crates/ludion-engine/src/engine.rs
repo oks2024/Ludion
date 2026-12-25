@@ -84,7 +84,7 @@ use crate::load_observer::{FrameLoadObserver, LoadObserver, LoadPhase};
 use crate::perf_live::{LivePerf, ProfileWindowData, Span};
 use crate::player_profile::{
     BackupAt, BackupMode, ProfileKind, ProfileLoad, ProfileSaveEntry, SaveWording, backup_file,
-    settle_backup, write_player_file,
+    commit_or_put_back, settle_backup, write_player_file,
 };
 use crate::probe_bake::{
     ProbeBake, ProbeBakeReport, ProbeCoverage, ProbeCoverageEntry, ProbeOutcome, ProbeRefreeze,
@@ -3582,6 +3582,15 @@ impl Engine {
                 return false;
             }
         };
+        // The new file is on disk before the old one moves.
+        let (staged, hash) = match crate::run_save::stage(path, &info, snapshot) {
+            Ok(staged) => staged,
+            Err(message) => {
+                self.run_save_failed(message);
+                return false;
+            }
+        };
+        let before = (*mark, *known);
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
         let backup = match settle_backup(path, &mut wanted, BackupAt::Write) {
             Ok(backup) => backup,
@@ -3606,14 +3615,28 @@ impl Engine {
         if backup.is_some() {
             *known = None;
         }
-        let message = match crate::run_save::write(path, &info, snapshot) {
-            Ok(hash) => {
+        let failed = match commit_or_put_back(staged, path, backup.as_deref()) {
+            Ok(()) => {
                 *pending = Some(info);
                 *known = Some(hash);
                 return true;
             }
-            Err(message) => message,
+            Err(failed) => failed,
         };
+        let message = crate::run_save::write_failed(path, &failed.error);
+        if failed.put_back {
+            (*mark, *known) = before;
+            self.report_run_save_failure(
+                message,
+                "the run continues and the previous file is still in place; the next `suspend()` \
+                 retries; check the save location is writable",
+            );
+            return false;
+        }
+        // Only the directory sync failed: the file there is ours, not a stranger's to back up.
+        if std::fs::read(path).is_ok_and(|bytes| ludion_assets::content_hash(&bytes) == hash) {
+            *known = Some(hash);
+        }
         match backup {
             Some(backup) => {
                 *pending = None;

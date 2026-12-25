@@ -216,17 +216,20 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   injected input are cleared (the next key-down is a fresh press edge), the file is deleted and
   `pending()` is `None`: one suspend gives one resume. The file is renamed to
   `suspend.json.resuming` before the restore, so a failed delete cannot give a second resume. If
-  what was renamed is not what was read (a synced folder replaced it), it goes back, never over
-  another file, and the resume is refused; `resume()` again loads it. A `.resuming` found at a
-  persisting boot is kept as `suspend.json.resuming.bak.<hash>`, with an `L1401`: a resume did not
-  finish, its file could not be deleted afterwards, a run that changed mid-resume could not go back, or
+  what was renamed is not what was read (a synced folder replaced it), it goes back, not over a file
+  there (without hard links, checked just before the rename), and the resume is refused; `resume()`
+  again loads it. A `.resuming` found at a persisting boot is kept as
+  `suspend.json.resuming.bak.<hash>`, with an `L1401`: a resume did not finish, its
+  file could not be deleted afterwards, a run that changed mid-resume could not go back, or
   another copy of the game is resuming now. The host's run state (paused, stepping) and speed are kept, so a
   resume inside `sim.step` still ends after its ticks. A shutdown or scene switch requested in the same frame as a resume is
   dropped with the title world. Music and loops stop as on any rebuild; the game restarts them.
 - **Persistence:** only a live host (`persist_profile`) reads, writes or deletes; a test or replay
   logs each request in `Engine::run_save_log` and a non-persisting resume changes nothing. A failed
-  write or delete is `L1400` and the run continues; when the write fails after a backup, the
-  previous file is only in the backup and `pending()` is `None`.
+  write or delete is `L1400` and the run continues. The new file is written in full before the old
+  one moves, so a write that cannot be made leaves the old file in place. When the last rename
+  fails after a backup, the old file is put back under its name. Only if that fails too, or another
+  file has appeared there, is it in the backup alone, and `pending()` is `None`.
 - **Profile:** the resume installs the snapshot's profile (the restore rule), so do not write the
   profile between a suspend and its resume; `discard()` when a new run starts.
 

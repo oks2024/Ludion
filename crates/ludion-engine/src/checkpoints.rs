@@ -29,7 +29,10 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
-use crate::player_profile::{BackupAt, BackupMode, backup_at_load, settle_backup};
+use crate::player_profile::{
+    BackupAt, BackupMode, CommitFailed, backup_at_load, commit_or_put_back, is_absent,
+    settle_backup,
+};
 use crate::restore_observer::RestorePhase;
 use crate::run_save::{BuildStamp, FormatProbe};
 use crate::snapshot::{DriftPolicy, StructuredSnapshot};
@@ -644,19 +647,16 @@ fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: boo
     text
 }
 
-/// Writes the envelope text crash-durably; the error is the `L4208` message.
-fn write(save_root: &Path, target: &DiskTarget, slot: &str, text: String) -> Result<(), String> {
-    let path = target.path(save_root);
-    ludion_core::atomic::write_durable(&path, text).map_err(|e| {
-        let subject = match target {
-            DiskTarget::Continue => format!("checkpoint `{slot}`"),
-            DiskTarget::File(_) => target.label(),
-        };
-        format!(
-            "{subject} could not be written to `{}`: {e}",
-            path.display()
-        )
-    })
+/// The `L4208` message of a write that failed.
+fn write_failed(target: &DiskTarget, slot: &str, path: &Path, error: &std::io::Error) -> String {
+    let subject = match target {
+        DiskTarget::Continue => format!("checkpoint `{slot}`"),
+        DiskTarget::File(_) => target.label(),
+    };
+    format!(
+        "{subject} could not be written to `{}`: {error}",
+        path.display()
+    )
 }
 
 /// Deletes a disk file; a missing one is success, any other error is the `L4208` message.
@@ -1542,6 +1542,16 @@ impl Engine {
                 .is_none_or(|row| row.refusal.is_some())
                 .then_some(BackupMode::Move),
         });
+        // The new file is on disk before the old one moves.
+        let staged = match ludion_core::atomic::stage_durable(&path, text) {
+            Ok(staged) => staged,
+            Err(error) => {
+                let message = write_failed(target, &slot.info.name, &path, &error);
+                self.disk_write_failed(target, message);
+                return false;
+            }
+        };
+        let due = pending;
         let backup = match settle_backup(&path, &mut pending, BackupAt::Write) {
             Ok(backup) => backup,
             Err(error) => {
@@ -1557,24 +1567,44 @@ impl Engine {
         if let (DiskTarget::Continue, Some(state)) = (target, self.checkpoints.as_mut()) {
             state.disk_backup = pending;
         }
-        if let Err(message) = write(self.save_root(), target, &slot.info.name, text) {
-            match backup {
-                // The refused file has moved to its backup, so its row describes nothing.
-                Some(backup) => {
-                    if let DiskTarget::File(name) = target {
-                        self.remove_file_row(name);
-                    }
-                    let help = format!(
-                        "the previous file was moved to `{backup}`; check the save location is \
-                         writable"
-                    );
-                    self.report_write_failure(message, help);
-                }
-                None => self.disk_write_failed(target, message),
+        let Err(CommitFailed { error, put_back }) =
+            commit_or_put_back(staged, &path, backup.as_deref())
+        else {
+            return true;
+        };
+        let message = write_failed(target, &slot.info.name, &path, &error);
+        if put_back {
+            // As before the request: the row, `disk()`, and what was due.
+            if let (DiskTarget::Continue, Some(state)) = (target, self.checkpoints.as_mut()) {
+                state.disk_backup = due;
             }
+            let help = "the previous file is still in place; check the save location is writable";
+            self.report_write_failure(message, help.to_string());
             return false;
         }
-        true
+        // A menu would offer a Continue that fails.
+        if let DiskTarget::Continue = target
+            && !self.is_playback()
+            && is_absent(&path)
+            && let Some(state) = self.checkpoints.as_mut()
+        {
+            state.disk = None;
+        }
+        match backup {
+            // The refused file has moved to its backup, so its row describes nothing.
+            Some(backup) => {
+                if let DiskTarget::File(name) = target {
+                    self.remove_file_row(name);
+                }
+                let help = format!(
+                    "the previous file was moved to `{backup}`; check the save location is \
+                     writable"
+                );
+                self.report_write_failure(message, help);
+            }
+            None => self.disk_write_failed(target, message),
+        }
+        false
     }
 
     /// Writes held slot `name` to the disk slot (a persisting host only) and updates `disk`.
@@ -2441,6 +2471,8 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Engine;
+    use crate::player_profile::rename_fails;
 
     #[test]
     fn names_validate() {
@@ -2530,7 +2562,7 @@ mod tests {
         let (root, path) = temp_root("round");
         let held = slot();
         let text = encode(&held, &document(&held), &stamp("0.1.0"), "", false);
-        write(&root, &DiskTarget::Continue, &held.info.name, text).unwrap();
+        ludion_core::atomic::write_durable(&path, text).unwrap();
         let found = read(&root, "0.1.0").ok().flatten().unwrap().slot;
         assert_eq!(found.info, held.info);
         assert_eq!(document(&found), document(&held));
@@ -2700,5 +2732,96 @@ entities:
             assert_eq!(error.code, code::CHECKPOINT_CONFIG_INVALID);
         }
         assert!(CheckpointConfig { max_slots: 64 }.validate().is_ok());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ludion-checkpoint-rename-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn persisting(dir: &Path) -> Engine {
+        let mut engine = Engine::builder()
+            .project_root(dir)
+            .checkpoints(CheckpointConfig::default())
+            .persist_profile()
+            .build()
+            .unwrap();
+        engine
+            .load_inline_scene("format: 1\nentities: []\n")
+            .unwrap();
+        ask(&mut engine, |c| c.capture("a"));
+        engine
+    }
+
+    fn ask(engine: &mut Engine, request: impl FnOnce(&mut Checkpoints)) {
+        request(engine.world_mut().resource_mut::<Checkpoints>().unwrap());
+        engine.advance_live();
+    }
+
+    fn resource(engine: &Engine) -> &Checkpoints {
+        engine.world().resource::<Checkpoints>().unwrap()
+    }
+
+    /// The contents of the backups beside `path`.
+    fn backups(path: &Path) -> Vec<Vec<u8>> {
+        let mut found: Vec<Vec<u8>> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|found| found.to_string_lossy().contains(".bak."))
+            .map(|found| std::fs::read(found).unwrap())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn arrived(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"synced in").unwrap();
+    }
+
+    #[test]
+    fn a_disk_slot_rename_that_fails_puts_the_file_back() {
+        let dir = scratch("slot");
+        let path = dir.join("save/checkpoint.json");
+        arrived(&path);
+        // A backup blocked at the start is still due at the first persist.
+        let hash = ludion_assets::content_hash(b"synced in");
+        let block = path.with_file_name(format!("checkpoint.json.bak.{hash:016x}"));
+        std::fs::create_dir(&block).unwrap();
+        let mut engine = persisting(&dir);
+        std::fs::remove_dir(&block).unwrap();
+
+        rename_fails::during(rename_fails::plainly, || {
+            ask(&mut engine, |c| c.persist("a"));
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), b"synced in");
+        assert!(backups(&path).is_empty());
+        let error = resource(&engine).disk_error().expect("the failed write");
+        assert!(format!("{error:?}").contains("still in place"), "{error:?}");
+
+        ask(&mut engine, |c| c.persist("a"));
+        assert_eq!(backups(&path), [b"synced in".to_vec()]);
+    }
+
+    #[test]
+    fn a_named_file_rename_that_fails_puts_the_file_back() {
+        let dir = scratch("named");
+        let path = dir.join("save/checkpoints/one.json");
+        let mut engine = persisting(&dir);
+        ask(&mut engine, |c| c.persist_file("one", "one"));
+        std::fs::write(&path, b"synced in").unwrap();
+        ask(&mut engine, |c| c.load_file("one"));
+        assert!(resource(&engine).file("one").is_none(), "refused and moved");
+        std::fs::write(&path, b"synced in again").unwrap();
+
+        rename_fails::during(rename_fails::plainly, || {
+            ask(&mut engine, |c| c.persist_file("one", "one"));
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), b"synced in again");
+        assert_eq!(backups(&path), [b"synced in".to_vec()]);
     }
 }

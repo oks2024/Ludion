@@ -850,7 +850,7 @@ fn a_resume_in_the_tick_of_a_failed_suspend_is_refused() {
 // --- refused, unreadable and damaged files ----------------------------------------------------
 
 use super::checkpoints::change_a_digit;
-use super::player_profile::{backups_of, block_backup};
+use super::player_profile::{backups_of, block_backup, block_temps, temp_files, unblock_temps};
 use ludion_engine::RefusalKind;
 
 fn suspend_file(dir: &Path) -> PathBuf {
@@ -1229,26 +1229,28 @@ fn a_parked_file_that_cannot_be_backed_up_stops_the_resume() {
 }
 
 #[test]
-fn a_write_that_fails_after_the_backup_leaves_no_pending_run() {
-    let dir = fresh_dir("write-after-backup");
+fn a_suspend_that_cannot_be_written_leaves_the_suspended_run_in_place() {
+    let dir = fresh_dir("write-unstaged");
     suspended_run(&dir, false);
     let file = suspend_file(&dir);
     let bytes = made_newer(&file);
     let mut b = boot_on(&dir);
-    // Every temp name this process can use for the next writes is taken by a folder.
-    for n in 0..4096 {
-        std::fs::create_dir(dir.join(format!("save/.suspend.json.{}.{n}.tmp", std::process::id())))
-            .unwrap();
-    }
+    let before = pending(&b);
+    assert!(before.is_some());
+    block_temps(&file);
     request_suspend(&mut b);
     let (code, help) = run_error(&b);
     assert_eq!(code, "L1400");
-    let kept = backups_of(&file);
-    assert_eq!(kept.len(), 1);
-    assert!(help.contains(&kept[0]), "{help}");
-    assert!(!file.exists());
+    assert!(!help.contains(".bak."), "{help}");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert!(backups_of(&file).is_empty());
+    assert_eq!(pending(&b), before);
+    assert_eq!(temp_files(&file), Vec::<String>::new());
+
+    unblock_temps(&file);
+    request_suspend(&mut b);
+    assert!(b.run_save_error().is_none(), "{:?}", b.run_save_error());
     assert_kept(&file, &bytes);
-    assert!(pending(&b).is_none());
 }
 
 #[test]

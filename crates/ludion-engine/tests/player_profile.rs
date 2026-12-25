@@ -928,6 +928,37 @@ pub(super) fn block_backup(path: &Path) -> PathBuf {
     backup
 }
 
+fn temp_name(path: &Path, n: u32) -> PathBuf {
+    let name = path.file_name().unwrap().to_string_lossy();
+    path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
+}
+
+/// Takes every temp name this process can use for the next writes of `path` with a folder, so no
+/// new file can be written beside it.
+pub(super) fn block_temps(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for n in 0..4096 {
+        std::fs::create_dir(temp_name(path, n)).unwrap();
+    }
+}
+
+pub(super) fn unblock_temps(path: &Path) {
+    for n in 0..4096 {
+        std::fs::remove_dir(temp_name(path, n)).unwrap();
+    }
+}
+
+/// The temp files, not the blocking folders, in the folder of `path`.
+pub(super) fn temp_files(path: &Path) -> Vec<String> {
+    std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect()
+}
+
 /// Requests a save and ticks once, so the frame boundary drains it.
 fn save_now(engine: &mut Engine) {
     engine
@@ -977,6 +1008,28 @@ fn a_save_over_a_refused_profile_waits_for_its_backup() {
         written.starts_with("format: 1\nkind: profile\n"),
         "{written}"
     );
+    assert!(engine.profile_save_error().is_none());
+}
+
+#[test]
+fn a_profile_save_that_cannot_be_written_moves_nothing() {
+    let dir = fresh_dir("refused-unwritable");
+    let (mut engine, file, backup) = boot_blocked(&dir);
+    std::fs::remove_dir(&backup).unwrap();
+    block_temps(&file);
+
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&file).unwrap(), UNREADABLE, "still in place");
+    assert!(!backup.exists(), "nothing moved");
+    let error = engine.profile_save_error().expect("the failed write");
+    assert_eq!(error.code.as_str(), "L1122");
+    let help = error.help.as_deref().unwrap();
+    assert!(!help.contains(".bak."), "{help}");
+    assert_eq!(temp_files(&file), Vec::<String>::new());
+
+    unblock_temps(&file);
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
     assert!(engine.profile_save_error().is_none());
 }
 

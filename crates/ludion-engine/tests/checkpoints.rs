@@ -1704,6 +1704,39 @@ fn a_disk_slot_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
 }
 
 #[test]
+fn a_persist_that_cannot_be_written_moves_nothing() {
+    use super::player_profile::{block_temps, temp_files, unblock_temps};
+    let dir = fresh_dir("disk-unwritable");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    let file = checkpoint_file(&dir);
+    not_json(&file);
+    let old = std::fs::read(&file).unwrap();
+    let backup = block_backup(&file);
+
+    let acts = script(&[
+        (3, Act::Capture("a")),
+        (5, Act::Persist("a")),
+        (12, Act::Persist("a")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    std::fs::remove_dir(&backup).unwrap();
+    block_temps(&file);
+    trace(&mut engine, 8);
+    assert_eq!(std::fs::read(&file).unwrap(), old, "still in place");
+    assert!(backups(&dir).is_empty(), "nothing moved");
+    let error = checkpoints(&engine).disk_error().expect("the failed write");
+    assert_eq!(error.code, code::CHECKPOINT_DISK_WRITE_FAILED);
+    let help = error.help.as_deref().unwrap();
+    assert!(!help.contains(".bak."), "{help}");
+    assert_eq!(temp_files(&file), Vec::<String>::new());
+
+    unblock_temps(&file);
+    trace(&mut engine, 8);
+    assert_eq!(std::fs::read(&backup).unwrap(), old);
+    assert!(checkpoints(&engine).disk_error().is_none());
+}
+
+#[test]
 fn discard_disk_keeps_a_refused_disk_slot_until_it_is_backed_up() {
     let dir = fresh_dir("disk-discard-blocked");
     std::fs::create_dir_all(dir.join("save")).unwrap();

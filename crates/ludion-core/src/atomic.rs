@@ -104,32 +104,82 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 /// std::fs::remove_dir_all(&dir).unwrap();
 /// ```
 pub fn write_durable(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
+    stage_durable(path, bytes)?.commit()
+}
+
+/// The first half of [`write_durable`]: creates missing parent directories and writes `bytes` to
+/// disk beside `path`, which stays as it is. A full disk or a folder that cannot be written fails
+/// here, so a caller that must move the old file away does so only once this has succeeded.
+///
+/// ```
+/// use ludion_core::atomic::stage_durable;
+///
+/// let dir = std::env::temp_dir().join(format!("ludion-stage-doc-{}", std::process::id()));
+/// let target = dir.join("out.yaml");
+/// let staged = stage_durable(&target, "a: 1\n").unwrap();
+/// assert!(!target.exists());
+/// staged.commit().unwrap();
+/// assert_eq!(std::fs::read_to_string(&target).unwrap(), "a: 1\n");
+/// std::fs::remove_dir_all(&dir).unwrap();
+/// ```
+pub fn stage_durable(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<Staged> {
+    let parent = parent_of(path);
     let existing = parent
         .ancestors()
         .find(|dir| dir.is_dir())
         .map(Path::to_path_buf);
     fs::create_dir_all(parent)?;
-    let temp = temp_sibling(path);
-    let staged = write_synced(&temp, bytes.as_ref()).and_then(|()| fs::rename(&temp, path));
-    if let Err(error) = staged {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    for dir in parent.ancestors() {
-        sync_dir(if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        })?;
-        if existing.as_deref() == Some(dir) {
-            break;
+    let staged = Staged {
+        temp: temp_sibling(path),
+        path: path.to_path_buf(),
+        existing,
+    };
+    write_synced(&staged.temp, bytes.as_ref())?;
+    Ok(staged)
+}
+
+/// Bytes on disk beside their target, from [`stage_durable`]. Dropped without
+/// [`commit`](Staged::commit), they are removed.
+#[must_use = "a staged write that is not committed is discarded"]
+#[derive(Debug)]
+pub struct Staged {
+    temp: PathBuf,
+    path: PathBuf,
+    /// The nearest directory that was there before staging.
+    existing: Option<PathBuf>,
+}
+
+impl Staged {
+    /// Renames the bytes over the target and syncs the directories. An error from the sync leaves
+    /// the new bytes at the target.
+    pub fn commit(self) -> io::Result<()> {
+        fs::rename(&self.temp, &self.path)?;
+        for dir in parent_of(&self.path).ancestors() {
+            sync_dir(if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            })?;
+            if self.existing.as_deref() == Some(dir) {
+                break;
+            }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // Nothing to remove once committed: the name is never reused.
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
+fn parent_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
 }
 
 /// Publishes an already-written `temp` at `path` durably: the temp's data is fsynced, renamed over
@@ -152,11 +202,7 @@ pub fn write_durable(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 pub fn commit_durable(temp: &Path, path: &Path) -> io::Result<()> {
     fs::OpenOptions::new().write(true).open(temp)?.sync_all()?;
     fs::rename(temp, path)?;
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    sync_dir(parent)
+    sync_dir(parent_of(path))
 }
 
 fn write_synced(temp: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -474,6 +520,31 @@ mod tests {
         fs::create_dir(&target).unwrap();
         fs::write(target.join("keep"), "k").unwrap();
         assert!(write_durable(&target, "x").is_err());
+        assert_eq!(entries(&dir), 1);
+        assert_eq!(entries(&target), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_stage_leaves_the_target_and_no_temp() {
+        let dir = scratch("stage-drop");
+        let target = dir.join("a.txt");
+        fs::write(&target, "old").unwrap();
+        let staged = stage_durable(&target, "new").unwrap();
+        assert_eq!(entries(&dir), 2);
+        drop(staged);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(entries(&dir), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_commit_that_cannot_rename_leaves_no_temp() {
+        let dir = scratch("stage-blocked");
+        let target = dir.join("t");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), "k").unwrap();
+        assert!(stage_durable(&target, "x").unwrap().commit().is_err());
         assert_eq!(entries(&dir), 1);
         assert_eq!(entries(&target), 1);
         fs::remove_dir_all(&dir).unwrap();

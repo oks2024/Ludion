@@ -7,7 +7,7 @@ use super::checkpoints::{
     fresh_dir, full_hash, game, newer_format, not_json, persisting, refused_kind, reported, script,
     snapshot_of, trace, unknown_newer_format,
 };
-use super::player_profile::{age, block_backup};
+use super::player_profile::{age, block_backup, block_temps, temp_files, unblock_temps};
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
 use ludion_engine::{
@@ -720,6 +720,38 @@ fn a_write_over_a_file_refused_at_load_waits_for_its_backup() {
     assert_ne!(std::fs::read(&file).unwrap(), old, "the new save");
     assert_eq!(row(&engine, "one").refusal, None);
     assert!(checkpoints(&engine).disk_error().is_none());
+}
+
+#[test]
+fn a_file_write_that_cannot_be_written_moves_nothing() {
+    let dir = fresh_dir("file-unwritable");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(3, Act::PersistFile("one")), (12, Act::PersistFile("one"))]),
+    ));
+    let file = file_path(&dir, "one");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "someone else's").unwrap();
+    block_temps(&file);
+
+    trace(&mut engine, 8);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"someone else's",
+        "still in place"
+    );
+    let left = listing(&dir);
+    assert!(!left.iter().any(|n| n.contains(".bak.")), "nothing moved");
+    let error = checkpoints(&engine).disk_error().expect("the failed write");
+    assert_eq!(error.code, code::CHECKPOINT_DISK_WRITE_FAILED);
+    assert_eq!(temp_files(&file), Vec::<String>::new());
+
+    unblock_temps(&file);
+    trace(&mut engine, 8);
+    assert!(checkpoints(&engine).disk_error().is_none());
+    let hash = ludion_assets::content_hash(b"someone else's");
+    let backup = file.with_file_name(format!("one.json.bak.{hash:016x}"));
+    assert_eq!(std::fs::read(backup).unwrap(), b"someone else's");
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use ludion_core::atomic::Staged;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::Registry;
@@ -472,19 +473,25 @@ pub(crate) fn encode(info: &SuspendInfo, snapshot: Value) -> String {
     text
 }
 
-/// Writes the envelope crash-durably and returns the hash of the bytes written; the error is the
-/// `L1400` message.
-pub(crate) fn write(path: &Path, info: &SuspendInfo, snapshot: Value) -> Result<u64, String> {
+/// Stages the envelope beside `path` and returns it with the hash of its bytes; the error is the
+/// `L1400` message, as [`write_failed`] words it.
+pub(crate) fn stage(
+    path: &Path,
+    info: &SuspendInfo,
+    snapshot: Value,
+) -> Result<(Staged, u64), String> {
     let text = encode(info, snapshot);
     let hash = ludion_assets::content_hash(text.as_bytes());
-    ludion_core::atomic::write_durable(path, text)
-        .map(|()| hash)
-        .map_err(|e| {
-            format!(
-                "the suspended run could not be written to `{}`: {e}",
-                path.display()
-            )
-        })
+    ludion_core::atomic::stage_durable(path, text)
+        .map(|staged| (staged, hash))
+        .map_err(|e| write_failed(path, &e))
+}
+
+pub(crate) fn write_failed(path: &Path, error: &std::io::Error) -> String {
+    format!(
+        "the suspended run could not be written to `{}`: {error}",
+        path.display()
+    )
 }
 
 /// Deletes the suspended run; a missing file is success, any other error is the `L1400` message.
@@ -613,8 +620,8 @@ pub(crate) fn check_parked(path: &Path, parked: &Path, expected: u64) -> Result<
     Err(Changed { reason, left })
 }
 
-/// Moves `parked` back to `path`, never replacing what stands there: a hard link fails on an
-/// existing name, where a rename would not.
+/// Moves `parked` back to `path` without replacing what stands there: a hard link fails on an
+/// existing name. Without hard links the name is checked just before a rename.
 pub(crate) fn put_back(parked: &Path, path: &Path) -> std::io::Result<()> {
     match std::fs::hard_link(parked, path) {
         Ok(()) => {
@@ -1492,6 +1499,87 @@ mod tests {
         assert!(reason.contains(&parked.display().to_string()), "{reason}");
         assert_eq!(std::fs::read(&path).unwrap(), b"run");
         assert_eq!(std::fs::read_link(&parked).unwrap(), dir.join("nowhere"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_suspend_rename_that_fails_puts_the_file_back() {
+        use crate::player_profile::rename_fails;
+        let dir =
+            std::env::temp_dir().join(format!("ludion-suspend-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("save/suspend.json");
+        let mut engine = crate::Engine::builder()
+            .project_root(&dir)
+            .run_save()
+            .persist_profile()
+            .build()
+            .unwrap();
+        engine
+            .load_inline_scene("format: 1\nentities: []\n")
+            .unwrap();
+        let suspend = |engine: &mut crate::Engine| {
+            engine
+                .world_mut()
+                .resource_mut::<RunSave>()
+                .unwrap()
+                .suspend();
+            engine.advance_live();
+        };
+        suspend(&mut engine);
+        std::fs::write(&path, b"synced in").unwrap();
+
+        rename_fails::during(rename_fails::plainly, || suspend(&mut engine));
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"synced in");
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+        let pending = engine.world().resource::<RunSave>().unwrap().pending();
+        assert!(pending.is_some(), "still offered");
+        suspend(&mut engine);
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_suspend_whose_put_back_fails_names_the_backup() {
+        use crate::player_profile::rename_fails;
+        let dir = std::env::temp_dir().join(format!("ludion-suspend-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("save/suspend.json");
+        let mut engine = crate::Engine::builder()
+            .project_root(&dir)
+            .run_save()
+            .persist_profile()
+            .build()
+            .unwrap();
+        engine
+            .load_inline_scene("format: 1\nentities: []\n")
+            .unwrap();
+        let suspend = |engine: &mut crate::Engine| {
+            engine
+                .world_mut()
+                .resource_mut::<RunSave>()
+                .unwrap()
+                .suspend();
+            engine.advance_live();
+        };
+        suspend(&mut engine);
+        std::fs::write(&path, b"synced in").unwrap();
+
+        rename_fails::during(rename_fails::after_the_backup_went, || suspend(&mut engine));
+
+        assert!(!path.exists());
+        let pending = engine.world().resource::<RunSave>().unwrap().pending();
+        assert!(pending.is_none(), "nothing to resume");
+        let error = engine.run_save_error().unwrap();
+        assert_eq!(error.code.as_str(), "L1400");
+        let help = error.help.clone().unwrap();
+        assert!(help.contains("suspend.json.bak."), "{help}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
