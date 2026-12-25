@@ -1,8 +1,8 @@
 # Plan: Volumetric clouds and a physical sky (evaluation)
 
 > Status: **evaluation complete; verdicts in 2026-12-11** ([Verdicts](#verdicts)). The slab ships as `Clouds.mode: slab`
-> (`Plan/cloud-sky.md` decision 19; shipped in wave 08a); the volume stays dormant behind `LUDION_SPIKE_CLOUDS=volume`; the
-> atmosphere is the opt-in `Environment.sky: atmosphere`.
+> (`Plan/cloud-sky.md` decision 19; shipped in wave 08a); the volume and its `LUDION_SPIKE_CLOUDS*` switches were
+> removed; the atmosphere is the opt-in `Environment.sky: atmosphere`.
 
 ## Why
 
@@ -271,6 +271,7 @@ A scene opts in with `mode: slab` on its `clouds`; the march is 64 steps with 6 
 switches that remain: `LUDION_SPIKE_CLOUDS=volume` draws every layer as the volume (with `_STEPS`, `_JITTER`,
 `_LIGHT_STEPS` and `_SKIP` for the volume only). `sky: atmosphere` draws the sky from the atmosphere under flat, slab
 and volume. The look kit (`.exarch/spikes/cloud-look/`) selects the slab through `<scene>-slab.yaml`.
+(The volume and its switches have since been removed.)
 
 ```sh
 cargo run --release -p ludion-cli -- render --scene examples/gallery/cloud-sky.yaml --width 1920 --height 1080 --out sky.png
@@ -414,6 +415,7 @@ the screen pixel alone.
 ### Running it
 
 Code: `shaders/sky_volume.wgsl`, `shaders/snippets/cloud_march.wgsl`, `shaders/cloud_bake.wgsl` and `cloud_slab.rs`.
+(Since removed: `sky_volume.wgsl` and the `LUDION_SPIKE_CLOUDS*` switches below.)
 
 ```sh
 export LUDION_SPIKE_CLOUDS=volume         # under either Environment.sky

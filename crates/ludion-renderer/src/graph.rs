@@ -929,7 +929,7 @@ pub struct PostChain {
     /// The scene draws slab clouds over a procedural sky: the fraction of the render extent the march
     /// runs at ([`QualityParams::cloud_scale`](crate::QualityParams::cloud_scale)), at any scale up
     /// to `1.0`. It schedules the [`pass::CLOUD_MARCH`] pass. `None` for flat clouds, no clouds, a
-    /// camera at or above the layer, a `background`, and the dev volume switch.
+    /// camera at or above the layer and a `background`.
     pub cloud_march: Option<f32>,
     /// The scene enables the anamorphic streaks: the ten [`pass::LENS_DOWN`]/[`pass::LENS_UP`] passes
     /// are added behind the bloom chain and `composite` gains its eighth optional input. False leaves

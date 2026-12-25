@@ -3,7 +3,6 @@
 use super::stars::{layer, nebula, sky, stars};
 use super::*;
 use crate::air::{self, Air};
-use crate::cloud_slab::{CloudMarchKind, SlabMarch};
 use crate::clouds::CloudMode;
 use crate::scene::SkyMode;
 use crate::{NebulaData, Quality, QualityParams, SkyBodyData};
@@ -548,15 +547,6 @@ fn needs_gpu_sky_body_fallback_takes_the_air_at_its_centre() {
     }
     println!("40 degree body, fallback against the full sky: {worst:.4}");
     assert!(worst > 0.0 && worst <= BOUND, "{worst}");
-}
-
-#[test]
-fn needs_gpu_sky_body_hides_the_stars_over_the_volume() {
-    let Some(mut renderer) = skip_or_renderer("sky_body_over_the_volume") else {
-        return;
-    };
-    renderer.set_cloud_volume(Some(SlabMarch::default_for(CloudMarchKind::Volume)));
-    check_a_body_hides_the_stars(&renderer, CloudMode::Flat, "volume");
 }
 
 /// A nebula of one colour over the whole sky takes the air along each pixel's ray and stops at the

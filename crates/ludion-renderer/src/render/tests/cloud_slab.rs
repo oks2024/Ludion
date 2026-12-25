@@ -1,7 +1,6 @@
-//! The marched clouds: the slab `Clouds.mode: slab` draws, and the volume behind its dev switch.
+//! The marched clouds: the slab `Clouds.mode: slab` draws.
 
 use super::*;
-use crate::cloud_slab::{CloudMarchKind, SlabMarch};
 use crate::clouds::{CloudData, CloudMode};
 
 const PX: u32 = 128;
@@ -344,21 +343,17 @@ fn needs_gpu_slab_overcast_matches_the_flat_layer() {
 /// the lower bound on the overcast pixel catches.
 #[test]
 fn needs_gpu_marched_clouds_clear_is_the_background_and_overcast_is_grey() {
-    let Some(mut renderer) = skip_or_renderer("marched_clouds_clear_is_the_background") else {
+    let Some(renderer) = skip_or_renderer("marched_clouds_clear_is_the_background") else {
         return;
     };
     for atmosphere in [false, true] {
-        // The slab through the layer's mode, the volume through the switch over a flat layer.
-        renderer.set_cloud_volume(None);
-        check_clear_and_overcast(&renderer, CloudMode::Slab, "slab", atmosphere);
-        renderer.set_cloud_volume(Some(SlabMarch::default_for(CloudMarchKind::Volume)));
-        check_clear_and_overcast(&renderer, CloudMode::Flat, "volume", atmosphere);
+        check_clear_and_overcast(&renderer, atmosphere);
     }
 }
 
-fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, atmosphere: bool) {
+fn check_clear_and_overcast(renderer: &Renderer, atmosphere: bool) {
     let size = FrameSize::native(PX, PX);
-    let layer = |cover| Some(clouds(cover, mode));
+    let layer = |cover| Some(clouds(cover, CloudMode::Slab));
     let sky = |look, up, clouds| {
         let mut scene = sky(look, up, clouds);
         if atmosphere {
@@ -374,7 +369,7 @@ fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, at
     let clear = renderer
         .render(&sky(look, Vec3::Y, layer(0.0)), size)
         .expect("clear");
-    assert!(clear.rgba == none.rgba, "{kind}, atmosphere {atmosphere}");
+    assert!(clear.rgba == none.rgba, "atmosphere {atmosphere}");
 
     let overcast = renderer
         .render(&sky(Vec3::Y, Vec3::Z, layer(1.0)), size)
@@ -384,12 +379,9 @@ fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, at
     let (low, high) = (r.min(g).min(b), r.max(g).max(b));
     assert!(
         low > 10 && high < 250,
-        "{kind}, atmosphere {atmosphere}: {zenith:?}"
+        "atmosphere {atmosphere}: {zenith:?}"
     );
-    assert!(
-        high - low < 40,
-        "{kind}, atmosphere {atmosphere}: {zenith:?}"
-    );
+    assert!(high - low < 40, "atmosphere {atmosphere}: {zenith:?}");
     // Looking at the sun: the overcast hides it, and its own ceiling is darker than the disc.
     let toward_sun = Vec3::new(0.0, 1.0, -0.7);
     let at_sun = |cover| {
@@ -404,7 +396,7 @@ fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, at
     let (open, hidden) = (at_sun(0.0), at_sun(1.0));
     assert!(
         hidden < open,
-        "{kind}, atmosphere {atmosphere}: {hidden} under cloud, {open} clear"
+        "atmosphere {atmosphere}: {hidden} under cloud, {open} clear"
     );
 }
 
@@ -803,37 +795,6 @@ fn needs_gpu_a_quality_change_in_play_changes_the_steps_without_a_rebake() {
     ));
     tier(&mut renderer, 1.0, 64);
     assert!(frame(&renderer) == before, "back to the first image");
-}
-
-/// The dev volume switch ignores the tier: the same bytes at every preset.
-#[test]
-fn needs_gpu_the_volume_switch_ignores_the_tier() {
-    let Some(mut renderer) = skip_or_renderer("volume_switch_ignores_the_tier") else {
-        return;
-    };
-    renderer.set_cloud_volume(Some(SlabMarch::default_for(CloudMarchKind::Volume)));
-    let size = FrameSize::native(PX, PX);
-    let frame = |renderer: &Renderer| {
-        renderer
-            .render(
-                &sky(
-                    Vec3::new(0.0, 0.4, -1.0),
-                    Vec3::Y,
-                    Some(clouds(0.6, CloudMode::Flat)),
-                ),
-                size,
-            )
-            .expect("frame")
-            .rgba
-    };
-    let full = frame(&renderer);
-    for (quality, params) in [
-        (Quality::MEDIUM, QualityParams::MEDIUM),
-        (Quality::LOW, QualityParams::LOW),
-    ] {
-        renderer.set_quality(quality, params);
-        assert!(frame(&renderer) == full);
-    }
 }
 
 /// The march at half the render extent is a function of the frame alone: neighbouring drift offsets differ

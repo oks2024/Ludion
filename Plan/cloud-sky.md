@@ -1,5 +1,7 @@
 # Plan: Procedural cloud sky
 
+> The dev-only cloud volume and its `LUDION_SPIKE_CLOUDS*` switches are removed.
+
 > Status: **01–03, 05, 06, 07a and 07b shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud
 > density with its CPU twin, the layer drawn by the sky pass, and the same density shading the sun on surfaces, gating
 > the light shafts and turning the ambient overcast; `ludion docs clouds`, the `cloud-sky` gallery scene and a
@@ -141,7 +143,7 @@ that has to agree with it.
     render extent is itself aliased at cloud edges (it lacks about 7 % of the covered pixels in `away-0.3`), so a variant
     measured against it is rewarded for sharing its aliasing. Against the supersampled one, SSIM on the sky-only twins of
     `away-0.54`: `high` 0.9971, `medium` 0.9963, 0.75 / 96 0.9977 (all at the cap of 128 or 256); `high` at the old cap of
-    56 0.9956. The tier keeps no temporal state; `LUDION_SPIKE_CLOUDS=volume` ignores it. A quality change in play
+    56 0.9956. The tier keeps no temporal state; `LUDION_SPIKE_CLOUDS=volume` (since removed) ignores it. A quality change in play
     rewrites the step counts in the slab's parameter buffer and never re-bakes. Measured on the pinned RTX 3090 at 1080p
     (`cloud_march` plus `transparents`, `cloud-slab` | `away-0.54`, median of four runs): `full` and `high` 0.56 | 0.87
     ms, `medium` 0.40 | 0.61, against 1.11 | 2.48 for the in-draw march the tier replaced. The M4 figure is an estimate,

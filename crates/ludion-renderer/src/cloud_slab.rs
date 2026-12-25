@@ -1,7 +1,6 @@
-//! The marched clouds' textures and their group 2: the slab a scene draws with `Clouds.mode: slab`, and
-//! the volume the dev switch `LUDION_SPIKE_CLOUDS=volume` draws instead (`Plan/volumetric-clouds-and-sky.md`).
-//! Both textures depend only on constants, so they are baked once, the first frame a scene asks, and
-//! never touched again.
+//! The marched clouds' textures and their group 2: the slab a scene draws with `Clouds.mode: slab`, one
+//! cloud scale thick above the layer's altitude. Both textures depend only on constants, so they are
+//! baked once, the first frame a scene asks, and never touched again.
 
 use std::cell::OnceCell;
 
@@ -17,15 +16,6 @@ const DETAIL_SIZE: u32 = 128;
 const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DETAIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// Which march draws the cloud layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloudMarchKind {
-    /// A slab one cloud scale thick above the layer's altitude.
-    Slab,
-    /// A deep volume standing on the layer's altitude; dev switch only.
-    Volume,
-}
-
 /// How the march samples the layer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SlabMarch {
@@ -35,21 +25,14 @@ pub(crate) struct SlabMarch {
     pub(crate) jitter: bool,
     /// Steps toward the sun per lit sample.
     pub(crate) light_steps: u32,
-    /// Cross empty sky in coarse coverage-only steps; the volume only.
-    pub(crate) skip: bool,
 }
 
-impl SlabMarch {
-    pub(crate) fn default_for(kind: CloudMarchKind) -> SlabMarch {
-        let (steps, light_steps) = match kind {
-            CloudMarchKind::Slab => (64, 6),
-            CloudMarchKind::Volume => (128, 8),
-        };
+impl Default for SlabMarch {
+    fn default() -> SlabMarch {
         SlabMarch {
-            steps,
+            steps: 64,
             jitter: true,
-            light_steps,
-            skip: false,
+            light_steps: 6,
         }
     }
 }
@@ -151,7 +134,7 @@ impl CloudSlab {
 fn flags(march: SlabMarch) -> [f32; 4] {
     [
         0.0,
-        f32::from(u8::from(march.jitter) + 2 * u8::from(march.skip)),
+        f32::from(u8::from(march.jitter)),
         march.steps.max(1) as f32,
         march.light_steps.max(1) as f32,
     ]

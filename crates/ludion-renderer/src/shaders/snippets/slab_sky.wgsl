@@ -51,8 +51,7 @@ struct Sky {
 @group(1) @binding(2) var atmosphere_samp: sampler;
 
 struct SlabParams {
-    // x = pad, y = bit 0 jitters the march's start and bit 1 skips empty sky (the volume only),
-    // z = primary steps, w = steps toward the sun.
+    // x = pad, y = bit 0 jitters the march's start, z = primary steps, w = steps toward the sun.
     flags: vec4<f32>,
 };
 @group(2) @binding(0) var<uniform> slab: SlabParams;
