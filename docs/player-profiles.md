@@ -116,6 +116,8 @@ you what the load did:
   before the first save. So is a file another program replaced after the game read or wrote it,
   once per session and file: with two running copies the last writer wins, and each keeps at most
   one replaced file.
+  A start waits about 250 ms in all for player files another program holds locked (a scanner, a
+  sync client); a later load that reads one waits about 250 ms of its own.
 
 `format:` is the engine's envelope version: it protects a save from an older **engine**, not from an
 older build of your game, which loads a newer save by dropping what it does not know (and copying

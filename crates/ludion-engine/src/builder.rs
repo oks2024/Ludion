@@ -61,7 +61,7 @@ use crate::audio::{AudioDistance, AudioPan, DuckRule};
 use crate::builtin_registry;
 use crate::docs::{DocKind, DocValidator};
 use crate::engine::{DEFAULT_RENDER_SIZE, Engine, SystemSpec};
-use crate::player_profile::ProfileKind;
+use crate::player_profile::{LockWait, ProfileKind};
 
 /// The `kind:` a game's projectile-pattern documents declare — the one engine kind registered as a
 /// doc store.
@@ -108,6 +108,8 @@ pub struct EngineBuilder {
     orphan_query: Option<&'static std::panic::Location<'static>>,
     project_root: PathBuf,
     save_root: Option<PathBuf>,
+    /// What this start may still wait for locked player files.
+    start_wait: LockWait,
     profile_persistence: bool,
     settings_persistence: bool,
     input_bindings_persistence: bool,
@@ -174,6 +176,7 @@ impl EngineBuilder {
             settings_persistence: false,
             input_bindings_persistence: false,
             profile_off_disk: false,
+            start_wait: LockWait::default(),
             run_save: false,
             checkpoints: None,
             checkpoint_disk_drift: None,
@@ -238,6 +241,13 @@ impl EngineBuilder {
     pub fn save_root(mut self, save_root: impl Into<PathBuf>) -> Self {
         self.save_root = Some(save_root.into());
         self
+    }
+
+    /// [`settings_window_mode_at`](crate::settings_window_mode_at) for a host that builds next: what
+    /// the peek waits for a locked file comes out of that start's allowance.
+    #[doc(hidden)]
+    pub fn peek_window_mode(&mut self, save_root: &Path) -> Option<crate::WindowMode> {
+        crate::settings::window_mode_at(save_root, &mut self.start_wait)
     }
 
     /// Enables writing the save root at the frame boundary (default off): the profile and, with
@@ -1728,6 +1738,7 @@ impl EngineBuilder {
         engine.install_docs().map_err(crate::commands::collapse)?;
         // After `install_docs`: it compiles the action map from the doc store that call fills. The
         // file is read first, so the first install sees the at-start overrides.
+        engine.start_wait = Some(self.start_wait);
         engine.load_input_bindings();
         engine.install_input_actions();
         engine.sweep_profile_debris();
@@ -1795,6 +1806,7 @@ impl EngineBuilder {
         if self.observe_load {
             engine.observe_load();
         }
+        engine.start_wait = None;
         Ok(engine)
     }
 
@@ -2560,5 +2572,58 @@ damage: 60.0
             .unwrap();
         assert_eq!(engine.project_root(), root);
         assert_eq!(engine.save_root(), save);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod lock_wait_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn the_peek_and_the_build_share_one_allowance() {
+        let dir = std::env::temp_dir().join(format!("ludion-lockwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("save")).unwrap();
+        let file = dir.join("save/settings.yaml");
+        std::fs::write(&file, "format: 1\nkind: settings\n").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let mut builder = Engine::builder().project_root(&dir).persist_settings();
+        assert_eq!(builder.peek_window_mode(&dir), None);
+        assert_eq!(builder.start_wait.sleeps, 0);
+        let engine = builder.build().unwrap();
+        assert!(engine.start_wait.is_none(), "a later load has its own");
+        assert_eq!(engine.boot_warnings().len(), 1);
+    }
+
+    #[derive(Default, serde::Serialize, serde::Deserialize, JsonSchema)]
+    struct Save {
+        runs: u32,
+    }
+
+    #[test]
+    fn a_boot_scene_load_waits_no_second_time_for_a_held_profile() {
+        let dir = std::env::temp_dir().join(format!("ludion-lockboot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("save")).unwrap();
+        std::fs::write(dir.join("hub.yaml"), "format: 1\nname: hub\nseed: 5\n").unwrap();
+        let file = dir.join("save/profile.yaml");
+        std::fs::write(&file, "format: 1\nkind: profile\nruns: 7\n").unwrap();
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let engine = Engine::builder()
+            .profile::<Save>()
+            .persist_profile()
+            .load_scene_file(&dir.join("hub.yaml"))
+            .unwrap();
+        assert_eq!(crate::player_profile::SLEPT.get(), 25);
+        assert!(engine.start_wait.is_none());
     }
 }

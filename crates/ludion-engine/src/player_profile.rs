@@ -310,8 +310,9 @@ impl ProfileKind {
         world: &mut World,
         backup: bool,
         seen: &mut Seen,
+        wait: &mut LockWait,
     ) -> (ProfileMigration, Option<BackupMode>) {
-        let source = resolve_profile_source(path, backup, seen);
+        let source = resolve_profile_source(path, backup, seen, wait);
         (self.install)(world, path, source, backup)
     }
 
@@ -349,9 +350,14 @@ impl ProfileKind {
 /// envelope, an unreadable file, or a newer-than-engine `format` is backed up (when `backup`) and
 /// reported as a [`Reset`](ProfileSource::Reset); a well-formed envelope hands its stripped fields to
 /// the installer.
-fn resolve_profile_source(path: &Path, backup: bool, seen: &mut Seen) -> ProfileSource {
+fn resolve_profile_source(
+    path: &Path,
+    backup: bool,
+    seen: &mut Seen,
+    wait: &mut LockWait,
+) -> ProfileSource {
     seen.read(None);
-    let text = match read_player_file(path) {
+    let text = match read_player_file(path, wait) {
         PlayerFile::Text(text) => text,
         // A missing file is the common first-boot case: load-or-default silently, no reset.
         PlayerFile::Missing => return ProfileSource::Default,
@@ -920,6 +926,57 @@ pub(crate) fn write_player_file(
     }
 }
 
+/// The sleeps a start, or one later load, may spend on files another program holds (a scanner, a
+/// sync client): about 250 ms. It counts them and reads no clock.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LockWait {
+    pub sleeps: u32,
+}
+
+impl Default for LockWait {
+    fn default() -> Self {
+        LockWait { sleeps: 25 }
+    }
+}
+
+impl LockWait {
+    /// Repeats `attempt` after a `sleep` while its error `may_pass` and sleeps are left. When it
+    /// never works the first error is returned.
+    pub fn retry<T, E>(
+        &mut self,
+        mut attempt: impl FnMut() -> Result<T, E>,
+        may_pass: impl Fn(&E) -> bool,
+        mut sleep: impl FnMut(),
+    ) -> Result<T, E> {
+        let first = match attempt() {
+            Err(error) if may_pass(&error) => error,
+            done => return done,
+        };
+        while self.sleeps > 0 {
+            self.sleeps -= 1;
+            sleep();
+            match attempt() {
+                Err(error) if may_pass(&error) => {}
+                done => return done,
+            }
+        }
+        Err(first)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The [`pause`]s this thread made.
+    pub(crate) static SLEPT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One sleep of a [`LockWait`].
+pub(crate) fn pause() {
+    #[cfg(test)]
+    SLEPT.set(SLEPT.get() + 1);
+    std::thread::sleep(Duration::from_millis(10));
+}
+
 /// What is at a player file's path.
 pub(crate) enum PlayerFile {
     Missing,
@@ -930,8 +987,25 @@ pub(crate) enum PlayerFile {
     Unread(io::Error),
 }
 
-pub(crate) fn read_player_file(path: &Path) -> PlayerFile {
-    match std::fs::read_to_string(path) {
+/// Reads a player's file for a load, waiting out a lock another program holds on it.
+pub(crate) fn read_player_file(path: &Path, wait: &mut LockWait) -> PlayerFile {
+    read_player_file_with(path, wait, || std::fs::read_to_string(path), pause)
+}
+
+fn read_player_file_with(
+    path: &Path,
+    wait: &mut LockWait,
+    attempt: impl FnMut() -> io::Result<String>,
+    sleep: impl FnMut(),
+) -> PlayerFile {
+    // A folder is refused as "access denied" on Windows, and waiting changes nothing.
+    let may_pass = |error: &io::Error| {
+        !matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+        ) && !is_folder(path)
+    };
+    match wait.retry(attempt, may_pass, sleep) {
         Ok(text) => PlayerFile::Text(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => PlayerFile::Missing,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => PlayerFile::NotText(error),
@@ -1396,6 +1470,59 @@ mod tests {
         std::fs::write(&backup, "mine").unwrap();
         assert!(try_at(BackupAt::Load).is_err(), "a load leaves the mark");
         assert_eq!(try_at(BackupAt::Write).unwrap(), Some(name));
+    }
+
+    /// A read that fails `failures` times as a locked file does, then works.
+    fn locked(failures: u32) -> impl FnMut() -> io::Result<String> {
+        let mut tried = 0;
+        move || {
+            tried += 1;
+            if tried > failures {
+                Ok("text".to_string())
+            } else {
+                Err(io::Error::other(format!("held {tried}")))
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_waits_for_a_short_lock() {
+        let mut wait = LockWait::default();
+        let mut sleeps = 0;
+        let read = read_player_file_with(Path::new("x"), &mut wait, locked(2), || sleeps += 1);
+        assert!(matches!(read, PlayerFile::Text(_)));
+        assert_eq!((sleeps, wait.sleeps), (2, 23));
+    }
+
+    #[test]
+    fn five_files_that_stay_locked_share_one_allowance_and_report_their_first_error() {
+        let mut wait = LockWait::default();
+        let (mut sleeps, mut attempts) = (0, 0);
+        for _ in 0..5 {
+            let mut held = locked(u32::MAX);
+            let attempt = || {
+                attempts += 1;
+                held()
+            };
+            let read = read_player_file_with(Path::new("x"), &mut wait, attempt, || sleeps += 1);
+            assert!(matches!(read, PlayerFile::Unread(e) if e.to_string() == "held 1"));
+        }
+        assert_eq!((sleeps, attempts), (25, 30));
+    }
+
+    #[test]
+    fn a_missing_file_a_folder_and_bytes_that_are_no_text_are_not_waited_for() {
+        let dir =
+            std::env::temp_dir().join(format!("ludion-player-file-nowait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("bytes"), [0xff, 0xfe]).unwrap();
+        let mut wait = LockWait::default();
+        let mut read = |name: &str| read_player_file(&dir.join(name), &mut wait);
+        assert!(matches!(read("none"), PlayerFile::Missing));
+        assert!(matches!(read("folder"), PlayerFile::Unread(_)));
+        assert!(matches!(read("bytes"), PlayerFile::NotText(_)));
+        assert_eq!(wait.sleeps, 25);
     }
 
     #[test]

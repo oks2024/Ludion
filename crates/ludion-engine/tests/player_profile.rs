@@ -1729,3 +1729,76 @@ fn two_sessions_saving_in_turn_keep_one_file_each() {
     }
     assert_eq!(backup_contents(&file).len(), 2);
 }
+
+/// Holds `path` from another thread for `held`, so that nothing else can open it, as a scanner does.
+#[cfg(windows)]
+pub(super) fn hold(path: &Path, held: std::time::Duration) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(held);
+        drop(file);
+    })
+}
+
+#[cfg(windows)]
+pub(super) const BRIEFLY: std::time::Duration = std::time::Duration::from_millis(100);
+
+#[cfg(windows)]
+#[test]
+fn a_start_waits_out_a_short_lock_on_the_profile() {
+    let dir = fresh_dir("held-briefly");
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+    let file = dir.join("save/profile.yaml");
+    let holder = hold(&file, BRIEFLY);
+    let engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(&dir)
+        .persist_profile()
+        .build()
+        .unwrap();
+    holder.join().unwrap();
+    assert_eq!(
+        engine
+            .world()
+            .resource::<Profile<SaveV1>>()
+            .unwrap()
+            .get()
+            .runs,
+        7
+    );
+    assert!(engine.profile_migration().entries.is_empty());
+    assert!(backup_contents(&file).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_start_gives_up_on_a_lock_that_stays_and_leaves_the_file() {
+    let dir = fresh_dir("held-long");
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+    let file = dir.join("save/profile.yaml");
+    let holder = hold(&file, std::time::Duration::from_secs(3));
+    let engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(&dir)
+        .persist_profile()
+        .build()
+        .unwrap();
+    assert_eq!(
+        engine
+            .world()
+            .resource::<Profile<SaveV1>>()
+            .unwrap()
+            .get()
+            .runs,
+        0
+    );
+    assert!(!engine.profile_migration().entries.is_empty());
+    holder.join().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
+    assert!(backup_contents(&file).is_empty());
+}

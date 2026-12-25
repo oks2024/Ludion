@@ -30,8 +30,9 @@ use xxhash_rust::xxh3::Xxh3;
 use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
 use crate::player_profile::{
-    BackupError, BackupMode, CommitFailed, Seen, backup_at_load, commit_or_put_back, is_absent,
-    mark_if_absent, mark_if_unread, remove_after_backup,
+    BackupError, BackupMode, CommitFailed, LockWait, PlayerFile, Seen, backup_at_load,
+    commit_or_put_back, is_absent, mark_if_absent, mark_if_unread, read_player_file,
+    remove_after_backup,
 };
 use crate::restore_observer::RestorePhase;
 use crate::run_save::{BuildStamp, FormatProbe};
@@ -751,18 +752,19 @@ type HashedEnvelope = (Envelope<Box<RawValue>>, u64);
 fn read_envelope(
     save_root: &Path,
     target: &DiskTarget,
+    wait: &mut LockWait,
 ) -> Result<Option<HashedEnvelope>, Box<DiskRefusal>> {
     let label = target.label();
-    let text = match std::fs::read_to_string(target.path(save_root)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            let mut refusal = unreadable(format!("{label} is unreadable: {e}"));
-            if e.kind() != std::io::ErrorKind::InvalidData {
-                refusal.unread = Some(e);
-            }
-            return Err(refusal);
-        }
+    let unread = |error: std::io::Error, kept: bool| {
+        let mut refusal = unreadable(format!("{label} is unreadable: {error}"));
+        refusal.unread = kept.then_some(error);
+        refusal
+    };
+    let text = match read_player_file(&target.path(save_root), wait) {
+        PlayerFile::Text(text) => text,
+        PlayerFile::Missing => return Ok(None),
+        PlayerFile::NotText(error) => return Err(unread(error, false)),
+        PlayerFile::Unread(error) => return Err(unread(error, true)),
     };
     let hash = ludion_assets::content_hash(text.as_bytes());
     let parsed = serde_json::from_str(&text).map(|file| Some((file, hash)));
@@ -842,8 +844,9 @@ fn read_header(
     target: &DiskTarget,
     current: &BuildStamp,
     drift: DiskDrift,
+    wait: &mut LockWait,
 ) -> Result<Option<(CheckpointFileHeader, u64)>, Box<DiskRefusal>> {
-    read_envelope(save_root, target)?
+    read_envelope(save_root, target, wait)?
         .map(|(file, hash)| {
             check_envelope(&file, target, current, drift).map(|(header, _)| (header, hash))
         })
@@ -858,8 +861,9 @@ fn read_slot(
     target: &DiskTarget,
     current: &BuildStamp,
     drift: DiskDrift,
+    wait: &mut LockWait,
 ) -> Result<Option<DiskSlot>, Box<DiskRefusal>> {
-    let Some((file, hash)) = read_envelope(save_root, target)? else {
+    let Some((file, hash)) = read_envelope(save_root, target, wait)? else {
         return Ok(None);
     };
     let (mut header, migrates) = check_envelope(&file, target, current, drift)?;
@@ -1090,7 +1094,10 @@ impl Engine {
         let mut read = Ok(None);
         if self.persisting() {
             crate::player_profile::sweep_temps(&DiskTarget::Continue.path(self.save_root()));
-            read = read_slot(self.save_root(), &DiskTarget::Continue, &stamp, drift);
+            let mut wait = self.lock_wait();
+            let root = self.save_root();
+            read = read_slot(root, &DiskTarget::Continue, &stamp, drift, &mut wait);
+            self.keep_lock_wait(wait);
         }
         self.checkpoints = Some(CheckpointState {
             config,
@@ -1161,7 +1168,10 @@ impl Engine {
         }
         for name in names {
             let target = DiskTarget::File(name.clone());
-            let (refusal, header) = match read_header(self.save_root(), &target, &stamp, drift) {
+            let mut wait = self.lock_wait();
+            let read = read_header(self.save_root(), &target, &stamp, drift, &mut wait);
+            self.keep_lock_wait(wait);
+            let (refusal, header) = match read {
                 Ok(Some((header, hash))) => {
                     self.saw(&target, hash);
                     (None, Some(header))
@@ -2108,7 +2118,9 @@ impl Engine {
             return false;
         };
         let (stamp, drift) = (state.stamp.clone(), state.disk_drift);
-        let found = match read_slot(self.save_root(), &DiskTarget::Continue, &stamp, drift) {
+        let mut wait = LockWait::default();
+        let root = self.save_root();
+        let found = match read_slot(root, &DiskTarget::Continue, &stamp, drift, &mut wait) {
             Ok(Some(found)) => found,
             Ok(None) => {
                 if let Some(state) = self.checkpoints.as_mut() {
@@ -2179,7 +2191,8 @@ impl Engine {
             return false;
         };
         let (stamp, drift) = (state.stamp.clone(), state.disk_drift);
-        let found = match read_slot(self.save_root(), &target, &stamp, drift) {
+        let mut wait = LockWait::default();
+        let found = match read_slot(self.save_root(), &target, &stamp, drift, &mut wait) {
             Ok(Some(found)) => found,
             Ok(None) => {
                 self.remove_file_row(&file);
@@ -2654,6 +2667,7 @@ mod tests {
             &DiskTarget::Continue,
             &stamp(version),
             DiskDrift::Refuse,
+            &mut LockWait::default(),
         )
     }
 

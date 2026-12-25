@@ -1497,3 +1497,20 @@ fn settings_replaced_after_the_load_or_our_save_are_kept_once() {
         keeps_one_replaced_file(&file(&root), &mut save);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn the_window_mode_peek_waits_out_a_short_lock() {
+    use super::player_profile::{BRIEFLY, hold};
+    let root = scratch("held-peek");
+    std::fs::create_dir_all(root.join("save")).unwrap();
+    std::fs::write(
+        file(&root),
+        "format: 1\nkind: settings\ndisplay:\n  window: windowed\n",
+    )
+    .unwrap();
+    let holder = hold(&file(&root), BRIEFLY);
+    let mode = ludion_engine::settings_window_mode_at(&root);
+    holder.join().unwrap();
+    assert_eq!(mode, Some(WindowMode::Windowed));
+}

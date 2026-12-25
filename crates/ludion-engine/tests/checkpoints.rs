@@ -2198,3 +2198,17 @@ fn discarding_a_replaced_disk_slot_keeps_it() {
         [b"synced in".to_vec()]
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn a_start_waits_out_a_short_lock_on_the_disk_slot() {
+    use super::player_profile::{BRIEFLY, hold};
+    let dir = fresh_dir("disk-held-briefly");
+    persist_a(&dir);
+    let holder = hold(&checkpoint_file(&dir), BRIEFLY);
+    let engine = boot(persisting(&dir, script(&[])));
+    holder.join().unwrap();
+    assert!(checkpoints(&engine).disk().is_some(), "read at boot");
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert!(backups(&dir).is_empty());
+}

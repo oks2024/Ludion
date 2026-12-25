@@ -126,7 +126,11 @@ impl StopTimer {
 /// malformed. A device lost (`L2011`), a GPU that stalls (`L2013`) or a surface that dies (`L2007`)
 /// once the game is running ends it the same graceful way: the diagnostic is printed and the exit code is
 /// [`ExitCode::FAILURE`].
-pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowRole) -> ExitCode {
+pub(crate) fn host_windowed(
+    mut source: Source,
+    options: StartOptions,
+    role: WindowRole,
+) -> ExitCode {
     let event_loop = match EventLoop::<HostEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(e) => {
@@ -137,12 +141,12 @@ pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowR
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
-    let (title_hint, fullscreen_default, cursor) = match &source {
+    let (title_hint, fullscreen_default, cursor) = match &mut source {
         Source::Game { builder, roots } => (
             builder.title_hint().map(str::to_owned),
             // The player's file sits under the flag and the environment, over the builder.
             startup_fullscreen_default(
-                ludion_engine::settings_window_mode_at(&roots.save),
+                builder.peek_window_mode(&roots.save),
                 builder.fullscreen_hint(),
             ),
             builder.cursor_hint(),

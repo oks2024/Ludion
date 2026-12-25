@@ -83,7 +83,7 @@ use crate::docs::{DocKind, DocValidator, PreparedDocs};
 use crate::load_observer::{FrameLoadObserver, LoadObserver, LoadPhase};
 use crate::perf_live::{LivePerf, ProfileWindowData, Span};
 use crate::player_profile::{
-    BackupAt, BackupMode, ProfileKind, ProfileLoad, ProfileSaveEntry, SaveWording, Seen,
+    BackupAt, BackupMode, LockWait, ProfileKind, ProfileLoad, ProfileSaveEntry, SaveWording, Seen,
     backup_file, commit_or_put_back, settle_backup, write_player_file,
 };
 use crate::probe_bake::{
@@ -301,6 +301,8 @@ pub struct Engine {
     settings_seen: Seen,
     /// [`profile_seen`](Engine::profile_seen) for the input bindings file.
     input_bindings_seen: Seen,
+    /// What is left of the start's allowance for locked player files, `None` once built.
+    pub(crate) start_wait: Option<LockWait>,
     /// The at-start overrides came from this machine's file and have not been applied yet.
     input_bindings_file_unapplied: bool,
     seed: u64,
@@ -1040,6 +1042,7 @@ impl Engine {
             profile_seen: Seen::default(),
             settings_seen: Seen::default(),
             input_bindings_seen: Seen::default(),
+            start_wait: None,
             input_bindings_file_unapplied: false,
             seed: 0,
             scene: None,
@@ -3746,7 +3749,8 @@ impl Engine {
     ) {
         use crate::run_save::ClaimError;
 
-        let (saved, parked) = match crate::run_save::claim(path, stamp, between) {
+        let mut wait = LockWait::default();
+        let (saved, parked) = match crate::run_save::claim(path, stamp, &mut wait, between) {
             Ok(Some(claimed)) => claimed,
             Ok(None) => return self.refuse_resume_gone(),
             Err(ClaimError::Read(refusal)) => return self.refuse_resume_read(path, *refusal),
@@ -4065,7 +4069,10 @@ impl Engine {
                 )),
             };
             let mut refused = None;
-            match crate::run_save::read(&path, &stamp) {
+            let mut wait = self.lock_wait();
+            let read = crate::run_save::read(&path, &stamp, &mut wait);
+            self.keep_lock_wait(wait);
+            match read {
                 Ok(saved) => {
                     known = saved.as_ref().map(|saved| saved.hash);
                     pending = saved.map(|saved| saved.info);
@@ -5515,12 +5522,26 @@ impl Engine {
             .save_root()
             .join(crate::input_bindings::INPUT_BINDINGS_PATH);
         crate::player_profile::sweep_temps(&path);
+        let mut wait = self.lock_wait();
         let (doc, warnings, pending) =
-            crate::input_bindings::load(&path, &mut self.input_bindings_seen);
+            crate::input_bindings::load(&path, &mut self.input_bindings_seen, &mut wait);
+        self.keep_lock_wait(wait);
         self.input_bindings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.input_bindings_at_start = doc;
         self.input_bindings_file_unapplied = true;
+    }
+
+    /// What a load may wait for a locked file: the start's allowance while building, else its own.
+    pub(crate) fn lock_wait(&self) -> LockWait {
+        self.start_wait.unwrap_or_default()
+    }
+
+    /// Takes what a load left of the start's allowance.
+    pub(crate) fn keep_lock_wait(&mut self, left: LockWait) {
+        if let Some(wait) = &mut self.start_wait {
+            *wait = left;
+        }
     }
 
     /// Installs a replay header's at-start input overrides (`None` for none) **without touching
@@ -5876,7 +5897,10 @@ impl Engine {
         }
         let path = self.save_root().join(crate::settings::SETTINGS_PATH);
         crate::player_profile::sweep_temps(&path);
-        let (doc, warnings, pending) = crate::settings::load(&path, &mut self.settings_seen);
+        let mut wait = self.lock_wait();
+        let (doc, warnings, pending) =
+            crate::settings::load(&path, &mut self.settings_seen, &mut wait);
+        self.keep_lock_wait(wait);
         self.settings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.settings = doc;
@@ -6520,6 +6544,7 @@ impl Engine {
     pub(crate) fn install_profile(&mut self) {
         // Disjoint field borrows (the install_docs pattern): the profile kind and resolved path are
         // read while the world is borrowed mutably to receive the resource.
+        let mut wait = self.lock_wait();
         let Some(kind) = self.profile_kind.as_ref() else {
             return;
         };
@@ -6532,11 +6557,13 @@ impl Engine {
                 self.driver.world_mut(),
                 self.profile_persistence,
                 &mut self.profile_seen,
+                &mut wait,
             );
             self.profile_backup = pending;
             self.profile_disk_report = report.clone();
             report
         };
+        self.keep_lock_wait(wait);
         self.profile_migration = report;
         self.install_profile_load();
     }

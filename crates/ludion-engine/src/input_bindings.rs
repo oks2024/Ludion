@@ -16,7 +16,9 @@ use ludion_ecs::World;
 use ludion_sim::actions::{Actions, InputBindingsDoc};
 use serde_json::Value;
 
-use crate::player_profile::{BackupMode, PlayerFile, Seen, backup_at_load, read_player_file};
+use crate::player_profile::{
+    BackupMode, LockWait, PlayerFile, Seen, backup_at_load, read_player_file,
+};
 
 /// The document `format:` this build reads and writes; a newer file is backed up and defaulted, so
 /// an older build never silently downgrades it.
@@ -38,10 +40,11 @@ pub(crate) const INPUT_BINDINGS_PATH: &str = "save/input-bindings.yaml";
 pub(crate) fn load(
     path: &Path,
     seen: &mut Seen,
+    wait: &mut LockWait,
 ) -> (InputBindingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
     seen.read(None);
     let mut unread = None;
-    let refused = match read_player_file(path) {
+    let refused = match read_player_file(path, wait) {
         PlayerFile::Missing => {
             let pending = Some(BackupMode::Move);
             return (InputBindingsDoc::default(), Vec::new(), pending);
@@ -197,7 +200,11 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_no_overrides_without_a_warning() {
-        let (loaded, diagnostics, _) = load(&scratch("missing"), &mut Seen::default());
+        let (loaded, diagnostics, _) = load(
+            &scratch("missing"),
+            &mut Seen::default(),
+            &mut LockWait::default(),
+        );
         assert_eq!(loaded, InputBindingsDoc::default());
         assert!(diagnostics.is_empty());
     }
@@ -211,7 +218,7 @@ mod tests {
         );
         let path = scratch("round-trip");
         std::fs::write(&path, &text).unwrap();
-        let (back, diagnostics, _) = load(&path, &mut Seen::default());
+        let (back, diagnostics, _) = load(&path, &mut Seen::default(), &mut LockWait::default());
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(back, sample());
         assert_eq!(emit(&back), text, "emit is idempotent");
@@ -236,7 +243,8 @@ mod tests {
         ] {
             let path = scratch(name);
             std::fs::write(&path, text).unwrap();
-            let (loaded, diagnostics, _) = load(&path, &mut Seen::default());
+            let (loaded, diagnostics, _) =
+                load(&path, &mut Seen::default(), &mut LockWait::default());
             assert_eq!(loaded, InputBindingsDoc::default(), "{name}");
             let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
             assert_eq!(codes, ["L4277"], "{name}");

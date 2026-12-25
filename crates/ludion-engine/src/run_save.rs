@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use crate::checkpoints::RefusalKind;
 use crate::docs::DocKind;
 use crate::player_profile::{
-    BackupAt, BackupError, BackupMode, PlayerFile, backup_file, read_player_file,
+    BackupAt, BackupError, BackupMode, LockWait, PlayerFile, backup_file, pause, read_player_file,
     remove_after_backup,
 };
 
@@ -514,7 +514,16 @@ pub(crate) fn resuming_path(path: &Path) -> PathBuf {
 
 /// Consumes the suspended run: renames `path` to its [`resuming_path`] so a failed delete later
 /// cannot give a second resume. `Ok(None)` when there is no file; the `Err` is a refusal reason.
-pub(crate) fn consume(path: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn consume(path: &Path, wait: &mut LockWait) -> Result<Option<PathBuf>, String> {
+    consume_with(path, wait, |from, to| std::fs::rename(from, to), pause)
+}
+
+fn consume_with(
+    path: &Path,
+    wait: &mut LockWait,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    sleep: impl FnMut(),
+) -> Result<Option<PathBuf>, String> {
     let parked = resuming_path(path);
     // A link to nothing reads as missing to the backup before this, and a rename would replace it.
     if std::fs::symlink_metadata(&parked).is_ok() && std::fs::symlink_metadata(path).is_ok() {
@@ -523,7 +532,10 @@ pub(crate) fn consume(path: &Path) -> Result<Option<PathBuf>, String> {
             parked.display()
         ));
     }
-    match std::fs::rename(path, &parked) {
+    let may_pass = |e: &std::io::Error| {
+        e.kind() != std::io::ErrorKind::NotFound && std::fs::symlink_metadata(&parked).is_err()
+    };
+    match wait.retry(|| rename(path, &parked), may_pass, sleep) {
         Ok(()) => Ok(Some(parked)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!(
@@ -565,10 +577,11 @@ pub(crate) struct Changed {
 pub(crate) fn claim(
     path: &Path,
     stamp: &BuildStamp,
+    wait: &mut LockWait,
     between: impl FnOnce(),
 ) -> Result<Option<(SavedRun, PathBuf)>, ClaimError> {
     // Read and checked first, so a file that is not resumed is not moved to find that out.
-    let Some(saved) = read(path, stamp).map_err(ClaimError::Read)? else {
+    let Some(saved) = read(path, stamp, wait).map_err(ClaimError::Read)? else {
         return Ok(None);
     };
     // Consumed before the restore: a failed delete after it cannot then give a second resume.
@@ -581,7 +594,7 @@ pub(crate) fn claim(
         hash: saved.hash,
     })?;
     between();
-    let parked = consume(path).map_err(|reason| {
+    let parked = consume(path, wait).map_err(|reason| {
         let parked = resuming_path(path);
         ClaimError::Park {
             reason,
@@ -595,14 +608,20 @@ pub(crate) fn claim(
     let Some(parked) = parked else {
         return Ok(None);
     };
-    check_parked(path, &parked, saved.hash).map_err(ClaimError::Changed)?;
+    check_parked(path, &parked, saved.hash, wait).map_err(ClaimError::Changed)?;
     Ok(Some((saved, parked)))
 }
 
 /// Checks that `parked` holds the bytes hashed `expected`; anything else goes back to `path`.
-pub(crate) fn check_parked(path: &Path, parked: &Path, expected: u64) -> Result<(), Changed> {
+pub(crate) fn check_parked(
+    path: &Path,
+    parked: &Path,
+    expected: u64,
+    wait: &mut LockWait,
+) -> Result<(), Changed> {
     let mut reason = "the suspended run changed while it was being resumed".to_string();
-    match std::fs::read(parked) {
+    let may_pass = |e: &std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
+    match wait.retry(|| std::fs::read(parked), may_pass, pause) {
         Ok(bytes) if ludion_assets::content_hash(&bytes) == expected => return Ok(()),
         Ok(_) => {}
         Err(e) => reason.push_str(&format!(" (it could not be read again: {e})")),
@@ -668,7 +687,11 @@ pub(crate) struct Refusal {
 
 /// Reads the suspended run at `path`, for a boot or a resume. `Ok(None)` when there is no file.
 /// Nothing on disk is moved or changed.
-pub(crate) fn read(path: &Path, current: &BuildStamp) -> Result<Option<SavedRun>, Box<Refusal>> {
+pub(crate) fn read(
+    path: &Path,
+    current: &BuildStamp,
+    wait: &mut LockWait,
+) -> Result<Option<SavedRun>, Box<Refusal>> {
     let refusal = |kind, reason: String, keep_in_place| {
         Box::new(Refusal {
             info: None,
@@ -691,7 +714,7 @@ pub(crate) fn read(path: &Path, current: &BuildStamp) -> Result<Option<SavedRun>
             true,
         )
     };
-    let text = match read_player_file(path) {
+    let text = match read_player_file(path, wait) {
         PlayerFile::Text(text) => text,
         PlayerFile::Missing => return Ok(None),
         PlayerFile::NotText(e) => return Err(unreadable(&e, false)),
@@ -797,13 +820,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("suspend.json");
-        assert_eq!(consume(&path), Ok(None));
+        assert_eq!(consume(&path, &mut LockWait::default()), Ok(None));
         std::fs::write(&path, "x").unwrap();
-        let parked = consume(&path).unwrap().unwrap();
+        let parked = consume(&path, &mut LockWait::default()).unwrap().unwrap();
         assert!(!path.exists());
         assert_eq!(parked, dir.join("suspend.json.resuming"));
         assert_eq!(std::fs::read_to_string(&parked).unwrap(), "x");
-        assert_eq!(consume(&path), Ok(None));
+        assert_eq!(consume(&path, &mut LockWait::default()), Ok(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -863,8 +886,12 @@ mod tests {
         let path = dir.join("suspend.json");
         let _ = std::fs::remove_file(&path);
         let here = stamp("0.1.0", 1);
-        let refused = |current: &BuildStamp| *read(&path, current).unwrap_err();
-        assert!(matches!(read(&path, &here), Ok(None)));
+        let refused =
+            |current: &BuildStamp| *read(&path, current, &mut LockWait::default()).unwrap_err();
+        assert!(matches!(
+            read(&path, &here, &mut LockWait::default()),
+            Ok(None)
+        ));
 
         std::fs::write(&path, "not json").unwrap();
         let garbled = refused(&here);
@@ -880,7 +907,9 @@ mod tests {
         };
         let snapshot = json!({ "frame": 8, "input": {"held": 1}, "pending_input": [1], "rng": 3 });
         std::fs::write(&path, encode(&info, snapshot.clone())).unwrap();
-        let saved = read(&path, &here).unwrap().unwrap();
+        let saved = read(&path, &here, &mut LockWait::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(saved.info, info);
         assert_eq!(saved.frame, FrameIndex::new(8));
         assert_eq!(saved.snapshot, json!({ "frame": 8, "rng": 3 }));
@@ -1341,8 +1370,13 @@ mod tests {
         std::fs::write(&parked, "second").unwrap();
         std::fs::write(&path, "third").unwrap();
 
-        let changed = check_parked(&path, &parked, ludion_assets::content_hash(b"first"))
-            .expect_err("not the run that was read");
+        let changed = check_parked(
+            &path,
+            &parked,
+            ludion_assets::content_hash(b"first"),
+            &mut LockWait::default(),
+        )
+        .expect_err("not the run that was read");
         assert_eq!(changed.left.as_deref(), Some(parked.as_path()));
         assert!(
             changed.reason.contains(&parked.display().to_string()),
@@ -1387,8 +1421,10 @@ mod tests {
         let path = dir.join(RUN_SAVE_PATH);
         let mut engine = live(&dir);
         let stamp = engine.build_stamp();
-        let saved = read(&path, &stamp).unwrap().unwrap();
-        let parked = consume(&path).unwrap().unwrap();
+        let saved = read(&path, &stamp, &mut LockWait::default())
+            .unwrap()
+            .unwrap();
+        let parked = consume(&path, &mut LockWait::default()).unwrap().unwrap();
         std::fs::write(&path, "newer").unwrap();
 
         engine.refuse_restored_run(&path, &parked, "it would not restore".into(), saved.info);
@@ -1449,8 +1485,10 @@ mod tests {
         let path = dir.join(RUN_SAVE_PATH);
         let mut engine = live(&dir);
         let stamp = engine.build_stamp();
-        let saved = read(&path, &stamp).unwrap().unwrap();
-        let parked = consume(&path).unwrap().unwrap();
+        let saved = read(&path, &stamp, &mut LockWait::default())
+            .unwrap()
+            .unwrap();
+        let parked = consume(&path, &mut LockWait::default()).unwrap().unwrap();
         backup_stale_resuming(&path).unwrap().unwrap();
 
         engine.refuse_restored_run(&path, &parked, "it would not restore".into(), saved.info);
@@ -1495,11 +1533,42 @@ mod tests {
         std::fs::write(&path, "run").unwrap();
         std::os::unix::fs::symlink(dir.join("nowhere"), &parked).unwrap();
 
-        let reason = consume(&path).unwrap_err();
+        let reason = consume(&path, &mut LockWait::default()).unwrap_err();
         assert!(reason.contains(&parked.display().to_string()), "{reason}");
         assert_eq!(std::fs::read(&path).unwrap(), b"run");
         assert_eq!(std::fs::read_link(&parked).unwrap(), dir.join("nowhere"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_held_for_a_moment_still_sets_the_run_aside() {
+        let path = save_dir("held-rename").join("suspend.json");
+        std::fs::write(&path, b"run").unwrap();
+        let (mut wait, mut tried) = (LockWait::default(), 0);
+        let rename = |from: &Path, to: &Path| {
+            tried += 1;
+            match tried {
+                1 | 2 => Err(std::io::Error::other("held")),
+                _ => std::fs::rename(from, to),
+            }
+        };
+        let parked = consume_with(&path, &mut wait, rename, || {});
+        assert_eq!(parked, Ok(Some(resuming_path(&path))));
+        assert_eq!(wait.sleeps, 23);
+    }
+
+    #[test]
+    fn a_rename_that_cannot_work_is_not_repeated() {
+        let path = save_dir("blocked-rename").join("suspend.json");
+        let held = |_: &Path, _: &Path| Err(std::io::Error::other("held"));
+        let gone = |_: &Path, _: &Path| Err(std::io::ErrorKind::NotFound.into());
+        let mut wait = LockWait::default();
+        std::fs::write(&path, b"run").unwrap();
+        assert_eq!(consume_with(&path, &mut wait, gone, || {}), Ok(None));
+        std::fs::create_dir(resuming_path(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(consume_with(&path, &mut wait, held, || {}).is_err());
+        assert_eq!(wait.sleeps, 25);
     }
 
     #[test]

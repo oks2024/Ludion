@@ -26,7 +26,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::player_profile::{BackupMode, PlayerFile, Seen, backup_at_load, read_player_file};
+use crate::player_profile::{
+    BackupMode, LockWait, PlayerFile, Seen, backup_at_load, read_player_file,
+};
 
 /// The settings document `format:` this build reads and writes; a newer file is backed up and
 /// defaulted, so an older build never silently downgrades it.
@@ -253,11 +255,12 @@ impl SettingsDoc {
 pub(crate) fn load(
     path: &Path,
     seen: &mut Seen,
+    wait: &mut LockWait,
 ) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
     seen.read(None);
     let mut diagnostics = Vec::new();
     let mut unread = None;
-    let refused = match read_player_file(path) {
+    let refused = match read_player_file(path, wait) {
         PlayerFile::Missing => {
             return (SettingsDoc::default(), diagnostics, Some(BackupMode::Move));
         }
@@ -303,7 +306,14 @@ pub(crate) fn parse_text(text: &str) -> (SettingsDoc, Vec<Diagnostic>) {
 /// The window mode the file under `save_root` names, if it parses. A missing or unloadable file is
 /// `None`: this peek never backs up and never warns (the engine's own build reports once).
 pub fn settings_window_mode_at(save_root: &Path) -> Option<WindowMode> {
-    let text = std::fs::read_to_string(save_root.join(SETTINGS_PATH)).ok()?;
+    window_mode_at(save_root, &mut LockWait::default())
+}
+
+/// [`settings_window_mode_at`] out of a start's allowance.
+pub(crate) fn window_mode_at(save_root: &Path, wait: &mut LockWait) -> Option<WindowMode> {
+    let PlayerFile::Text(text) = read_player_file(&save_root.join(SETTINGS_PATH), wait) else {
+        return None;
+    };
     parse(&text, &mut Vec::new()).ok()?.0.display.window
 }
 
@@ -1025,7 +1035,7 @@ mod tests {
     fn load_text(name: &str, text: &str) -> (SettingsDoc, Vec<Diagnostic>, std::path::PathBuf) {
         let path = scratch(name);
         std::fs::write(&path, text).unwrap();
-        let (doc, diagnostics, _) = load(&path, &mut Seen::default());
+        let (doc, diagnostics, _) = load(&path, &mut Seen::default(), &mut LockWait::default());
         (doc, diagnostics, path)
     }
 
@@ -1035,7 +1045,11 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_the_defaults_without_a_warning() {
-        let (doc, diagnostics, _) = load(&scratch("missing"), &mut Seen::default());
+        let (doc, diagnostics, _) = load(
+            &scratch("missing"),
+            &mut Seen::default(),
+            &mut LockWait::default(),
+        );
         assert_eq!(doc, SettingsDoc::default());
         assert!(diagnostics.is_empty());
     }
