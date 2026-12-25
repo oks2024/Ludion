@@ -17,12 +17,15 @@ pub struct GltfImported {
     pub textures: usize,
     /// Animation clips written.
     pub clips: usize,
-    /// Lossy-feature warnings (only present under `allow_lossy`); never fatal.
+    /// [`Import::warnings`]; never fatal.
     pub warnings: Vec<Diagnostic>,
 }
 
 /// Compiles `input` and writes its tree under `out`: the whole plan is validated before any file
 /// is written.
+///
+/// A panic anywhere in here is an `L1201`, as for [`import_guarded`](crate::import_guarded). One
+/// while writing can leave part of the tree under `out`, never a prefab naming a missing file.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -35,6 +38,14 @@ pub struct GltfImported {
 /// assert!(imported.is_ok());
 /// ```
 pub fn import_gltf(
+    input: &Path,
+    out: &Path,
+    options: &crate::ImportOptions,
+) -> Result<GltfImported, Vec<Diagnostic>> {
+    crate::guarded(|| import_tree(input, out, options))
+}
+
+fn import_tree(
     input: &Path,
     out: &Path,
     options: &crate::ImportOptions,
@@ -104,6 +115,9 @@ pub fn import_gltf(
     }
 
     refuse_foreign_tree(&import, out, &prefab_yaml).map_err(|diagnostic| vec![diagnostic])?;
+
+    #[cfg(test)]
+    tests::panic_if_armed();
 
     import
         .write(out, &prefab_yaml)
@@ -202,4 +216,45 @@ fn validate_meshes(import: &Import) -> Result<(), Vec<Diagnostic>> {
         ludion_scene::check_mesh(&text)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Stands for a panic no known input causes, between the plan's checks and its write.
+    pub(super) fn panic_if_armed() {
+        assert!(!ARMED.get(), "armed before the write");
+    }
+
+    #[test]
+    fn a_panic_after_the_plan_is_l1201_and_writes_nothing() {
+        let scratch =
+            std::env::temp_dir().join(format!("ludion-import-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).expect("scratch");
+        let input = scratch.join("one.gltf");
+        std::fs::write(
+            &input,
+            r#"{"asset":{"version":"2.0"},"nodes":[{"name":"one"}]}"#,
+        )
+        .expect("input");
+        let out = scratch.join("out");
+
+        ARMED.set(true);
+        let result = crate::import_gltf(&input, &out, &crate::ImportOptions::default());
+        ARMED.set(false);
+
+        let errors = result.err().expect("the panic is an error");
+        assert_eq!(errors[0].code.as_str(), "L1201");
+        assert!(
+            errors[0].message.contains("armed before the write"),
+            "{errors:?}"
+        );
+        assert!(!out.exists());
+        std::fs::remove_dir_all(&scratch).expect("scratch removed");
+    }
 }

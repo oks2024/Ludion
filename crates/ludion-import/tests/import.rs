@@ -1958,3 +1958,96 @@ fn import_gltf_writes_the_tag_pair_and_a_second_import_is_identical() {
     assert_eq!(std::fs::read_to_string(&meshes[0]).unwrap(), first);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn node_clips_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/import-node-clips")
+}
+
+/// The node-clips fixture with one edit, which must refuse to import with an `L1201` naming `path`.
+fn refused_node_clips(path: &str, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let bytes = std::fs::read(node_clips_dir().join("scene.gltf")).expect("committed fixture");
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    edit(&mut document);
+    let errors = import(
+        &serde_json::to_vec(&document).unwrap(),
+        ExternalFiles::Beside(&node_clips_dir()),
+        &ImportOptions::lossy(false),
+    )
+    .expect_err("the edited document is refused");
+    let text = errors
+        .iter()
+        .map(|e| format!("{} {}: {:?}", e.code.as_str(), e.message, e))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(errors.iter().all(|e| e.code.as_str() == "L1201"), "{text}");
+    let pointer = format!(
+        "/{}",
+        path.replace('[', "/").replace(']', "").replace('.', "/")
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains(path) || format!("{e:?}").contains(&pointer)),
+        "no diagnostic names {path}: {text}"
+    );
+    text
+}
+
+#[test]
+fn a_channel_naming_a_missing_node_is_refused_with_its_path() {
+    refused_node_clips("animations[0].channels[0].target.node", |d| {
+        d["animations"][0]["channels"][0]["target"]["node"] = 999.into();
+    });
+}
+
+#[test]
+fn a_misspelled_channel_path_is_refused_suggesting_the_valid_one() {
+    let text = refused_node_clips("animations[0].channels[0].target.path", |d| {
+        d["animations"][0]["channels"][0]["target"]["path"] = "rotaton".into();
+    });
+    assert!(text.contains("rotation"), "no suggestion: {text}");
+}
+
+#[test]
+fn a_channel_naming_a_missing_sampler_is_refused_with_its_path() {
+    refused_node_clips("animations[0].channels[0].sampler", |d| {
+        d["animations"][0]["channels"][0]["sampler"] = 999.into();
+    });
+}
+
+#[test]
+fn an_unknown_interpolation_is_refused_with_its_path() {
+    refused_node_clips("animations[0].samplers[0].interpolation", |d| {
+        d["animations"][0]["samplers"][0]["interpolation"] = "SPLINE".into();
+    });
+}
+
+#[test]
+fn a_missing_animation_input_accessor_is_refused_with_its_path() {
+    refused_node_clips("animations[0].samplers[0].input", |d| {
+        d["animations"][0]["samplers"][0]["input"] = 999.into();
+    });
+}
+
+#[test]
+fn a_missing_animation_output_accessor_is_refused_with_its_path() {
+    refused_node_clips("animations[0].samplers[0].output", |d| {
+        d["animations"][0]["samplers"][0]["output"] = 999.into();
+    });
+}
+
+#[test]
+fn a_node_matrix_with_a_zero_scale_is_refused_as_such() {
+    let gltf = br#"{"asset":{"version":"2.0"},"nodes":[{"name":"flat","matrix":[0,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}]}"#;
+    let errors = import(gltf, ExternalFiles::Refused, &ImportOptions::lossy(false))
+        .expect_err("a zero scale is refused");
+    assert!(
+        errors.iter().all(|e| e.code.as_str() == "L1201"),
+        "{errors:?}"
+    );
+    let message = &errors[0].message;
+    assert!(
+        message.contains("flat") && message.contains("zero scale"),
+        "{message}"
+    );
+}

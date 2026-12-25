@@ -26,6 +26,38 @@ pub(crate) fn malformed(detail: impl Into<String>) -> Diagnostic {
     )
 }
 
+/// `L1201` — the importer panicked on the file.
+pub(crate) fn importer_panicked(location: &str, reason: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::IMPORT_INVALID_GLTF,
+        format!("the importer stopped on this file at {location}: {reason}"),
+    )
+    .with_help(
+        "the file holds something the importer cannot read: re-export it from the authoring tool, \
+         and report the location above as an importer bug",
+    )
+}
+
+/// `L1201` — a node `matrix` with a zero scale on `axis`, which holds no rotation.
+pub(crate) fn node_matrix_zero_scale(offender: &str, axis: char) -> Diagnostic {
+    Diagnostic::new(
+        code::IMPORT_INVALID_GLTF,
+        format!("the `matrix` of {offender} has a zero scale on its {axis} axis"),
+    )
+    .with_help(
+        "give the object a non-zero scale, or apply its scale (Blender: Ctrl+A, Scale), then \
+         re-export",
+    )
+}
+
+/// `L1247` — a generated LOD level that did not come out as asked.
+pub(crate) fn level_not_reduced(detail: String) -> Diagnostic {
+    Diagnostic::new(code::MESH_LOD_NOT_REDUCED, detail).with_help(
+        "the mesh is too small or too disjoint for this ratio: drop the level, raise the ratio, or \
+         author an `_LOD<n>` node for it",
+    )
+}
+
 /// `L1201` — the node graph is not a forest. `detail` names the nodes; `pointer` is the child
 /// listing to remove.
 pub(crate) fn node_graph_not_forest(detail: String, pointer: String) -> Diagnostic {

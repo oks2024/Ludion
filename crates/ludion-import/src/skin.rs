@@ -322,8 +322,17 @@ pub(crate) fn node_matrix(node: &gltf::Node) -> Option<DMat4> {
     }
 }
 
+/// The first axis a `matrix` node scales to zero.
+pub(crate) fn zero_scale_axis(node: &gltf::Node) -> Option<char> {
+    let matrix = node_matrix(node)?;
+    [matrix.x_axis, matrix.y_axis, matrix.z_axis]
+        .iter()
+        .position(|column| column.truncate().length_squared() == 0.0)
+        .map(|axis| ['X', 'Y', 'Z'][axis])
+}
+
 /// A node's model-to-world matrix: its ancestors' local TRS composed root-first, in `f64`.
-fn world(index: usize, nodes: &[gltf::Node], parent_of: &[Option<usize>]) -> DMat4 {
+pub(crate) fn world(index: usize, nodes: &[gltf::Node], parent_of: &[Option<usize>]) -> DMat4 {
     let mut chain = vec![index];
     while let Some(parent) = parent_of[*chain.last().expect("the chain starts non-empty")] {
         chain.push(parent);

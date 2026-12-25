@@ -235,7 +235,7 @@ fn derived_source(
         summary.outcome = SourceOutcome::Missing;
         return Some((summary, None));
     };
-    let import = match ludion_import::import(
+    let import = match ludion_import::import_guarded(
         &bytes,
         ExternalFiles::Beside(src.parent().unwrap_or(Path::new(""))),
         &ludion_import::ImportOptions::lossy(true),

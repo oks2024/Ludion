@@ -1,24 +1,28 @@
 //! Document pre-checks: the gltf crate panics on a few structurally incomplete documents — its
 //! own validator indexes the accessor array unchecked for a primitive's `POSITION`, and its
 //! wrappers unwrap an image's source and MIME type and a camera's typed projection after validation
-//! has passed. So the parsed JSON is checked here first, and a bad document is an `L1201` naming it.
+//! has passed. Its animation validator looks at no channel target, so a channel's node and path are
+//! checked here too. So the parsed JSON is checked here first, and a bad document is an `L1201`
+//! naming it.
 //! The node graph is checked to be a forest here too, so no later walk up the parents needs a guard.
 
 use gltf::json::camera::Type;
 use gltf::json::validation::Checked;
 use gltf::json::{Index, Root, accessor};
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::suggest::nearest;
 
 use crate::diagnostics::{malformed, node_graph_not_forest};
 use crate::named;
 
 /// Checks that every accessor a primitive or morph target names exists, that every image has a
 /// source (and a MIME type when it names a buffer view), that every camera carries the
-/// projection object its `type` names, and that the node graph is a forest.
+/// projection object its `type` names, that every animation channel targets an existing node and a
+/// known path, and that the node graph is a forest. `bytes` is the file `root` was parsed from.
 ///
 /// # Errors
 /// `L1201` naming the first offender by its JSON path.
-pub(crate) fn check_structure(root: &Root) -> Result<(), Diagnostic> {
+pub(crate) fn check_structure(root: &Root, bytes: &[u8]) -> Result<(), Diagnostic> {
     let accessors = root.accessors.len();
     let check_accessor = |index: &Index<accessor::Accessor>, path: String| {
         if index.value() < accessors {
@@ -82,7 +86,48 @@ pub(crate) fn check_structure(root: &Root) -> Result<(), Diagnostic> {
             )));
         }
     }
+    check_channel_targets(root, bytes)?;
     check_node_forest(&root.nodes)
+}
+
+const CHANNEL_PATHS: [&str; 4] = ["translation", "rotation", "scale", "weights"];
+
+fn check_channel_targets(root: &Root, bytes: &[u8]) -> Result<(), Diagnostic> {
+    let nodes = root.nodes.len();
+    for (a, animation) in root.animations.iter().enumerate() {
+        for (c, channel) in animation.channels.iter().enumerate() {
+            let at = format!("animations[{a}].channels[{c}].target");
+            let node = channel.target.node.value();
+            if node >= nodes {
+                return Err(malformed(format!(
+                    "{at}.node names node {node}, but the document has {nodes} nodes"
+                )));
+            }
+            if matches!(channel.target.path, Checked::Invalid) {
+                let written = authored_path(bytes, a, c).unwrap_or_default();
+                let hint = nearest(&written, CHANNEL_PATHS).map_or_else(
+                    || format!("the paths are {}", CHANNEL_PATHS.join(", ")),
+                    |name| format!("did you mean `{name}`?"),
+                );
+                return Err(malformed(format!(
+                    "{at}.path is `{written}`, which is no animation path; {hint}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The path string of a channel, which the typed document no longer holds once it is invalid.
+fn authored_path(bytes: &[u8], animation: usize, channel: usize) -> Option<String> {
+    let json = if bytes.starts_with(b"glTF") {
+        gltf::binary::Glb::from_slice(bytes).ok()?.json
+    } else {
+        bytes.into()
+    };
+    let value: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    let pointer = format!("/animations/{animation}/channels/{channel}/target/path");
+    Some(value.pointer(&pointer)?.as_str()?.to_string())
 }
 
 /// Checks that the node graph is a forest: each node is listed as a child at most once and is never

@@ -1174,8 +1174,12 @@ fn import_entry(root: &Path, table: &Table, entry: &Entry) -> ImportResult {
         },
     ) {
         Ok(imported) => imported,
-        Err(diagnostics) => {
+        Err(mut diagnostics) => {
             let _ = remove_dir(&staging);
+            // Many kits import at once: each diagnostic has to say which file it is about.
+            for diagnostic in &mut diagnostics {
+                diagnostic.message = format!("`{}`: {}", entry.source, diagnostic.message);
+            }
             return Err(diagnostics);
         }
     };

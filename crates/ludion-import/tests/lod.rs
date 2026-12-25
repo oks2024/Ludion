@@ -369,3 +369,254 @@ fn authored_levels_must_agree_with_the_base_on_the_surface() {
         );
     }
 }
+
+/// An axis-aligned box as faceted triangles: four vertices and one normal per face.
+fn push_box(
+    positions: &mut Vec<f32>,
+    normals: &mut Vec<f32>,
+    indices: &mut Vec<u32>,
+    min: [f32; 3],
+    size: [f32; 3],
+) {
+    for axis in 0..3 {
+        for side in 0..2 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let first = (positions.len() / 3) as u32;
+            for (du, dv) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                let mut p = min;
+                p[axis] += size[axis] * side as f32;
+                p[u] += size[u] * du;
+                p[v] += size[v] * dv;
+                positions.extend(p);
+                let mut n = [0.0; 3];
+                n[axis] = if side == 1 { 1.0 } else { -1.0 };
+                normals.extend(n);
+            }
+            let order = if side == 1 {
+                [0, 1, 2, 0, 2, 3]
+            } else {
+                [0, 2, 1, 0, 3, 2]
+            };
+            indices.extend(order.map(|corner| first + corner));
+        }
+    }
+}
+
+fn boxes_gltf(boxes: &[([f32; 3], [f32; 3])]) -> String {
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for &(min, size) in boxes {
+        push_box(&mut positions, &mut normals, &mut indices, min, size);
+    }
+    let bounds = |pick: fn(f32, f32) -> f32| -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            positions
+                .chunks(3)
+                .map(|p| p[axis])
+                .reduce(pick)
+                .expect("a box has vertices")
+        })
+    };
+    let (min, max) = (bounds(f32::min), bounds(f32::max));
+    let mut buffer: Vec<u8> = positions.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let split = buffer.len();
+    buffer.extend(normals.iter().flat_map(|v| v.to_le_bytes()));
+    buffer.extend(indices.iter().flat_map(|v| v.to_le_bytes()));
+    let vertices = positions.len() / 3;
+    format!(
+        r#"{{"asset":{{"version":"2.0"}},"nodes":[{{"name":"prop","mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"indices":2}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{vertices},"type":"VEC3","min":{min:?},"max":{max:?}}},{{"bufferView":1,"componentType":5126,"count":{vertices},"type":"VEC3"}},{{"bufferView":2,"componentType":5125,"count":{count},"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteLength":{split}}},{{"buffer":0,"byteOffset":{split},"byteLength":{split}}},{{"buffer":0,"byteOffset":{at},"byteLength":{bytes}}}],"buffers":[{{"byteLength":{total},"uri":"data:application/octet-stream;base64,{data}"}}]}}"#,
+        count = indices.len(),
+        at = 2 * split,
+        bytes = indices.len() * 4,
+        total = buffer.len(),
+        data = base64::encode(&buffer)
+    )
+}
+
+fn assert_no_level_is_empty(boxes: &[([f32; 3], [f32; 3])]) {
+    let json = boxes_gltf(boxes);
+    let empty: Vec<f64> = [0.5, 0.25, 0.1, 0.05, 0.01]
+        .into_iter()
+        .filter(|&ratio| {
+            let import = run(&json, &[spec(0.25, Some(ratio))]).expect("imports");
+            import.meshes[1].doc.indices.is_empty()
+        })
+        .collect();
+    assert!(empty.is_empty(), "empty levels at ratios {empty:?}");
+}
+
+#[test]
+fn a_cubes_levels_are_never_empty() {
+    assert_no_level_is_empty(&[([0.0; 3], [1.0; 3])]);
+}
+
+#[test]
+fn a_plates_levels_are_never_empty() {
+    assert_no_level_is_empty(&[([0.0; 3], [1.0, 0.05, 1.0])]);
+}
+
+#[test]
+fn a_poles_levels_are_never_empty() {
+    assert_no_level_is_empty(&[([0.0; 3], [0.05, 2.0, 0.05])]);
+}
+
+#[test]
+fn a_four_bar_fences_levels_are_never_empty() {
+    let bar = |x: f32| ([x, 0.0, 0.0], [0.05, 1.0, 0.05]);
+    assert_no_level_is_empty(&[bar(0.0), bar(0.3), bar(0.6), bar(0.9)]);
+}
+
+fn refused_level(edit: impl FnOnce(&mut serde_json::Value), needle: &str) {
+    let mut document: serde_json::Value = serde_json::from_str(&gltf(
+        &[plain(8), plain(4)],
+        &[("rock", 0), ("rock_LOD1", 1)],
+    ))
+    .unwrap();
+    edit(&mut document);
+    let text = match run(&document.to_string(), &[]) {
+        Ok(import) => panic!("imported with {} meshes", import.meshes.len()),
+        Err(errors) => messages(&errors),
+    };
+    assert!(text.contains("L1395") && text.contains(needle), "{text}");
+}
+
+#[test]
+fn a_scaled_authored_level_is_refused() {
+    refused_level(
+        |d| d["nodes"][1]["scale"] = serde_json::json!([0.01, 0.01, 0.01]),
+        "rock_LOD1",
+    );
+}
+
+#[test]
+fn a_rotated_authored_level_is_refused() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    refused_level(
+        |d| d["nodes"][1]["rotation"] = serde_json::json!([0.0, half, 0.0, half]),
+        "rock_LOD1",
+    );
+}
+
+#[test]
+fn an_authored_level_with_an_extra_primitive_is_refused() {
+    refused_level(
+        |d| {
+            let primitive = d["meshes"][1]["primitives"][0].clone();
+            d["meshes"][1]["primitives"]
+                .as_array_mut()
+                .unwrap()
+                .push(primitive);
+        },
+        "primitive",
+    );
+}
+
+#[test]
+fn a_zero_scale_matrix_on_a_level_node_is_refused_as_such() {
+    let mut document: serde_json::Value = serde_json::from_str(&gltf(
+        &[plain(8), plain(4)],
+        &[("rock", 0), ("rock_LOD1", 1)],
+    ))
+    .unwrap();
+    document["nodes"][1]["matrix"] =
+        serde_json::json!([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    let errors = run(&document.to_string(), &[]).expect_err("a zero scale is refused");
+    let text = messages(&errors);
+    assert!(
+        text.contains("L1201") && text.contains("rock_LOD1") && text.contains("zero scale"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_skinned_level_takes_its_scale_from_its_joints_not_the_base_node() {
+    let mut document: serde_json::Value = serde_json::from_str(&gltf(
+        &[plain(8), plain(4)],
+        &[("rock", 0), ("rock_LOD1", 1)],
+    ))
+    .unwrap();
+    // Every vertex fully on the one joint; both meshes read the same two views.
+    let vertices = 9 * 9;
+    let mut bytes = vec![0_u8; vertices * 4];
+    for _ in 0..vertices {
+        bytes.extend(
+            [1.0_f32, 0.0, 0.0, 0.0]
+                .iter()
+                .flat_map(|w| w.to_le_bytes()),
+        );
+    }
+    let buffer = document["buffers"].as_array().unwrap().len();
+    let view = document["bufferViews"].as_array().unwrap().len();
+    let accessor = document["accessors"].as_array().unwrap().len();
+    let mut push = |key: &str, value: serde_json::Value| {
+        document[key].as_array_mut().unwrap().push(value);
+    };
+    push(
+        "buffers",
+        serde_json::json!({"byteLength": bytes.len(),
+            "uri": format!("data:application/octet-stream;base64,{}", base64::encode(&bytes))}),
+    );
+    push(
+        "bufferViews",
+        serde_json::json!({"buffer": buffer, "byteLength": vertices * 4}),
+    );
+    push(
+        "bufferViews",
+        serde_json::json!({"buffer": buffer, "byteOffset": vertices * 4, "byteLength": vertices * 16}),
+    );
+    for count in [81, 25] {
+        push(
+            "accessors",
+            serde_json::json!({"bufferView": view, "componentType": 5121, "count": count, "type": "VEC4"}),
+        );
+        push(
+            "accessors",
+            serde_json::json!({"bufferView": view + 1, "componentType": 5126, "count": count, "type": "VEC4"}),
+        );
+    }
+    // The level has a skin of its own, whose joint carries the level node's scale.
+    push("nodes", serde_json::json!({"name": "bone"}));
+    push(
+        "nodes",
+        serde_json::json!({"name": "bone", "scale": [2.0, 2.0, 2.0]}),
+    );
+    for mesh in 0..2 {
+        let attributes = &mut document["meshes"][mesh]["primitives"][0]["attributes"];
+        attributes["JOINTS_0"] = serde_json::json!(accessor + 2 * mesh);
+        attributes["WEIGHTS_0"] = serde_json::json!(accessor + 2 * mesh + 1);
+        document["nodes"][mesh]["skin"] = serde_json::json!(mesh);
+    }
+    document["skins"] = serde_json::json!([{"joints": [2]}, {"joints": [3]}]);
+    document["nodes"][1]["scale"] = serde_json::json!([2.0, 2.0, 2.0]);
+
+    let import = run(&document.to_string(), &[]).expect("the joints say the two agree");
+    assert_eq!(import.meshes[0].doc.lods.len(), 1);
+}
+
+fn level_warnings(json: &str, lods: &[LodSpec]) -> Vec<String> {
+    run(json, lods)
+        .expect("imports")
+        .warnings
+        .iter()
+        .filter(|d| d.code.as_str() == "L1247")
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_level_equal_to_the_one_before_is_l1247() {
+    let json = gltf(&[plain(8)], &[("rock", 0)]);
+    let warnings = level_warnings(&json, &[spec(0.5, Some(0.5)), spec(0.25, Some(0.5))]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("m0.lod2") && warnings[0].contains("same as the level before"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_level_above_its_ratio_is_l1247() {
+    let json = boxes_gltf(&[([0.0; 3], [1.0; 3])]);
+    let warnings = level_warnings(&json, &[spec(0.5, Some(0.01))]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("above its ratio"), "{warnings:?}");
+}

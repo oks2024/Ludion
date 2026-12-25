@@ -90,6 +90,7 @@
 //! `dev-docs/ludion-import.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use gltf::accessor::{DataType, Dimensions};
@@ -98,6 +99,7 @@ use gltf::texture::WrappingMode;
 use ludion_core::diagnostics::{Diagnostic, Severity};
 use ludion_core::math::glam::{DQuat, DVec3};
 use ludion_core::math::quat_to_euler_xyz_degrees;
+use ludion_core::panic_capture;
 use ludion_scene::{
     AlphaMode, AnimationDocument, AssemblyClip, MeshDocument, MeshSkin, MeshTextures,
     PrefabDocument, SceneEntity, TextureRef, TextureWrap,
@@ -124,8 +126,9 @@ use convert::{
 };
 use diagnostics::{
     camera_unsupported, compiled_mesh_problem, emissive_without_uvs, emissive_zero_base_channel,
-    extension_ignored, invalid_gltf, malformed, node_inside_joint_chain, node_matrix_shears,
-    node_under_joint, output_io, png_encode_failed, unsupported, unweighted_vertices,
+    extension_ignored, importer_panicked, invalid_gltf, malformed, node_inside_joint_chain,
+    node_matrix_shears, node_matrix_zero_scale, node_under_joint, output_io, png_encode_failed,
+    unsupported, unweighted_vertices,
 };
 use document::check_structure;
 pub use lod::simplify_level;
@@ -181,8 +184,9 @@ pub struct Import {
     /// leaves each `generated_from` unset — it sees bytes, not paths.
     pub clips: Vec<ClipArtifact>,
     /// `L1202` diagnostics for features the plan left out (only present in `--allow-lossy` mode; a
-    /// non-lossy import with any `L1202` returns `Err` instead), then the `L1205` notes about
-    /// skinned vertices with no weight, which are present in both modes.
+    /// non-lossy import with any `L1202` returns `Err` instead), then the warnings both modes
+    /// give, such as `L1205` (a skinned vertex with no weight) and `L1247` (a generated level that
+    /// is not reduced as asked).
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -383,7 +387,7 @@ pub fn import(
     let allow_lossy = options.allow_lossy;
     let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(bytes)
         .map_err(|error| vec![invalid_gltf(format!("could not parse glTF: {error}"))])?;
-    check_structure(document.as_json()).map_err(|d| vec![d])?;
+    check_structure(document.as_json(), bytes).map_err(|d| vec![d])?;
     let document = gltf::Document::from_json(document.into_json())
         .map_err(|error| vec![invalid_gltf(format!("invalid glTF: {error}"))])?;
     let document = &document;
@@ -425,7 +429,8 @@ pub fn import(
     let (entities, bindings, part_names) =
         build_entities(document, &inputs, &options.lods, &mut state)?;
     if !state.authored_levels && options.lods.iter().any(|spec| spec.ratio.is_some()) {
-        state.meshes = lod::generate_levels(std::mem::take(&mut state.meshes), &options.lods)?;
+        let meshes = std::mem::take(&mut state.meshes);
+        state.meshes = lod::generate_levels(meshes, &options.lods, &mut state.notes)?;
     } else if !state.authored_levels && !options.lods.is_empty() {
         return Err(vec![Diagnostic::new(
             ludion_core::codes::code::MESH_LOD_CHAIN,
@@ -480,6 +485,44 @@ pub fn import(
             .map(|d| d.with_severity(Severity::Warning))
             .chain(state.notes)
             .collect(),
+    })
+}
+
+/// [`import`], with a panic inside it returned as an `L1201` naming where it happened, so that one
+/// damaged file does not end the process. The plan is built in memory, so a failed call has written
+/// nothing, and the thread's panic capture flag is as it was. [`import`] itself stays unguarded: a
+/// fuzzer has to see the panic.
+///
+/// # Errors
+/// Everything [`import`] returns, and `L1201` for a panic.
+///
+/// ```
+/// use ludion_import::{ExternalFiles, ImportOptions, import_guarded};
+///
+/// let refused = import_guarded(b"not glTF", ExternalFiles::Refused, &ImportOptions::default());
+/// assert_eq!(refused.unwrap_err()[0].code.as_str(), "L1201");
+/// ```
+pub fn import_guarded(
+    bytes: &[u8],
+    external: ExternalFiles<'_>,
+    options: &ImportOptions,
+) -> Result<Import, Vec<Diagnostic>> {
+    guarded(|| import(bytes, external, options))
+}
+
+fn guarded<T>(run: impl FnOnce() -> Result<T, Vec<Diagnostic>>) -> Result<T, Vec<Diagnostic>> {
+    panic_capture::install_hook();
+    drop(panic_capture::take_site());
+    catch_unwind(AssertUnwindSafe(|| panic_capture::scoped(true, run))).unwrap_or_else(|payload| {
+        let location = panic_capture::take_site()
+            .and_then(|site| site.location)
+            .unwrap_or_else(|| "an unknown location".to_string());
+        let reason = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        Err(vec![importer_panicked(&location, reason)])
     })
 }
 
@@ -631,6 +674,12 @@ fn build_entities(
         };
         finite(&translation, "translation")?;
         finite(&scale, "scale")?;
+        // A zero scale leaves no rotation to decompose; say that, not that a quaternion is bad.
+        if rotation_deg.iter().any(|v| !v.is_finite())
+            && let Some(axis) = skin::zero_scale_axis(node)
+        {
+            return Err(vec![node_matrix_zero_scale(&offender, axis)]);
+        }
         finite(
             &rotation_deg,
             "rotation (the quaternion must be unit length)",
@@ -695,7 +744,7 @@ fn build_entities(
         });
     }
 
-    lod::attach_authored_levels(&nodes, &levels, &bindings, lods, inputs, state)?;
+    lod::attach_authored_levels(&nodes, &parent_of, &levels, &bindings, lods, inputs, state)?;
     node_entities.extend(child_entities);
     let part_names = (0..nodes.len())
         .map(|index| emitted[index].then(|| entity_names[index].clone()))
@@ -1811,6 +1860,20 @@ fn sanitize(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_panic_becomes_l1201_with_its_location_and_the_capture_flag_returns() {
+        let line = line!() + 1;
+        let errors = super::guarded::<()>(|| panic!("damaged")).unwrap_err();
+        assert_eq!(errors[0].code.as_str(), "L1201");
+        let at = format!("lib.rs:{line}:");
+        let message = &errors[0].message;
+        assert!(
+            message.contains(&at) && message.contains("damaged"),
+            "{message}"
+        );
+        assert!(!ludion_core::panic_capture::is_capturing());
+    }
+
     use super::{Import, PREFAB_FILE, TextureArtifact, proportional_emissive, sanitize};
 
     #[test]

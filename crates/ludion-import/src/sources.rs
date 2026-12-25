@@ -7,7 +7,9 @@
 //! thing we needed `base64` for). This keeps the dependency tree lean (see the crate's dep-tree
 //! audit) while giving us exact, deterministic control over what bytes reach the encoders.
 
+use std::collections::BTreeMap;
 use std::io::Read;
+use std::rc::Rc;
 
 use gltf::buffer;
 use gltf::image;
@@ -18,7 +20,7 @@ use crate::ExternalFiles;
 use crate::diagnostics::{invalid_gltf, uri_refused};
 
 /// Every buffer's resolved bytes, indexed by `buffer.index()`.
-pub(crate) struct Buffers(Vec<Vec<u8>>);
+pub(crate) struct Buffers(Vec<Rc<Vec<u8>>>);
 
 impl Buffers {
     /// Resolves every buffer the document declares, in index order, against `external` (where
@@ -29,17 +31,31 @@ impl Buffers {
         blob: Option<&[u8]>,
     ) -> Result<Buffers, Diagnostic> {
         let mut data = Vec::with_capacity(document.buffers().len());
+        // Buffers naming one source share its bytes: any number of them may name one large file.
+        let mut read: BTreeMap<Option<&str>, Rc<Vec<u8>>> = BTreeMap::new();
         for buffer in document.buffers() {
-            let bytes = match buffer.source() {
-                buffer::Source::Bin => blob
-                    .ok_or_else(|| {
-                        invalid_gltf(format!(
-                            "buffer {} names the binary chunk, but the file has no GLB blob",
-                            buffer.index()
-                        ))
-                    })?
-                    .to_vec(),
-                buffer::Source::Uri(uri) => resolve_uri(uri, external, "buffer", buffer.index())?,
+            let uri = match buffer.source() {
+                buffer::Source::Bin => None,
+                buffer::Source::Uri(uri) => Some(uri),
+            };
+            let bytes = match read.get(&uri) {
+                Some(bytes) => Rc::clone(bytes),
+                None => {
+                    let bytes = match uri {
+                        None => blob
+                            .ok_or_else(|| {
+                                invalid_gltf(format!(
+                                    "buffer {} names the binary chunk, but the file has no GLB blob",
+                                    buffer.index()
+                                ))
+                            })?
+                            .to_vec(),
+                        Some(uri) => resolve_uri(uri, external, "buffer", buffer.index())?,
+                    };
+                    let bytes = Rc::new(bytes);
+                    read.insert(uri, Rc::clone(&bytes));
+                    bytes
+                }
             };
             data.push(bytes);
         }
@@ -48,7 +64,7 @@ impl Buffers {
 
     /// The whole resolved bytes of buffer `index` (the mesh reader's `get_buffer_data` closure).
     pub(crate) fn get(&self, index: usize) -> Option<&[u8]> {
-        self.0.get(index).map(Vec::as_slice)
+        self.0.get(index).map(|bytes| bytes.as_slice())
     }
 
     /// The bytes of the buffer view `[offset, offset + length)`.
@@ -194,4 +210,28 @@ fn percent_decode(input: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Buffers, ExternalFiles};
+
+    #[test]
+    fn buffers_naming_one_source_share_its_bytes() {
+        let uri = "data:application/octet-stream;base64,AQIDBA==";
+        let gltf = gltf::Gltf::from_slice(
+            format!(
+                r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":4,"uri":"{uri}"}},{{"byteLength":4,"uri":"{uri}"}},{{"byteLength":4}},{{"byteLength":4}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .expect("a valid document");
+        let buffers = Buffers::resolve(&gltf.document, ExternalFiles::Refused, Some(&[5; 4]))
+            .expect("resolves");
+        let start = |index| buffers.get(index).expect("declared").as_ptr();
+        assert_eq!(start(0), start(1));
+        assert_eq!(start(2), start(3));
+        assert_eq!(buffers.get(1), Some(&[1, 2, 3, 4][..]));
+        assert_eq!(buffers.get(3), Some(&[5; 4][..]));
+    }
 }

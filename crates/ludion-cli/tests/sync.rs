@@ -1215,3 +1215,73 @@ fn a_source_name_ending_in_a_dot_or_a_space_is_refused() {
         assert!(stderr.contains("rename the source"), "{stderr}");
     }
 }
+
+/// One kit the importer cannot read is that kit's failure: the other is imported and recorded.
+#[test]
+fn one_bad_kit_does_not_take_the_others_down() {
+    let dir = project("bad-kit");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/import-node-clips/scene.gltf");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+    document["animations"][0]["channels"][0]["target"]["node"] = 999.into();
+    std::fs::write(
+        dir.join("kits/a/export/a.gltf"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+
+    let output = run_ludion(&["sync", "--project", dir.to_str().unwrap(), "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let derived = dir.join("assets/derived");
+    let leftovers: Vec<String> = std::fs::read_dir(&derived)
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".sync-"))
+        .collect();
+    let record = std::fs::read_to_string(derived.join(".ludion-sync.json")).unwrap_or_default();
+    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not one JSON object ({e}), exit {:?}\nstderr: {stderr}\nrecord: {record}\n\
+             staging left: {leftovers:?}",
+            output.status.code()
+        )
+    });
+    assert!(!output.status.success(), "{stdout}");
+    assert_eq!(stems(&json, "imported"), ["b"], "{stdout}");
+    assert_eq!(json["failed"][0]["stem"], "a", "{stdout}");
+    assert!(
+        json["failed"][0]["diagnostics"]
+            .to_string()
+            .contains("kits/a/export/a.gltf"),
+        "the source file is not named: {stdout}"
+    );
+    assert!(derived.join("b/model.prefab.yaml").exists());
+    assert!(record.contains("meshes/"), "`b` is not recorded: {record}");
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    let (ok, json, stderr) = sync(&dir);
+    assert!(!ok, "{stderr}");
+    assert_eq!(json["failed"][0]["stem"], "a", "tried again: {json}");
+    assert_eq!(stems(&json, "skipped"), ["b"], "{json}");
+}
+
+/// A source that stops importing leaves the tree its last good import made.
+#[test]
+fn a_damaged_source_leaves_its_old_output() {
+    let dir = project("damaged-after-good");
+    let (ok, _, stderr) = sync(&dir);
+    assert!(ok, "{stderr}");
+    let tree = dir.join("assets/derived/a");
+    let prefab = std::fs::read(tree.join("model.prefab.yaml")).unwrap();
+    std::fs::write(dir.join("kits/a/export/a.gltf"), "{").unwrap();
+    let (ok, json, stderr) = sync(&dir);
+    assert!(!ok, "{stderr}");
+    assert_eq!(json["failed"][0]["stem"], "a", "{json}");
+    assert_eq!(
+        std::fs::read(tree.join("model.prefab.yaml")).unwrap(),
+        prefab
+    );
+}

@@ -3,7 +3,7 @@ description: The deterministic glTF-to-canonical-text compiler behind `ludion im
 ---
 # ludion-import
 
-**Scope:** `ludion_import::import` — a pure, deterministic compiler from a glTF `.gltf`/`.glb`
+**Scope:** `ludion_import::import` (`import_guarded`: the same, a panic returned as `L1201`) — a pure, deterministic compiler from a glTF `.gltf`/`.glb`
 document into an in-memory [`Import`] plan (a `PrefabDocument` + `meshes/*.mesh.yaml` +
 `clips/*.anim.yaml` + re-encoded `textures/*.png`) that `ludion-cli`'s `ludion import` then emits,
 validates and writes. The mapping table, the determinism obligations and the footguns are here; the
@@ -23,7 +23,7 @@ before touching the glTF→component mapping, the `L1202` unsupported-feature su
   `L1202` (a feature with no Ludion mapping, always naming the offender), `L1203` (output write
   failure, or the importer's own PNG re-encode failing), `L1204` (an external source refused), `L1205` (a warning: a skinned vertex with no
   weight, bound to the root joint), `L1206` (a clip over its error bound),
-  `L1207` (invalid animation `extras`).
+  `L1207` (invalid animation `extras`), `L1247` (a warning: a generated LOD level not reduced as asked), `L1395` (a refused LOD chain).
 - `crates/ludion-import/src/skin.rs` — the skin mapping: `bind_skin` (joints, parent-first order,
   rest, inverse binds) and `map_weights` (a primitive's `JOINTS_0`/`WEIGHTS_0`).
 - `crates/ludion-import/src/animation.rs` — the animation mapping (`ludion devdocs import-animation`): channel reading,
@@ -63,7 +63,7 @@ before touching the glTF→component mapping, the `L1202` unsupported-feature su
   appear here; an image no supported slot references is not a diagnostic, it is simply not written.
 - **`--allow-lossy` downgrades every `L1202` to a warning** and compiles the supported subset; the
   dropped features are still named, just non-fatal (`Import::warnings`, which also carries the
-  `L1205` notes in both modes).
+  `L1205` and `L1247` warnings in both modes).
 - **The f32 round-trip rule (`convert.rs` module docs).** Every float landing in a component or
   mesh value is stored as `f64::from(some_f32)` — the exact widening, never a re-rounded decimal.
   The writer prints an `f32`-schema field as its shortest f32 decimal, so a component float in an

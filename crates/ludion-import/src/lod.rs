@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::math::glam::DMat3;
 use ludion_scene::{
     MAX_MESH_LODS, MeshDocument, MeshLodRef, MeshSkin, MeshSurfaces, check_lod_level,
 };
 use meshopt::{SimplifyOptions, VertexDataAdapter, simplify, simplify_sloppy, typed_to_bytes};
 
-use crate::skin::SkinBinding;
-use crate::{Inputs, LodSpec, MeshArtifact, State, mesh_reference};
+use crate::diagnostics::{level_not_reduced, node_matrix_zero_scale};
+use crate::skin::{SkinBinding, world, zero_scale_axis};
+use crate::{Inputs, LodSpec, MeshArtifact, State, mesh_reference, named};
 
 /// The relative error `simplify` may spend reaching the target (a fraction of the mesh's extent).
 /// Recorded here because it shapes every generated level.
@@ -32,8 +34,9 @@ pub const SLOPPY_TARGET_ERROR: f32 = 1.0;
 /// a texture may smear on the triangles beside it), then permissive again at the loose error bound,
 /// which still collapses edge by edge, then `simplify_sloppy`, which ignores topology
 /// and runs over position-welded vertices, so there every corner takes the attributes of the first
-/// base vertex at its position. A triangle that repeats an earlier one, corner positions and winding
-/// alike, is dropped: the two sides of a collapsed seam would otherwise draw twice in one plane.
+/// base vertex at its position. From each pass's result, a flat triangle is dropped, and so is one
+/// that repeats an earlier one, corner positions and winding alike: the two sides of a collapsed seam
+/// would otherwise draw twice in one plane.
 ///
 /// A collapse across a seam can leave a triangle whose corners sit in different UV islands, which
 /// would sample a stripe across the atlas. Such a triangle is moved whole into the island most of
@@ -42,37 +45,57 @@ pub const SLOPPY_TARGET_ERROR: f32 = 1.0;
 /// island's nearest vertex, so the texture stretches locally instead.
 /// The level is indexed, its vertices in first-use order. A base without `normals` gives a level
 /// without, which the loader computes flat. `joints` are the base's. The result may sit above the
-/// target when no pass reaches it, and is empty only for a base with no triangles.
+/// target when no pass reaches it. A pass that leaves no triangle is passed over for the one before,
+/// and when every pass does, the result is the base: a level is empty only if its base is.
 #[must_use]
 pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
     let positions: Vec<f32> = base.positions.iter().map(|&p| p as f32).collect();
-    let target = ((ratio * base.indices.len() as f64).round() as usize / 3 * 3).max(3);
+    let target = triangle_target(base, ratio);
     let welded = weld_identical(base);
     let at_position = first_at_position(&positions);
     let over = |kept: &[u32]| kept.len() > target + target / 10;
 
-    let kept = match VertexDataAdapter::new(typed_to_bytes(&positions), 12, 0) {
+    // The last pass result that draws anything. The next pass runs while this one is over.
+    let mut kept = Vec::new();
+    let mut keep = |result: Vec<u32>| {
+        let drawn = drawable(&result, &at_position);
+        if !drawn.is_empty() {
+            kept = drawn;
+        }
+        over(&result)
+    };
+    match VertexDataAdapter::new(typed_to_bytes(&positions), 12, 0) {
         Ok(adapter) => {
             let pass = |options, error| simplify(&welded, &adapter, target, error, options, None);
-            let mut kept = pass(SimplifyOptions::None, SIMPLIFY_TARGET_ERROR);
-            if over(&kept) {
-                kept = pass(SimplifyOptions::Permissive, SIMPLIFY_TARGET_ERROR);
-            }
-            if over(&kept) {
-                kept = pass(SimplifyOptions::Permissive, SLOPPY_TARGET_ERROR);
-            }
-            if over(&kept) {
+            if keep(pass(SimplifyOptions::None, SIMPLIFY_TARGET_ERROR))
+                && keep(pass(SimplifyOptions::Permissive, SIMPLIFY_TARGET_ERROR))
+                && keep(pass(SimplifyOptions::Permissive, SLOPPY_TARGET_ERROR))
+            {
                 let shadow: Vec<u32> = base
                     .indices
                     .iter()
                     .map(|&index| at_position[index as usize])
                     .collect();
-                kept = simplify_sloppy(&shadow, &adapter, target, SLOPPY_TARGET_ERROR, None);
+                keep(simplify_sloppy(
+                    &shadow,
+                    &adapter,
+                    target,
+                    SLOPPY_TARGET_ERROR,
+                    None,
+                ));
             }
-            kept
         }
-        Err(_) => welded,
-    };
+        Err(_) => {
+            keep(welded);
+        }
+    }
+    if kept.is_empty() {
+        return MeshDocument {
+            lods: Vec::new(),
+            surfaces: None,
+            ..base.clone()
+        };
+    }
 
     let islands = base
         .uvs
@@ -84,17 +107,7 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
     let mut rows: Vec<usize> = Vec::new();
     let mut charts: Vec<usize> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    let mut drawn: BTreeSet<[u32; 3]> = BTreeSet::new();
     for tri in kept.chunks_exact(3) {
-        let mut placed = [0, 1, 2].map(|corner| at_position[tri[corner] as usize]);
-        if placed[0] == placed[1] || placed[1] == placed[2] || placed[0] == placed[2] {
-            continue;
-        }
-        let lowest = (0..3).min_by_key(|&corner| placed[corner]).unwrap_or(0);
-        placed.rotate_left(lowest);
-        if !drawn.insert(placed) {
-            continue;
-        }
         let corners = [tri[0], tri[1], tri[2]];
         let pairs = match &islands {
             Some(islands) => islands.in_one_island(corners, &positions),
@@ -137,6 +150,25 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
         indices,
         ..base.clone()
     }
+}
+
+/// The triangles of `indices` that draw something: none with two corners at one position, and of
+/// those that repeat each other, corner positions and winding alike, the first.
+fn drawable(indices: &[u32], at_position: &[u32]) -> Vec<u32> {
+    let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
+    let mut drawn = Vec::new();
+    for tri in indices.chunks_exact(3) {
+        let mut placed = [0, 1, 2].map(|corner| at_position[tri[corner] as usize]);
+        if placed[0] == placed[1] || placed[1] == placed[2] || placed[0] == placed[2] {
+            continue;
+        }
+        let lowest = (0..3).min_by_key(|&corner| placed[corner]).unwrap_or(0);
+        placed.rotate_left(lowest);
+        if seen.insert(placed) {
+            drawn.extend_from_slice(tri);
+        }
+    }
+    drawn
 }
 
 /// The UV islands of a base mesh: vertices joined by a triangle, or sharing a position and a uv.
@@ -380,13 +412,15 @@ pub fn validate_specs(specs: &[LodSpec]) -> Result<(), Diagnostic> {
 
 /// Adds a generated level per spec to every mesh in `meshes`, after its base, as
 /// `meshes/<base>.lod<n>.mesh.yaml`, and lists them in the base's `lods`. A base with no triangles
-/// gets no levels. `specs` all carry a ratio ([`validate_specs`] and the caller guarantee it).
+/// gets no levels. A level that misses its ratio or repeats the one before is noted in `notes`
+/// (`L1247`). `specs` all carry a ratio ([`validate_specs`] and the caller guarantee it).
 ///
 /// # Errors
 /// `L1395` if a level's file name is already taken.
 pub(crate) fn generate_levels(
     meshes: Vec<MeshArtifact>,
     specs: &[LodSpec],
+    notes: &mut Vec<Diagnostic>,
 ) -> Result<Vec<MeshArtifact>, Vec<Diagnostic>> {
     let ratios: Vec<f64> = specs
         .iter()
@@ -396,7 +430,7 @@ pub(crate) fn generate_levels(
     let mut out = Vec::new();
     for mut base in meshes {
         let (dir, stem) = split_path(&base.rel_path);
-        let mut levels = Vec::new();
+        let mut levels: Vec<MeshArtifact> = Vec::new();
         if !base.doc.indices.is_empty() {
             for (index, (spec, ratio)) in specs.iter().zip(&ratios).enumerate() {
                 let (file, rel_path) = level_names(&dir, &stem, index + 1);
@@ -405,6 +439,8 @@ pub(crate) fn generate_levels(
                 }
                 let mut doc = simplify_level(&base.doc, *ratio);
                 doc.name = Some(file.trim_end_matches(".mesh.yaml").to_string());
+                let before = levels.last().map_or(&base.doc, |level| &level.doc);
+                notes.extend(level_shortfall(&rel_path, &base.doc, before, &doc, *ratio));
                 base.doc.lods.push(MeshLodRef {
                     mesh: file,
                     screen_size: spec.screen_size,
@@ -418,6 +454,33 @@ pub(crate) fn generate_levels(
         out.extend(levels);
     }
     Ok(out)
+}
+
+/// The `L1247` for a level that repeats the one before it or keeps more triangles than asked.
+fn level_shortfall(
+    path: &str,
+    base: &MeshDocument,
+    before: &MeshDocument,
+    level: &MeshDocument,
+    ratio: f64,
+) -> Option<Diagnostic> {
+    let (count, of) = (level.triangle_count(), base.triangle_count());
+    if level.indices == before.indices && level.positions == before.positions {
+        return Some(level_not_reduced(format!(
+            "LOD level `{path}` is the same as the level before it ({count} triangles, ratio {ratio})"
+        )));
+    }
+    let target = triangle_target(base, ratio);
+    (level.indices.len() > target + target / 10).then(|| {
+        level_not_reduced(format!(
+            "LOD level `{path}` keeps {count} of {of} triangles, above its ratio {ratio}"
+        ))
+    })
+}
+
+/// The index count a level at `ratio` aims for.
+fn triangle_target(base: &MeshDocument, ratio: f64) -> usize {
+    ((ratio * base.indices.len() as f64).round() as usize / 3 * 3).max(3)
 }
 
 /// The tags of a document drawn from `names`: one run over all of its triangles, or `None` when it is
@@ -619,16 +682,55 @@ pub(crate) fn authored_levels(nodes: &[gltf::Node]) -> Result<Vec<AuthoredLevel>
     }
 }
 
+/// How far a level's world rotation and scale may sit from its base's, relative to the base's.
+const LEVEL_TRANSFORM_TOLERANCE: f64 = 1e-4;
+
+/// A level draws with its base's transform, so another rotation or scale would be lost. The
+/// position is free: levels are often laid side by side. A skinned mesh takes its joints' transforms.
+fn check_level_transform(
+    nodes: &[gltf::Node],
+    parent_of: &[Option<usize>],
+    level: &AuthoredLevel,
+) -> Result<(), Vec<Diagnostic>> {
+    let (node, base) = (&nodes[level.node], &nodes[level.base]);
+    if node.skin().is_some() || base.skin().is_some() {
+        return Ok(());
+    }
+    let linear = |index| DMat3::from_mat4(world(index, nodes, parent_of)).to_cols_array();
+    let (own, wanted) = (linear(level.node), linear(level.base));
+    let size = wanted.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
+    let same = own
+        .iter()
+        .zip(&wanted)
+        .all(|(a, b)| (a - b).abs() <= LEVEL_TRANSFORM_TOLERANCE * size);
+    if same {
+        return Ok(());
+    }
+    if let Some(axis) = zero_scale_axis(node) {
+        let offender = named("node", node.index(), node.name());
+        return Err(vec![node_matrix_zero_scale(&offender, axis)]);
+    }
+    Err(vec![chain_error(
+        format!(
+            "LOD node `{}` has another world rotation or scale than its base `{}`, and a level draws with the base's",
+            node.name().unwrap_or("?"),
+            base.name().unwrap_or("?")
+        ),
+        "apply the transform on both (Blender: Ctrl+A, Rotation & Scale), then re-export",
+    )])
+}
+
 /// Imports the mesh of every authored level node and chains them under their bases: each level
 /// primitive `i` becomes `meshes/<base primitive i>.lod<n>.mesh.yaml` and is listed in that base
 /// document's `lods`. `specs` supply the screen sizes (one per level, no ratios) or, empty,
 /// `0.5^n` does.
 ///
 /// # Errors
-/// `L1395` for a threshold count that differs from a chain's levels, a level whose primitive count
-/// differs from its base's, or a name collision; `L1396` for a level that does not match its base.
+/// `L1395` for a threshold count that differs from a chain's levels, a level whose primitive count,
+/// world rotation or world scale differs from its base's, or a name collision; `L1396` for a level that does not match its base.
 pub(crate) fn attach_authored_levels(
     nodes: &[gltf::Node],
+    parent_of: &[Option<usize>],
     levels: &[AuthoredLevel],
     bindings: &BTreeMap<usize, SkinBinding>,
     specs: &[LodSpec],
@@ -638,6 +740,7 @@ pub(crate) fn attach_authored_levels(
     // Import each level's primitives first (the shared material path), remembering where they went.
     let mut chains: BTreeMap<usize, Vec<LevelPaths>> = BTreeMap::new();
     for level in levels {
+        check_level_transform(nodes, parent_of, level)?;
         let mesh = nodes[level.node]
             .mesh()
             .expect("checked by authored_levels");
@@ -663,6 +766,16 @@ pub(crate) fn attach_authored_levels(
                     specs.len()
                 ),
                 "give one threshold per authored level, or none for the default 0.5^n",
+            )]);
+        }
+        let expected = base_mesh.primitives().len();
+        if let Some((level, paths)) = per_level.iter().find(|(_, paths)| paths.len() > expected) {
+            return Err(vec![chain_error(
+                format!(
+                    "LOD level {level} of `{base_label}` has {} primitives, but the base has {expected}",
+                    paths.len()
+                ),
+                "give every level the same primitives (one per material) as the base",
             )]);
         }
         for primitive in base_mesh.primitives() {
@@ -1048,6 +1161,7 @@ mod tests {
                 artifact("meshes/b.mesh.yaml", grid(8)),
             ],
             &specs,
+            &mut Vec::new(),
         )
         .unwrap();
         let paths: Vec<&str> = out.iter().map(|m| m.rel_path.as_str()).collect();

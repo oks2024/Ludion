@@ -1520,6 +1520,10 @@ pub mod code {
     /// left out. A warning: the import succeeds. Raised by `ludion-import`.
     pub const IMPORT_EXTENSION_IGNORED: DiagnosticCode = DiagnosticCode::new("L1239");
 
+    /// `L1247` — a generated LOD level kept more triangles than its ratio asks, or came out the same
+    /// as the level before it. A warning: the import succeeds. Raised by `ludion-import`.
+    pub const MESH_LOD_NOT_REDUCED: DiagnosticCode = DiagnosticCode::new("L1247");
+
     /// `L1240` — a placed prop floats: it is above the ground and touches no other prop. A warning
     /// from `ludion check-scene --placement`.
     pub const PLACEMENT_FLOATING: DiagnosticCode = DiagnosticCode::new("L1240");
@@ -2321,8 +2325,9 @@ pub mod code {
     /// `L1395` — a mesh or voxel document's `lods:` chain is malformed: more than three levels, a
     /// `screen_size` that is not finite, positive and strictly decreasing, a mesh level path that is
     /// not a `*.mesh.yaml` file inside the project, a mesh level document that carries its own
-    /// `lods`, or a voxel level with a key other than `screen_size`. Raised by `ludion-scene` and
-    /// the engine's mesh loader.
+    /// `lods`, or a voxel level with a key other than `screen_size`; or a glTF's authored
+    /// `_LOD<n>` levels do not make a chain. Raised by `ludion-scene`, `ludion-import` and the
+    /// engine's mesh loader.
     pub const MESH_LOD_CHAIN: DiagnosticCode = DiagnosticCode::new("L1395");
 
     /// `L1396` — a mesh LOD level does not match its base mesh's draw key (alpha mode, cutoff,
@@ -8874,6 +8879,18 @@ Fix: weight-paint the listed vertices in the DCC tool (every vertex of a skinned
 one influence) and re-export.",
     },
     CodeEntry {
+        code: code::MESH_LOD_NOT_REDUCED,
+        severity: Severity::Warning,
+        title: "generated LOD level was not reduced as asked",
+        explanation: "\
+`ludion import --lod <screen>:<ratio>`, or a `[[import]]` table's `lod`, made a level that keeps more
+triangles than the ratio asks, or that is the same as the level before it. A small or disjoint mesh
+(a box, a plate, a fence of bars) cannot lose more and still draw, so the import keeps the last
+result that has triangles rather than an empty one. The message names the level file.
+
+Fix: drop the level or raise its ratio, or author the level as a `<name>_LOD<n>` node.",
+    },
+    CodeEntry {
         code: code::IMPORT_EXTENSION_IGNORED,
         severity: Severity::Warning,
         title: "glTF extension ignored by the import",
@@ -11964,7 +11981,10 @@ Specifically, one of:
     height, so the sizes fall as the levels get coarser);
   - a `mesh` path that does not end in `.mesh.yaml`, is absolute, or names a drive or reserved device;
   - a level document that carries its own `lods` (chains do not nest);
-  - a voxel level with a key besides `screen_size`, or none.
+  - a voxel level with a key besides `screen_size`, or none;
+  - in `ludion import`, an authored `_LOD<n>` node with another world rotation or scale than its
+    base (a level draws with the base's transform: apply the transform on both; position is free,
+    and skinned meshes are exempt), or with more or fewer primitives than its base.
 
 Fix: write the levels coarsest-last with falling sizes, e.g.
 
@@ -16849,6 +16869,7 @@ mod tests {
         code::IMPORT_URI_REFUSED,
         code::IMPORT_SKIN_UNWEIGHTED,
         code::IMPORT_EXTENSION_IGNORED,
+        code::MESH_LOD_NOT_REDUCED,
         code::PLACEMENT_FLOATING,
         code::PLACEMENT_SUNK,
         code::PLACEMENT_OVERLAP,
@@ -17536,6 +17557,7 @@ mod tests {
             code::ATTACK_TARGET_NO_POSE,
             code::PAIRED_CONTACT_GAP,
             code::IMPORT_SKIN_UNWEIGHTED,
+            code::MESH_LOD_NOT_REDUCED,
             code::IMPORT_EXTENSION_IGNORED,
             code::PLACEMENT_FLOATING,
             code::PLACEMENT_SUNK,
