@@ -74,8 +74,7 @@ pub struct PhysicsPipeline {
     /// never contended). The join helps the pool while it waits, since a task spawned
     /// from a worker sits on that worker's own deque and may wake no sibling.
     #[cfg(feature = "parallel")]
-    deferred_bvh:
-        std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>>>,
+    deferred_bvh: std::sync::Mutex<Option<std::sync::mpsc::Receiver<DeferredBvhResult>>>,
     /// Deferred BVH optimization that had no spare worker to run on (single-threaded
     /// pool, or `parallel` off): run inline by `join_deferred_bvh_optimize`, i.e. at
     /// the same point of the step where the concurrent one is joined.
@@ -90,6 +89,13 @@ pub struct PhysicsPipeline {
     primed: Option<(crate::math::Real, bool)>,
     /// Whether the last step reused a prime instead of running its own detect phase.
     last_step_used_prime: bool,
+    /// Test hook: the next panic to inject in the detect phase. `false`: after the broad phase.
+    /// `true`: in the next deferred optimize.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    detect_panic: Option<bool>,
+    /// Test hook: the deferred optimize waiting to run inline panics.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    inline_optimize_panic: bool,
 }
 
 impl Default for PhysicsPipeline {
@@ -104,15 +110,18 @@ fn check_pipeline_send_sync() {
     do_test::<PhysicsPipeline>();
 }
 
+/// What the spawned optimize sends back: the finished task, or the panic that ended it. A detached
+/// task must not unwind into rayon, which aborts the process.
+#[cfg(feature = "parallel")]
+type DeferredBvhResult = std::thread::Result<crate::geometry::DeferredBvhOptimize>;
+
 /// Receives the deferred optimize task, running pool jobs while it waits.
 ///
 /// A plain `recv` parks this worker, and a task `rayon::spawn`ed from it may sit on its own
 /// deque with no sibling woken to steal it. `yield_now` rather than `yield_local`: the join can
 /// run on a different worker than the one holding the task, so the waiter must be able to steal.
 #[cfg(feature = "parallel")]
-fn wait_helping_pool(
-    rx: &std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>,
-) -> crate::geometry::DeferredBvhOptimize {
+fn wait_helping_pool(rx: &std::sync::mpsc::Receiver<DeferredBvhResult>) -> DeferredBvhResult {
     use std::sync::mpsc::TryRecvError;
 
     loop {
@@ -158,7 +167,31 @@ impl PhysicsPipeline {
             quarantine: Quarantine::default(),
             primed: None,
             last_step_used_prime: false,
+            #[cfg(all(debug_assertions, feature = "std"))]
+            detect_panic: None,
+            #[cfg(all(debug_assertions, feature = "std"))]
+            inline_optimize_panic: false,
         }
+    }
+
+    /// Test hook: the given solver worker panics on entry, or with `None` the first `panics`
+    /// claims of contact generation do. Returns (workers entered, panics fired).
+    #[doc(hidden)]
+    #[cfg(all(debug_assertions, feature = "std"))]
+    pub fn arm_solver_panic(
+        &mut self,
+        worker: Option<usize>,
+        panics: usize,
+    ) -> alloc::sync::Arc<[core::sync::atomic::AtomicUsize; 2]> {
+        self.staged_solver.arm_probe(worker, panics)
+    }
+
+    /// Test hook: panics once in the detect phase, after the broad-phase update or in the next
+    /// deferred optimize.
+    #[doc(hidden)]
+    #[cfg(all(debug_assertions, feature = "std"))]
+    pub fn arm_detect_panic(&mut self, in_optimize: bool) {
+        self.detect_panic = Some(in_optimize);
     }
 
     /// Whether the last [`Self::step`] reused the detect phase [`Self::prime`] ran. Measurement
@@ -260,12 +293,18 @@ impl PhysicsPipeline {
     fn join_deferred_bvh_optimize(&mut self, broad_phase: &mut BroadPhaseBvh) {
         #[cfg(feature = "parallel")]
         if let Some(rx) = self.deferred_bvh.get_mut().unwrap().take() {
-            let task = wait_helping_pool(&rx);
-            broad_phase.finish_deferred_optimize(task);
+            match wait_helping_pool(&rx) {
+                Ok(task) => broad_phase.finish_deferred_optimize(task),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
             return;
         }
 
         if let Some(mut task) = self.deferred_bvh_inline.take() {
+            #[cfg(all(debug_assertions, feature = "std"))]
+            if core::mem::take(&mut self.inline_optimize_panic) {
+                solve::injected_optimize_panic();
+            }
             task.run();
             broad_phase.finish_deferred_optimize(task);
         }

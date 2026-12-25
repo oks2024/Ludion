@@ -41,7 +41,10 @@ it replaced everywhere else, and records `file:line:column` plus the backtrace w
 asked for one — strictly more informative than the stderr line it replaced. The hook and its flag live
 in `ludion_core::panic_capture`; the flag is inherited by the workers of a `par` region inside the
 system, and `par` carries the lowest-index chunk's site back to the calling thread, so a parallel panic
-reports that chunk's message *and* location, identical at any thread count (`tests/par_panic.rs`). On the happy path the
+reports that chunk's message *and* location, identical at any thread count (`tests/par_panic.rs`).
+The physics solver's pool is not `par`'s: its threads capture for good (`panic_capture::capture_thread`), and
+`ludion-physics` hands the site to the stepping thread (`panic_capture::hand_over`). There the first panic by time
+wins, so which of two is reported can differ from run to run; the others are printed. On the happy path the
 boundary is behaviourally inert: same systems, same order, byte-identical hashes and replays.
 
 **Hierarchy** is exactly one plain component, `Parent(pub EntityId)`, registered like any other. No

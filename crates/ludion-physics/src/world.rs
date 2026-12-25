@@ -5,6 +5,7 @@ use bincode::Options;
 use core::fmt;
 use std::any::TypeId;
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
 use ludion_core::codes::code;
@@ -12,6 +13,7 @@ use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
+use ludion_core::panic_capture;
 use ludion_core::suggest::nearest;
 use ludion_core::time::{FrameIndex, GameClock, TickRate, TickSerial};
 use ludion_ecs::{Parent, World};
@@ -1853,7 +1855,22 @@ impl PhysicsWorld {
         if let Some(pool) = self.rapier.physics_pipeline.thread_pool() {
             // Rayon returns from `build` before its threads have run: their startup allocations
             // would land in whatever the caller does next, on a loaded box.
-            pool.broadcast(|_| ());
+            // Their panics are reported by the caller, through `on_solver_pool`.
+            pool.broadcast(|_| panic_capture::capture_thread());
+        }
+    }
+
+    /// Runs `job`, whose parallel parts run on the solver's pool, and hands the site of a panic
+    /// there to this thread. Every job given to that pool goes through here.
+    fn on_solver_pool(&mut self, job: impl FnOnce(&mut RapierWorld)) {
+        // An older site here must not pass for this job's.
+        drop(panic_capture::take_site());
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| job(&mut self.rapier))) {
+            if let Some(pool) = self.rapier.physics_pipeline.thread_pool() {
+                let sites = pool.broadcast(|_| panic_capture::take_site());
+                panic_capture::hand_over(sites, payload.as_ref());
+            }
+            resume_unwind(payload);
         }
     }
 
@@ -1878,7 +1895,7 @@ impl PhysicsWorld {
         self.rapier.integration_parameters.dt = dt;
         self.record_detection_poses();
         let retuned = (scale < 1.0).then(|| self.scale_joint_softness(base, scale));
-        self.rapier.step();
+        self.on_solver_pool(|rapier| rapier.step());
         self.last_step_primed = self.rapier.physics_pipeline.last_step_used_prime();
         if let Some(saved) = retuned {
             self.restore_joint_softness(saved);
@@ -1900,7 +1917,7 @@ impl PhysicsWorld {
     pub(crate) fn prime_detection(&mut self) {
         self.sync_solver_pool();
         self.rapier.integration_parameters.dt = seconds_per_tick(self.tick_rate);
-        self.rapier.prime();
+        self.on_solver_pool(|rapier| rapier.prime());
     }
 
     /// Whether the last step reused the collision detection [`prime`](crate::prime) ran at scene

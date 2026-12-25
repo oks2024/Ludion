@@ -205,6 +205,8 @@ mod pose;
 mod queries;
 mod sensors;
 mod solids;
+#[cfg(all(test, debug_assertions))]
+mod solver_panic;
 mod surface_tag;
 mod sweep;
 mod systems;

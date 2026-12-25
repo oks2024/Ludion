@@ -18,13 +18,69 @@ use parry::math::SIMD_WIDTH;
 #[cfg(feature = "dim3")]
 use crate::dynamics::FrictionModel;
 
+#[cfg(all(debug_assertions, feature = "std"))]
+use super::sync::Probe;
 use super::sync::StageSync;
 use super::worker::run_worker;
 use super::{
     CHUNK_BATCH, ChunkSegment, GroupLayout, LAYOUT_REF_WORKERS, SharedCtx, StagedIslandSolver,
 };
 
+/// Counts the worker in, and panics if the armed [`Probe`] names it.
+#[cfg(all(debug_assertions, feature = "std"))]
+fn probe_entry(sync: &StageSync, worker_id: usize) {
+    if let Some(probe) = &sync.probe {
+        probe.counts[0].fetch_add(1, Ordering::AcqRel);
+        if probe.worker == Some(worker_id) && probe.fire(sync.num_workers) {
+            panic!("injected solver panic at worker entry");
+        }
+    }
+}
+
+/// Runs one worker. A panic is kept for the caller, and frees the others from their stage waits.
+///
+/// # Safety
+/// As for [`run_worker`].
+#[cfg(feature = "std")]
+unsafe fn run_caught(ctx: &SharedCtx, worker_id: usize) {
+    let run = std::panic::AssertUnwindSafe(|| {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        probe_entry(ctx.sync, worker_id);
+        // SAFETY: upheld by the caller.
+        unsafe { run_worker(ctx, worker_id) }
+    });
+    if let Err(payload) = std::panic::catch_unwind(run) {
+        ctx.sync.poison(payload);
+    }
+}
+
+/// Runs one worker; without `std` there is no unwinding to catch.
+///
+/// # Safety
+/// As for [`run_worker`].
+#[cfg(not(feature = "std"))]
+unsafe fn run_caught(ctx: &SharedCtx, worker_id: usize) {
+    // SAFETY: upheld by the caller.
+    unsafe { run_worker(ctx, worker_id) }
+}
+
 impl StagedIslandSolver {
+    /// Arms the [`Probe`] for the steps that follow.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    pub(crate) fn arm_probe(
+        &mut self,
+        worker: Option<usize>,
+        panics: usize,
+    ) -> alloc::sync::Arc<[core::sync::atomic::AtomicUsize; 2]> {
+        let counts = alloc::sync::Arc::<[core::sync::atomic::AtomicUsize; 2]>::default();
+        self.sync.probe = Some(Probe {
+            worker,
+            panics,
+            counts: counts.clone(),
+        });
+        counts
+    }
+
     #[profiling::function]
     #[allow(clippy::too_many_arguments)]
     pub fn init_and_solve(
@@ -463,7 +519,13 @@ impl StagedIslandSolver {
         /*
          * Parallel phase.
          */
-        self.sync = StageSync::new(num_workers);
+        #[allow(unused_mut)]
+        let mut sync = StageSync::new(num_workers);
+        #[cfg(all(debug_assertions, feature = "std"))]
+        {
+            sync.probe = self.sync.probe.take();
+        }
+        self.sync = sync;
 
         let ctx = SharedCtx {
             sync: &self.sync,
@@ -509,14 +571,14 @@ impl StagedIslandSolver {
                 scope.spawn(move |_| {
                     // SAFETY: see `SharedCtx` and the per-stage comments in `run_worker`.
                     unsafe {
-                        run_worker(ctx_ref, worker_id);
+                        run_caught(ctx_ref, worker_id);
                     }
                 });
             }
 
             // SAFETY: see `SharedCtx` and the per-stage comments in `run_worker`.
             unsafe {
-                run_worker(ctx_ref, 0);
+                run_caught(ctx_ref, 0);
             }
         });
 
@@ -525,8 +587,14 @@ impl StagedIslandSolver {
             debug_assert_eq!(num_workers, 1);
             // SAFETY: single worker, so no concurrent access to the shared context.
             unsafe {
-                run_worker(ctx_ref, 0);
+                run_caught(ctx_ref, 0);
             }
+        }
+
+        // Every worker has left the scope, so nothing else touches the solver's memory.
+        #[cfg(feature = "std")]
+        if let Some(payload) = ctx_ref.sync.take_panic() {
+            std::panic::resume_unwind(payload);
         }
 
         counters.solver.velocity_resolution_time.pause();

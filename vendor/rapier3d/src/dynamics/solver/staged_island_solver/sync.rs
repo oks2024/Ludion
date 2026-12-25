@@ -2,7 +2,11 @@
 //! stealing, straggler fast-forward, and spin-free stage publication.
 
 use crate::alloc_prelude::*;
+#[cfg(feature = "std")]
+use core::any::Any;
 use core::ops::Range;
+#[cfg(feature = "std")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The packed cursor's integer type: 64 bits wherever the target has 64-bit atomics, which
@@ -31,6 +35,11 @@ const POS_MASK: CursorInt = (1 << STAGE_SHIFT) - 1;
 #[repr(align(64))]
 struct PaddedCursor(AtomicCursor);
 
+/// The unwind that takes a worker out of a stage wait after another worker panicked. It is never
+/// raised out of the solver: the first panic is.
+#[cfg(feature = "std")]
+struct Poisoned;
+
 /// Completion-gated stage sync with per-worker claim cursors: each worker drains its own static
 /// sub-slice of every stage (for cache affinity), then steals. A stage advances when all its
 /// **work units** completed, not when all workers arrive: a preempted worker's
@@ -48,6 +57,48 @@ pub(super) struct StageSync {
     /// when this reaches the stage's total (every unit claimed *and* executed).
     completed: AtomicUsize,
     cursors: Vec<PaddedCursor>,
+    /// Set once a worker panicked: its claimed units never complete, so no stage advances.
+    #[cfg(feature = "std")]
+    poisoned: AtomicBool,
+    /// The panic of the first worker that failed.
+    #[cfg(feature = "std")]
+    first_panic: std::sync::Mutex<Option<std::boxed::Box<dyn Any + Send>>>,
+    #[cfg(all(debug_assertions, feature = "std"))]
+    pub(super) probe: Option<Probe>,
+}
+
+/// A test hook that panics inside a solver worker. Armed per pipeline, never global.
+#[cfg(all(debug_assertions, feature = "std"))]
+pub(super) struct Probe {
+    /// The worker that panics on entry. `None`: claimants of contact generation panic instead.
+    pub(super) worker: Option<usize>,
+    /// How many panics fire.
+    pub(super) panics: usize,
+    /// Workers entered, panics fired.
+    pub(super) counts: alloc::sync::Arc<[AtomicUsize; 2]>,
+}
+
+#[cfg(all(debug_assertions, feature = "std"))]
+impl Probe {
+    /// Takes one of the panics, then yields (at most 5 s) until the other workers are in, so that
+    /// the panic happens with them running. `false` once every panic was taken.
+    pub(super) fn fire(&self, num_workers: usize) -> bool {
+        let [entered, fired] = &*self.counts;
+        let taken = fired.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < self.panics).then_some(n + 1)
+        });
+        if taken.is_err() {
+            return false;
+        }
+        let deadline = std::time::Instant::now() + core::time::Duration::from_secs(5);
+        while (entered.load(Ordering::Acquire) < num_workers.min(2)
+            || fired.load(Ordering::Acquire) < self.panics.min(num_workers))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        true
+    }
 }
 
 impl StageSync {
@@ -60,7 +111,36 @@ impl StageSync {
             cursors: (0..num_workers)
                 .map(|_| PaddedCursor(AtomicCursor::new(0)))
                 .collect(),
+            #[cfg(feature = "std")]
+            poisoned: AtomicBool::new(false),
+            #[cfg(feature = "std")]
+            first_panic: std::sync::Mutex::new(None),
+            #[cfg(all(debug_assertions, feature = "std"))]
+            probe: None,
         }
+    }
+
+    /// Keeps a worker's panic for [`Self::take_panic`] unless one is kept already, then releases
+    /// the workers waiting on a stage.
+    #[cfg(feature = "std")]
+    pub(super) fn poison(&self, payload: std::boxed::Box<dyn Any + Send>) {
+        if payload.is::<Poisoned>() {
+            return;
+        }
+        self.first_panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(payload);
+        self.poisoned.store(true, Ordering::Release);
+    }
+
+    /// The panic [`Self::poison`] kept, once every worker has left.
+    #[cfg(feature = "std")]
+    pub(super) fn take_panic(&self) -> Option<std::boxed::Box<dyn Any + Send>> {
+        self.first_panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Records `count` executed units of `stage` (total `stage_work`, identical across workers).
@@ -122,7 +202,13 @@ impl StageSync {
                 // another), so `std` is always available here in practice; the
                 // `alloc`-only build still needs this to compile.
                 #[cfg(feature = "std")]
-                std::thread::yield_now();
+                {
+                    if self.poisoned.load(Ordering::Acquire) {
+                        // Unwinds without running the panic hook: nothing new failed here.
+                        std::panic::resume_unwind(std::boxed::Box::new(Poisoned));
+                    }
+                    std::thread::yield_now();
+                }
                 spins = 0;
             }
         }
@@ -174,6 +260,14 @@ impl StageSync {
                     Ok(_) => {
                         let start = slice_start + got;
                         let end = (start + batch).min(slice_end);
+                        #[cfg(all(debug_assertions, feature = "std"))]
+                        if stage == 1
+                            && let Some(probe) = &self.probe
+                            && probe.worker.is_none()
+                            && probe.fire(self.num_workers)
+                        {
+                            panic!("injected solver panic in a claimed batch");
+                        }
                         return Some(range.start + start..range.start + end);
                     }
                     Err(actual) => packed = actual,

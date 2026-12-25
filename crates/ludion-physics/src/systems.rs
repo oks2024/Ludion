@@ -2,6 +2,7 @@
 
 use std::any::TypeId;
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 use ludion_core::codes::code;
@@ -924,6 +925,8 @@ fn write<P: PhysicsPose, R: ParentPose>(
     // Taken out before the query so the staleness check can read it: `query_ids` borrows `world`
     // mutably, and a `PhysicsWorld` still living in `world`'s resources would not be readable at
     // the same time. A prime beside a live world is stray: dropped.
+    // It stays out until the end on purpose: a panic in here drops it, and the next write builds
+    // a new one from the components.
     let physics_taken = world.remove_resource::<PhysicsWorld>();
     let primed = world
         .remove_resource::<PrimedPhysics>()
@@ -1110,12 +1113,23 @@ fn motor_rows<P: PhysicsPose>(world: &mut World) -> Vec<MotorRow> {
 /// one (`s == 1`) call nothing, so a hold still does not reach physics.
 fn step(world: &mut World, ctx: &SystemCtx) {
     let scale = ctx.game_scale();
-    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
-        if scale > 0.0 && scale < 1.0 {
-            // Clamped to the solver's own minimum; the in-range scale cannot be rejected.
-            let _ = physics.scale_time(scale.max(crate::MIN_TIME_SCALE));
+    discard_on_panic(world, |world| {
+        if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+            if scale > 0.0 && scale < 1.0 {
+                // Clamped to the solver's own minimum; the in-range scale cannot be rejected.
+                let _ = physics.scale_time(scale.max(crate::MIN_TIME_SCALE));
+            }
+            physics.step();
         }
-        physics.step();
+    });
+}
+
+/// Runs `f`; if it panics, removes the half-changed [`PhysicsWorld`] before the panic goes on, so
+/// the next [`WRITE`] builds one from the components.
+fn discard_on_panic(world: &mut World, f: impl FnOnce(&mut World)) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| f(world))) {
+        world.remove_resource::<PhysicsWorld>();
+        resume_unwind(payload);
     }
 }
 
@@ -1128,33 +1142,35 @@ fn step(world: &mut World, ctx: &SystemCtx) {
 /// the mirror never inserts one, because a component appearing under a game is a change to the
 /// world hash that nothing asked for.
 fn mirror<P: PhysicsPose>(world: &mut World, _ctx: &SystemCtx) {
-    let Some(mut physics) = world.remove_resource::<PhysicsWorld>() else {
-        return;
-    };
-    let resolved = physics.resolved();
-    let broken: Vec<EntityId> = physics
-        .joint_events()
-        .iter()
-        .map(|event| event.joint)
-        .collect();
-    world.insert_resource(physics);
-    let mut read_back = Vec::with_capacity(resolved.len());
-    for (entity, translation, rotation, velocity) in resolved {
-        if let Ok(Some(pose)) = world.get_mut::<P>(entity) {
-            pose.set_translation(translation);
-            pose.set_rotation_quat(rotation);
-            read_back.push((entity, pose.translation(), pose.rotation_quat()));
+    discard_on_panic(world, |world| {
+        let Some(mut physics) = world.remove_resource::<PhysicsWorld>() else {
+            return;
+        };
+        let resolved = physics.resolved();
+        let broken: Vec<EntityId> = physics
+            .joint_events()
+            .iter()
+            .map(|event| event.joint)
+            .collect();
+        world.insert_resource(physics);
+        let mut read_back = Vec::with_capacity(resolved.len());
+        for (entity, translation, rotation, velocity) in resolved {
+            if let Ok(Some(pose)) = world.get_mut::<P>(entity) {
+                pose.set_translation(translation);
+                pose.set_rotation_quat(rotation);
+                read_back.push((entity, pose.translation(), pose.rotation_quat()));
+            }
+            if let Ok(Some(existing)) = world.get_mut::<Velocity>(entity) {
+                *existing = velocity;
+            }
         }
-        if let Ok(Some(existing)) = world.get_mut::<Velocity>(entity) {
-            *existing = velocity;
+        if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+            physics.rebase_mirrored(&read_back);
         }
-    }
-    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
-        physics.rebase_mirrored(&read_back);
-    }
-    // A joint exists iff its component does (`Plan/physics.md` design decision 4): the break
-    // itself already removed the rapier joint in `step`, this just catches the component up.
-    for carrier in broken {
-        let _ = world.remove::<Joint>(carrier);
-    }
+        // A joint exists iff its component does (`Plan/physics.md` design decision 4): the break
+        // itself already removed the rapier joint in `step`, this just catches the component up.
+        for carrier in broken {
+            let _ = world.remove::<Joint>(carrier);
+        }
+    });
 }

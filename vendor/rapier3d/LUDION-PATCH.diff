@@ -543,7 +543,7 @@
                      // angular velocity into account since the pose delta cannot take its
 --- a/src/pipeline/physics_pipeline/mod.rs
 +++ b/src/pipeline/physics_pipeline/mod.rs
-@@ -71,7 +71,8 @@
+@@ -71,10 +71,10 @@
      staged_solver: crate::dynamics::StagedIslandSolver,
      /// Handle on the BVH optimization pass running concurrently with the narrow
      /// phase and solver (the `Mutex` only exists to keep the pipeline `Sync`; it is
@@ -551,9 +551,13 @@
 +    /// never contended). The join helps the pool while it waits, since a task spawned
 +    /// from a worker sits on that worker's own deque and may wake no sibling.
      #[cfg(feature = "parallel")]
-     deferred_bvh:
-         std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>>>,
-@@ -83,6 +84,12 @@
+-    deferred_bvh:
+-        std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>>>,
++    deferred_bvh: std::sync::Mutex<Option<std::sync::mpsc::Receiver<DeferredBvhResult>>>,
+     /// Deferred BVH optimization that had no spare worker to run on (single-threaded
+     /// pool, or `parallel` off): run inline by `join_deferred_bvh_optimize`, i.e. at
+     /// the same point of the step where the concurrent one is joined.
+@@ -83,6 +83,19 @@
      /// `None` uses whichever pool the calling thread is in.
      #[cfg(all(feature = "parallel", not(feature = "unsync-callbacks")))]
      thread_pool: Option<std::sync::Arc<rayon::ThreadPool>>,
@@ -563,22 +567,32 @@
 +    primed: Option<(crate::math::Real, bool)>,
 +    /// Whether the last step reused a prime instead of running its own detect phase.
 +    last_step_used_prime: bool,
++    /// Test hook: the next panic to inject in the detect phase. `false`: after the broad phase.
++    /// `true`: in the next deferred optimize.
++    #[cfg(all(debug_assertions, feature = "std"))]
++    detect_panic: Option<bool>,
++    /// Test hook: the deferred optimize waiting to run inline panics.
++    #[cfg(all(debug_assertions, feature = "std"))]
++    inline_optimize_panic: bool,
  }
  
  impl Default for PhysicsPipeline {
-@@ -97,6 +104,36 @@
+@@ -97,6 +110,39 @@
      do_test::<PhysicsPipeline>();
  }
  
++/// What the spawned optimize sends back: the finished task, or the panic that ended it. A detached
++/// task must not unwind into rayon, which aborts the process.
++#[cfg(feature = "parallel")]
++type DeferredBvhResult = std::thread::Result<crate::geometry::DeferredBvhOptimize>;
++
 +/// Receives the deferred optimize task, running pool jobs while it waits.
 +///
 +/// A plain `recv` parks this worker, and a task `rayon::spawn`ed from it may sit on its own
 +/// deque with no sibling woken to steal it. `yield_now` rather than `yield_local`: the join can
 +/// run on a different worker than the one holding the task, so the waiter must be able to steal.
 +#[cfg(feature = "parallel")]
-+fn wait_helping_pool(
-+    rx: &std::sync::mpsc::Receiver<crate::geometry::DeferredBvhOptimize>,
-+) -> crate::geometry::DeferredBvhOptimize {
++fn wait_helping_pool(rx: &std::sync::mpsc::Receiver<DeferredBvhResult>) -> DeferredBvhResult {
 +    use std::sync::mpsc::TryRecvError;
 +
 +    loop {
@@ -603,15 +617,39 @@
  impl PhysicsPipeline {
      /// Creates a new physics pipeline.
      ///
-@@ -119,9 +156,100 @@
+@@ -119,9 +165,124 @@
              broad_phase_events: vec![],
              end_step_collider_aabbs: vec![],
              quarantine: Quarantine::default(),
 +            primed: None,
 +            last_step_used_prime: false,
++            #[cfg(all(debug_assertions, feature = "std"))]
++            detect_panic: None,
++            #[cfg(all(debug_assertions, feature = "std"))]
++            inline_optimize_panic: false,
          }
      }
  
++    /// Test hook: the given solver worker panics on entry, or with `None` the first `panics`
++    /// claims of contact generation do. Returns (workers entered, panics fired).
++    #[doc(hidden)]
++    #[cfg(all(debug_assertions, feature = "std"))]
++    pub fn arm_solver_panic(
++        &mut self,
++        worker: Option<usize>,
++        panics: usize,
++    ) -> alloc::sync::Arc<[core::sync::atomic::AtomicUsize; 2]> {
++        self.staged_solver.arm_probe(worker, panics)
++    }
++
++    /// Test hook: panics once in the detect phase, after the broad-phase update or in the next
++    /// deferred optimize.
++    #[doc(hidden)]
++    #[cfg(all(debug_assertions, feature = "std"))]
++    pub fn arm_detect_panic(&mut self, in_optimize: bool) {
++        self.detect_panic = Some(in_optimize);
++    }
++
 +    /// Whether the last [`Self::step`] reused the detect phase [`Self::prime`] ran. Measurement
 +    /// only: the step's result is the same either way.
 +    pub fn last_step_used_prime(&self) -> bool {
@@ -704,18 +742,57 @@
      /// Completes the BVH optimization pass deferred by the last broad-phase update (if
      /// any) and puts the optimized tree back into the broad-phase. Must be called before
      /// anything uses the broad-phase tree again.
-@@ -132,7 +260,7 @@
+@@ -132,12 +293,18 @@
      fn join_deferred_bvh_optimize(&mut self, broad_phase: &mut BroadPhaseBvh) {
          #[cfg(feature = "parallel")]
          if let Some(rx) = self.deferred_bvh.get_mut().unwrap().take() {
 -            let task = rx.recv().expect("the deferred BVH optimization task died");
-+            let task = wait_helping_pool(&rx);
-             broad_phase.finish_deferred_optimize(task);
+-            broad_phase.finish_deferred_optimize(task);
++            match wait_helping_pool(&rx) {
++                Ok(task) => broad_phase.finish_deferred_optimize(task),
++                Err(payload) => std::panic::resume_unwind(payload),
++            }
              return;
+         }
+ 
+         if let Some(mut task) = self.deferred_bvh_inline.take() {
++            #[cfg(all(debug_assertions, feature = "std"))]
++            if core::mem::take(&mut self.inline_optimize_panic) {
++                solve::injected_optimize_panic();
++            }
+             task.run();
+             broad_phase.finish_deferred_optimize(task);
          }
 --- a/src/pipeline/physics_pipeline/solve.rs
 +++ b/src/pipeline/physics_pipeline/solve.rs
-@@ -83,8 +83,9 @@
+@@ -41,6 +41,11 @@
+     }
+ }
+ 
++#[cfg(all(debug_assertions, feature = "std"))]
++pub(super) fn injected_optimize_panic() {
++    panic!("injected panic in the deferred BVH optimize");
++}
++
+ impl PhysicsPipeline {
+     pub(super) fn detect_collisions(
+         &mut self,
+@@ -74,32 +79,54 @@
+             removed_colliders,
+             &mut self.broad_phase_events,
+         );
++        #[cfg(all(debug_assertions, feature = "std"))]
++        if self.detect_panic.take_if(|optimize| !*optimize).is_some() {
++            panic!("injected panic after the broad phase");
++        }
+ 
+         // Run the update's deferred (quality-only) tree optimization on another thread
+         // while the narrow phase and solver don't need the tree;
+         // joined by `join_deferred_bvh_optimize` before next use.
+         if let Some(task) = broad_phase.take_deferred_optimize() {
++            #[cfg(all(debug_assertions, feature = "std"))]
++            let fail = self.detect_panic.take_if(|optimize| *optimize).is_some();
+             // Deferring is unconditional — the tree this step's pair traversal already
              // walked must stay un-optimized until the join, in every build — but the
              // *execution* needs a spare worker. `step` itself runs inside the pool (see
              // `PhysicsPipeline::step`), so on a single-worker pool a detached task would
@@ -727,6 +804,39 @@
              #[cfg(feature = "parallel")]
              if rayon::current_num_threads() > 1 {
                  let (tx, rx) = std::sync::mpsc::channel();
+-                let mut task = task;
+                 rayon::spawn(move || {
+-                    task.run();
+-                    let _ = tx.send(task);
++                    let run = std::panic::AssertUnwindSafe(move || {
++                        #[cfg(all(debug_assertions, feature = "std"))]
++                        if fail {
++                            injected_optimize_panic();
++                        }
++                        let mut task = task;
++                        task.run();
++                        task
++                    });
++                    let _ = tx.send(std::panic::catch_unwind(run));
+                 });
+                 *self.deferred_bvh.get_mut().unwrap() = Some(rx);
+             } else {
++                #[cfg(all(debug_assertions, feature = "std"))]
++                {
++                    self.inline_optimize_panic = fail;
++                }
+                 self.deferred_bvh_inline = Some(task);
+             }
+ 
+             #[cfg(not(feature = "parallel"))]
+             {
++                #[cfg(all(debug_assertions, feature = "std"))]
++                {
++                    self.inline_optimize_panic = fail;
++                }
+                 self.deferred_bvh_inline = Some(task);
+             }
+         }
 --- a/src/pipeline/physics_pipeline/substep.rs
 +++ b/src/pipeline/physics_pipeline/substep.rs
 @@ -263,10 +263,12 @@
@@ -946,3 +1056,269 @@
      /// Iterates through all the multibody joints from this set.
      pub fn iter(
          &self,
+--- a/src/dynamics/solver/staged_island_solver/sync.rs
++++ b/src/dynamics/solver/staged_island_solver/sync.rs
+@@ -2,7 +2,11 @@
+ //! stealing, straggler fast-forward, and spin-free stage publication.
+ 
+ use crate::alloc_prelude::*;
++#[cfg(feature = "std")]
++use core::any::Any;
+ use core::ops::Range;
++#[cfg(feature = "std")]
++use core::sync::atomic::AtomicBool;
+ use core::sync::atomic::{AtomicUsize, Ordering};
+ 
+ /// The packed cursor's integer type: 64 bits wherever the target has 64-bit atomics, which
+@@ -31,6 +35,11 @@
+ #[repr(align(64))]
+ struct PaddedCursor(AtomicCursor);
+ 
++/// The unwind that takes a worker out of a stage wait after another worker panicked. It is never
++/// raised out of the solver: the first panic is.
++#[cfg(feature = "std")]
++struct Poisoned;
++
+ /// Completion-gated stage sync with per-worker claim cursors: each worker drains its own static
+ /// sub-slice of every stage (for cache affinity), then steals. A stage advances when all its
+ /// **work units** completed, not when all workers arrive: a preempted worker's
+@@ -48,6 +57,48 @@
+     /// when this reaches the stage's total (every unit claimed *and* executed).
+     completed: AtomicUsize,
+     cursors: Vec<PaddedCursor>,
++    /// Set once a worker panicked: its claimed units never complete, so no stage advances.
++    #[cfg(feature = "std")]
++    poisoned: AtomicBool,
++    /// The panic of the first worker that failed.
++    #[cfg(feature = "std")]
++    first_panic: std::sync::Mutex<Option<std::boxed::Box<dyn Any + Send>>>,
++    #[cfg(all(debug_assertions, feature = "std"))]
++    pub(super) probe: Option<Probe>,
++}
++
++/// A test hook that panics inside a solver worker. Armed per pipeline, never global.
++#[cfg(all(debug_assertions, feature = "std"))]
++pub(super) struct Probe {
++    /// The worker that panics on entry. `None`: claimants of contact generation panic instead.
++    pub(super) worker: Option<usize>,
++    /// How many panics fire.
++    pub(super) panics: usize,
++    /// Workers entered, panics fired.
++    pub(super) counts: alloc::sync::Arc<[AtomicUsize; 2]>,
++}
++
++#[cfg(all(debug_assertions, feature = "std"))]
++impl Probe {
++    /// Takes one of the panics, then yields (at most 5 s) until the other workers are in, so that
++    /// the panic happens with them running. `false` once every panic was taken.
++    pub(super) fn fire(&self, num_workers: usize) -> bool {
++        let [entered, fired] = &*self.counts;
++        let taken = fired.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
++            (n < self.panics).then_some(n + 1)
++        });
++        if taken.is_err() {
++            return false;
++        }
++        let deadline = std::time::Instant::now() + core::time::Duration::from_secs(5);
++        while (entered.load(Ordering::Acquire) < num_workers.min(2)
++            || fired.load(Ordering::Acquire) < self.panics.min(num_workers))
++            && std::time::Instant::now() < deadline
++        {
++            std::thread::yield_now();
++        }
++        true
++    }
+ }
+ 
+ impl StageSync {
+@@ -60,9 +111,38 @@
+             cursors: (0..num_workers)
+                 .map(|_| PaddedCursor(AtomicCursor::new(0)))
+                 .collect(),
++            #[cfg(feature = "std")]
++            poisoned: AtomicBool::new(false),
++            #[cfg(feature = "std")]
++            first_panic: std::sync::Mutex::new(None),
++            #[cfg(all(debug_assertions, feature = "std"))]
++            probe: None,
+         }
+     }
+ 
++    /// Keeps a worker's panic for [`Self::take_panic`] unless one is kept already, then releases
++    /// the workers waiting on a stage.
++    #[cfg(feature = "std")]
++    pub(super) fn poison(&self, payload: std::boxed::Box<dyn Any + Send>) {
++        if payload.is::<Poisoned>() {
++            return;
++        }
++        self.first_panic
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .get_or_insert(payload);
++        self.poisoned.store(true, Ordering::Release);
++    }
++
++    /// The panic [`Self::poison`] kept, once every worker has left.
++    #[cfg(feature = "std")]
++    pub(super) fn take_panic(&self) -> Option<std::boxed::Box<dyn Any + Send>> {
++        self.first_panic
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .take()
++    }
++
+     /// Records `count` executed units of `stage` (total `stage_work`, identical across workers).
+     /// The completion crossing the total advances the stage right here, so [`Self::sync`] waiters
+     /// only *read* `published` — no RMWs while spinning. Sound unconditionally: an incomplete
+@@ -122,7 +202,13 @@
+                 // another), so `std` is always available here in practice; the
+                 // `alloc`-only build still needs this to compile.
+                 #[cfg(feature = "std")]
+-                std::thread::yield_now();
++                {
++                    if self.poisoned.load(Ordering::Acquire) {
++                        // Unwinds without running the panic hook: nothing new failed here.
++                        std::panic::resume_unwind(std::boxed::Box::new(Poisoned));
++                    }
++                    std::thread::yield_now();
++                }
+                 spins = 0;
+             }
+         }
+@@ -174,6 +260,14 @@
+                     Ok(_) => {
+                         let start = slice_start + got;
+                         let end = (start + batch).min(slice_end);
++                        #[cfg(all(debug_assertions, feature = "std"))]
++                        if stage == 1
++                            && let Some(probe) = &self.probe
++                            && probe.worker.is_none()
++                            && probe.fire(self.num_workers)
++                        {
++                            panic!("injected solver panic in a claimed batch");
++                        }
+                         return Some(range.start + start..range.start + end);
+                     }
+                     Err(actual) => packed = actual,
+--- a/src/dynamics/solver/staged_island_solver/init.rs
++++ b/src/dynamics/solver/staged_island_solver/init.rs
+@@ -18,13 +18,69 @@
+ #[cfg(feature = "dim3")]
+ use crate::dynamics::FrictionModel;
+ 
++#[cfg(all(debug_assertions, feature = "std"))]
++use super::sync::Probe;
+ use super::sync::StageSync;
+ use super::worker::run_worker;
+ use super::{
+     CHUNK_BATCH, ChunkSegment, GroupLayout, LAYOUT_REF_WORKERS, SharedCtx, StagedIslandSolver,
+ };
+ 
++/// Counts the worker in, and panics if the armed [`Probe`] names it.
++#[cfg(all(debug_assertions, feature = "std"))]
++fn probe_entry(sync: &StageSync, worker_id: usize) {
++    if let Some(probe) = &sync.probe {
++        probe.counts[0].fetch_add(1, Ordering::AcqRel);
++        if probe.worker == Some(worker_id) && probe.fire(sync.num_workers) {
++            panic!("injected solver panic at worker entry");
++        }
++    }
++}
++
++/// Runs one worker. A panic is kept for the caller, and frees the others from their stage waits.
++///
++/// # Safety
++/// As for [`run_worker`].
++#[cfg(feature = "std")]
++unsafe fn run_caught(ctx: &SharedCtx, worker_id: usize) {
++    let run = std::panic::AssertUnwindSafe(|| {
++        #[cfg(all(debug_assertions, feature = "std"))]
++        probe_entry(ctx.sync, worker_id);
++        // SAFETY: upheld by the caller.
++        unsafe { run_worker(ctx, worker_id) }
++    });
++    if let Err(payload) = std::panic::catch_unwind(run) {
++        ctx.sync.poison(payload);
++    }
++}
++
++/// Runs one worker; without `std` there is no unwinding to catch.
++///
++/// # Safety
++/// As for [`run_worker`].
++#[cfg(not(feature = "std"))]
++unsafe fn run_caught(ctx: &SharedCtx, worker_id: usize) {
++    // SAFETY: upheld by the caller.
++    unsafe { run_worker(ctx, worker_id) }
++}
++
+ impl StagedIslandSolver {
++    /// Arms the [`Probe`] for the steps that follow.
++    #[cfg(all(debug_assertions, feature = "std"))]
++    pub(crate) fn arm_probe(
++        &mut self,
++        worker: Option<usize>,
++        panics: usize,
++    ) -> alloc::sync::Arc<[core::sync::atomic::AtomicUsize; 2]> {
++        let counts = alloc::sync::Arc::<[core::sync::atomic::AtomicUsize; 2]>::default();
++        self.sync.probe = Some(Probe {
++            worker,
++            panics,
++            counts: counts.clone(),
++        });
++        counts
++    }
++
+     #[profiling::function]
+     #[allow(clippy::too_many_arguments)]
+     pub fn init_and_solve(
+@@ -463,7 +519,13 @@
+         /*
+          * Parallel phase.
+          */
+-        self.sync = StageSync::new(num_workers);
++        #[allow(unused_mut)]
++        let mut sync = StageSync::new(num_workers);
++        #[cfg(all(debug_assertions, feature = "std"))]
++        {
++            sync.probe = self.sync.probe.take();
++        }
++        self.sync = sync;
+ 
+         let ctx = SharedCtx {
+             sync: &self.sync,
+@@ -509,14 +571,14 @@
+                 scope.spawn(move |_| {
+                     // SAFETY: see `SharedCtx` and the per-stage comments in `run_worker`.
+                     unsafe {
+-                        run_worker(ctx_ref, worker_id);
++                        run_caught(ctx_ref, worker_id);
+                     }
+                 });
+             }
+ 
+             // SAFETY: see `SharedCtx` and the per-stage comments in `run_worker`.
+             unsafe {
+-                run_worker(ctx_ref, 0);
++                run_caught(ctx_ref, 0);
+             }
+         });
+ 
+@@ -525,10 +587,16 @@
+             debug_assert_eq!(num_workers, 1);
+             // SAFETY: single worker, so no concurrent access to the shared context.
+             unsafe {
+-                run_worker(ctx_ref, 0);
++                run_caught(ctx_ref, 0);
+             }
+         }
+ 
++        // Every worker has left the scope, so nothing else touches the solver's memory.
++        #[cfg(feature = "std")]
++        if let Some(payload) = ctx_ref.sync.take_panic() {
++            std::panic::resume_unwind(payload);
++        }
++
+         counters.solver.velocity_resolution_time.pause();
+         // NOTE: impulse and rigid-body writeback now happen as parallel stages of
+         //       `run_worker`, so their time is included in the resolution counter.

@@ -51,6 +51,7 @@ mod surface_parts;
 mod surface_surround;
 mod surface_tags;
 mod sweep;
+mod system_panic;
 mod teleport;
 mod thrust_contacts;
 mod thrust_motor;

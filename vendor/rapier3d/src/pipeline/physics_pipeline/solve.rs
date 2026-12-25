@@ -41,6 +41,11 @@ impl ErasedColorMasks {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "std"))]
+pub(super) fn injected_optimize_panic() {
+    panic!("injected panic in the deferred BVH optimize");
+}
+
 impl PhysicsPipeline {
     pub(super) fn detect_collisions(
         &mut self,
@@ -74,11 +79,17 @@ impl PhysicsPipeline {
             removed_colliders,
             &mut self.broad_phase_events,
         );
+        #[cfg(all(debug_assertions, feature = "std"))]
+        if self.detect_panic.take_if(|optimize| !*optimize).is_some() {
+            panic!("injected panic after the broad phase");
+        }
 
         // Run the update's deferred (quality-only) tree optimization on another thread
         // while the narrow phase and solver don't need the tree;
         // joined by `join_deferred_bvh_optimize` before next use.
         if let Some(task) = broad_phase.take_deferred_optimize() {
+            #[cfg(all(debug_assertions, feature = "std"))]
+            let fail = self.detect_panic.take_if(|optimize| *optimize).is_some();
             // Deferring is unconditional — the tree this step's pair traversal already
             // walked must stay un-optimized until the join, in every build — but the
             // *execution* needs a spare worker. `step` itself runs inside the pool (see
@@ -89,18 +100,33 @@ impl PhysicsPipeline {
             #[cfg(feature = "parallel")]
             if rayon::current_num_threads() > 1 {
                 let (tx, rx) = std::sync::mpsc::channel();
-                let mut task = task;
                 rayon::spawn(move || {
-                    task.run();
-                    let _ = tx.send(task);
+                    let run = std::panic::AssertUnwindSafe(move || {
+                        #[cfg(all(debug_assertions, feature = "std"))]
+                        if fail {
+                            injected_optimize_panic();
+                        }
+                        let mut task = task;
+                        task.run();
+                        task
+                    });
+                    let _ = tx.send(std::panic::catch_unwind(run));
                 });
                 *self.deferred_bvh.get_mut().unwrap() = Some(rx);
             } else {
+                #[cfg(all(debug_assertions, feature = "std"))]
+                {
+                    self.inline_optimize_panic = fail;
+                }
                 self.deferred_bvh_inline = Some(task);
             }
 
             #[cfg(not(feature = "parallel"))]
             {
+                #[cfg(all(debug_assertions, feature = "std"))]
+                {
+                    self.inline_optimize_panic = fail;
+                }
                 self.deferred_bvh_inline = Some(task);
             }
         }
