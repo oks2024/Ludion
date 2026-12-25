@@ -3,11 +3,9 @@
 //! non-compound collider report the entity surface; an undeclared part surface is one `L1690`; a
 //! parts-only edit and a restore both take effect.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;

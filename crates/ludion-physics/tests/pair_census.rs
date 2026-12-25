@@ -2,10 +2,7 @@
 //! kinematic-static pairs, a rigid body on a kinematic box is tracked and touching, and a landed
 //! rigid body touches the static floor.
 
-#[allow(dead_code)] // shared helpers; each test binary uses a subset
-mod common;
-
-use common::{TestPose, tick};
+use crate::common::{TestPose, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};

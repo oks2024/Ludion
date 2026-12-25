@@ -2,9 +2,7 @@
 //! origin, positions taken relative to the place in f64. `f32` spacing at 50 km is 3.9 mm per axis,
 //! so the bounds are a few spacings, not zero.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, World};
 use ludion_physics::{NoParent, PhysicsSettings, PhysicsSpace, PhysicsWorld, QueryFilter, install};
@@ -473,7 +471,7 @@ fn slow_rigid_motion_has_a_threshold_at_50_km() {
 
 /// The numbers behind the thresholds, at the default 4 solver iterations and at 1, with the
 /// 10-box stack and the joint chain at both. It asserts nothing; run it with
-/// `cargo test --release -p ludion-physics --test far_extent -- --ignored --nocapture`.
+/// `cargo test --release -p ludion-physics --test it -- far_extent:: --ignored --nocapture`.
 #[test]
 #[ignore = "prints a table"]
 fn print_slow_motion_table() {

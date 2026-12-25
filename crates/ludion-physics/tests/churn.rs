@@ -6,11 +6,9 @@
 //! order would differ after a rebuild); a blast's per-body impulses are commutative in rapier, so
 //! its order has no observable effect to assert on.
 
-mod common;
-#[path = "common/ragdoll.rs"]
-mod ragdoll;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
+use crate::ragdoll;
+use crate::ragdoll::{collider, physics, ragdoll_parts, rigid, schedule_with, spawn, spawn_moving};
 use ludion_core::ids::EntityId;
 use ludion_core::time::FrameIndex;
 use ludion_core::time::TickRate;
@@ -20,7 +18,6 @@ use ludion_physics::{
     PhysicsWorld, QueryFilter, move_characters, teleport_kinematic,
 };
 use ludion_spatial::{Body, Collider, Joint, RigidBody, Shape, Velocity};
-use ragdoll::{collider, physics, ragdoll_parts, rigid, schedule_with, spawn, spawn_moving};
 
 const TICKS: u64 = 80;
 const SNAPSHOT_AT: u64 = 40;

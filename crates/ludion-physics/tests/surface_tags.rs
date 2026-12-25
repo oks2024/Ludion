@@ -3,11 +3,9 @@
 //! applies from the next write without a rebuild; an undeclared name degrades to the default with
 //! one `L1690`; a scene with no surfaces reports `None`; a restore answers before any write.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;

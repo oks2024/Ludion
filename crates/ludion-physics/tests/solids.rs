@@ -1,10 +1,7 @@
 //! The posed-solid view: its five probes against membership tests and brute force written from the
 //! authored data, far from the origin, and its refusals.
 
-#[allow(dead_code)]
-mod common;
-
-use common::{TestPose, tick};
+use crate::common::{TestPose, tick};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{asin, cos, euler_xyz_degrees_to_quat, quat_rotate, sin_cos};

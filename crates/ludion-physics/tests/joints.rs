@@ -2,9 +2,7 @@
 //! plan promises, plus break, missing-body and snapshot-continuation coverage for the joint table
 //! itself.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};

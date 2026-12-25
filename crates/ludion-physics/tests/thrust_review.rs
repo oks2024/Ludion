@@ -2,10 +2,7 @@
 //! under scaled time, a half turn on a plane and moves too slow to cast. Every check states its
 //! bound; the energy test scripts its own obstacles and never reads a speed the motor reports.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, quat_rotate, sin};
 use ludion_core::time::{FrameIndex, GameClock, TickRate};

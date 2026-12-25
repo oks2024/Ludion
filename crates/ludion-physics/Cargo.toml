@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Deterministic rigid-body dynamics for the Ludion game engine: a rapier3d world wrapped behind the Collider/Velocity author surface, the only crate in the workspace naming a rapier or nalgebra type."
 keywords = ["ludion", "physics", "rapier", "determinism", "game-engine"]
 categories = ["game-engines", "simulation"]
+autotests = false
 
 [features]
 # Measurement only: rapier's stage timers back `PhysicsWorld::step_breakdown`; they never feed the sim.
@@ -33,3 +34,23 @@ schemars.workspace = true
 # The per-tick trace digest, the same XXH3 the world hash uses — portable and stable, so a trace
 # recorded on one pinned machine is comparable byte for byte on the other.
 xxhash-rust.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "sweep_alloc"
+path = "tests/sweep_alloc.rs"
+
+[[test]]
+name = "thrust_threads"
+path = "tests/thrust_threads.rs"
+
+[[test]]
+name = "solver_pool_progress"
+path = "tests/solver_pool_progress.rs"
+
+[[test]]
+name = "thrust_bench"
+path = "tests/thrust_bench.rs"

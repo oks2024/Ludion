@@ -1,9 +1,7 @@
 //! The wireframe read behind the `colliders` debug category: which edges a mesh keeps, how bodies
 //! are tagged, and that reading is repeatable.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, World};
 use ludion_physics::{

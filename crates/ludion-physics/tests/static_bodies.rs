@@ -1,8 +1,6 @@
 //! `PhysicsWorld::static_bodies`: only statics, the posed AABB, and a revision that sees a turn.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::math::euler_xyz_degrees_to_quat;
 use ludion_ecs::{Schedule, World};
 use ludion_physics::{NoParent, PhysicsSpace, PhysicsWorld, StaticBody, install};

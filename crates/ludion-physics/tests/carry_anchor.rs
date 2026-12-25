@@ -3,11 +3,9 @@
 //! the carrier from the carried parts without touching any joint, and a yanked anchor breaks its
 //! joint. A system registered before `install` plays the hierarchy and drives the anchor's pose.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, SystemCtx, World};
 use ludion_physics::{

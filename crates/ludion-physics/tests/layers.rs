@@ -3,11 +3,9 @@
 //! The determinism half — a layered pile with a jointed figure — traces identically twice, against
 //! a committed reference, across a snapshot resume, and whatever order the layers are declared in.
 
-mod common;
-
 use std::path::PathBuf;
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
@@ -738,7 +736,7 @@ fn the_layered_scene_matches_the_committed_trace() {
     if ludion_core::bless::bless_requested() {
         let header = "\
 # Per-tick digest of every body's mirrored pose, in handle-table order (tests/layers.rs).\n\
-# Recorded with: LUDION_BLESS=1 cargo nextest run -p ludion-physics --test layers\n\
+# Recorded with: LUDION_BLESS=1 cargo nextest run -p ludion-physics --test it layers::\n\
 # A layered pile with a jointed figure on a self-ignoring layer; the kicks keep it live, so the\n\
 # distinct-line count is the second half of the gate.\n";
         std::fs::write(&path, format!("{header}{}\n", trace.join("\n")))

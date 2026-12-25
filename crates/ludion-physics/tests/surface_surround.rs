@@ -2,9 +2,7 @@
 //! a stop answers none, a restore carries them) and `surface_wireframe` tints every collider
 //! outline by the surface a hit there reports.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;

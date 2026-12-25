@@ -1,9 +1,7 @@
 //! The contact event stream: which pairs started or stopped touching, in a pinned order, across
 //! landing, resting, despawn and collider removal.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, SystemCtx, World};
 use ludion_physics::{

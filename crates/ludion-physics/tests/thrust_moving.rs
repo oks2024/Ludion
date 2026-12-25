@@ -3,10 +3,7 @@
 //! slow motion at 50 km. Where order matters, a scene runs twice with the calls swapped and the
 //! traces are compared as text, which for floats is bit equality.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::time::{FrameIndex, GameClock, TickRate};
 use ludion_ecs::{Schedule, SystemCtx, SystemPanic, World};

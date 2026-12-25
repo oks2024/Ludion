@@ -2,9 +2,7 @@
 //! captured zeros and its contacts' bookkeeping, and the solver sees the new pose at the next
 //! step. One test per claim in `ludion docs physics` §Teleports.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, World};
 use ludion_physics::{

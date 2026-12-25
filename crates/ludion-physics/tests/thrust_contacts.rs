@@ -2,10 +2,7 @@
 //! responses, corners, shapes, planes, moving obstacles and the report. Each test calls the verb
 //! between ticks of a world that has `install`'s systems.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, euler_xyz_degrees_to_quat, exp, sin};
 use ludion_core::time::{FrameIndex, GameClock, TickRate};

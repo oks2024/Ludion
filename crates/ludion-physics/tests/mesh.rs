@@ -1,9 +1,7 @@
 //! `shape: { mesh: <path> }`: the trimesh build, the seam fix, the rigid and unavailable-document
 //! rejections, and the hash-driven rebuild (an edited document, a restore).
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;

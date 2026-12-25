@@ -2,11 +2,9 @@
 //! it (highest priority, ties to the lowest entity); `surface_at` and `surface_under` give one shared
 //! answer; an undeclared name is one `L1690` and an inert overlay; a restore answers before any write.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;

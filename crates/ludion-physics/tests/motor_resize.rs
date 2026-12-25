@@ -3,11 +3,9 @@
 //! the height a teleport restores, and thread-count invariance. A game system registered before
 //! `install` drives the hero; what it records is the assertion.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::sin_cos;
 use ludion_core::par::with_threads;

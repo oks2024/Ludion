@@ -2,16 +2,12 @@
 //! reach sleep soon after it settles: an island sleeps only when every part is still, so one part
 //! that keeps rolling keeps all eleven awake and stepping.
 
-mod common;
-#[path = "common/ragdoll.rs"]
-mod ragdoll;
-
-use common::{pose_of, tick};
+use crate::common::{pose_of, tick};
+use crate::ragdoll::{Part, ball_axes, build_ragdoll, physics, schedule_with};
 use ludion_core::ids::EntityId;
 use ludion_ecs::World;
 use ludion_physics::{CollisionLayers, PhysicsSettings, PhysicsSpace};
 use ludion_spatial::{Body, Collider, JointMotor, RigidBody, Shape, Velocity};
-use ragdoll::{Part, ball_axes, build_ragdoll, physics, schedule_with};
 
 const LAYER: &str = "enemy";
 /// Ticks within which every part must be asleep.

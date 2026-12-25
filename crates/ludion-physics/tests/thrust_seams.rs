@@ -2,10 +2,8 @@
 //! floor or a wall built from pieces as on one piece, a real step still blocks, and nothing passes
 //! through. Every run is compared with the same run over one piece.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{acos, cos, hypot, quat_rotate, sin};
 use ludion_core::par::with_threads;

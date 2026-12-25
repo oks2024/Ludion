@@ -2,11 +2,9 @@
 //! skips it, both per frame and reset by the step; a frozen frame still applies queued impulses,
 //! reports no step events, and a pending scale or freeze keeps the world from being snapshotted.
 
-mod common;
-#[path = "common/ragdoll.rs"]
-mod ragdoll;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
+use crate::ragdoll;
+use crate::ragdoll::{floor, floor_touched, physics, ragdoll_world, rigid, schedule_with, spawn};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};
@@ -15,7 +13,6 @@ use ludion_physics::{
     PhysicsWorld, QueryFilter,
 };
 use ludion_spatial::{Body, Collider, Joint, Shape, Velocity};
-use ragdoll::{floor, floor_touched, physics, ragdoll_world, rigid, schedule_with, spawn};
 
 fn free_schedule() -> Schedule {
     schedule_with(PhysicsSettings {

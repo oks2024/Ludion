@@ -1,9 +1,7 @@
 //! Ray cast, shape cast and overlap: sort order, `QueryFilter`, bad-shape and bad-input errors, and
 //! restore-parity / purity against a live scene.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
 use ludion_core::time::TickRate;

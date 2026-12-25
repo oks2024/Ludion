@@ -2,9 +2,7 @@
 //! build, so a motor target and the limits are measured from it; it survives a body rebuild and a
 //! solver snapshot, and adding one to a live joint rebuilds the joint.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};

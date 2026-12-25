@@ -1,10 +1,7 @@
 //! `ThrustPlane`'s spring, and the hard lock it leaves untouched. Each test calls `move_thrust`
 //! between ticks of a world that has `install`'s systems.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, euler_xyz_degrees_to_quat, sin};
 use ludion_core::time::{FrameIndex, GameClock, TickRate};

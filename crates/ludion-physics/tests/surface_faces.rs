@@ -3,11 +3,9 @@
 //! an untagged mesh reports the entity tag; an undeclared local name is one `L1697` and falls
 //! through; a tag-only mesh edit rebuilds; a restore answers before any write.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;

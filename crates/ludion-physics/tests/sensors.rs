@@ -1,9 +1,7 @@
 //! Sensor colliders: built as rapier sensors that never enter the contact graph, skipped by every
 //! query unless the filter opts in, and refused on a rigid body or a surface-only shape.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::par::with_threads;

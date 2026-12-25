@@ -198,11 +198,14 @@ gate that verifies it.
 
 ## Verify
 
+The integration tests are one program: a new `tests/*.rs` is declared in `tests/it.rs`, and a bless
+needs the module filter.
+
 ```
 cargo clippy -p ludion-physics --all-targets --all-features -- -D warnings
 cargo nextest run -p ludion-physics
 node scripts/physics-features.mjs
-LUDION_BLESS=1 cargo test -p ludion-physics --test pile    # re-record the reference trace
+LUDION_BLESS=1 cargo test -p ludion-physics --test it pile::    # re-record the reference trace
 ```
 
 `crates/ludion-physics/tests/traces/pile.txt` is the committed per-tick digest of a 100-box pile; it

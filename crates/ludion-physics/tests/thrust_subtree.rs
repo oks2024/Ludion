@@ -2,10 +2,7 @@
 //! another motor stops the body and gives it no velocity (an overlap still pushes it out). The scenes install with a resolver that
 //! composes poses up the `Parent` chain, so a child follows the body carrying it.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::time::{FrameIndex, GameClock, TickRate};
 use ludion_ecs::{Parent, Schedule, SystemCtx, SystemPanic, World};

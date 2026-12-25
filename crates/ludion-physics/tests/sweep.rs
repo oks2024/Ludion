@@ -1,10 +1,7 @@
 //! `first_hit` / `first_hits`: parity with the all-hits queries, extreme speeds, ties, normals, the
 //! filter, and thread-count invariance.
 
-#[allow(dead_code)] // shared helpers; each test binary uses a subset
-mod common;
-
-use common::{TestPose, tick};
+use crate::common::{TestPose, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
 use ludion_core::par;

@@ -6,10 +6,8 @@
 //! A joint to a kinematic body can drag a load through static geometry: the solver moves the body
 //! whatever the load meets. Give such a joint a `break_impulse`.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::sqrt;
 use ludion_core::rng::DeterministicRng;

@@ -2,11 +2,9 @@
 //! same `prepare`/`apply` for `move_character` and `move_characters`. A game system registered
 //! before `install` drives the motors; what it records is the assertion.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, sin};
 use ludion_core::par::with_threads;

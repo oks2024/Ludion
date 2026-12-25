@@ -1,5 +1,5 @@
-//! The jointed ragdoll and the small spawn helpers the ragdoll tests share. Included with
-//! `#[path = "common/ragdoll.rs"] mod ragdoll;` beside `mod common;`; each test binary uses a subset.
+//! The jointed ragdoll and the small spawn helpers the ragdoll tests share. Declared once, in
+//! `it.rs`; each test module uses a subset.
 #![allow(dead_code)]
 
 use crate::common::TestPose;

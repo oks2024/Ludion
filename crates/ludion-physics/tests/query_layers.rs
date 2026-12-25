@@ -2,9 +2,7 @@
 //! never the solver, an unknown name degrades to mask 0 with one `L1186`, and a restore answers an
 //! include query before any write.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::par;

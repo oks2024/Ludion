@@ -3,11 +3,9 @@
 //! posture, what a teleport restores, a per-posture `step_height`, thread-count invariance and the
 //! batch mover. A game system registered before `install` drives the hero.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::par::with_threads;
 use ludion_ecs::{Schedule, SystemCtx, World};

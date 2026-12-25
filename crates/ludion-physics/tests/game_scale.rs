@@ -1,19 +1,13 @@
 //! A gameplay scale (`GameClock::scale`) drives the physics step with no game call: the step runs at
 //! `base × scale`, composes by minimum with the game's own `scale_time`, and a hold does not reach it.
 
-#[allow(dead_code)]
-// the plain-context `tick` is unused: a scale needs the driver's clocked context
-mod common;
-#[path = "common/ragdoll.rs"]
-mod ragdoll;
-
-use common::pose_of;
+use crate::common::pose_of;
+use crate::ragdoll::{physics, rigid, schedule_with, spawn};
 use ludion_core::ids::EntityId;
 use ludion_core::time::{FrameIndex, GameClock, TickRate};
 use ludion_ecs::{Schedule, SystemCtx, SystemPanic, World};
 use ludion_physics::{PhysicsSettings, PhysicsSpace};
 use ludion_spatial::Shape;
-use ragdoll::{physics, rigid, schedule_with, spawn};
 
 fn base_dt() -> f32 {
     #[allow(clippy::cast_possible_truncation)]

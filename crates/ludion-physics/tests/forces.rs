@@ -3,9 +3,7 @@
 //! apply an impulse. Also covers (a)'s cross-check: every hull the `Collider` validator
 //! accepts builds the parry shape the table promises.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, SemanticValidate, SystemCtx, World};
 use ludion_physics::{NoParent, PhysicsSettings, PhysicsSpace, PhysicsWorld, ShapeKind, install};

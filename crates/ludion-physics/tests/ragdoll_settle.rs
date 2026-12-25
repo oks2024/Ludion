@@ -2,19 +2,15 @@
 //! pumped up by the solver: the angular-limit and motor rows use the exact rate of the angle they
 //! constrain, so a multi-axis swing does not feed its correction back as energy.
 
-mod common;
-#[path = "common/ragdoll.rs"]
-mod ragdoll;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
+use crate::ragdoll::{
+    Part, ball_axes, build_ragdoll, floor_touched, ragdoll_parts_with, schedule_with, spawn_moving,
+};
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, sin};
 use ludion_ecs::World;
 use ludion_physics::{PhysicsSettings, PhysicsSpace};
 use ludion_spatial::{Body, Joint, JointKind, JointMotor, RigidBody, Shape, Velocity};
-use ragdoll::{
-    Part, ball_axes, build_ragdoll, floor_touched, ragdoll_parts_with, schedule_with, spawn_moving,
-};
 
 const GRAVITY: f32 = 9.81;
 const TICKS: u64 = 900;

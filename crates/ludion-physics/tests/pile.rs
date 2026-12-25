@@ -1,11 +1,10 @@
 //! The determinism gates: a chaotic pile traces identically run to run and against a committed
 //! reference, and a run resumed from snapshot bytes continues byte-identically.
 
-mod common;
-
+use crate::common;
 use std::path::PathBuf;
 
-use common::{TestPose, tick};
+use crate::common::{TestPose, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, SystemCtx, World};
@@ -264,7 +263,7 @@ fn the_pile_matches_the_committed_trace() {
     if ludion_core::bless::bless_requested() {
         let header = "\
 # Per-tick digest of every body's mirrored pose, in handle-table order (tests/pile.rs).\n\
-# Recorded with: LUDION_BLESS=1 cargo test -p ludion-physics --test pile\n\
+# Recorded with: LUDION_BLESS=1 cargo test -p ludion-physics --test it pile::\n\
 # An empty diff only passes if the trace is varied: the digest canonicalizes nothing, but a\n\
 # sleeping pile repeats one line, so the distinct-line count is the second half of the gate.\n";
         std::fs::write(&path, format!("{header}{}\n", trace.join("\n")))

@@ -2,10 +2,7 @@
 //! calls the verb between ticks of a world that has `install`'s systems, so the physics world exists
 //! and the write pass clears the once-per-tick guard.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{acos, euler_xyz_degrees_to_quat, quat_rotate, sin_cos, sqrt};
 use ludion_core::time::{FrameIndex, GameClock, TickRate};

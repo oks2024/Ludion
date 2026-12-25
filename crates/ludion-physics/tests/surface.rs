@@ -1,9 +1,7 @@
 //! The author surface's contract: every `Shape` maps to the parry shape the table promises, the
 //! plane becomes axis locks, and the three body kinds own their pose the way they claim to.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, World};

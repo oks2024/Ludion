@@ -2,9 +2,7 @@
 //! `friction`, `restitution` and combine rules are built into the rapier collider, and an edit of
 //! them is applied in place (`tests/live_edit.rs` covers the rigid scalars).
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, World};
 use ludion_physics::{NoParent, PhysicsSettings, PhysicsSpace, PhysicsWorld, install};

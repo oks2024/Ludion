@@ -3,9 +3,7 @@
 //! a passive motor is bit-identical to none, `max_force` caps, a mismatch leaves the joint passive
 //! and reports once, and the applied motor rides the snapshot.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};

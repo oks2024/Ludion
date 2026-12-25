@@ -2,9 +2,7 @@
 //! rebuilt when the height or layer changes, refused beside a `Collider` or with a bad field,
 //! driving rigid bodies like any kinematic body, and honouring its collision layer.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, World};

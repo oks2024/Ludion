@@ -3,9 +3,7 @@
 //! `create` re-reads on its own (a `gravity_scale`-only edit is in place — `tests/gravity_scale.rs`).
 //! An untouched `Collider` must never trigger it.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;

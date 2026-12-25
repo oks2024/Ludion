@@ -2,10 +2,7 @@
 //! depth: a child never changes a move, a probe, a resize, a resume or a teleport. Each case runs
 //! the same script with and without the child. A body held by a `Joint` is not below the motor.
 
-#[allow(dead_code)]
-mod common;
-
-use common::TestPose;
+use crate::common::TestPose;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, sin, sqrt};
 use ludion_core::time::{FrameIndex, TickRate};

@@ -4,9 +4,7 @@
 //! static and kinematic materials too (`tests/contact_material.rs`). Any other edit still
 //! rebuilds.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};

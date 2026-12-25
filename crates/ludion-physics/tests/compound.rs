@@ -3,9 +3,7 @@
 //! centre of mass off the entity origin, and one owning entity in contacts, queries and blasts,
 //! obeying layers, gravity scale and a snapshot resume.
 
-mod common;
-
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
 use ludion_core::time::TickRate;

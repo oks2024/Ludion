@@ -1,11 +1,9 @@
 //! A [`CharacterMotor`] far from the origin: the part of a move its `f32` feet cannot hold is
 //! carried to the next, so slow walks keep their speed, and near the origin nothing changes.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::sin_cos;
 use ludion_core::time::TickRate;

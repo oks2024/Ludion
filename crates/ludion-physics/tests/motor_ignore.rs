@@ -1,11 +1,9 @@
 //! `IgnoreCollisions` and `character_fit_ignoring`: a motor looks through one partner, sees
 //! everything else, and without the component every result is bit-identical.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Schedule, SystemCtx, World};
 use ludion_physics::{

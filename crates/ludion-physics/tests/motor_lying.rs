@@ -3,11 +3,9 @@
 //! slopes), a yawing platform, teleport, resume and resize, the batch mover, thread-count invariance
 //! and the upright regression. A game system registered before `install` drives the hero.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::{atan2, sin_cos};
 use ludion_core::par::with_threads;

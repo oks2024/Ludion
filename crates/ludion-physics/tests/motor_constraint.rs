@@ -3,11 +3,9 @@
 //! itself with a capped correction. With no lane, or a lane that changes nothing, the motor is
 //! bit-identical.
 
-mod common;
-
 use std::sync::{Arc, Mutex};
 
-use common::{TestPose, pose_of, tick};
+use crate::common::{TestPose, pose_of, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::math::sin_cos;
 use ludion_ecs::{Schedule, World};
