@@ -281,7 +281,7 @@ one replaced file.
 The file is read once, at build, as the **overrides at start**, which a fresh `Actions` starts from. A carried
 one (a scene switch, a checkpoint) keeps its own, and the overrides in force, saved or not, carry over a
 `scene.load` and an in-place playback (a replay's own stay in the replay). An override naming
-an action the map does not define is set aside; the first `scene.load` whose map defines it applies it,
+an action the map does not define is set aside; the first `scene.load` or run-save resume whose map defines it applies it,
 or drops it with a warning if it does not fit beside the ones in force. A snapshot does not hold it, so
 `engine.restore` forgets it. A save made meanwhile leaves the set-aside entry out of the file, so one saved
 earlier is then only in the `.bak` copy. A snapshot carries the mid-session

@@ -4877,7 +4877,7 @@ impl Engine {
         self.install_input_actions();
         self.input_overrides_refused = input_overrides_refused;
         if let Some(overrides) = input_overrides {
-            self.carry_input_overrides(overrides);
+            self.carry_input_overrides(overrides, "load");
         }
         // The return load kept the replayed world's device facts.
         self.set_device_facts(live_input.devices());
@@ -5632,7 +5632,7 @@ impl Engine {
         (self.settings != crate::settings::SettingsDoc::default()).then(|| self.settings.emit())
     }
 
-    /// The overrides of the world's `Actions` for a resume to carry across the rebuild; `None`
+    /// The overrides of the world's `Actions` for a rebuild to carry across; `None`
     /// without `Actions`.
     pub(crate) fn live_input_overrides(&self) -> Option<ludion_sim::actions::InputBindingsDoc> {
         self.driver
@@ -5645,7 +5645,11 @@ impl Engine {
     /// ones. An entry its map no longer takes is reported and dropped, and set aside if the map
     /// does not define its action. A set-aside entry whose action is back is applied, or reported
     /// and forgotten if it does not fit beside the entries in force.
-    fn carry_input_overrides(&mut self, overrides: ludion_sim::actions::InputBindingsDoc) {
+    fn carry_input_overrides(
+        &mut self,
+        overrides: ludion_sim::actions::InputBindingsDoc,
+        rebuild: &str,
+    ) {
         let frame = self.driver.frame();
         let Some(actions) = self
             .driver
@@ -5670,7 +5674,7 @@ impl Engine {
         }
         for diagnostic in warnings {
             let key = format!(
-                "load@{} /input_bindings {}",
+                "{rebuild}@{} /input_bindings {}",
                 frame.as_u64(),
                 diagnostic.code.as_str()
             );
@@ -10560,9 +10564,13 @@ impl Engine {
         ) {
             self.input_overrides_refused = Default::default();
         }
-        // A rebind belongs to the player, not to the world a load replaces.
+        // A rebind belongs to the player, not to the world a load or a run-save resume (no gesture
+        // state) replaces. The word names the rebuild in a report about one.
         let carried_overrides = match kind {
-            Rebuild::Load { .. } => self.live_input_overrides(),
+            Rebuild::Load { .. } => self.live_input_overrides().map(|doc| (doc, "load")),
+            Rebuild::Restore { actions: None, .. } => {
+                self.live_input_overrides().map(|doc| (doc, "restore"))
+            }
             Rebuild::Restore { .. } | Rebuild::Switch { .. } | Rebuild::Checkpoint { .. } => None,
         };
         // Before `install_render_extent` mirrors the size onto the fresh world.
@@ -10763,8 +10771,8 @@ impl Engine {
             Rebuild::Load { .. } | Rebuild::Switch { .. } => GameClock::default(),
         });
         self.install_diagnostics(diagnostics);
-        if let Some(overrides) = carried_overrides {
-            self.carry_input_overrides(overrides);
+        if let Some((overrides, rebuild)) = carried_overrides {
+            self.carry_input_overrides(overrides, rebuild);
         }
         if let Rebuild::Restore {
             actions,

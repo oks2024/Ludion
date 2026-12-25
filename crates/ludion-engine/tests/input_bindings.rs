@@ -1333,6 +1333,62 @@ fn a_set_aside_entry_survives_a_run_save_resume() {
     assert_eq!(key_of(&engine, "jump"), Some(Key::J));
 }
 
+fn run_save_game(root: &Path) -> EngineBuilder {
+    disk_map_game(root)
+        .profile::<Save>()
+        .persist_profile()
+        .run_save()
+}
+
+fn resume_run(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .resume();
+    engine.advance_live();
+    let resumed = engine
+        .world()
+        .resource::<RunSave>()
+        .unwrap()
+        .last_resume()
+        .cloned();
+    assert!(
+        matches!(resumed, Some(ResumeOutcome::Resumed { .. })),
+        "{resumed:?}"
+    );
+}
+
+/// A resume under a map that lost a rebound action keeps the rebind aside, as a load does.
+#[test]
+fn a_rebind_the_resumed_map_lacks_returns_with_the_map() {
+    let root = fresh_dir("resume-aside");
+    write_map(&root, true);
+    let mut engine = booted(run_save_game(&root));
+    rebind(&mut engine, "jump", Key::J);
+    save_now(&mut engine);
+    let saved = file_text(&root);
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .suspend();
+    engine.advance_live();
+
+    write_map(&root, false);
+    resume_run(&mut engine);
+    assert_eq!(reported(&engine), 1);
+    save_now(&mut engine);
+    assert_eq!(
+        std::fs::read_to_string(copy_backup(&root, &saved)).unwrap(),
+        saved
+    );
+
+    write_map(&root, true);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert_eq!(key_of(&engine, "jump"), Some(Key::J));
+}
+
 // --- A file that appears after the start -------------------------------------------------------
 
 const LATE: &str = "  scan:\n    - key: F\n";
@@ -1615,25 +1671,6 @@ fn an_untouched_capture_is_not_snapshotted_and_restores_none() {
     assert_eq!(capture_result(&engine), CaptureResult::Idle);
     tap(&mut engine, "F");
     assert_eq!(scan_key(&engine), Some(Key::M));
-}
-
-fn resume_run(engine: &mut Engine) {
-    engine
-        .world_mut()
-        .resource_mut::<RunSave>()
-        .unwrap()
-        .resume();
-    engine.advance_live();
-    let resumed = engine
-        .world()
-        .resource::<RunSave>()
-        .unwrap()
-        .last_resume()
-        .cloned();
-    assert!(
-        matches!(resumed, Some(ResumeOutcome::Resumed { .. })),
-        "{resumed:?}"
-    );
 }
 
 fn run_save_capture_game(root: &Path) -> EngineBuilder {

@@ -1579,11 +1579,8 @@ fn restore_decoded(
                 None => crate::settings::SettingsDoc::default(),
             }),
         },
-        RestoreMode::Resume => crate::engine::Preferences {
-            input_bindings: engine.live_input_overrides(),
-            settings: None,
-        },
-        RestoreMode::Checkpoint(..) => crate::engine::Preferences::default(),
+        // A resume keeps the machine's own, which the rebuild carries across.
+        RestoreMode::Resume | RestoreMode::Checkpoint(..) => crate::engine::Preferences::default(),
     };
     let mut configs = engine.builder_configs();
     restore_setting(
