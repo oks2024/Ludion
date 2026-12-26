@@ -1,10 +1,11 @@
 // The blended mesh's reflection bindings, apart from `mesh.wgsl` because the terrain declares them
 // too: its group 3 is then the mesh's, one bind-group layout for both (mesh, terrain).
 
-// The reflection resources a blended mesh reads for its own indirect specular (`blend_fill`): a blended
-// mesh has no opaque surface targets for the `reflections` pass to fill, so `fs_blend`/`fs_blend_layer`
-// compute the fill inline. They mirror the pass's bindings (`reflections.wgsl`); every other mesh draw
-// binds fallbacks and never reads them.
+// The reflection resources a mesh reads for its own indirect specular (`blend_fill`): a blended mesh has
+// no opaque surface targets for the `reflections` pass to fill, and a coated one has two lobes for one set
+// of them, so `fs_blend`/`fs_blend_layer` and the coated `fs_main`/`fs_medium` compute a fill inline. They
+// mirror the pass's bindings (`reflections.wgsl`); every other mesh draw binds fallbacks and never reads
+// them.
 @group(3) @binding(12) var blend_sky_cube: texture_cube<f32>;
 @group(3) @binding(13) var blend_probe_cubes: texture_cube_array<f32>;
 @group(3) @binding(14) var blend_probe_emissive: texture_cube_array<f32>;

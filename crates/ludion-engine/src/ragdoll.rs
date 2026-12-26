@@ -374,6 +374,8 @@ pub fn switch_to_ragdoll_with(
                     rim: root_mesh.rim,
                     medium: root_mesh.medium,
                     porosity: None,
+                    clear_coat: root_mesh.clear_coat,
+                    clear_coat_roughness: root_mesh.clear_coat_roughness,
                     blend: root_mesh.blend,
                     lit: root_mesh.lit,
                     blend_depth: root_mesh.blend_depth,

@@ -628,6 +628,7 @@ pub(crate) fn extract_projectiles(
                     rim,
                     medium: visual.medium,
                     porosity: ludion_renderer::DEFAULT_POROSITY,
+                    coat: [0.0; 2],
                 });
             }
             ProjectileLook::Billboard { softness } => {

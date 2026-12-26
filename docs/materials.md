@@ -1,5 +1,5 @@
 ---
-description: Material scalars, author surfaces, precedence, texture maps, cutout, blended meshes, emissive, rim
+description: Material scalars, precedence, texture maps, cutout, blending, emissive, rim, clear coat
 ---
 
 # Materials
@@ -8,7 +8,8 @@ description: Material scalars, author surfaces, precedence, texture maps, cutout
 
 Every mesh-bearing surface — a primitive, an imported asset, a voxel model — shades through the same
 Cook-Torrance point/spot-light + ambient BRDF, driven by three scalars, each optionally modulated by a
-texture map (below). A material is always exactly these three numbers, flat or sampled per-pixel.
+texture map (below). The base material is these three numbers, flat or sampled per-pixel; `Mesh` can lay a
+second layer over it (`## Clear coat`).
 
 - **`roughness`** — perceptual, `[0, 1]`. `0.0` is mirror-smooth (a tight, bright highlight); `1.0`
   is fully matte (a broad, dim one). Default `1.0` — deliberately the closest the GGX lobe gets to
@@ -55,7 +56,8 @@ material `1.0/0.0/0.0`, not the component's values). Unlike `color`, which alway
 metallic's default (`0.0`) is multiplication's absorbing element, so multiplying would make either a
 component-driven sweep or a palette-driven metal inexpressible. Pick **one** surface per mesh and author the whole material there. (A sculpt's own palette surface blends *within*
 itself, across its parts, as noted above — that blend is internal to the one surface a sculpt
-authors, not a mix with `Mesh`'s fields.) `rim` is the exception: a document's `rim:` wins over
+authors, not a mix with `Mesh`'s fields.) The selection covers the base material only: `Mesh.wrap`,
+`Mesh.clear_coat` and `Mesh.rim` apply whatever the mesh authors, though a document's `rim:` wins over
 `Mesh.rim`, which wins over an ancestor's.
 
 ## Texture maps
@@ -328,6 +330,41 @@ or a black `color` renders the same bytes as a scene without it.
 - **Cost.** One instance lane (`@location(20)`); a mesh without a rim pays one branch.
 - `examples/gallery/rim-light.yaml` shows the four paths against a dark wall, with its sweeps.
 
+## Clear coat
+
+`Mesh.clear_coat` (`0..=1`, default `0`) lays a thin clear dielectric layer (F0 0.04) over any base, for
+lacquer, varnish or a polished shell: small sharp highlights of the sun, point and spot lights, and
+reflections of the sky, `ReflectionProbe`s and SSR, over a softer coloured base.
+`clear_coat_roughness` (`0..=1`, default `0.05`) is the coat's own roughness, inert at coat `0`. The coat
+shows most on a rough base; on a base that is already smooth it barely does.
+
+```yaml
+Mesh:
+  shape: sphere
+  color: [0.6, 0.05, 0.05, 1.0]
+  roughness: 0.6
+  clear_coat: 1.0
+  clear_coat_roughness: 0.05
+```
+
+- **Shading.** The coat follows the smooth surface, not the normal map. The base loses what the coat reflects,
+  `emissive` included; `rim` and `flash` do not. Without an `Environment` or a
+  `ReflectionProbe` the coat still takes its share from the base but has only the direct lights to reflect, so
+  the mesh's edges get darker.
+- **Where it applies.** Every mesh, also one that authors its own material, as `wrap` and `rim` do; not
+  inherited down `Parent`. It works with `blend: alpha` and on `Viewmodel` meshes. A `lit: false` mesh has no
+  coat. Lit decals cover it like a sticker. Probe captures do not draw it, and the `irradiance` and
+  `sun_cascades` debug views draw without it.
+- **Rain.** The water lies on the coat: the base darkens and glosses less, not at all at coat `1`, and a rough
+  coat turns glossier. Blended and viewmodel meshes stay dry (`ludion docs weather`).
+- **Import.** A glTF clear coat is not imported (`L1239` warns; a file that requires the extension is
+  `L1202`). Set the field on the entity's `Mesh`.
+- **Limit: SSR.** With `ssr` on, the trace follows the coat from strength `0.5` up and the base below it, so
+  animating the coat through `0.5` pops. Without `ssr` a world mesh has no step; a `Viewmodel` drawn under
+  its own lens can still step at `0.5`.
+- **Limit: shimmer.** A lamp's highlight on a very smooth coat is a few pixels wide and shimmers in motion; a
+  higher `clear_coat_roughness` widens it.
+
 `Mesh.medium` (`[0, 1]`, default `1`, inherited down `Parent`) exempts a mesh from the fog medium:
 `ludion docs atmosphere --section "Exempting an object from the medium"`.
 
@@ -380,7 +417,7 @@ around the scene) shows them in the glass, scaled by the pane's F0 and its opaci
 `examples/gallery/glass-reflections.yaml` shows glass over a sky and a probe.
 
 `Mesh.lit: false` (default `true`) draws a blended mesh unlit: instance colour × vertex colour × base map, plus
-`emissive`, `rim` and `flash`, with no direct light, ambient, `wrap` or indirect specular. It is the hologram
+`emissive`, `rim` and `flash`, with no direct light, ambient, `wrap`, clear coat or indirect specular. It is the hologram
 look: the colour is what it says whatever lights the scene. On a mesh that draws opaque (no `blend`, a document
 without `alpha_mode: blend`, or a `Viewmodel` mesh) `lit: false` is ignored with `L2361` and the mesh draws lit.
 

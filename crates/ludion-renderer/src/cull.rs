@@ -810,6 +810,7 @@ mod tests {
     fn instance(shape: MeshShape, model: Mat4) -> MeshInstance {
         MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape,
             model,

@@ -329,6 +329,8 @@ fn instance_hash(instance: &MeshInstance, assets: &[Arc<MeshData>], palette: &[M
         medium,
         // Probe captures carry no rain, so porosity cannot change a capture.
         porosity: _,
+        // Probe captures draw no clear coat: a probe's eye is not the player's.
+        coat: _,
     } = instance;
     let mut w = KeyWriter(Vec::new());
     let mut skin_joints = 0;

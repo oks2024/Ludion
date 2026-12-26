@@ -584,6 +584,22 @@ pub struct Mesh {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
     pub porosity: Option<f32>,
+    /// Clear coat strength in `[0, 1]` (default `0.0`: none): a second, thin dielectric layer over the
+    /// surface that reflects lights and surroundings sharply, for lacquer, varnish or a polished shell. The
+    /// base loses the light the coat takes, and `rim` and `flash` sit on top. Rain's film sits on the coat:
+    /// a coated surface darkens less and its coat turns glossier. Applies on every mesh, also one that
+    /// authors its own material, like [`flash`](Mesh::flash); not inherited from `Parent`. Render-only.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub clear_coat: f32,
+    /// Perceptual roughness of the clear coat in `[0, 1]` (default `0.05`: near mirror), independent of
+    /// [`roughness`](Mesh::roughness). Inert while [`clear_coat`](Mesh::clear_coat) is `0`.
+    #[serde(
+        default = "clear_coat_roughness_default",
+        skip_serializing_if = "is_clear_coat_roughness_default"
+    )]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub clear_coat_roughness: f32,
     /// Draws this mesh seen through (default none: opaque): see [`MeshBlend`]. `color`'s alpha is the
     /// opacity. Not inherited down `Parent`: this entity's own `Mesh` only. Ignored with `L2360` on a
     /// `Viewmodel` mesh.
@@ -650,6 +666,8 @@ impl Default for Mesh {
             rim: None,
             medium: None,
             porosity: None,
+            clear_coat: 0.0,
+            clear_coat_roughness: clear_coat_roughness_default(),
             blend: None,
             lit: true,
             blend_depth: BlendDepth::None,
@@ -4131,6 +4149,13 @@ fn is_white3(value: &[f32; 3]) -> bool {
 #[allow(clippy::float_cmp)]
 fn is_zero_f32(value: &f32) -> bool {
     *value == 0.0
+}
+fn clear_coat_roughness_default() -> f32 {
+    0.05
+}
+#[allow(clippy::float_cmp)]
+fn is_clear_coat_roughness_default(value: &f32) -> bool {
+    *value == clear_coat_roughness_default()
 }
 fn is_zero_layer(value: &i16) -> bool {
     *value == 0
@@ -8238,6 +8263,22 @@ mod tests {
             ..Mesh::default()
         };
         assert_eq!(serde_json::to_value(authored).unwrap()["porosity"], 0.25);
+    }
+
+    /// A `Mesh` without a clear coat writes neither key, so every existing scene and hash is unchanged.
+    #[test]
+    fn mesh_clear_coat_is_omitted_at_its_defaults() {
+        let bare = serde_json::to_value(Mesh::default()).unwrap();
+        assert!(bare.get("clear_coat").is_none());
+        assert!(bare.get("clear_coat_roughness").is_none());
+        let authored = Mesh {
+            clear_coat: 0.5,
+            clear_coat_roughness: 0.25,
+            ..Mesh::default()
+        };
+        let value = serde_json::to_value(authored).unwrap();
+        assert_eq!(value["clear_coat"], 0.5);
+        assert_eq!(value["clear_coat_roughness"], 0.25);
     }
 
     /// Exactly these built-ins are sim-only; a guard that the list above grows on purpose.

@@ -1354,6 +1354,7 @@ mod tests {
         let mut scene = scene_with(camera_at(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO), lights);
         scene.meshes.push(MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape: crate::scene::MeshShape::Cube,
             model: Mat4::from_translation(gun),

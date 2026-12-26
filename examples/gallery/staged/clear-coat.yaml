@@ -1,0 +1,755 @@
+# Feature: Clear coat (`Mesh.clear_coat`) - two rows of spheres, dielectric in front and metal behind, over five
+# roughness values from smooth (left) to matte (right); each pair is the bare base, then the same base under a coat.
+# A coated cube and a coated see-through pane stand in front, tilted back to mirror the glowing panels beside the camera. Small warm and cool lamps and a box probe give the coat
+# something to reflect: sharp lamp highlights over the base's soft ones, the sky and the room at grazing angles.
+format: 1
+name: "clear-coat - Mesh.clear_coat: roughness x metallic, with and without a coat, under lamps and a probe"
+entities:
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.015
+          - 0.028
+          - 0.075
+        sky_horizon:
+          - 0.07
+          - 0.1
+          - 0.17
+        sky_ground:
+          - 0.008
+          - 0.009
+          - 0.014
+        ibl_intensity: 1.2
+      PostProcess:
+        exposure: 0.65
+        tonemap: aces
+        bloom_threshold: 1.0
+        bloom_strength: 0.1
+        dither: true
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 5.2
+          - 11.5
+        rotation:
+          - -24.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 42.0
+  - name: floor
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 0.0
+        scale:
+          - 30.0
+          - 1.0
+          - 24.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.09
+          - 0.09
+          - 0.1
+          - 1.0
+        roughness: 0.55
+  - name: s-m0-r0-bare
+    components:
+      Transform:
+        translation:
+          - -6.84
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.15
+        metallic: 0.0
+  - name: s-m0-r0-coat
+    components:
+      Transform:
+        translation:
+          - -5.56
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.15
+        metallic: 0.0
+        clear_coat: 1.0
+  - name: s-m0-r1-bare
+    components:
+      Transform:
+        translation:
+          - -3.74
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.35
+        metallic: 0.0
+  - name: s-m0-r1-coat
+    components:
+      Transform:
+        translation:
+          - -2.46
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.35
+        metallic: 0.0
+        clear_coat: 1.0
+  - name: s-m0-r2-bare
+    components:
+      Transform:
+        translation:
+          - -0.64
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.55
+        metallic: 0.0
+  - name: s-m0-r2-coat
+    components:
+      Transform:
+        translation:
+          - 0.64
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.55
+        metallic: 0.0
+        clear_coat: 1.0
+  - name: s-m0-r3-bare
+    components:
+      Transform:
+        translation:
+          - 2.46
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.75
+        metallic: 0.0
+  - name: s-m0-r3-coat
+    components:
+      Transform:
+        translation:
+          - 3.74
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.75
+        metallic: 0.0
+        clear_coat: 1.0
+  - name: s-m0-r4-bare
+    components:
+      Transform:
+        translation:
+          - 5.56
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.95
+        metallic: 0.0
+  - name: s-m0-r4-coat
+    components:
+      Transform:
+        translation:
+          - 6.84
+          - 0.65
+          - 1.2
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.55
+          - 0.04
+          - 0.05
+          - 1.0
+        roughness: 0.95
+        metallic: 0.0
+        clear_coat: 1.0
+  - name: s-m1-r0-bare
+    components:
+      Transform:
+        translation:
+          - -6.84
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.15
+        metallic: 1.0
+  - name: s-m1-r0-coat
+    components:
+      Transform:
+        translation:
+          - -5.56
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.15
+        metallic: 1.0
+        clear_coat: 1.0
+  - name: s-m1-r1-bare
+    components:
+      Transform:
+        translation:
+          - -3.74
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.35
+        metallic: 1.0
+  - name: s-m1-r1-coat
+    components:
+      Transform:
+        translation:
+          - -2.46
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.35
+        metallic: 1.0
+        clear_coat: 1.0
+  - name: s-m1-r2-bare
+    components:
+      Transform:
+        translation:
+          - -0.64
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.55
+        metallic: 1.0
+  - name: s-m1-r2-coat
+    components:
+      Transform:
+        translation:
+          - 0.64
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.55
+        metallic: 1.0
+        clear_coat: 1.0
+  - name: s-m1-r3-bare
+    components:
+      Transform:
+        translation:
+          - 2.46
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.75
+        metallic: 1.0
+  - name: s-m1-r3-coat
+    components:
+      Transform:
+        translation:
+          - 3.74
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.75
+        metallic: 1.0
+        clear_coat: 1.0
+  - name: s-m1-r4-bare
+    components:
+      Transform:
+        translation:
+          - 5.56
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.95
+        metallic: 1.0
+  - name: s-m1-r4-coat
+    components:
+      Transform:
+        translation:
+          - 6.84
+          - 0.95
+          - -1.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: sphere
+        color:
+          - 0.12
+          - 0.35
+          - 0.6
+          - 1.0
+        roughness: 0.95
+        metallic: 1.0
+        clear_coat: 1.0
+  - name: coated-cube
+    components:
+      Transform:
+        translation:
+          - -4.0
+          - 0.8
+          - 4.3
+        rotation:
+          - -35.0
+          - 0.0
+          - 0.0
+        scale:
+          - 1.2
+          - 1.2
+          - 1.2
+      Mesh:
+        shape: cube
+        color:
+          - 0.05
+          - 0.06
+          - 0.07
+          - 1.0
+        roughness: 0.7
+        clear_coat: 1.0
+  - name: coated-pane
+    components:
+      Transform:
+        translation:
+          - 4.0
+          - 0.8
+          - 4.3
+        rotation:
+          - -35.0
+          - 0.0
+          - 0.0
+        scale:
+          - 2.0
+          - 1.4
+          - 0.08
+      Mesh:
+        shape: cube
+        color:
+          - 0.15
+          - 0.5
+          - 0.35
+          - 0.35
+        roughness: 0.6
+        blend: alpha
+        clear_coat: 1.0
+  - name: lamp-warm-left
+    components:
+      Transform:
+        translation:
+          - -6.0
+          - 3.0
+          - 2.5
+      PointLight:
+        color:
+          - 1.0
+          - 0.62
+          - 0.3
+        intensity: 5.0
+        range: 11.0
+  - name: bulb-warm-left
+    components:
+      Transform:
+        translation:
+          - -6.0
+          - 3.0
+          - 2.5
+        scale:
+          - 0.22
+          - 0.22
+          - 0.22
+      Mesh:
+        shape: sphere
+        color:
+          - 1.0
+          - 0.62
+          - 0.3
+          - 1.0
+        emissive: 6.0
+  - name: lamp-cool-back
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 3.2
+          - -3.2
+      PointLight:
+        color:
+          - 0.35
+          - 0.6
+          - 1.0
+        intensity: 5.0
+        range: 11.0
+  - name: bulb-cool-back
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 3.2
+          - -3.2
+        scale:
+          - 0.22
+          - 0.22
+          - 0.22
+      Mesh:
+        shape: sphere
+        color:
+          - 0.35
+          - 0.6
+          - 1.0
+          - 1.0
+        emissive: 6.0
+  - name: lamp-warm-front
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 3.6
+          - 3.2
+      PointLight:
+        color:
+          - 1.0
+          - 0.75
+          - 0.45
+        intensity: 3.0
+        range: 11.0
+  - name: bulb-warm-front
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 3.6
+          - 3.2
+        scale:
+          - 0.22
+          - 0.22
+          - 0.22
+      Mesh:
+        shape: sphere
+        color:
+          - 1.0
+          - 0.75
+          - 0.45
+          - 1.0
+        emissive: 6.0
+  - name: lamp-cool-right
+    components:
+      Transform:
+        translation:
+          - 6.5
+          - 3.0
+          - 1.0
+      PointLight:
+        color:
+          - 0.45
+          - 0.7
+          - 1.0
+        intensity: 5.0
+        range: 11.0
+  - name: bulb-cool-right
+    components:
+      Transform:
+        translation:
+          - 6.5
+          - 3.0
+          - 1.0
+        scale:
+          - 0.22
+          - 0.22
+          - 0.22
+      Mesh:
+        shape: sphere
+        color:
+          - 0.45
+          - 0.7
+          - 1.0
+          - 1.0
+        emissive: 6.0
+  - name: lamp-spot
+    components:
+      Transform:
+        translation:
+          - 3.0
+          - 4.5
+          - 0.5
+      SpotLight:
+        color:
+          - 1.0
+          - 0.95
+          - 0.8
+        intensity: 8.0
+        range: 9.0
+        direction:
+          - 0.0
+          - -1.0
+          - 0.0
+        inner_angle: 18.0
+        outer_angle: 30.0
+  - name: bulb-spot
+    components:
+      Transform:
+        translation:
+          - 3.0
+          - 4.62
+          - 0.5
+        scale:
+          - 0.22
+          - 0.22
+          - 0.22
+      Mesh:
+        shape: sphere
+        color:
+          - 1.0
+          - 0.95
+          - 0.8
+          - 1.0
+        emissive: 6.0
+  - name: softbox-left
+    components:
+      Transform:
+        translation:
+          - -5.4
+          - 2.3
+          - 6.5
+        rotation:
+          - 20.0
+          - 35.0
+          - 0.0
+        scale:
+          - 2.2
+          - 1.3
+          - 0.1
+      Mesh:
+        shape: cube
+        color:
+          - 1.0
+          - 0.82
+          - 0.55
+          - 1.0
+        emissive: 3.0
+  - name: softbox-right
+    components:
+      Transform:
+        translation:
+          - 5.4
+          - 2.3
+          - 6.5
+        rotation:
+          - 20.0
+          - -35.0
+          - 0.0
+        scale:
+          - 2.2
+          - 1.3
+          - 0.1
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.8
+          - 1.0
+          - 1.0
+        emissive: 3.0
+  - name: probe
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 1.6
+          - 0.8
+      ReflectionProbe:
+        shape:
+          box:
+            extent:
+              - 8.0
+              - 2.6
+              - 7.0
+        blend: 0.5
+        priority: 0

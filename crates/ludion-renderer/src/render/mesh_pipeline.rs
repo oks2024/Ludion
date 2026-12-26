@@ -1,5 +1,5 @@
-//! The mesh shader's pipelines: the scene pass, its medium-mask twin, their `VIEWMODEL` and
-//! `SUN_CASCADE_VIEW` twins and the probe capture, one builder over their fragment stages. Kept
+//! The mesh shader's pipelines: the scene pass, its medium-mask twin, their `VIEWMODEL`,
+//! `SUN_CASCADE_VIEW` and `COATED` twins and the probe capture, one builder over their fragment stages. Kept
 //! beside `render.rs` rather than in it.
 
 use super::{
@@ -126,7 +126,8 @@ impl SceneTwins {
 
 /// The mesh shader's lazily built twins: the `sun_cascades` debug view's scene pipelines,
 /// `SUN_CASCADE_VIEW` true, and the `irradiance` view's, `IRRADIANCE_VIEW` true, each for world draws
-/// and for the gun's, and the blended meshes' ([`BlendTwins`]).
+/// and for the gun's, the clear coat's, `COATED` true, the same way, and the blended meshes'
+/// ([`BlendTwins`]).
 /// Built on first use, so boot compiles none of them and no fragment pays for them. A shader reload
 /// builds a fresh set and primes it, so a broken twin refuses the reload.
 pub(super) struct CascadeViewTwins {
@@ -138,6 +139,8 @@ pub(super) struct CascadeViewTwins {
     built: std::sync::OnceLock<[SceneTwins; 2]>,
     /// The `irradiance` view's `[world, gun]`.
     irradiance: std::sync::OnceLock<[SceneTwins; 2]>,
+    /// The clear coat's `[world, gun]`.
+    coated: std::sync::OnceLock<[SceneTwins; 2]>,
 }
 
 impl CascadeViewTwins {
@@ -153,6 +156,7 @@ impl CascadeViewTwins {
             layout: layout.clone(),
             built: std::sync::OnceLock::new(),
             irradiance: std::sync::OnceLock::new(),
+            coated: std::sync::OnceLock::new(),
         }
     }
 
@@ -160,6 +164,7 @@ impl CascadeViewTwins {
     pub(super) fn prime(&self, device: &wgpu::Device) {
         self.get(device, MeshVariant::PLAIN, false, false);
         self.get_irradiance(device, MeshVariant::PLAIN, false, false);
+        self.get_coated(device, MeshVariant::PLAIN, false, false);
         self.blend.prime(device);
     }
 
@@ -200,24 +205,51 @@ impl CascadeViewTwins {
         });
         built[usize::from(viewmodel)].get(variant, medium)
     }
+
+    pub(super) fn get_coated(
+        &self,
+        device: &wgpu::Device,
+        variant: MeshVariant,
+        viewmodel: bool,
+        medium: bool,
+    ) -> &wgpu::RenderPipeline {
+        let built = self.coated.get_or_init(|| {
+            let build = |constants| {
+                SceneTwins::build(device, self.label, &self.shader, &self.layout, constants)
+            };
+            [
+                build(&[("COATED", 1.0)]),
+                build(&[("COATED", 1.0), ("VIEWMODEL", 1.0)]),
+            ]
+        });
+        built[usize::from(viewmodel)].get(variant, medium)
+    }
+}
+
+/// How a blended mesh shades: `Mesh.lit: false` is `Unlit`, a lit mesh with a clear coat `Coated`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlendShading {
+    Lit,
+    Unlit,
+    Coated,
 }
 
 /// The blended meshes' pipelines (`Mesh.blend`): the colour pass into the one HDR target, and the
 /// transparent layer's twins into `Rg16Float` or `Rgba16Float`, each for both modes and every
 /// [`MeshVariant`]. Built on first use, so boot compiles none of them; the unlit set
-/// (`Mesh.lit: false`, `BLEND_UNLIT`) is a second set built on the first unlit blend, so a frame with
-/// only lit blends compiles nothing more. A shader reload builds a fresh set and primes it, so a
+/// (`Mesh.lit: false`, `BLEND_UNLIT`) and the coated one (`COATED`) are further sets built on the first
+/// such blend, so a frame with only plain lit blends compiles nothing more. A shader reload builds a fresh set and primes it, so a
 /// broken twin refuses the reload.
 pub(super) struct BlendTwins {
     label: &'static str,
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
-    /// `[lit, unlit]`, boxed: every shader's pipelines sit on `Renderer::new`'s stack, and these arrays are
-    /// large.
-    built: [std::sync::OnceLock<Box<BlendPipelines>>; 2],
-    /// The `blend_depth: nearest` twins: the same `[lit, unlit]` sets testing `LessEqual` against the
-    /// group's scratch depth, built on the first `nearest` draw.
-    nearest: [std::sync::OnceLock<Box<BlendPipelines>>; 2],
+    /// By [`BlendShading`], boxed: every shader's pipelines sit on `Renderer::new`'s stack, and these
+    /// arrays are large.
+    built: [std::sync::OnceLock<Box<BlendPipelines>>; 3],
+    /// The `blend_depth: nearest` twins: the same sets testing `LessEqual` against the group's scratch
+    /// depth, built on the first `nearest` draw.
+    nearest: [std::sync::OnceLock<Box<BlendPipelines>>; 3],
     /// The depth-only pre-pass that writes a `nearest` group's front surface into the scratch depth.
     prepass: std::sync::OnceLock<[wgpu::RenderPipeline; 4]>,
 }
@@ -239,29 +271,34 @@ impl BlendTwins {
             label,
             shader: shader.clone(),
             layout: layout.clone(),
-            built: [std::sync::OnceLock::new(), std::sync::OnceLock::new()],
-            nearest: [std::sync::OnceLock::new(), std::sync::OnceLock::new()],
+            built: std::array::from_fn(|_| std::sync::OnceLock::new()),
+            nearest: std::array::from_fn(|_| std::sync::OnceLock::new()),
             prepass: std::sync::OnceLock::new(),
         }
     }
 
-    /// Builds all four sets and the pre-pass now, so a reload's error scope covers them.
+    /// Builds all six sets and the pre-pass now, so a reload's error scope covers them.
     fn prime(&self, device: &wgpu::Device) {
-        for lit in [true, false] {
+        for shading in [BlendShading::Lit, BlendShading::Unlit, BlendShading::Coated] {
             for nearest in [false, true] {
-                self.pipelines(device, lit, nearest);
+                self.pipelines(device, shading, nearest);
             }
         }
         self.prepass(device, MeshVariant::PLAIN);
     }
 
-    fn pipelines(&self, device: &wgpu::Device, lit: bool, nearest: bool) -> &BlendPipelines {
+    fn pipelines(
+        &self,
+        device: &wgpu::Device,
+        shading: BlendShading,
+        nearest: bool,
+    ) -> &BlendPipelines {
         let (cell, compare) = if nearest {
             (&self.nearest, wgpu::CompareFunction::LessEqual)
         } else {
             (&self.built, wgpu::CompareFunction::Less)
         };
-        cell[usize::from(!lit)].get_or_init(|| {
+        cell[shading as usize].get_or_init(|| {
             let build = |fragment: MeshFragment<'_>, variant| {
                 build_mesh_pipeline_with(
                     device,
@@ -278,10 +315,10 @@ impl BlendTwins {
                 let fragment = MeshFragment {
                     entry: "fs_blend",
                     formats: &[HDR_FORMAT],
-                    constants: if lit {
-                        &[("BLENDED", 1.0)]
-                    } else {
-                        &[("BLENDED", 1.0), ("BLEND_UNLIT", 1.0)]
+                    constants: match shading {
+                        BlendShading::Lit => &[("BLENDED", 1.0)],
+                        BlendShading::Unlit => &[("BLENDED", 1.0), ("BLEND_UNLIT", 1.0)],
+                        BlendShading::Coated => &[("BLENDED", 1.0), ("COATED", 1.0)],
                     },
                     blend: Some(match mode {
                         BlendMode::Alpha => premultiplied_blend(),
@@ -301,17 +338,25 @@ impl BlendTwins {
                         } else {
                             &[wgpu::TextureFormat::Rg16Float]
                         },
-                        constants: match (mode, lit) {
-                            (BlendMode::Alpha, true) => &[("BLENDED", 1.0)],
-                            (BlendMode::Alpha, false) => &[("BLENDED", 1.0), ("BLEND_UNLIT", 1.0)],
-                            (BlendMode::Additive, true) => {
+                        constants: match (mode, shading) {
+                            (BlendMode::Alpha, BlendShading::Lit) => &[("BLENDED", 1.0)],
+                            (BlendMode::Alpha, BlendShading::Unlit) => {
+                                &[("BLENDED", 1.0), ("BLEND_UNLIT", 1.0)]
+                            }
+                            (BlendMode::Alpha, BlendShading::Coated) => {
+                                &[("BLENDED", 1.0), ("COATED", 1.0)]
+                            }
+                            (BlendMode::Additive, BlendShading::Lit) => {
                                 &[("BLENDED", 1.0), ("BLEND_ADDITIVE", 1.0)]
                             }
-                            (BlendMode::Additive, false) => &[
+                            (BlendMode::Additive, BlendShading::Unlit) => &[
                                 ("BLENDED", 1.0),
                                 ("BLEND_UNLIT", 1.0),
                                 ("BLEND_ADDITIVE", 1.0),
                             ],
+                            (BlendMode::Additive, BlendShading::Coated) => {
+                                &[("BLENDED", 1.0), ("COATED", 1.0), ("BLEND_ADDITIVE", 1.0)]
+                            }
                         },
                         blend: Some(premultiplied_blend()),
                         write_mask: if medium {
@@ -330,17 +375,17 @@ impl BlendTwins {
         })
     }
 
-    /// The colour pass's pipeline for `mode`, `lit` and `variant`; `nearest` selects the `LessEqual` twin
+    /// The colour pass's pipeline for `mode`, `shading` and `variant`; `nearest` selects the `LessEqual` twin
     /// that tests against the group's scratch depth.
     pub(super) fn color(
         &self,
         device: &wgpu::Device,
         mode: BlendMode,
-        lit: bool,
+        shading: BlendShading,
         nearest: bool,
         variant: MeshVariant,
     ) -> &wgpu::RenderPipeline {
-        &self.pipelines(device, lit, nearest).color[mode as usize][variant.index()]
+        &self.pipelines(device, shading, nearest).color[mode as usize][variant.index()]
     }
 
     /// The transparent layer's pipeline; `medium` selects the `Rgba16Float` layer that carries blue.
@@ -348,12 +393,12 @@ impl BlendTwins {
         &self,
         device: &wgpu::Device,
         mode: BlendMode,
-        lit: bool,
+        shading: BlendShading,
         nearest: bool,
         variant: MeshVariant,
         medium: bool,
     ) -> &wgpu::RenderPipeline {
-        &self.pipelines(device, lit, nearest).layer[usize::from(medium)][mode as usize]
+        &self.pipelines(device, shading, nearest).layer[usize::from(medium)][mode as usize]
             [variant.index()]
     }
 

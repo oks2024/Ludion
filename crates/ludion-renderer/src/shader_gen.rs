@@ -6829,7 +6829,7 @@ pub const DECAL_RECEIVER_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (18, wgpu::VertexFormat::Float32x4),
     (19, wgpu::VertexFormat::Uint32x4),
     (20, wgpu::VertexFormat::Float32x4),
-    (21, wgpu::VertexFormat::Float32x3),
+    (21, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `ground_marker.wgsl`'s `vs_main` `@location` inputs, in location order.
@@ -6871,7 +6871,7 @@ pub const MESH_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (18, wgpu::VertexFormat::Float32x4),
     (19, wgpu::VertexFormat::Uint32x4),
     (20, wgpu::VertexFormat::Float32x4),
-    (21, wgpu::VertexFormat::Float32x3),
+    (21, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `particle.wgsl`'s `vs_depth` `@location` inputs, in location order.
@@ -6923,7 +6923,7 @@ pub const PREPASS_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (18, wgpu::VertexFormat::Float32x4),
     (19, wgpu::VertexFormat::Uint32x4),
     (20, wgpu::VertexFormat::Float32x4),
-    (21, wgpu::VertexFormat::Float32x3),
+    (21, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `shadow.wgsl`'s `vs_main` `@location` inputs, in location order.
@@ -6961,7 +6961,7 @@ pub const SHADOW_CUTOUT_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (18, wgpu::VertexFormat::Float32x4),
     (19, wgpu::VertexFormat::Uint32x4),
     (20, wgpu::VertexFormat::Float32x4),
-    (21, wgpu::VertexFormat::Float32x3),
+    (21, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `silhouette_mask.wgsl`'s `vs_main` `@location` inputs, in location order.
@@ -6987,7 +6987,7 @@ pub const SILHOUETTE_MASK_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (18, wgpu::VertexFormat::Float32x4),
     (19, wgpu::VertexFormat::Uint32x4),
     (20, wgpu::VertexFormat::Float32x4),
-    (21, wgpu::VertexFormat::Float32x3),
+    (21, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `sprite.wgsl`'s `vs_main` `@location` inputs, in location order.

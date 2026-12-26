@@ -1992,6 +1992,7 @@ fn extract_inner(
                         rim: resolve_rim_lane(&mesh_assets, Some(index), rim),
                         medium,
                         porosity: mesh.porosity.unwrap_or(DEFAULT_POROSITY),
+                        coat: mesh.coat,
                     };
                     if instance.use_vertex_material && matches!(mesh.site, MeshSite::Component) {
                         crate::tween::report_inert_emissive(world, mesh.id, degraded);
@@ -4375,6 +4376,8 @@ pub(crate) struct PlacedMesh<'w> {
     pub(crate) medium: Option<f32>,
     /// The `Mesh` component's wet-surface porosity; inert on geometry that authors its own material.
     pub(crate) porosity: Option<f32>,
+    /// The `Mesh` component's clear coat `(strength, roughness)`, `[0.0; 2]` with none; never inherited.
+    pub(crate) coat: [f32; 2],
     /// The `Mesh` component's own blend; never inherited.
     pub(crate) blend: Option<MeshBlend>,
     /// The `Mesh` component's `lit`; read only when the mesh draws blended.
@@ -5038,6 +5041,11 @@ pub(crate) fn placed_mesh<'a>(
         rim: mesh.rim,
         medium: mesh.medium,
         porosity: mesh.porosity,
+        coat: if mesh.clear_coat > 0.0 {
+            [mesh.clear_coat, mesh.clear_coat_roughness]
+        } else {
+            [0.0; 2]
+        },
         blend: mesh.blend,
         lit: mesh.lit,
         blend_depth: mesh.blend_depth,
@@ -6744,6 +6752,7 @@ pub(crate) fn mesh_instance(
         rim: resolve_rim_lane(mesh_assets, asset, rim),
         medium,
         porosity: mesh.porosity.unwrap_or(DEFAULT_POROSITY),
+        coat: mesh.coat,
     }
 }
 

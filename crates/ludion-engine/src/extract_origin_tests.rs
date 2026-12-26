@@ -779,6 +779,7 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
             rim: _,
             medium: _,
             porosity: _,
+            coat: _,
         } = mesh;
     };
     see(!meshes.is_empty(), "meshes");

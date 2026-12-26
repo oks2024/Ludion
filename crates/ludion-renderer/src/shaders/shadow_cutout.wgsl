@@ -40,7 +40,7 @@ struct VsIn {
     // Declared to match the shared `MeshInstanceRaw` layout (the mesh pass's rim lane); unread here.
     @location(20) rim: vec4<f32>,
     // Declared to match the shared `MeshInstanceRaw` layout (the mesh pass's medium lane); unread here.
-    @location(21) medium: vec3<f32>,
+    @location(21) medium: vec4<f32>,
 };
 
 struct VsOut {

@@ -104,6 +104,16 @@ that is a *different* trigger (voxel texturing — recorded deferred below), not
    *removes* the texture entries from L1202 rather than adding to it). `--allow-lossy` still imports
    the rest. The L1202 explanation text and the crate mapping table update together.
    *Amended 2026-10-30 (owner approval 2026-10-29, an external game's request 0010): `MASK` and `doubleSided` leave the L1202 surface (they map onto `alpha_mode`/`alpha_cutoff`/`double_sided`); `BLEND` stays.*
+8. **Clear coat** (owner approval 2026-12-25, asked for by an external game): `Mesh.clear_coat` and
+   `clear_coat_roughness`, a second dielectric lobe (F0 0.04) over any mesh, authored on the component.
+   - D1: every coat line sits behind the `COATED` pipeline constant, and the coated pipelines are built on first use.
+   - D2: a frame with a coated opaque mesh draws all its opaque meshes coated (batches mix instances); blended draws choose per item.
+   - D3: two indirect lobes, no new target: the coat takes the surface targets (and SSR) at strength `>= 0.5`, else the base does.
+   - D4: the whole base, emissive included, is scaled by `1 - strength × E`; rim and flash are not.
+   - D5: rain's film lies on the coat: the base takes `wet × (1 - strength)`, the coat turns glossier and ripples.
+   - D6: probe captures draw no coat.
+   - D7: the component's coat applies on every mesh, also one that authors its own material; not inherited down `Parent`.
+   - D8: both values ride one exact integer in the spare instance lane `medium.w`; no attribute or stride change.
 
 ## Fences (explicitly out of scope; triggers recorded)
 
@@ -283,6 +293,14 @@ and this arc's keys coexist with it (`origin` after `name`; this arc's keys afte
   requests `adapter.limits()`, fine on both pinned GPUs, a downlevel adapter would refuse the pipeline.
 - **`check-scene` checks a mesh's texture files** (existence and PNG header) through the mesh-asset pass
   (`mesh_check.rs`, an external game's request 0033); pixels still decode only at load.
+
+- **Clear coat (decision 8) on `Mesh`**, documented in `docs/materials.md`. A glTF coat is not imported
+  (`L1239`); document surfaces do not author one. GPU cost on an M5 (not a pinned machine), 1920x1080,
+  `examples/gallery/staged/clear-coat.yaml`, 15 alternating runs, median `scene` pass: every coat at 0,
+  2.05 ms; one small coated mesh, 2.16 ms; all coats, 2.36 ms. A frame with no coated mesh costs nothing:
+  17 gallery renders and 2 graph dumps byte-identical. Limits: with `ssr` on, the trace moves between coat and
+  base at strength 0.5, so animating through it pops; a lamp's highlight on a very smooth coat is a few pixels
+  wide and shimmers in motion.
 
 ### Owed
 

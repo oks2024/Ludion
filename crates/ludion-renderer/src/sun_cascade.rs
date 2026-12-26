@@ -918,6 +918,7 @@ mod tests {
     fn cube(model: Mat4) -> crate::scene::MeshInstance {
         crate::scene::MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape: crate::scene::MeshShape::Cube,
             model,

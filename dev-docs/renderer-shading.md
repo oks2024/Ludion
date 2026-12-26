@@ -78,6 +78,16 @@ re-blesses every mesh-bearing golden:
   voxel palette entry, a mesh-doc per-vertex list) uses it entirely, and the `Mesh` component's
   fields apply only to meshes that author none — the full precedence rule and the three author
   surfaces are `ludion docs materials`.
+- **Clear coat** — `Mesh.clear_coat` is a second dielectric GGX lobe (F0 0.04) over the base, on the
+  interpolated normal, never the normal map. Its direct light is summed apart from the base's, and the base
+  (emissive and indirect included, rim and flash not) is scaled by `1 − strength × E`, `E` the coat's
+  `dfg_specular`. Every coat line sits inside `if (COATED)`, a pipeline constant: a runtime branch around the
+  accumulate has moved a golden through driver contraction (`Plan/spot-light.md`), a false constant folds away
+  first. A frame with a coated opaque mesh draws all its opaque meshes through the `COATED` twins; blended
+  draws choose per item. An opaque coated fragment has two indirect lobes and one set of surface targets: at
+  strength `>= 0.5` the coat takes the targets (and so SSR) and the base is filled inline by `blend_fill`,
+  below that the reverse. `shade` is also composed into `terrain.wgsl` and `decal_lit.wgsl`, so the coat
+  reaches it through `var<private> coat_layer`, not a parameter. Decisions: `Plan/textured-pbr.md`.
 - **Texture maps** — an asset mesh's up-to-five maps ride a per-draw `@group(4)`: five
   `texture_2d<f32>` (`base_color_tex`/`metallic_roughness_tex`/`normal_tex`/`occlusion_tex`/
   `emissive_tex`), one shared sampler, and a 16-byte `MeshMaterial { flags, normal_scale,

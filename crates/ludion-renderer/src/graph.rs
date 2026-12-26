@@ -1081,6 +1081,11 @@ pub struct PostChain {
     /// its fifth optional input. Content, so `masked` keeps it. A frame with no such mesh keeps the
     /// graph without either.
     pub mesh_medium: bool,
+    /// Some opaque mesh has a clear coat: the scene pass draws its meshes through the coated twins, which
+    /// give one of their two indirect lobes themselves, so on a scene with probes the relight runs ahead of
+    /// it and it reads the `probe_live` table. Content, so `masked` keeps it. `false` leaves the graph as it
+    /// was.
+    pub mesh_coat: bool,
     /// The medium is on **and** some sprite or non-viewmodel particle scales it below 1 (`Sprite.medium`,
     /// `ParticleEmitter.medium`): with the transparent layer scheduled
     /// ([`transparent_medium_scheduled`](PostChain::transparent_medium_scheduled)) the layer target is
@@ -1111,7 +1116,8 @@ impl PostChain {
         self.transparent_medium && self.transparent_depth_scheduled()
     }
 
-    /// The chain with the medium's in-scatter pass dropped: a probe face has no composite to add it to.
+    /// The chain a probe face draws: the medium's in-scatter pass dropped, as there is no composite to add
+    /// it to, and no clear coat, as a capture draws none.
     pub(crate) fn without_medium(self) -> Self {
         Self {
             medium_scatter: false,
@@ -1119,6 +1125,7 @@ impl PostChain {
             medium_gi: false,
             mesh_medium: false,
             transparent_medium: false,
+            mesh_coat: false,
             ..self
         }
     }
@@ -1262,6 +1269,20 @@ impl PostChain {
                     "the static summary matches a full scan"
                 );
                 thin
+            },
+            mesh_coat: {
+                let coated = scene.statics.some_coated
+                    || scene
+                        .meshes
+                        .slice(scene.statics.count..)
+                        .iter()
+                        .any(|m| m.coat[0] > 0.0);
+                debug_assert_eq!(
+                    coated,
+                    scene.meshes.iter().any(|m| m.coat[0] > 0.0),
+                    "the static summary matches a full scan"
+                );
+                coated
             },
             transparent_medium: medium
                 && (scene.sprites.iter().any(|s| s.medium < 1.0)
@@ -2017,6 +2038,17 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         };
     // The lit decals shade like the scene pass, so they read what it reads, after their own inputs.
     let decals_lit_tail = chain.lit_decals.then(|| scene_reads.clone());
+    // A coated mesh gives itself one indirect lobe in the scene pass (`fs_main`), so the relight runs
+    // ahead of it. The table is read after the local-light atlas and before the rain map.
+    if let Some(probe_live) = probe_live.filter(|_| chain.mesh_coat) {
+        graph.add_external_compute_pass(
+            pass::PROBE_RELIGHT,
+            pass::PROBE_RELIGHT,
+            vec![],
+            probe_live,
+        );
+        scene_reads.push(probe_live);
+    }
     // The rain's overhead depth map runs ahead of the scene pass, which reads it last to wet the
     // surfaces the rain reaches; `transparents` and `transparent_depth` read it last as well. The
     // lit decals read it last too, for their ripples, but only after their tail was copied (the shading
@@ -2078,12 +2110,14 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     // subtracts.
     let mut reflections_reads = vec![surface_normal, scene_specular, scene_depth];
     if let Some(probe_live) = probe_live {
-        graph.add_external_compute_pass(
-            pass::PROBE_RELIGHT,
-            pass::PROBE_RELIGHT,
-            vec![],
-            probe_live,
-        );
+        if !chain.mesh_coat {
+            graph.add_external_compute_pass(
+                pass::PROBE_RELIGHT,
+                pass::PROBE_RELIGHT,
+                vec![],
+                probe_live,
+            );
+        }
         reflections_reads.push(probe_live);
     }
     let refl_fill = ssr
@@ -2862,6 +2896,7 @@ mod tests {
         use ludion_core::math::glam::{Mat3, Mat4};
         crate::scene::MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             rim: [0.0; 4],
             shape: crate::scene::MeshShape::Cube,
@@ -3213,6 +3248,7 @@ mod tests {
                 transparent_cover: bits & 1 != 0,
                 fog: bits & 1 != 0,
                 mesh_medium: false,
+                mesh_coat: false,
                 transparent_medium: false,
                 // Content like the decals: no quality switch removes a silhouette.
                 silhouette: bits & 1 != 0,
@@ -5228,6 +5264,61 @@ mod tests {
                 .iter()
                 .all(|resource| resource.name != "probe_live")
         );
+    }
+
+    /// A coated mesh reads the relight table in the scene pass, so the relight runs ahead of it, and the
+    /// table is read before the rain map; without probes, or without a coat, the graph is unchanged.
+    #[test]
+    fn a_coated_chain_relights_before_the_scene_pass() {
+        let size = FrameSize::native(1920, 1080);
+        let dump = |chain| {
+            format!("{:?}", {
+                let (graph, _) = build_frame_graph(size, chain);
+                graph
+                    .passes()
+                    .iter()
+                    .map(|p| (p.name.to_string(), graph_pass(&graph, &p.name)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        for rain in [false, true] {
+            let chain = PostChain {
+                probe_relight: true,
+                rain,
+                ..PostChain::default()
+            };
+            let coated = PostChain {
+                mesh_coat: true,
+                ..chain
+            };
+            let (graph, _) = build_frame_graph(size, coated);
+            let (reads, _) = graph_pass(&graph, "scene").unwrap();
+            let table = reads.iter().position(|r| r == "probe_live").unwrap();
+            assert_eq!(table, reads.len() - 1 - usize::from(rain), "{reads:?}");
+            let order = pass_names(&graph);
+            let at = |name: &str| order.iter().position(|p| *p == name).unwrap();
+            assert!(at("probe_relight") < at("scene"));
+            assert_eq!(order.iter().filter(|p| **p == "probe_relight").count(), 1);
+            let (reflections, _) = graph_pass(&graph, "reflections").unwrap();
+            assert_eq!(reflections.last().map(String::as_str), Some("probe_live"));
+            assert!(schedule(&graph).is_ok());
+
+            let (plain, _) = build_frame_graph(size, chain);
+            let (reads, _) = graph_pass(&plain, "scene").unwrap();
+            assert!(!reads.iter().any(|r| r == "probe_live"));
+
+            let without_probes = PostChain {
+                probe_relight: false,
+                ..chain
+            };
+            assert_eq!(
+                dump(without_probes),
+                dump(PostChain {
+                    mesh_coat: true,
+                    ..without_probes
+                })
+            );
+        }
     }
 
     /// A blended mesh shades its own indirect specular from the relight table, so `transparents` and

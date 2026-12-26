@@ -1528,6 +1528,21 @@ impl Renderer {
             .get(self.gpu.device(), variant, viewmodel, medium)
     }
 
+    /// The mesh shader's clear-coat twin for `variant`, built on the first coated frame: the gun's when
+    /// `viewmodel`, the medium-mask one when `medium`.
+    fn coated_pipeline(
+        &self,
+        variant: MeshVariant,
+        viewmodel: bool,
+        medium: bool,
+    ) -> &wgpu::RenderPipeline {
+        self.pipelines[ShaderId::Mesh as usize]
+            .cascade_view
+            .as_ref()
+            .expect("the mesh shader has coated twins")
+            .get_coated(self.gpu.device(), variant, viewmodel, medium)
+    }
+
     /// The mesh shader's `irradiance` debug-view twin for `variant`, built on the view's first frame.
     fn irradiance_view_pipeline(
         &self,
@@ -3139,6 +3154,7 @@ impl Renderer {
             has_medium_scatter: chain.medium_scatter,
             has_medium_gi: chain.medium_gi,
             has_mesh_medium: chain.mesh_medium_scheduled(),
+            has_mesh_coat: chain.mesh_coat,
             scatter_lights,
             scatter_views,
             has_dof: chain.dof,
@@ -5454,6 +5470,8 @@ struct FrameRecorder<'a> {
     has_medium_gi: bool,
     /// Whether the scene pass writes `scene_medium`; mirrors [`PostChain::mesh_medium_scheduled`].
     has_mesh_medium: bool,
+    /// Whether the scene pass draws its meshes through the `COATED` twins; mirrors [`PostChain::mesh_coat`].
+    has_mesh_coat: bool,
     /// The selected scattering lights, ascending light-list order; empty unless `has_medium_scatter`.
     scatter_lights: Vec<shader_gen::ScatterLight>,
     /// The shadow views those lanes index, compacted (`medium_pass::scatter_views`).
@@ -5887,7 +5905,8 @@ impl FrameRecorder<'_> {
 
     /// The scene-pass mesh pipeline for a draw in `variant`, `medium` when the pass writes
     /// `scene_medium`: the `VIEWMODEL` twin exactly when the draw binds the lens camera
-    /// ([`Self::camera_group_for`]), and the `SUN_CASCADE_VIEW` twin on a frame showing that view.
+    /// ([`Self::camera_group_for`]), the `SUN_CASCADE_VIEW` twin on a frame showing that view and the
+    /// `COATED` one on a frame with a clear coat.
     fn scene_mesh_pipeline(
         &self,
         variant: MeshVariant,
@@ -5899,6 +5918,8 @@ impl FrameRecorder<'_> {
             self.r.irradiance_view_pipeline(variant, viewmodel, medium)
         } else if self.sun_cascade_view {
             self.r.cascade_view_pipeline(variant, viewmodel, medium)
+        } else if self.has_mesh_coat {
+            self.r.coated_pipeline(variant, viewmodel, medium)
         } else if viewmodel {
             self.r.viewmodel_pipeline(variant, medium)
         } else if medium {
@@ -6578,7 +6599,22 @@ impl FrameRecorder<'_> {
             None => (pass.inputs, None),
         };
         let wet = WetInput::Mesh(wet);
-        let (sun_bg, env_bg) = self.shading_groups(pass.device, tail, self.has_ao, wet, None);
+        // A coated frame computes one indirect lobe here, so it binds the real reflection resources; with
+        // probes the relight table is the last read before the rain map.
+        let (tail, blend_live) = if self.has_mesh_coat && emissive.is_none() {
+            match self.probe_relight {
+                Some(_) => {
+                    let (live, tail) = tail.split_last().expect(
+                        "a coated frame with probes reads the relight table after the shading tail",
+                    );
+                    (tail, Some(*live))
+                }
+                None => (tail, Some(self.r.probe_relight.fallback())),
+            }
+        } else {
+            (tail, None)
+        };
+        let (sun_bg, env_bg) = self.shading_groups(pass.device, tail, self.has_ao, wet, blend_live);
 
         // Meshes.
         // A probe capture draws no viewmodel (`face_scene` drops the gun).
@@ -11973,8 +12009,8 @@ fn module(device: &wgpu::Device, label: &str, src: &str) -> wgpu::ShaderModule {
 /// are declared last in `MeshVertex`, right after `tangent`).
 const MESH_VERTEX_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2, 5 => Float32x4, 18 => Float32x4, 19 => Uint32x4];
 /// Mesh per-instance attributes (`MeshInstanceRaw`): model rows 6-9, color 10, material 11,
-/// normal-matrix rows 12-15, occlusion-fade lane 16, hit-flash lane 17, rim lane 20, medium lane 21 (`.x` the medium scale, `.y` the cull scatter's slot, `.z` the porosity).
-const MESH_INSTANCE_ATTRS: [wgpu::VertexAttribute; 14] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32x4, 16 => Float32x4, 17 => Float32x4, 20 => Float32x4, 21 => Float32x3];
+/// normal-matrix rows 12-15, occlusion-fade lane 16, hit-flash lane 17, rim lane 20, medium lane 21 (`.x` the medium scale, `.y` the cull scatter's slot, `.z` the porosity, `.w` the packed clear coat).
+const MESH_INSTANCE_ATTRS: [wgpu::VertexAttribute; 14] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32x4, 16 => Float32x4, 17 => Float32x4, 20 => Float32x4, 21 => Float32x4];
 /// Ground-marker per-instance attributes (`GroundMarkerInstanceRaw`): model columns 0-3, color 4,
 /// the rounded-box SDF's `(half_extent, radius, kind)` lane 5, the wedge lane 6, the inner colour 7,
 /// the style lanes 8-9, the wedge/ring extra lane 10 and the profile-offset lane 11.

@@ -8332,6 +8332,20 @@
         "minimum": 0.0,
         "maximum": 1.0
       },
+      "clear_coat": {
+        "description": "Clear coat strength in `[0, 1]` (default `0.0`: none): a second, thin dielectric layer over the\nsurface that reflects lights and surroundings sharply, for lacquer, varnish or a polished shell. The\nbase loses the light the coat takes, and `rim` and `flash` sit on top. Rain's film sits on the coat:\na coated surface darkens less and its coat turns glossier. Applies on every mesh, also one that\nauthors its own material, like [`flash`](Mesh::flash); not inherited from `Parent`. Render-only.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "clear_coat_roughness": {
+        "description": "Perceptual roughness of the clear coat in `[0, 1]` (default `0.05`: near mirror), independent of\n[`roughness`](Mesh::roughness). Inert while [`clear_coat`](Mesh::clear_coat) is `0`.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
       "blend": {
         "description": "Draws this mesh seen through (default none: opaque): see [`MeshBlend`]. `color`'s alpha is the\nopacity. Not inherited down `Parent`: this entity's own `Mesh` only. Ignored with `L2360` on a\n`Viewmodel` mesh.",
         "anyOf": [
@@ -8691,6 +8705,20 @@
               "number",
               "null"
             ],
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "clear_coat": {
+            "description": "Clear coat strength in `[0, 1]` (default `0.0`: none): a second, thin dielectric layer over the\nsurface that reflects lights and surroundings sharply, for lacquer, varnish or a polished shell. The\nbase loses the light the coat takes, and `rim` and `flash` sit on top. Rain's film sits on the coat:\na coated surface darkens less and its coat turns glossier. Applies on every mesh, also one that\nauthors its own material, like [`flash`](Mesh::flash); not inherited from `Parent`. Render-only.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "clear_coat_roughness": {
+            "description": "Perceptual roughness of the clear coat in `[0, 1]` (default `0.05`: near mirror), independent of\n[`roughness`](Mesh::roughness). Inert while [`clear_coat`](Mesh::clear_coat) is `0`.",
+            "type": "number",
             "format": "float",
             "minimum": 0.0,
             "maximum": 1.0

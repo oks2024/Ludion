@@ -6043,6 +6043,7 @@ gpu_frame_max_ms = 9.5
             local_scatter: true,
             medium_gi: true,
             mesh_medium: true,
+            mesh_coat: true,
             transparent_medium: true,
             dof: true,
             paint: Some(ludion_renderer::QualityParams::LOW.paint_scale),

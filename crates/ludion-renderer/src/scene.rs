@@ -123,6 +123,9 @@ pub struct MeshInstance {
     /// Wet-surface porosity in `[0, 1]`: how far rain darkens this instance's albedo. Rides the
     /// instance lane `medium.z`; [`DEFAULT_POROSITY`] reproduces the pre-porosity look.
     pub porosity: f32,
+    /// Clear coat `(strength, roughness)`, each in `[0, 1]`: a second dielectric lobe over the surface.
+    /// `[0.0; 2]` is none. Rides the instance lane `medium.w`.
+    pub coat: [f32; 2],
 }
 
 /// A single sprite/billboard: a textured, tinted quad in world space.
@@ -2001,6 +2004,8 @@ pub struct StaticRange {
     pub some_not_rain_occluding: bool,
     /// Some `medium` is below 1 among the static instances.
     pub some_thin_medium: bool,
+    /// Some static instance has a clear coat.
+    pub some_coated: bool,
     /// The longest LOD chain of any asset a static instance draws; `0` with none.
     pub lod_chain: usize,
 }
@@ -2040,10 +2045,12 @@ impl StaticRange {
                 rim,
                 medium,
                 porosity,
+                coat,
             } = instance;
             range.some_not_casting |= !cast_shadows;
             range.some_not_rain_occluding |= !rain_occluder;
             range.some_thin_medium |= *medium < 1.0;
+            range.some_coated |= coat[0] > 0.0;
             match shape {
                 MeshShape::Cube => bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]),
                 MeshShape::Plane => bytes.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -2065,7 +2072,8 @@ impl StaticRange {
                 .chain([*fade, *fade_height_min, *flash, *wrap, *medium, *porosity])
                 .chain(flash_color.iter().copied())
                 .chain(scatter_color.iter().copied())
-                .chain(rim.iter().copied());
+                .chain(rim.iter().copied())
+                .chain(coat.iter().copied());
             for value in floats {
                 bytes.extend_from_slice(&value.to_bits().to_le_bytes());
             }
@@ -2612,6 +2620,7 @@ mod tests {
             viewmodel: false,
             rim: [0.0; 4],
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
         }
     }
@@ -2738,13 +2747,19 @@ mod tests {
                 medium: 0.5,
                 ..base
             },
+            MeshInstance {
+                coat: [0.5, 0.25],
+                ..base
+            },
         ];
         let one = |i: MeshInstance| StaticRange::of(&[i], &[bare_mesh(Vec::new())]);
         assert!(one(mixed[0]).some_not_casting && !one(mixed[0]).some_not_rain_occluding);
         assert!(one(mixed[1]).some_not_rain_occluding && !one(mixed[1]).some_not_casting);
         assert!(one(mixed[2]).some_thin_medium);
+        assert!(one(mixed[3]).some_coated && !one(mixed[2]).some_coated);
         let all = StaticRange::of(&mixed, &[bare_mesh(Vec::new())]);
         assert!(all.some_not_casting && all.some_not_rain_occluding && all.some_thin_medium);
+        assert!(all.some_coated && !plain.some_coated);
 
         let level = |mesh: Arc<MeshData>| MeshLod {
             mesh,

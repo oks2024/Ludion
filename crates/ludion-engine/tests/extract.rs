@@ -4046,6 +4046,57 @@ fn wrap_reaches_the_mesh_instance_for_a_mesh_and_assembly_parts() {
     }
 }
 
+/// `Mesh.clear_coat` reaches `MeshInstance.coat` with its roughness for a plain mesh and every
+/// assembly part; an uncoated mesh carries none, whatever roughness it authors.
+#[test]
+fn clear_coat_reaches_the_mesh_instance_for_a_mesh_and_assembly_parts() {
+    let dir = assembly_dir("coat");
+    let mut world = World::new();
+    let plain = world.spawn();
+    world.insert(plain, Transform::default()).unwrap();
+    world
+        .insert(
+            plain,
+            Mesh {
+                clear_coat_roughness: 0.7,
+                ..Mesh::default()
+            },
+        )
+        .unwrap();
+    let coated = world.spawn();
+    world.insert(coated, Transform::default()).unwrap();
+    world
+        .insert(
+            coated,
+            Mesh {
+                clear_coat: 0.8,
+                ..Mesh::default()
+            },
+        )
+        .unwrap();
+    let assembly = world.spawn();
+    world.insert(assembly, Transform::default()).unwrap();
+    world
+        .insert(
+            assembly,
+            Mesh {
+                shape: MeshSource::Assembly("models/fixture.assembly.yaml".to_string()),
+                clear_coat: 0.4,
+                clear_coat_roughness: 0.3,
+                ..Mesh::default()
+            },
+        )
+        .unwrap();
+
+    let scene = extract(&world, (320, 180), ludion_assets::AssetRoot::content(&dir)).unwrap();
+    assert_eq!(scene.meshes.len(), 4, "one plain, one coated, two parts");
+    assert_eq!(scene.meshes[0].coat, [0.0; 2]);
+    assert_eq!(scene.meshes[1].coat, [0.8, 0.05]);
+    for part in scene.meshes.slice(2..).iter() {
+        assert_eq!(part.coat, [0.4, 0.3]);
+    }
+}
+
 /// `Mesh.rim` reaches `MeshInstance.rim` premultiplied by strength for a plain mesh and every
 /// assembly part; a rim-free mesh carries the all-zero lane.
 #[test]

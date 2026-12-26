@@ -14,6 +14,7 @@ mod atmosphere_table;
 mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;
+mod clear_coat;
 mod cloud_slab;
 mod clouds;
 mod clouds_billboards;
@@ -625,6 +626,7 @@ fn bucket_asset_instances_by_refiltering(
 fn bucketing_asset_instances_preserves_the_refiltered_draw_order() {
     let asset = |index: usize, x: f32| MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Asset(index),
         model: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
@@ -713,6 +715,7 @@ fn instance_layout_carries_material_and_selection_flag() {
 
     let base = MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::IDENTITY,
@@ -741,6 +744,14 @@ fn instance_layout_carries_material_and_selection_flag() {
     assert_eq!(
         super::mesh_batch::instance_raw(&porous, &[]).medium,
         [1.0, 0.0, 0.25, 0.0]
+    );
+    let coated = MeshInstance {
+        coat: [1.0, 1.0],
+        ..base
+    };
+    assert_eq!(
+        super::mesh_batch::instance_raw(&coated, &[]).medium[3].to_bits(),
+        16_777_215.0_f32.to_bits()
     );
     assert_eq!(
         instance_material(&MeshInstance {
@@ -773,6 +784,7 @@ fn instance_layout_carries_material_and_selection_flag() {
 fn wrap_probe(wrap: f32, scatter: [f32; 3]) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_scale(Vec3::new(2.0, 4.0, 6.0)),
@@ -1307,6 +1319,7 @@ fn needs_gpu_same_asset_mesh_referenced_twice_uploads_once() {
     for tx in [-1.0_f32, 1.0] {
         scene.meshes.push(MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape: MeshShape::Asset(0),
             model: Mat4::from_translation(Vec3::new(tx, 0.0, 0.0)),
@@ -1478,6 +1491,7 @@ fn needs_gpu_an_empty_asset_mesh_is_skipped_and_the_rest_still_draws() {
     };
     let instance = |index: usize| MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Asset(index),
         model: Mat4::IDENTITY,
@@ -1585,6 +1599,7 @@ fn test_sun_framed(
 fn ground(scale: f32) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Plane,
         model: Mat4::from_scale(Vec3::new(scale, 1.0, scale)),
@@ -1610,6 +1625,7 @@ fn ground(scale: f32) -> MeshInstance {
 fn cube(pos: Vec3, size: Vec3, color: [f32; 4]) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_translation(pos) * Mat4::from_scale(size),
@@ -2301,6 +2317,7 @@ fn needs_gpu_environment_ibl_changes_pixels_and_prefilter_is_deterministic() {
         // A near-mirror metal sphere — the surface IBL affects most (it reflects the sky).
         MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape: MeshShape::Sphere,
             model: Mat4::from_translation(Vec3::new(0.0, 1.2, 0.0)),
@@ -2348,6 +2365,7 @@ fn needs_gpu_environment_ibl_changes_pixels_and_prefilter_is_deterministic() {
 fn reflective_sphere(material: [f32; 3], flash: f32) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Sphere,
         model: Mat4::from_scale(Vec3::splat(2.0)),
@@ -2473,6 +2491,7 @@ fn wrap_mesh(
 ) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape,
         model,
@@ -3118,6 +3137,7 @@ fn needs_gpu_fade_dithers_deterministically_and_gates_by_height() {
     // pixels are unambiguously distinct from the clear color and the Bayer holes read clearly.
     let make = |fade: f32, height_min: f32| MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_scale(Vec3::splat(2.0)),
@@ -3236,6 +3256,7 @@ fn skin_quad(weights: [f32; 4], bones: [u32; 4], hash: u64) -> MeshData {
 fn skin_instance(model: Mat4, bone_offset: u32) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Asset(0),
         model,
@@ -3594,6 +3615,7 @@ fn flat_diamond_scene(w: u32, h: u32) -> RenderScene {
     let mut scene = RenderScene::empty((w, h));
     scene.meshes = vec![MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4)
@@ -3881,6 +3903,7 @@ fn known_hdr_scene(w: u32, h: u32, color: [f32; 3]) -> RenderScene {
     scene.ambient = [0.0, 0.0, 0.0];
     scene.meshes = vec![MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_scale(Vec3::splat(4.0)),
@@ -4875,6 +4898,7 @@ fn origin_camera(w: u32, h: u32) -> crate::scene::RenderCamera {
 fn slab(center: Vec3, size: f32, color: [f32; 3]) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_translation(center) * Mat4::from_scale(Vec3::splat(size)),
@@ -5489,6 +5513,7 @@ fn cooked_map_scene(quad: MeshData) -> RenderScene {
     scene.mesh_assets.push(Arc::new(quad));
     scene.meshes.push(MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Asset(0),
         model: Mat4::IDENTITY,
@@ -8520,6 +8545,11 @@ fn needs_gpu_a_reload_that_breaks_a_mesh_view_twin_is_refused() {
         include_str!("../shaders/mesh.wgsl"),
         "BLEND_UNLIT",
     );
+    refused(
+        "snippets/mesh_shading.wgsl",
+        include_str!("../shaders/snippets/mesh_shading.wgsl"),
+        "COATED",
+    );
 }
 
 /// A camera 1.5 m up, pitched down, over a floor; the sun travels away from it. With `wall`, a
@@ -10961,6 +10991,7 @@ fn needs_gpu_a_height_free_medium_ignores_fog_height_in_both_terms() {
 fn dark_box(center: Vec3, size: Vec3) -> MeshInstance {
     MeshInstance {
         porosity: crate::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         medium: 1.0,
         shape: MeshShape::Cube,
         model: Mat4::from_translation(center) * Mat4::from_scale(size),

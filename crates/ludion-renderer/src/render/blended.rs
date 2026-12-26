@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use super::mesh_batch::{MeshInstanceRaw, instance_raw, is_mirrored};
+use super::mesh_pipeline::BlendShading;
 use super::rain::WetInput;
 use super::{
     CAMERA_GROUP, ENV_GROUP, FrameRecorder, LIGHTS_GROUP, MATERIAL_GROUP, MeshAssetGpu,
@@ -32,7 +33,7 @@ pub(super) struct BlendReflections<'a> {
 struct BlendedItem {
     shape: MeshShape,
     mode: BlendMode,
-    lit: bool,
+    shading: BlendShading,
     nearest: bool,
     /// The owning entity's sort group.
     group: u32,
@@ -110,7 +111,11 @@ pub(super) fn build_blended_draw(
         items.push(BlendedItem {
             shape: part.instance.shape,
             mode: part.mode,
-            lit: part.lit,
+            shading: match (part.lit, part.instance.coat[0] > 0.0) {
+                (false, _) => BlendShading::Unlit,
+                (true, false) => BlendShading::Lit,
+                (true, true) => BlendShading::Coated,
+            },
             nearest: part.nearest,
             group: part.group,
             variant: MeshVariant {
@@ -379,17 +384,26 @@ impl FrameRecorder<'_> {
         rp.set_bind_group(SUN_GROUP, &binds.sun, &[]);
         rp.set_bind_group(ENV_GROUP, &binds.env, &[]);
         rp.set_vertex_buffer(1, draw.instances.slice(..));
-        let mut bound: Option<(BlendMode, bool, MeshVariant)> = None;
+        let mut bound: Option<(BlendMode, BlendShading, MeshVariant)> = None;
         for i in range {
             let item = &draw.items[i];
-            if bound != Some((item.mode, item.lit, item.variant)) {
-                bound = Some((item.mode, item.lit, item.variant));
+            if bound != Some((item.mode, item.shading, item.variant)) {
+                bound = Some((item.mode, item.shading, item.variant));
                 rp.set_pipeline(match kind {
                     Draws::Prepass => twins.prepass(device, item.variant),
-                    Draws::Color => twins.color(device, item.mode, item.lit, nearest, item.variant),
+                    Draws::Color => {
+                        twins.color(device, item.mode, item.shading, nearest, item.variant)
+                    }
                     Draws::Layer(format) => {
                         let medium = format == ludion_render_graph::TextureFormat::Rgba16Float;
-                        twins.layer(device, item.mode, item.lit, nearest, item.variant, medium)
+                        twins.layer(
+                            device,
+                            item.mode,
+                            item.shading,
+                            nearest,
+                            item.variant,
+                            medium,
+                        )
                     }
                 });
             }
@@ -469,6 +483,7 @@ mod tests {
         BlendedMesh {
             instance: MeshInstance {
                 porosity: crate::DEFAULT_POROSITY,
+                coat: [0.0; 2],
                 medium: 1.0,
                 shape: MeshShape::Cube,
                 model: Mat4::from_translation(at),

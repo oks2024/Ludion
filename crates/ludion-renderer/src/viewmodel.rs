@@ -149,6 +149,7 @@ mod tests {
         let local = local();
         scene.meshes.push(MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape: MeshShape::Cube,
             model: Mat4::IDENTITY,

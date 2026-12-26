@@ -520,6 +520,7 @@ fn floor_instance() -> MeshInstance {
     MeshInstance {
         medium: 1.0,
         porosity: ludion_renderer::DEFAULT_POROSITY,
+        coat: [0.0; 2],
         shape: MeshShape::Plane,
         model: Mat4::from_scale(Vec3::new(7.0, 1.0, 7.0)),
         normal_matrix: Mat3::IDENTITY,

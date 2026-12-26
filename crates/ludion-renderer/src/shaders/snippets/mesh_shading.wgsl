@@ -26,6 +26,19 @@ override IRRADIANCE_VIEW: bool = false;
 // Mirrors `debug_view.rs::IRRADIANCE_VIEW_SCALE`.
 const IRRADIANCE_VIEW_SCALE: f32 = 4.0;
 
+// True only in the mesh twins that draw a clear coat (`Mesh.clear_coat`). A pipeline constant, so every
+// other pipeline carries none of the coat.
+override COATED: bool = false;
+
+// The fragment's clear coat: a dielectric layer (F0 0.04) with its own normal and roughness.
+struct CoatLayer {
+    n: vec3<f32>,
+    strength: f32,
+    roughness: f32,
+}
+// Set by `mesh.wgsl` before `shade`; read only under `COATED`.
+var<private> coat_layer: CoatLayer;
+
 // Image-based lighting environment — a mesh-only @group(3), sourced from the scene's `Environment`
 // (Environment/IBL). The textures are runtime-prefiltered from the analytic sky gradient (never an
 // image asset); this pass binds the diffuse irradiance cube, and the `reflections` pass binds the
@@ -550,6 +563,42 @@ struct Shaded {
     // The sun's share through the clouds, or -1.0 where `shade` computed none (no clouds, or the
     // surface faces away from the sun).
     sun_cloud: f32,
+    // The clear coat's direct light, times its strength.
+    coat: vec3<f32>,
+    // The share of the light the coat takes from the base: its strength times its reflectance.
+    coat_energy: f32,
+}
+
+// The clear coat's lobe toward the sun, without the sun's colour and shadow: the base's representative
+// point and widened alpha (`shade`) at the coat's normal and F0 0.04. 0 when the coat faces away.
+fn coat_sun(n: vec3<f32>, v: vec3<f32>, ndv: f32, alpha: f32, l_sun: vec3<f32>, energy: vec3<f32>) -> vec3<f32> {
+    let ndl = dot(n, l_sun);
+    if (!(ndl > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    var l_rep = l_sun;
+    var alpha_wide = alpha;
+    if (sun.disc_sin > 0.0) {
+        let r = reflect(-v, n);
+        let c = dot(r, l_sun);
+        l_rep = r;
+        if (c < sun.disc_cos) {
+            let t = r - c * l_sun;
+            let t_len = length(t);
+            l_rep = l_sun;
+            if (t_len > 1e-6) {
+                l_rep = sun.disc_cos * l_sun + sun.disc_sin * (t / t_len);
+            }
+        }
+        alpha_wide = min(alpha + sun.disc_spread, 1.0);
+    }
+    let h = normalize(l_rep + v);
+    let ndl_rep = max(dot(n, l_rep), 0.0);
+    let ndh = max(dot(n, h), 0.0);
+    let vdh = max(dot(v, h), 0.0);
+    let norm = (alpha / alpha_wide) * (alpha / alpha_wide);
+    return PI * distribution_ggx(ndh, alpha) * visibility_smith(ndl_rep, ndv, alpha)
+        * fresnel_schlick(vdh, vec3<f32>(0.04)) * norm * energy * ndl_rep;
 }
 
 fn shade(
@@ -684,6 +733,25 @@ fn shade(
         direct_ao = mix(1.0, ao, env.ao.w);
     }
 
+    // The clear coat's direct light is summed apart from the base's.
+    var coat_on = false;
+    var coat_sum = vec3<f32>(0.0);
+    var coat_energy = 0.0;
+    var coat_alpha = 0.0;
+    var coat_ndv = 0.0;
+    var coat_compensation = vec3<f32>(0.0);
+    if (COATED) {
+        coat_on = coat_layer.strength > 0.0;
+        if (coat_on) {
+            let coat_roughness = clamp(coat_layer.roughness, 0.045, 1.0);
+            coat_alpha = coat_roughness * coat_roughness;
+            coat_ndv = max(dot(coat_layer.n, v), 1e-4);
+            let coat_dfg = textureSampleLevel(env_brdf_lut, env_samp, vec2<f32>(coat_ndv, coat_roughness), 0.0).rg;
+            coat_compensation = dfg_energy(coat_dfg, vec3<f32>(0.04));
+            coat_energy = coat_layer.strength * dfg_specular(coat_dfg, vec3<f32>(0.04)).x;
+        }
+    }
+
     // The clustered light loop: this fragment's own cell's slice of `cluster_lights`, in stored
     // order. Indices ascend within a cell and the array is extract order, so the sum below is the
     // same sum, in the same order, a flat loop over every light would produce — the snippet's
@@ -723,6 +791,16 @@ fn shade(
             specular = vec3<f32>(0.0);
         }
         acc = acc + (diffuse + specular) * radiance;
+        if (COATED) {
+            if (coat_on) {
+                let coat_ndl = max(dot(coat_layer.n, l), 0.0);
+                let coat_specular = PI * distribution_ggx(max(dot(coat_layer.n, h), 0.0), coat_alpha)
+                    * visibility_smith(coat_ndl, coat_ndv, coat_alpha)
+                    * fresnel_schlick(vdh, vec3<f32>(0.04)) * coat_compensation;
+                coat_sum += coat_specular * light.color.rgb * spot_factor(light, l) * local_vis
+                    * coat_ndl * atten * atten * direct_ao;
+            }
+        }
     }
 
     // The sun: the same Cook-Torrance lobes with no attenuation, × the PCF shadow factor. `l` is the
@@ -731,7 +809,14 @@ fn shade(
     let l_sun = normalize(-sun.direction.xyz);
     let ndl_sun = max(dot(n, l_sun), 0.0);
     var sun_cloud = -1.0;
-    if (ndl_sun > 0.0) {
+    var sun_reaches = ndl_sun > 0.0;
+    if (COATED) {
+        // The coat can face a sun its base does not: the base then adds nothing.
+        if (coat_on) {
+            sun_reaches = sun_reaches || dot(coat_layer.n, l_sun) > 0.0;
+        }
+    }
+    if (sun_reaches) {
         let h_sun = normalize(l_sun + v);
         let ndh_sun = max(dot(n, h_sun), 0.0);
         let vdh_sun = max(dot(v, h_sun), 0.0);
@@ -779,6 +864,11 @@ fn shade(
             if (IRRADIANCE_VIEW) {
                 specular_rep = vec3<f32>(0.0);
             }
+            if (COATED) {
+                if (ndl_sun <= 0.0) {
+                    specular_rep = vec3<f32>(0.0);
+                }
+            }
             acc = acc + (diffuse * ndl_sun + specular_rep * ndl_rep) * sun.color.rgb * shadow;
         } else {
             let d_sun = distribution_ggx(ndh_sun, alpha);
@@ -788,12 +878,29 @@ fn shade(
             if (IRRADIANCE_VIEW) {
                 specular_sun = vec3<f32>(0.0);
             }
+            if (COATED) {
+                if (ndl_sun <= 0.0) {
+                    specular_sun = vec3<f32>(0.0);
+                }
+            }
             acc = acc + (diffuse + specular_sun) * sun.color.rgb * ndl_sun * shadow;
+        }
+        if (COATED) {
+            if (coat_on) {
+                coat_sum += coat_sun(coat_layer.n, v, coat_ndv, coat_alpha, l_sun, coat_compensation)
+                    * sun.color.rgb * shadow;
+            }
         }
     }
     var specular_occlusion = occlusion_map;
     if (env.ao.x > 0.5) {
         specular_occlusion = specular_occlusion * ao;
     }
-    return Shaded(acc, n, roughness, f0, specular_occlusion, sun_cloud);
+    var coat_light = vec3<f32>(0.0);
+    if (COATED) {
+        if (coat_on) {
+            coat_light = coat_sum * coat_layer.strength;
+        }
+    }
+    return Shaded(acc, n, roughness, f0, specular_occlusion, sun_cloud, coat_light, coat_energy);
 }

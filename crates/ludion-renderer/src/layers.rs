@@ -340,6 +340,7 @@ mod tests {
     fn mesh(x: f32) -> MeshInstance {
         MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape: MeshShape::Cube,
             model: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),

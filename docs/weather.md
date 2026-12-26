@@ -101,6 +101,9 @@ reflections then show the wet ground with no extra wiring. Porosity is `[0, 1]` 
 the material lives, with the same selection rule as `roughness` (`ludion docs materials`): geometry that authors any
 material field wins, and `Mesh.porosity` is inert on it.
 
+On a `Mesh.clear_coat` surface the water lies on the coat: the base darkens and glosses by `1 - clear_coat` of the
+above, and the coat's roughness goes to `min(clear_coat_roughness, 0.08)` by `w` (`ludion docs materials`).
+
 | Surface | Where |
 | --- | --- |
 | Voxel, assembly or sculpt model | `porosity` on a palette entry, beside `metallic` |

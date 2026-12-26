@@ -57,10 +57,10 @@ struct VsIn {
     @location(19) bones: vec4<u32>,
     // Per-instance rim (color·strength rgb, power); all-zero rgb is no rim.
     @location(20) rim: vec4<f32>,
-    // Per-instance `(medium scale, cull scatter slot, porosity)`: `.x` scales the medium's optical depth
+    // Per-instance `(medium scale, cull scatter slot, porosity, packed clear coat)`: `.x` scales the medium's optical depth
     // to this mesh (1.0 = today's frame), `.y` is written by the cull pass and never read here, `.z` is
     // the wet-surface porosity.
-    @location(21) medium: vec3<f32>,
+    @location(21) medium: vec4<f32>,
 };
 
 struct VsOut {
@@ -88,6 +88,8 @@ struct VsOut {
     @location(10) @interpolate(flat) rim: vec4<f32>,
     // Per-instance medium scale, flat like `rim`; only `fs_medium` reads it.
     @location(11) @interpolate(flat) medium: f32,
+    // The clear coat's `(strength, roughness)`; only the `COATED` twins read it.
+    @location(12) coat: vec2<f32>,
 };
 
 struct WrapLanes {
@@ -140,6 +142,9 @@ fn vs_main(in: VsIn) -> VsOut {
     out.flash = in.flash;
     out.rim = in.rim;
     out.medium = in.medium.x;
+    // Two 12-bit values in one integer (`coat_lane` in `mesh_batch.rs`).
+    let coat_strength = floor(in.medium.w / 4096.0);
+    out.coat = vec2<f32>(coat_strength, in.medium.w - coat_strength * 4096.0) / 4095.0;
     let wrap = wrap_lanes(in);
     out.wrap = wrap.wrap;
     out.wrap_extent = wrap.extent;
@@ -174,9 +179,34 @@ fn flag_skinned(normal_roughness: vec4<f32>, bone_offset: f32) -> vec4<f32> {
     return vec4<f32>(normal_roughness.xyz, select(normal_roughness.w, -normal_roughness.w, bone_offset != 0.0));
 }
 
+// The coat's own surface for `blend_fill` and the surface targets: normal and roughness, then F0 and
+// specular occlusion times the strength. Set by `shade_fragment` under `COATED`.
+var<private> coat_normal_roughness: vec4<f32>;
+var<private> coat_specular: vec4<f32>;
+
+// An opaque fragment. A coated one has two indirect lobes and one set of surface targets: the lobe of the
+// stronger layer goes to the targets for the `reflections` pass (and SSR), the other is computed here.
+fn opaque_fragment(in: VsOut, front_facing: bool) -> CaptureOut {
+    var c = shade_fragment(in, front_facing, true);
+    if (COATED) {
+        if (coat_layer.strength > 0.0) {
+            var nr = coat_normal_roughness;
+            var spec = coat_specular;
+            if (coat_layer.strength >= 0.5) {
+                nr = c.normal_roughness;
+                spec = c.specular;
+                c.normal_roughness = coat_normal_roughness;
+                c.specular = coat_specular;
+            }
+            c.color = vec4<f32>(hdr_safe(c.color.rgb + blend_fill(in.world_pos, in.clip, nr, spec)), c.color.a);
+        }
+    }
+    return c;
+}
+
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> FsOut {
-    let c = shade_fragment(in, front_facing, true);
+    let c = opaque_fragment(in, front_facing);
     return FsOut(c.color, flag_skinned(c.normal_roughness, in.fade.z), c.specular);
 }
 
@@ -190,7 +220,7 @@ struct MediumOut {
 
 @fragment
 fn fs_medium(in: VsOut, @builtin(front_facing) front_facing: bool) -> MediumOut {
-    let c = shade_fragment(in, front_facing, true);
+    let c = opaque_fragment(in, front_facing);
     return MediumOut(c.color, flag_skinned(c.normal_roughness, in.fade.z), c.specular, vec4<f32>(in.medium, 0.0, 0.0, 0.0));
 }
 
@@ -198,8 +228,9 @@ fn fs_medium(in: VsOut, @builtin(front_facing) front_facing: bool) -> MediumOut 
 // light, ambient, wrap or indirect specular.
 override BLEND_UNLIT: bool = false;
 
-// The indirect specular a blended mesh gives itself: the twin of `reflections.wgsl` `reflection_fill`, which
-// reads surface targets a blended mesh never wrote. The same operations in the same order over this
+// The indirect specular a mesh gives itself, a blended one for every surface and an opaque coated one for
+// the lobe its surface targets do not carry: the twin of `reflections.wgsl` `reflection_fill`, which
+// reads surface targets those lobes never wrote. The same operations in the same order over this
 // fragment's own values (`nr` the normal and roughness, `spec` the F0 and specular occlusion), minus the depth
 // fetch and the sky early-out: a change to one is a change to the other.
 fn blend_fill(world: vec3<f32>, pos: vec4<f32>, nr: vec4<f32>, spec: vec4<f32>) -> vec3<f32> {
@@ -290,6 +321,11 @@ fn blend_shade(in: VsOut, front_facing: bool) -> vec4<f32> {
     var rgb = c.color.rgb;
     if (!BLEND_UNLIT) {
         rgb = hdr_safe(rgb + blend_fill(in.world_pos, in.clip, c.normal_roughness, c.specular));
+        if (COATED) {
+            if (coat_layer.strength > 0.0) {
+                rgb = hdr_safe(rgb + blend_fill(in.world_pos, in.clip, coat_normal_roughness, coat_specular));
+            }
+        }
     }
     return vec4<f32>(rgb, c.color.a);
 }
@@ -496,6 +532,15 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
         occlusion_map = mix(1.0, textureSample(occlusion_tex, material_samp, in.uv).r, material.occlusion_strength);
     }
 
+    // The coat lies on the interpolated surface, never on the normal map's.
+    if (COATED) {
+        var coat_n = normalize(in.world_normal);
+        if (material_back_face(front_facing)) {
+            coat_n = -coat_n;
+        }
+        coat_layer = CoatLayer(coat_n, clamp(in.coat.x, 0.0, 1.0), clamp(in.coat.y, 0.0, 1.0));
+    }
+
     // Rain wets what it reaches: the albedo darkens by the porosity and the roughness drops toward a
     // film of water, except on metal. The viewmodel and the blended draws stay dry.
     if (!VIEWMODEL && !BLENDED) {
@@ -504,11 +549,20 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
             geometric = -geometric;
         }
         let wet = surface_wetness(in.world_pos, geometric);
-        albedo = wet_albedo(albedo, wet, in.material.w);
-        surface.x = wet_roughness(surface.x, surface.y, wet);
+        // A coat keeps the film off its base: it sits on the coat, which turns glossy and ripples.
+        var base_wet = wet;
+        if (COATED) {
+            base_wet = wet * (1.0 - coat_layer.strength);
+            coat_layer.roughness = mix(coat_layer.roughness, min(coat_layer.roughness, WET_ROUGHNESS), wet);
+            if (env.ripple.z > 0.0 && wet > 0.0) {
+                coat_layer.n = ripple_normal(coat_layer.n, geometric, in.world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple_lattice, env.ripple.z * wet);
+            }
+        }
+        albedo = wet_albedo(albedo, base_wet, in.material.w);
+        surface.x = wet_roughness(surface.x, surface.y, base_wet);
         // Standing water ripples where the ground is wet, so covered ground stays still.
         if (env.ripple.z > 0.0 && wet > 0.0) {
-            normal = ripple_normal(normal, geometric, in.world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple_lattice, env.ripple.z * wet);
+            normal = ripple_normal(normal, geometric, in.world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple_lattice, env.ripple.z * base_wet);
         }
     }
 
@@ -531,6 +585,10 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
         let diffuse = (1.0 - clamp(surface.y, 0.0, 1.0)) * albedo;
         lit = lit + wrap_band(in.world_pos, shaded.n, diffuse, ao, in.clip.xy, in.wrap, in.wrap_extent, shaded.sun_cloud);
     }
+    // The base keeps the light the coat does not take.
+    if (COATED) {
+        lit = lit * (1.0 - shaded.coat_energy) + shaded.coat;
+    }
     if (SUN_CASCADE_VIEW && sun.cascade_count > 0u) {
         lit = lit * sun_cascade_tint(in.world_pos);
     }
@@ -542,6 +600,9 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
     var emissive = base * max(in.material.z, 0.0);
     if ((material.flags & MATERIAL_EMISSIVE) != 0u) {
         emissive = emissive * textureSample(emissive_tex, material_samp, in.uv).rgb;
+    }
+    if (COATED) {
+        emissive = emissive * (1.0 - shaded.coat_energy);
     }
     lit = lit + emissive;
     // Rim: an unlit Fresnel edge, added like emissive so the composite's medium treats them alike.
@@ -572,5 +633,13 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
         shaded.f0,
         shaded.specular_occlusion * (1.0 - clamp(in.flash.a, 0.0, 1.0)),
     );
+    if (COATED) {
+        out.specular.a = out.specular.a * (1.0 - shaded.coat_energy);
+        coat_normal_roughness = vec4<f32>(coat_layer.n, clamp(coat_layer.roughness, 0.045, 1.0));
+        coat_specular = vec4<f32>(
+            vec3<f32>(0.04),
+            shaded.specular_occlusion * (1.0 - clamp(in.flash.a, 0.0, 1.0)) * coat_layer.strength,
+        );
+    }
     return out;
 }

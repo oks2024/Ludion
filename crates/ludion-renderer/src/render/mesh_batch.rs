@@ -42,7 +42,8 @@ pub(crate) struct MeshInstanceRaw {
     /// Per-instance rim lane `(color·strength rgb, power)` at `@location(20)`; all-zero is no rim.
     pub(super) rim: [f32; 4],
     /// Per-instance medium lane at `@location(21)`: `.x` is the medium scale, `.y` is the cull scatter's
-    /// bucket-local index (never authored), `.z` the wet-surface porosity, `w` is a spare zero (a whole `vec4` keeps the stride a multiple of 16 for `cull.wgsl`).
+    /// bucket-local index (never authored), `.z` the wet-surface porosity, `.w` the clear coat packed by [`coat_lane`] (a whole `vec4` keeps the stride a multiple of 16
+    /// for `cull.wgsl`).
     pub(super) medium: [f32; 4],
 }
 
@@ -194,8 +195,24 @@ pub(super) fn instance_raw(m: &MeshInstance, lane_bounds: &[AssetBounds]) -> Mes
         fade: instance_fade(m),
         flash: instance_flash(m),
         rim: m.rim,
-        medium: [m.medium, 0.0, m.porosity, 0.0],
+        medium: [m.medium, 0.0, m.porosity, coat_lane(m.coat)],
     }
+}
+
+/// `(strength, roughness)` as one exact integer below `2^24`, 12 bits each; `0` when the strength
+/// quantizes to 0. `mesh.wgsl` `vs_main` unpacks it. A negative lane is never produced.
+pub(super) fn coat_lane(coat: [f32; 2]) -> f32 {
+    let [strength, roughness] = coat.map(|v| {
+        if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 4095.0).round()
+        } else {
+            0.0
+        }
+    });
+    if strength == 0.0 {
+        return 0.0;
+    }
+    strength * 4096.0 + roughness
 }
 
 /// Buckets every [`MeshShape::Asset`] instance in `scene` by its asset index, in scene order, into
@@ -721,5 +738,30 @@ impl MeshAssetDraw {
             None => &self.mesh,
             Some(k) => &self.mesh.levels[k as usize],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coat_lane;
+
+    /// The shader's unpack, in the same `f32` arithmetic.
+    fn unpack(lane: f32) -> [f32; 2] {
+        let strength = (lane / 4096.0).floor();
+        [strength / 4095.0, (lane - strength * 4096.0) / 4095.0]
+    }
+
+    #[test]
+    fn coat_lane_round_trips_and_is_zero_without_a_coat() {
+        for coat in [[1.0, 1.0], [1.0, 0.0], [0.05, 0.05], [0.5, 0.05]] {
+            let [strength, roughness] = unpack(coat_lane(coat));
+            assert!((strength - coat[0]).abs() < 1.0 / 4095.0, "{coat:?}");
+            assert!((roughness - coat[1]).abs() < 1.0 / 4095.0, "{coat:?}");
+        }
+        assert_eq!(unpack(coat_lane([1.0, 1.0])), [1.0, 1.0]);
+        assert_eq!(coat_lane([1.0, 1.0]).to_bits(), 16_777_215.0_f32.to_bits());
+        assert_eq!(coat_lane([0.0, 0.9]).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(coat_lane([f32::NAN, 0.9]).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(unpack(coat_lane([2.0, f32::INFINITY])), [1.0, 0.0]);
     }
 }

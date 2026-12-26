@@ -817,6 +817,7 @@ mod tests {
         let mut scene = RenderScene::empty((64, 64));
         let instance = |shape, model, color: [f32; 4]| MeshInstance {
             porosity: crate::DEFAULT_POROSITY,
+            coat: [0.0; 2],
             medium: 1.0,
             shape,
             model,
