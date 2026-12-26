@@ -995,7 +995,7 @@ pub(crate) fn emit_ik(out: &mut String, entries: &[IkEntry]) {
                 out.push_str("    aim: ");
                 out.push_str(&scalar_string(aim));
                 out.push('\n');
-                if *forward != DEFAULT_LOOK_FORWARD {
+                if forward.map(f64::to_bits) != DEFAULT_LOOK_FORWARD.map(f64::to_bits) {
                     emit_vec3(out, "    forward:\n", "      - ", forward);
                 }
                 if *limits_deg != DEFAULT_LOOK_LIMITS_DEG {
@@ -1089,6 +1089,15 @@ mod tests {
         let source = doc("ik:\n  look:\n    aim: head_look\n");
         let parsed = parse(&source).expect("parses");
         assert_eq!(emit(&parsed), source);
+    }
+
+    #[test]
+    fn a_negative_zero_in_a_default_vector_is_written() {
+        let pivot = "    pivot:\n      - -0.0\n      - 0.0\n      - 0.0\n";
+        let joints = "joints:\n  lower-arm-r:\n    kind: hinge\n    axis:\n      - -0.0\n      - 1.0\n      - 0.0\n";
+        let ik = "ik:\n  look:\n    aim: head_look\n    forward:\n      - -0.0\n      - 0.0\n      - -1.0\n";
+        let source = format!("{HEAD}{PARTS}{pivot}{joints}{MASKS}{ik}");
+        assert_eq!(emit(&parse(&source).expect("parses")), source);
     }
 
     #[test]

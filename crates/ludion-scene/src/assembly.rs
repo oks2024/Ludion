@@ -2824,7 +2824,9 @@ pub(crate) fn emit(doc: &AssemblyDocument) -> String {
                     out.push_str(&component.to_string());
                     out.push('\n');
                 }
-                if part.pivot != [0.0, 0.0, 0.0] {
+                // By bits, as every default left out here: `-0.0` compares equal to `0.0` and
+                // reads back as written.
+                if part.pivot.map(f64::to_bits) != [0; 3] {
                     out.push_str("    pivot:\n");
                     for component in part.pivot {
                         out.push_str("      - ");
@@ -2924,7 +2926,7 @@ pub(crate) fn emit(doc: &AssemblyDocument) -> String {
 /// Appends a joint's `axis:` block, omitted when it equals the default up vector (one spelling per
 /// meaning, the [`emit`] convention throughout this format).
 fn emit_joint_axis(out: &mut String, axis: &[f64; 3]) {
-    if *axis == [0.0, 1.0, 0.0] {
+    if axis.map(f64::to_bits) == [0.0, 1.0, 0.0].map(f64::to_bits) {
         return;
     }
     out.push_str("    axis:\n");

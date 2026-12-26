@@ -26,6 +26,7 @@ ludion-scene = { path = "../crates/ludion-scene" }
 ludion-protocol = { path = "../crates/ludion-protocol" }
 ludion-ecs = { path = "../crates/ludion-ecs" }
 ludion-core = { path = "../crates/ludion-core" }
+ludion-components = { path = "../crates/ludion-components" }
 ludion-assets = { path = "../crates/ludion-assets" }
 ludion-engine = { path = "../crates/ludion-engine" }
 ludion-import = { path = "../crates/ludion-import" }

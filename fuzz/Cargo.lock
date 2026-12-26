@@ -874,6 +874,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "ludion-assets",
+ "ludion-components",
  "ludion-core",
  "ludion-ecs",
  "ludion-engine",

@@ -139,6 +139,15 @@ fn a_minimal_sprite_round_trips_byte_identically() {
 }
 
 #[test]
+fn a_negative_zero_in_the_default_shadow_color_is_kept() {
+    let source = format!(
+        "{MINIMAL}effects:\n  - op: shadow\n    color:\n      - -0.0\n      - 0.0\n      - 0.0\n      - 0.5\n"
+    );
+    let doc = check(&source).expect("the sprite is valid");
+    assert_eq!(emit(&doc), source);
+}
+
+#[test]
 fn a_spelled_out_default_re_emits_shorter_then_holds() {
     // Canonical is minimal: an authored value equal to the default is dropped on the way out, so
     // the first emit shrinks the text and every emit after that is byte-identical.

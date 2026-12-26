@@ -706,7 +706,8 @@ pub(crate) fn emit(doc: &PatrolDocument) -> String {
         for value in point.at {
             out.push_str(&format!("      - {}\n", format_float(value)));
         }
-        if point.wait != 0.0 {
+        // Only the default is left out: `-0.0` compares equal to it and reads back as written.
+        if point.wait.to_bits() != 0 {
             out.push_str(&format!("    wait: {}\n", format_float(point.wait)));
         }
         if let Some(face) = point.face_deg {
@@ -803,6 +804,13 @@ points:
             emit(&doc),
             "format: 1\nkind: patrol\nmode: loop\npoints:\n  - at:\n      - 1.0\n      - 0.0\n      - 2.0\n"
         );
+    }
+
+    #[test]
+    fn a_negative_zero_wait_is_written() {
+        let source = format!("{MINIMAL}    wait: -0.0\n");
+        let emitted = emit(&parse(&source).expect("parses"));
+        assert!(emitted.ends_with("    wait: -0.0\n"), "{emitted}");
     }
 
     #[test]

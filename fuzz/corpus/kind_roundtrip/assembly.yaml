@@ -32,3 +32,25 @@ parts:
       - 1
       - 2
       - 1
+    pivot:
+      - -0.0
+      - 0.0
+      - 0.0
+joints:
+  cap:
+    kind: hinge
+    axis:
+      - -0.0
+      - 1.0
+      - 0.0
+masks:
+  head_look:
+    joints:
+      - cap
+ik:
+  look:
+    aim: head_look
+    forward:
+      - -0.0
+      - 0.0
+      - -1.0

@@ -1,0 +1,131 @@
+format: 1
+name: every-key
+base: base.scene.yaml
+generated_from: every-key.map.yaml
+seed: 7
+physics:
+  space: free
+  gravity:
+    - -0.0
+    - -3.5
+    - 0.0
+  solver_iterations: 6
+  stabilization_iterations: 2
+  sleep_after_ticks: 90
+  layers:
+    - name: props
+    - name: ghosts
+      ignores:
+        - props
+  surfaces:
+    - stone
+    - grass
+  default_surface: stone
+nav:
+  origin:
+    - -4.0
+    - -0.0
+  cell_size: 0.25
+  nx: 32
+  nz: 24
+  y_min: -1.0
+  y_max: 8.0
+  agent_radius: 0.4
+  agent_height: 1.8
+  max_step: 0.3
+  max_slope_deg: 40.0
+  max_water_depth: 0.5
+  flow_radius: 12.0
+  ignore_layers:
+    - ghosts
+  max_path_requests_per_tick: 4
+  max_group_plans_per_tick: 2
+  sector_cells: 8
+  group_window_sectors: 3
+  chokepoint_width: 1.5
+  deficit_cost: 2.0
+  classes:
+    - name: large
+      radius: 0.9
+      height: 2.5
+      max_step: 0.4
+      max_slope_deg: 30.0
+      max_water_depth: 1.0
+cover:
+  layers:
+    - props
+  radius: 0.2
+  height: 0.3
+  levels:
+    - name: low
+      height: 0.9
+  level_tolerance: 0.5
+  min_width: 0.6
+  max_face_tilt_deg: 0.7
+  max_slope_deg: 0.8
+  step_height: 0.9
+  floor_gap: 1.0
+  min_opening: 1.1
+  join_gap: 1.2
+  join_offset: 1.3
+  join_angle_deg: 1.4
+  depth: 1.5
+  station_spacing: 1.6
+  lean_reach: 1.7
+  over_height: 1.8
+  sight_height: 1.9
+  vault_height: 2.0
+  vault_depth: 2.1
+  vault_drop: 2.2
+  rest_speed: 2.3
+  rest_ticks: 30
+  spot_spacing: 2.5
+  hold_drift: 2.6
+render_layers:
+  - name: radar
+preload:
+  - prefabs/goblin.prefab.yaml
+entities:
+  - name: floor
+    components:
+      FzNote: ground
+  - name: ghost
+    presentation: true
+    components:
+      FzFloats:
+        single: 0.1
+        maybe: null
+        triple:
+          - 1.0
+          - -0.0
+          - 2.5
+        by_name:
+          a: 0.2
+        wide: 0.1
+        label: x
+        inner:
+          v: 3.5
+  - name: guard
+    prefab: prefabs/goblin.prefab.yaml
+    presentation: true
+    transform:
+      translation:
+        - 1.0
+        - 0.0
+        - -2.0
+      rotation:
+        - 0.0
+        - 90.0
+        - -0.0
+      scale:
+        - 2.0
+        - 1.0
+        - 0.5
+    overrides:
+      pelvis:
+        FzTagged:
+          type: gain
+          amount: 0.3
+    removed:
+      - sword
+      - cap

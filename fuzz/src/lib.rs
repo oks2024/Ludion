@@ -10,18 +10,21 @@
 //! `Diagnostic` is the designed outcome for bad input.
 
 use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::path::Path;
 use std::sync::{Once, OnceLock};
 
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
-use ludion_ecs::Registry;
+use ludion_ecs::{Registry, World};
 use ludion_engine::Engine;
-use ludion_import::ExternalFiles;
+use ludion_import::{ExternalFiles, Import, ImportOptions, LodSpec};
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::frame::FrameHeader;
 use ludion_protocol::replay::ReplayReader;
+use ludion_protocol::response::ResponseBody;
 use ludion_protocol::{Command, Request};
-use ludion_scene::{KINDS, KindCheck};
+use ludion_scene::{InstanceEntry, KINDS, KindCheck, PrefabDocument, Scene, SceneEntity};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -164,7 +167,7 @@ fn same_bits(a: &Value, b: &Value) -> bool {
 }
 
 /// The value at its registered type's precision (`None` when it is not that type, or the name is
-/// not one of this harness's components).
+/// neither one of this harness's components nor a built-in one).
 fn at_type(name: &str, value: &Value) -> Option<Value> {
     fn through<T: Serialize + DeserializeOwned>(value: &Value) -> Option<Value> {
         serde_json::to_value(serde_json::from_value::<T>(value.clone()).ok()?).ok()
@@ -174,51 +177,134 @@ fn at_type(name: &str, value: &Value) -> Option<Value> {
         "FzAction" => through::<FzAction>(value),
         "FzTagged" => through::<FzTagged>(value),
         "FzNote" => through::<FzNote>(value),
-        _ => None,
+        _ => {
+            let component = builtin_registry().get(name)?;
+            let mut world = World::new();
+            let entity = world.spawn();
+            component
+                .deserialize_insert(value, &mut world, entity)
+                .ok()?;
+            component.serialize(&world, entity).ok()?
+        }
     }
 }
 
-/// `back` is `original` up to the f32 rule: names and structure equal, floats per [`same_value`],
-/// and, where both values deserialize as the registered type, equal by f64 bits once passed through
-/// it — the oracle that catches the f32 rule applied to an `f64` field.
-fn assert_value_preserved(original: &ludion_scene::Scene, back: &ludion_scene::Scene) {
-    assert_eq!(original.name, back.name, "scene name changed");
-    assert_eq!(original.generated_from, back.generated_from);
-    assert_eq!(original.seed, back.seed);
-    assert_eq!(original.physics, back.physics);
-    assert_eq!(
-        original.entities.len(),
-        back.entities.len(),
-        "entity count changed"
-    );
-    fn by_name(entity: &ludion_scene::SceneEntity) -> Vec<&(String, Value)> {
-        let mut components: Vec<_> = entity.components.iter().collect();
+/// `back` holds the components of `original`: the same names, floats per [`same_value`], and, where
+/// both values deserialize as the registered type, equal by f64 bits once passed through it — the
+/// oracle that catches the f32 rule applied to an `f64` field. Compared by name: the writer orders
+/// them by registry.
+fn assert_components_preserved(original: &[(String, Value)], back: &[(String, Value)]) {
+    fn by_name(components: &[(String, Value)]) -> Vec<&(String, Value)> {
+        let mut components: Vec<_> = components.iter().collect();
         components.sort_by(|x, y| x.0.cmp(&y.0));
         components
     }
-    for (a, b) in original.entities.iter().zip(&back.entities) {
-        assert_eq!(a.name, b.name, "entity name changed");
-        assert_eq!(a.presentation, b.presentation);
-        assert_eq!(a.instance.is_some(), b.instance.is_some());
-        assert_eq!(
-            a.components.len(),
-            b.components.len(),
-            "component count changed"
+    assert_eq!(original.len(), back.len(), "component count changed");
+    for ((name, va), (other, vb)) in by_name(original).into_iter().zip(by_name(back)) {
+        assert_eq!(name, other, "component set changed");
+        assert!(
+            same_value(va, vb),
+            "component `{name}` changed value: {va} became {vb}"
         );
-        for ((name, va), (other, vb)) in by_name(a).into_iter().zip(by_name(b)) {
-            assert_eq!(name, other, "component set changed");
+        if let (Some(ta), Some(tb)) = (at_type(name, va), at_type(name, vb)) {
             assert!(
-                same_value(va, vb),
-                "component `{name}` changed value: {va} became {vb}"
+                same_bits(&ta, &tb),
+                "component `{name}` changed value at its type: {ta} became {tb}"
             );
-            if let (Some(ta), Some(tb)) = (at_type(name, va), at_type(name, vb)) {
-                assert!(
-                    same_bits(&ta, &tb),
-                    "component `{name}` changed value at its type: {ta} became {tb}"
-                );
-            }
         }
     }
+}
+
+/// Equal, and spelled alike by `Debug`: `==` takes `-0.0` and `0.0` for one value.
+fn assert_identical<T: PartialEq + Debug + ?Sized>(original: &T, back: &T, what: &str) {
+    assert_eq!(original, back, "{what}");
+    assert_eq!(format!("{original:?}"), format!("{back:?}"), "{what}");
+}
+
+/// Takes the structs apart by name, so that a new field stops the build here.
+fn assert_entities_preserved(original: &[SceneEntity], back: &[SceneEntity]) {
+    assert_eq!(original.len(), back.len(), "entity count changed");
+    for (a, b) in original.iter().zip(back) {
+        let SceneEntity {
+            name,
+            presentation,
+            components,
+            instance,
+        } = a;
+        assert_eq!(*name, b.name, "entity name changed");
+        assert_eq!(*presentation, b.presentation, "presentation changed");
+        assert_components_preserved(components, &b.components);
+        assert_eq!(instance.is_some(), b.instance.is_some(), "instance changed");
+        if let (Some(a), Some(b)) = (instance, &b.instance) {
+            assert_instance_preserved(a, b);
+        }
+    }
+}
+
+fn assert_instance_preserved(original: &InstanceEntry, back: &InstanceEntry) {
+    let InstanceEntry {
+        prefab,
+        presentation,
+        transform,
+        overrides,
+        removed,
+    } = original;
+    assert_eq!(*prefab, back.prefab, "prefab path changed");
+    assert_eq!(*presentation, back.presentation, "presentation changed");
+    assert_identical(transform, &back.transform, "instance transform changed");
+    assert!(
+        overrides.keys().eq(back.overrides.keys()),
+        "overridden parts changed: {overrides:?} became {:?}",
+        back.overrides
+    );
+    for (part, components) in overrides {
+        assert_components_preserved(components, &back.overrides[part]);
+    }
+    // The writer sorts the removed parts.
+    let sorted = |paths: &[String]| {
+        let mut paths = paths.to_vec();
+        paths.sort();
+        paths
+    };
+    assert_eq!(
+        sorted(removed),
+        sorted(&back.removed),
+        "removed parts changed"
+    );
+}
+
+fn assert_value_preserved(original: &Scene, back: &Scene) {
+    let Scene {
+        name,
+        base,
+        generated_from,
+        seed,
+        physics,
+        nav,
+        cover,
+        render_layers,
+        preload,
+        entities,
+    } = original;
+    assert_eq!(*name, back.name, "scene name changed");
+    assert_eq!(*base, back.base, "base changed");
+    assert_eq!(
+        *generated_from, back.generated_from,
+        "generated_from changed"
+    );
+    assert_eq!(*seed, back.seed, "seed changed");
+    assert_identical(physics, &back.physics, "physics changed");
+    for (key, a, b) in [("nav", nav, &back.nav), ("cover", cover, &back.cover)] {
+        let same = match (a, b) {
+            // Their fields are `f64`, so no respelling is allowed.
+            (Some(a), Some(b)) => same_bits(a, b),
+            _ => a == b,
+        };
+        assert!(same, "`{key}` changed: {a:?} became {b:?}");
+    }
+    assert_eq!(*render_layers, back.render_layers, "render_layers changed");
+    assert_eq!(*preload, back.preload, "preload changed");
+    assert_entities_preserved(entities, &back.entities);
 }
 
 /// Target 5 — canonical-writer idempotence and value preservation: `emit(parse(emit(s))) ==
@@ -243,15 +329,34 @@ pub fn canonical_idempotence(data: &[u8]) {
 /// retired kind whose checker only reports `L1246`).
 const CHECK_ONLY: &[&str] = &["voxel-ops", "character"];
 
-/// Checks `source` as `kind`; a document that passes must emit canonical text that re-checks and
-/// re-emits byte-identical.
-fn canonical<D>(
+/// Checks `source` as `kind`; a document that passes must emit canonical text that re-checks as
+/// the same document and re-emits byte-identical. Returns whether `source` passed.
+fn canonical<D: PartialEq + Debug>(
     kind: &str,
     source: &str,
-    check: fn(&str) -> Result<D, Vec<Diagnostic>>,
-    emit: fn(&D) -> String,
-) {
-    let Ok(doc) = check(source) else { return };
+    check: impl Fn(&str) -> Result<D, Vec<Diagnostic>>,
+    emit: impl Fn(&D) -> String,
+) -> bool {
+    canonical_by(kind, source, check, emit, |doc, again| {
+        assert_identical(
+            doc,
+            again,
+            &format!("canonical `{kind}` output is another document"),
+        );
+    })
+}
+
+/// [`canonical`] with its own comparison, for a kind whose writer is allowed to change something.
+fn canonical_by<D>(
+    kind: &str,
+    source: &str,
+    check: impl Fn(&str) -> Result<D, Vec<Diagnostic>>,
+    emit: impl Fn(&D) -> String,
+    preserved: impl FnOnce(&D, &D),
+) -> bool {
+    let Ok(doc) = check(source) else {
+        return false;
+    };
     let once = emit(&doc);
     let again = check(&once).unwrap_or_else(|errors| {
         panic!("canonical `{kind}` output fails its own check: {errors:?}\n{once}")
@@ -261,23 +366,52 @@ fn canonical<D>(
         emit(&again),
         "canonical `{kind}` emit is not idempotent"
     );
+    preserved(&doc, &again);
+    true
 }
 
-/// Runs the round trip for `kind`; `false` when the kind has no arm, so an empty `source` doubles
-/// as the coverage probe.
-fn round_trip(kind: &str, source: &str) -> bool {
+/// The registry the importer checks its prefabs with.
+fn builtin_registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(ludion_components::builtin_registry)
+}
+
+fn assert_prefab_preserved(original: &PrefabDocument, back: &PrefabDocument) {
+    let PrefabDocument {
+        name,
+        generated_from,
+        clips,
+        masks,
+        blends,
+        entities,
+    } = original;
+    assert_eq!(*name, back.name, "prefab name changed");
+    assert_eq!(
+        *generated_from, back.generated_from,
+        "generated_from changed"
+    );
+    assert_identical(clips, &back.clips, "clips changed");
+    assert_identical(masks, &back.masks, "masks changed");
+    assert_identical(blends, &back.blends, "blends changed");
+    assert_entities_preserved(entities, &back.entities);
+}
+
+/// Runs the round trip for `kind` and says whether `source` passed its check; `None` when the kind
+/// has no arm, so an empty `source` doubles as the coverage probe.
+fn round_trip(kind: &str, source: &str) -> Option<bool> {
     use ludion_scene as s;
-    match kind {
+    Some(match kind {
         "mesh" => canonical(kind, source, s::check_mesh, s::emit_mesh),
         "mesh-edit" => canonical(kind, source, s::check_mesh_edit, s::emit_mesh_edit),
         "voxel" => canonical(kind, source, s::check_voxel, s::emit_voxel),
         "assembly" => canonical(kind, source, s::check_assembly, s::emit_assembly),
         "part" => canonical(kind, source, s::check_part, s::emit_part),
-        "prefab" => canonical(
+        "prefab" => canonical_by(
             kind,
             source,
-            |source| s::check_prefab(source, &Registry::new()),
-            |doc| s::emit_prefab(doc, &Registry::new()),
+            |source| s::check_prefab(source, builtin_registry()),
+            |doc| s::emit_prefab(doc, builtin_registry()),
+            assert_prefab_preserved,
         ),
         "path" => canonical(kind, source, s::check_path, s::emit_path),
         "patrol" => canonical(kind, source, s::check_patrol, s::emit_patrol),
@@ -287,7 +421,23 @@ fn round_trip(kind: &str, source: &str) -> bool {
         "atlas" => canonical(kind, source, s::check_atlas, s::emit_atlas),
         "atlas-source" => canonical(kind, source, s::check_atlas_source, s::emit_atlas_source),
         "font" => canonical(kind, source, s::check_font, s::emit_font),
-        "font-source" => canonical(kind, source, s::check_font_source, s::emit_font_source),
+        "font-source" => canonical_by(
+            kind,
+            source,
+            s::check_font_source,
+            s::emit_font_source,
+            |doc, again| {
+                // The writer sorts the named ranges by keyword and drops repeats.
+                let mut doc = doc.clone();
+                doc.charset.ranges.sort_by_key(|range| range.keyword());
+                doc.charset.ranges.dedup();
+                assert_identical(
+                    &doc,
+                    again,
+                    "canonical `font-source` output is another document",
+                );
+            },
+        ),
         "fonts" => canonical(kind, source, s::check_fonts, s::emit_fonts),
         "sculpt" => canonical(kind, source, s::check_sculpt, s::emit_sculpt),
         "generation" => canonical(kind, source, s::check_generation, s::emit_generation),
@@ -297,10 +447,21 @@ fn round_trip(kind: &str, source: &str) -> bool {
             s::check_origin_document,
             s::emit_origin_document,
         ),
-        "paired" => canonical(kind, source, s::check_paired, s::emit_paired),
-        _ => return false,
-    }
-    true
+        "paired" => canonical_by(
+            kind,
+            source,
+            s::check_paired,
+            s::emit_paired,
+            |doc, again| {
+                // The writer sorts the roles by name and the offsets by role.
+                let mut doc = doc.clone();
+                doc.roles.sort_by(|a, b| a.name.cmp(&b.name));
+                doc.align.offsets.sort_by(|a, b| a.role.cmp(&b.role));
+                assert_identical(&doc, again, "canonical `paired` output is another document");
+            },
+        ),
+        _ => return None,
+    })
 }
 
 /// `KINDS` rows checked `Here` with neither a [`round_trip`] arm nor a [`CHECK_ONLY`] entry.
@@ -309,7 +470,7 @@ fn uncovered_kinds() -> Vec<&'static str> {
         .iter()
         .filter(|entry| matches!(entry.check, KindCheck::Here(_)))
         .map(|entry| entry.name)
-        .filter(|name| !CHECK_ONLY.contains(name) && !round_trip(name, ""))
+        .filter(|name| !CHECK_ONLY.contains(name) && round_trip(name, "").is_none())
         .collect()
 }
 
@@ -355,35 +516,110 @@ pub fn wav_decode(data: &[u8]) {
     let _ = ludion_assets::decode_wav(data, "fuzz");
 }
 
-/// Target 9 — `engine.restore` never panics on a hostile snapshot, and a restored state can be
-/// captured again. The engine roots at a directory that does not exist, so no path in the snapshot
+/// Target 9 — `engine.restore` never panics on a hostile snapshot, and a state it accepts is
+/// captured whole: a second engine restored from the capture has the same `WorldHash`, then and ten
+/// ticks later. The engines root at a directory that does not exist, so no path in the snapshot
 /// resolves into the checkout.
 pub fn restore_snapshot(data: &[u8]) {
-    let Ok(snapshot) = serde_json::from_slice::<serde_json::Value>(data) else {
-        return;
-    };
-    let mut engine = Engine::with_project_root(std::env::temp_dir().join("ludion-fuzz-no-project"));
-    if engine
-        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
-        .is_ok()
-    {
-        // One tick on the restored frame, so a frame the restore accepted must also survive a step.
-        let _ = engine.execute(Command::SimStep(SimStepParams {
-            ticks: 1,
-            hash: true,
-        }));
-        let _ = engine.execute(Command::EngineSnapshot);
+    if let Ok(snapshot) = serde_json::from_slice::<Value>(data) {
+        restored_twice(snapshot);
     }
 }
 
-/// Target 10 — the glTF/GLB importer never panics on arbitrary bytes; external files are refused,
-/// so the fuzzer never reads the filesystem.
-pub fn gltf_import(data: &[u8]) {
-    let _ = ludion_import::import(
-        data,
-        ExternalFiles::Refused,
-        &ludion_import::ImportOptions::lossy(false),
+/// [`restore_snapshot`] on a parsed document: `None` when it is refused, else whether the hash and
+/// the ten ticks succeeded. Both engines failing alike is equal, and no violation.
+fn restored_twice(snapshot: Value) -> Option<bool> {
+    let engine = || Engine::with_project_root(std::env::temp_dir().join("ludion-fuzz-no-project"));
+    let restore = |engine: &mut Engine, snapshot| {
+        engine.execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+    };
+    let capture = |engine: &mut Engine| {
+        let captured = engine
+            .execute(Command::EngineSnapshot)
+            .expect("a restored state snapshots again");
+        let ResponseBody::Snapshot { snapshot } = captured.body else {
+            panic!("engine.snapshot answered {:?}", captured.body);
+        };
+        snapshot
+    };
+    let mut first = engine();
+    restore(&mut first, snapshot).ok()?;
+    let snapshot = capture(&mut first);
+    let mut second = engine();
+    if let Err(error) = restore(&mut second, snapshot.clone()) {
+        panic!("the snapshot of a restored state is refused: {error:?}");
+    }
+    let captured_alike = |a: &Value, b: &Value, when: &str| {
+        assert!(same_bits(a, b), "captures differ {when}:\n{a}\n{b}");
+    };
+    captured_alike(&snapshot, &capture(&mut second), "after the restore");
+    let hash = |engine: &mut Engine| engine.execute(Command::SimHash).map(|done| done.body);
+    let hashed = hash(&mut first);
+    assert_eq!(
+        format!("{hashed:?}"),
+        format!("{:?}", hash(&mut second)),
+        "restored hashes differ"
     );
+    // A frame the restore accepted must also survive a step.
+    let step = |engine: &mut Engine| {
+        let step = Command::SimStep(SimStepParams {
+            ticks: 10,
+            hash: true,
+        });
+        engine.execute(step).map(|done| done.body)
+    };
+    let stepped = step(&mut first);
+    assert_eq!(
+        format!("{stepped:?}"),
+        format!("{:?}", step(&mut second)),
+        "hashes differ after ten ticks"
+    );
+    if stepped.is_ok() {
+        captured_alike(
+            &capture(&mut first),
+            &capture(&mut second),
+            "after ten ticks",
+        );
+    }
+    Some(hashed.is_ok() && stepped.is_ok())
+}
+
+/// Target 10 — the glTF/GLB importer never panics on arbitrary bytes, without levels and with
+/// generated ones, and no level is empty unless its base is. External files are refused, so the
+/// fuzzer never reads the filesystem.
+pub fn gltf_import(data: &[u8]) {
+    let plain = ImportOptions::lossy(false);
+    let _ = ludion_import::import(data, ExternalFiles::Refused, &plain);
+    let levelled = ImportOptions {
+        lods: [(0.25, 0.5), (0.1, 0.05)]
+            .map(|(screen_size, ratio)| LodSpec {
+                screen_size,
+                ratio: Some(ratio),
+            })
+            .to_vec(),
+        ..plain
+    };
+    if let Ok(import) = ludion_import::import(data, ExternalFiles::Refused, &levelled) {
+        assert_levels_draw(&import);
+    }
+}
+
+fn assert_levels_draw(import: &Import) {
+    for base in &import.meshes {
+        for level in &base.doc.lods {
+            let path = Path::new(&base.rel_path).with_file_name(&level.mesh);
+            let mesh = import
+                .meshes
+                .iter()
+                .find(|mesh| Path::new(&mesh.rel_path) == path)
+                .unwrap_or_else(|| panic!("level `{}` is not written", level.mesh));
+            assert!(
+                !mesh.doc.indices.is_empty() || base.doc.indices.is_empty(),
+                "level `{}` draws nothing",
+                level.mesh
+            );
+        }
+    }
 }
 
 /// Target 11 — the font bake never panics on arbitrary face bytes, as an SDF face and as a bitmap
@@ -413,5 +649,127 @@ mod tests {
     #[test]
     fn every_checked_kind_has_a_round_trip_arm() {
         super::assert_kinds_covered();
+    }
+
+    /// A kind whose seeds are all rejected is fuzzed only up to its checker's first error.
+    #[test]
+    fn every_kind_accepts_one_of_its_seeds() {
+        let seeds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/kind_roundtrip");
+        let mut accepted = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(seeds).unwrap() {
+            let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            let kind = ludion_scene::peek_kind(&source).expect("a seed names its kind");
+            if super::round_trip(&kind, &source) == Some(true) {
+                accepted.insert(kind);
+            }
+        }
+        let without: Vec<_> = super::KINDS
+            .iter()
+            .filter(|entry| matches!(entry.check, super::KindCheck::Here(_)))
+            .map(|entry| entry.name)
+            .filter(|name| !super::CHECK_ONLY.contains(name) && !accepted.contains(*name))
+            .collect();
+        assert!(without.is_empty(), "no seed passes for {without:?}");
+    }
+
+    #[test]
+    fn a_dropped_render_layer_is_a_lost_value() {
+        let original =
+            ludion_scene::parse("format: 1\nrender_layers:\n  - name: radar\nentities: []\n")
+                .expect("the scene parses");
+        let mut back = original.clone();
+        back.render_layers.clear();
+        let noticed = std::panic::catch_unwind(|| super::assert_value_preserved(&original, &back));
+        assert!(
+            noticed.is_err(),
+            "a writer that drops `render_layers` passes"
+        );
+    }
+
+    /// An `f32`-exact value that an `f64` field gets back respelled by the `f32` rule.
+    const WIDE: f64 = 0.100_000_001_490_116_12;
+
+    #[test]
+    fn an_f64_respelled_as_an_f32_is_a_lost_value() {
+        let scene = |block: &str| {
+            let text = format!("format: 1\n{block}entities: []\n");
+            ludion_scene::parse(&text).expect("the scene parses")
+        };
+        for key in ["nav", "cover"] {
+            let original = scene(&format!("{key}:\n  radius: {WIDE}\n"));
+            let back = scene(&format!("{key}:\n  radius: 0.1\n"));
+            let noticed =
+                std::panic::catch_unwind(|| super::assert_value_preserved(&original, &back));
+            assert!(noticed.is_err(), "a writer that rounds `{key}` passes");
+        }
+        let clock = |ticks: f64| {
+            let value = serde_json::json!({ "started": 0, "frame": 0, "ticks": ticks });
+            let animation = serde_json::json!({ "clip": "idle", "anchor": value });
+            [("Animation".to_string(), animation)]
+        };
+        let noticed = std::panic::catch_unwind(|| {
+            super::assert_components_preserved(&clock(WIDE), &clock(0.1))
+        });
+        assert!(
+            noticed.is_err(),
+            "a writer that rounds `anchor.ticks` passes"
+        );
+    }
+
+    fn seed(path: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("corpus")
+                .join(path),
+        )
+        .unwrap()
+    }
+
+    /// A seed that went stale would leave its target with nothing to check.
+    #[test]
+    fn every_snapshot_seed_restores_and_runs() {
+        let seeds =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/restore_snapshot");
+        for entry in std::fs::read_dir(seeds).unwrap() {
+            let path = entry.unwrap().path();
+            let snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(super::restored_twice(snapshot), Some(true), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_seed_with_every_scene_key_parses_and_is_preserved() {
+        let source = seed("canonical_idempotence/every-key.yaml");
+        let scene = ludion_scene::parse(&String::from_utf8(source.clone()).unwrap())
+            .expect("the seed parses");
+        assert!(
+            scene
+                .entities
+                .iter()
+                .any(|entity| entity.instance.is_some())
+        );
+        super::canonical_idempotence(&source);
+    }
+
+    #[test]
+    fn the_animated_and_skinned_seeds_import_with_levels() {
+        use ludion_import::{ExternalFiles, ImportOptions, LodSpec};
+        for name in ["node-clips.gltf", "skinned-triangle.gltf"] {
+            let options = ImportOptions {
+                lods: vec![LodSpec {
+                    screen_size: 0.25,
+                    ratio: Some(0.5),
+                }],
+                ..ImportOptions::lossy(false)
+            };
+            let data = seed(&format!("gltf_import/{name}"));
+            let import = ludion_import::import(&data, ExternalFiles::Refused, &options)
+                .unwrap_or_else(|errors| panic!("{name}: {errors:?}"));
+            assert!(
+                import.meshes.iter().any(|mesh| !mesh.doc.lods.is_empty()),
+                "{name} has no level"
+            );
+            super::assert_levels_draw(&import);
+        }
     }
 }

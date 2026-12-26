@@ -1,0 +1,9 @@
+format: 1
+kind: patrol
+mode: loop
+points:
+  - at:
+      - 0.0
+      - 0.0
+      - 0.0
+    wait: -0.0

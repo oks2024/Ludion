@@ -3792,7 +3792,7 @@ fn emit_effects(out: &mut String, effects: &[SpriteEffect]) {
                         out.push('\n');
                     }
                 }
-                if color != SHADOW_COLOR_DEFAULT {
+                if color.map(f64::to_bits) != SHADOW_COLOR_DEFAULT.map(f64::to_bits) {
                     emit_color(out, "color", color);
                 }
             }

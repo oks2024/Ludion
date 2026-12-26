@@ -13,9 +13,11 @@
 //! byte mutation of the committed corpus. It is a smoke/execution proof, deterministic (fixed
 //! seed) so a finding reproduces.
 //!
-//! Usage: `cargo build --bin mutation_driver --release` then run with optional
-//! `[iterations_per_target]` (default 2_000_000). Any panic is caught, the input written to
-//! `fuzz/findings/<target>/`, and the run continues; a nonzero exit means at least one finding.
+//! Usage: `mutation_driver [iterations_per_target] [target] [output_folder]` (default 2_000_000,
+//! every target, `fuzz/findings/`). A target alone gets the same mutations as in a run of all of
+//! them, so each can have its own process: an abort then ends one target only. Any panic is caught,
+//! the input written to `<output_folder>/<target>/`, and the run continues; a nonzero exit means at
+//! least one finding.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -114,13 +116,27 @@ fn main() {
     panic::set_hook(Box::new(|_| {}));
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let iterations: u64 = std::env::args()
-        .nth(1)
+    let mut args = std::env::args().skip(1);
+    let iterations: u64 = args
+        .next()
         .and_then(|s| s.parse().ok())
         .unwrap_or(2_000_000);
+    let only = args.next();
+    let output = args
+        .next()
+        .map_or_else(|| root.join("findings"), PathBuf::from);
+    if let Some(only) = &only
+        && !ludion_fuzz::TARGETS.iter().any(|(name, _)| name == only)
+    {
+        eprintln!("no target named `{only}`");
+        std::process::exit(2);
+    }
 
     let mut findings = 0usize;
     for &(target, run) in ludion_fuzz::TARGETS {
+        if only.as_ref().is_some_and(|only| only != target) {
+            continue;
+        }
         let corpus = load_corpus(&root.join("corpus").join(target));
         let mut rng = Rng(0x9E3779B97F4A7C15 ^ target.len() as u64);
         let mut buf = Vec::new();
@@ -133,7 +149,7 @@ fn main() {
             if result.is_err() {
                 hits += 1;
                 findings += 1;
-                let dir = root.join("findings").join(target);
+                let dir = output.join(target);
                 let _ = std::fs::create_dir_all(&dir);
                 let name = format!("panic-{:016x}.bin", fnv1a(&input));
                 let path = dir.join(&name);
@@ -155,7 +171,7 @@ fn main() {
 
     let _ = panic::take_hook();
     if findings > 0 {
-        eprintln!("TOTAL findings: {findings} (see fuzz/findings/)");
+        eprintln!("TOTAL findings: {findings} (see {})", output.display());
         std::process::exit(1);
     }
     println!("no findings");
