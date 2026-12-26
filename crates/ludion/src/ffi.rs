@@ -604,7 +604,8 @@ pub unsafe extern "C" fn ludion_touch_control(
 }
 
 /// Stops the host, waits for it, and frees the handle: 0 on success, 1 on a failed boot, a fatal
-/// render fault [`ludion_ended`] reported, or a null handle.
+/// render fault [`ludion_ended`] reported, a host that did not end in time, or a null handle. A host
+/// that did not end in time is given up on: its thread may live on.
 ///
 /// # Safety
 /// `handle` must be null or a live handle from [`start`]; it is consumed and must not be used again.

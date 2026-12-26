@@ -18,7 +18,7 @@ One module per verb, each a thin wrapper over the owning crate:
 - `crates/ludion-cli/src/render.rs` — `render`: a scene, a `--sweep` sheet, a lone model (`--model`, optionally lit by `--rig`; a `.sculpt.yaml` model additionally takes `--part`/`--isolate` to frame or isolate one part), a sprite document's contact sheet (`--sprite`, `--scale` the whole-number game scale) or a packed atlas's overview (`--atlas`, defaulting `--out` to `<stem>.atlas-sheet.png` where the other sheets take `<stem>.sheet.png`, since a sprite doc and its atlas share a stem) — or, with `--atlas --clip <name>`, one of that atlas's flipbooks as an instant/strip/onion skin (`<stem>.atlas-frame/-strip/-onion.png`) — one `ArgGroup` enforces exactly one target, and the two sprite modes request no GPU adapter at all. Every sheet harness lives in `ludion-engine`.
 - `crates/ludion-cli/src/dump_graph.rs` — `dump-graph`, pure CPU via `ludion_engine::dump_scene_graph_json`.
 - `crates/ludion-cli/src/test.rs` — `test`, driving `ludion-testkit`'s directory suite.
-- `crates/ludion-cli/src/serve.rs` — `serve`: `load_engine`, then `ludion_server::Server::bind`.
+- `crates/ludion-cli/src/serve.rs` — `serve`: `load_engine`, then `ludion::host_scene` (the embedding core binds the listener).
 - `crates/ludion-cli/src/profile.rs` — `profile`, offline (`--scene`) or against a running host (`--attach`); one `finish` facade serves `--json`/`--check`/`--perfetto`.
 - `crates/ludion-cli/src/perfetto.rs` — `chrome_trace`: a pure `ProfileReport` → Chrome trace-event serializer, twin of the editor's `perf/trace.ts`.
 - `crates/ludion-cli/src/image_stats.rs` — `image-stats`; it reuses `ludion-assets`' PNG decoder rather than adding a second one, so an undecodable file surfaces as `L1101`/`L1102`.

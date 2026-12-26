@@ -331,6 +331,64 @@ fn read_text(
     }
 }
 
+/// A host may signal the sim thread ahead of the server's teardown. The reply to a command that ran
+/// still arrives, the connection closes cleanly and an armed recording is whole.
+#[test]
+fn a_sim_stopped_ahead_of_the_teardown_leaves_it_graceful() {
+    let (entered, in_tick) = std::sync::mpsc::sync_channel::<()>(1);
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let mut engine = Engine::builder()
+        .system("hold", move |_, _| {
+            if entered.try_send(()).is_ok() {
+                let _ = gate.lock().unwrap().recv();
+            }
+        })
+        .build()
+        .unwrap();
+    engine.load_inline_scene(BASE_SCENE).unwrap();
+    dispatch(&mut engine, Command::SimPause).unwrap();
+    let path = std::env::temp_dir().join(format!("ludion-early-stop-{}.lrp", std::process::id()));
+    engine
+        .set_recording(std::fs::File::create(&path).unwrap())
+        .unwrap();
+    let (stop, receiver) = ludion_engine::live::shutdown_channel();
+    let server =
+        ludion_server::Server::bind_with_shutdown(engine, "127.0.0.1:0", (stop.clone(), receiver))
+            .expect("server binds");
+    let engine_gone = server.wire_shutdown();
+
+    let mut socket = raw_connect(&server.url());
+    socket
+        .send(Message::text(
+            r#"{"v":1,"id":3,"method":"sim.step","params":{"ticks":1}}"#.to_string(),
+        ))
+        .unwrap();
+    let patience = std::time::Duration::from_secs(60);
+    in_tick.recv_timeout(patience).expect("the step ticks");
+    stop.signal();
+    release.send(()).unwrap();
+    assert_eq!(
+        engine_gone.recv_timeout(patience),
+        Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+        "the sim ends before the teardown is asked for"
+    );
+    let fault = server.shutdown();
+    assert!(fault.is_none(), "{fault:?}");
+
+    let reply: serde_json::Value = serde_json::from_str(&read_text(&mut socket)).unwrap();
+    assert_eq!(reply["id"], json!(3));
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert!(
+        matches!(socket.read(), Ok(Message::Close(_))),
+        "the connection closes with a close frame"
+    );
+    let recorded = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let trace = ludion_engine::replay_hashes(&recorded, ".").expect("the recording is whole");
+    assert_eq!(trace.last().map(|(frame, _)| frame.0), Some(1));
+}
+
 /// Sends `text` over a raw socket and returns the response's error code (or panics if it was `ok`).
 fn error_code_for(url: &str, text: &str) -> String {
     let mut socket = raw_connect(url);

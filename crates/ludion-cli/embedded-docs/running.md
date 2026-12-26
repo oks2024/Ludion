@@ -24,8 +24,10 @@ cargo run -- --scene scenes/main.yaml --render-out frame.png --frames 120  # ren
 
 The first stdout line is machine-parseable: `listening on ws://127.0.0.1:9411`. The process hosts the
 scene over the wire until Ctrl-C, until a `Shutdown` request from one of your systems (below), or,
-with `--window`, until the window closes. A second Ctrl-C exits at once; a sim that does not stop
-within 5 s is reported as `L4022` and the host exits non-zero. Peers attach to that address:
+with `--window`, until the window closes. A second Ctrl-C exits at once; a sim that does not stop, or a
+load that does not end, within 5 s is reported as `L4022` and the host exits non-zero. With
+`--window`, a load is given up on after 14 s with a listener and 7 s without one. A load that ends
+after the stop runs no tick. Peers attach to that address:
 
 - **The viewer** (`editor/app`, Tauri + React) — a human's live viewport: streaming frames, an entity
   inspector, input injection. Read-only; everything it does is a protocol command.

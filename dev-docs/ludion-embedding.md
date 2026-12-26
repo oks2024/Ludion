@@ -10,15 +10,15 @@ layout, construction and disk seams are `ludion devdocs ludion`; the window crat
 
 ## Rules
 
-- **`--window` attaches the surface *before* `Server::bind`, and feeds input through the core's
+- **`--window` attaches the surface *before* `Server::bind_with_shutdown`, and feeds input through the core's
   intake — never a private path.** The main thread hands the surface to `Embedded::start`, whose sim
   thread attaches it before it binds; the order is forced: the renderer is built on
   the device the surface chose, and `bind` moves the engine onto the sim thread. The parity pillar:
   a human's window shows the very frame an agent's `render.screenshot` returns, and every key, click
   and pad sample is an ordinary `input.inject` in the recording. `ludion-window`'s viewer keeps one
   role: `ludion dev --window`, whose window outlives a restarting child.
-- **The embedding core is the one lifecycle for every host — `Server::bind` is called only in
-  `embed.rs`.** `launch` is it with no surface; `run` and `host_scene` (so `ludion serve`, a
+- **The embedding core is the one lifecycle for every host — `Server::bind_with_shutdown` is called
+  only in `embed.rs`.** `launch` is it with no surface; `run` and `host_scene` (so `ludion serve`, a
   built engine as `Source::Built`) host through it too, windowed or headless, over the same engine
   prep (`prepare_game_engine`) — never a second path.
   `Embedded::start(builder, LaunchRoots, Option<Surface>, StartOptions)` does only cheap work

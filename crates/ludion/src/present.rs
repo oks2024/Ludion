@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::host::STOP_MARGIN;
 use crossbeam_channel::{Receiver, Sender};
 use ludion_core::codes::code;
 use ludion_core::console;
@@ -74,18 +75,14 @@ use crate::host;
 const WINDOW_WIDTH: u32 = 1280;
 const WINDOW_HEIGHT: u32 = 720;
 
-/// Slack past the host's own bounded teardown, so its `L4022` report (with the real activity) wins
-/// over the window's backstop.
-const STOP_MARGIN: Duration = Duration::from_secs(2);
-
 /// How long a requested stop may take before the window gives up on the boot thread. With a listener
-/// it outlasts [`ludion_server::TEARDOWN_BOUND`], the longest the server's shutdown can run, so the
-/// server reports `L4022` and [`HostEvent::Ended`] wins; without one the boot thread is the sim loop
-/// itself, so this is the backstop for a wedged sim, past [`SIM_STOP_GRACE`].
+/// it is [`host::LISTENER_STOP_LIMIT`], past the server's own shutdown, so the server reports `L4022`
+/// and [`HostEvent::Ended`] wins; without one the boot thread is the sim loop itself, so this is the
+/// backstop for a wedged sim, past [`SIM_STOP_GRACE`].
 fn window_stop_grace(listening: bool) -> Duration {
     #[cfg(feature = "wire")]
     if listening {
-        return ludion_server::TEARDOWN_BOUND + STOP_MARGIN;
+        return host::LISTENER_STOP_LIMIT;
     }
     let _ = listening;
     SIM_STOP_GRACE + STOP_MARGIN
@@ -989,7 +986,7 @@ mod tests {
         {
             assert_eq!(
                 window_stop_grace(true),
-                ludion_server::TEARDOWN_BOUND + STOP_MARGIN
+                ludion_server::TEARDOWN_BOUND + host::AUDIO_STOP_GRACE + STOP_MARGIN
             );
             assert!(window_stop_grace(true) > window_stop_grace(false));
         }

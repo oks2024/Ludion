@@ -28,13 +28,9 @@ use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::letterbox::HostRect;
 use ludion_engine::CursorGrab;
-#[cfg(feature = "wire")]
 use ludion_engine::Engine;
-#[cfg(feature = "wire")]
-use ludion_engine::live::Activity;
 use ludion_engine::live::{
-    SIM_STOP_GRACE, ShutdownReceiver, ShutdownSignal, StampedCommand, join_sim, run_live,
-    sim_thread_stuck,
+    SIM_STOP_GRACE, ShutdownReceiver, ShutdownSignal, StampedCommand, run_live, sim_thread_stuck,
 };
 use ludion_engine::{EngineBuilder, PresentSize, QualitySetting};
 use ludion_protocol::command::{InputInjectParams, RenderSizeParams};
@@ -128,12 +124,27 @@ pub struct StartOptions {
     /// The surface's initial size in physical pixels when the host has no [`Surface`] to carry it;
     /// ignored when a surface is given.
     pub size: Option<(u32, u32)>,
+    /// Points a test holds the boot at.
+    #[cfg(test)]
+    pub(crate) hooks: BootHooks,
     /// The process argv. When it names one of [`run`](crate::run)'s modes that are not hosting
     /// (`--replay-verify`, `--check-scene`, …), the boot thread runs that mode against the roots in
     /// place of hosting and prints its verdict; anything else is ignored and the engine hosts. Argv
     /// selects modes only — the host's shape stays the fields above. Honored for a game source only.
     #[cfg(feature = "wire")]
     pub argv: Option<Vec<String>>,
+}
+
+/// Where a test stops the boot thread to order it against its own stop.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct BootHooks {
+    /// Runs past the boot's look for an early stop, before either host shape starts its sim.
+    pub(crate) before_sim: Option<Box<dyn FnOnce() + Send>>,
+    /// Runs once the listener is bound, before its thread looks for a stop; the receiver
+    /// disconnects when the engine is gone.
+    #[cfg(feature = "wire")]
+    pub(crate) after_bind: Option<Box<dyn FnOnce(Receiver<()>) + Send>>,
 }
 
 impl StartOptions {
@@ -265,19 +276,67 @@ fn lock(slot: &SharedResize) -> std::sync::MutexGuard<'_, ResizeSlot> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// How [`Embedded::stop`] reaches the boot thread: the sim loop's own signal when it runs on the boot
-/// thread, or the listener loop's stop channel.
+/// How [`Embedded::stop`] reaches the boot thread: the sim loop's signal, and for a listener host
+/// also the listener loop's wake-up.
 enum Stopper {
     Sim(ShutdownSignal),
     #[cfg(feature = "wire")]
-    Listener(Sender<()>),
+    Listener(ShutdownSignal, Sender<()>),
+}
+
+impl Stopper {
+    fn signal(&self) -> &ShutdownSignal {
+        match self {
+            Stopper::Sim(signal) => signal,
+            #[cfg(feature = "wire")]
+            Stopper::Listener(signal, _) => signal,
+        }
+    }
+
+    /// What a host of this shape is given once it is seen running, counted from then; `None` leaves
+    /// it the time it had.
+    fn running_limit(&self) -> Option<Duration> {
+        match self {
+            Stopper::Sim(_) => None,
+            #[cfg(feature = "wire")]
+            Stopper::Listener(..) => Some(host::LISTENER_STOP_LIMIT),
+        }
+    }
+
+    /// The sim first, so that no tick follows the stop; then the listener loop.
+    fn request(&self) {
+        self.signal().signal();
+        #[cfg(feature = "wire")]
+        if let Stopper::Listener(_, wake) = self {
+            let _ = wake.try_send(());
+        }
+    }
+}
+
+/// A dropped host asks for the stop: a boot that is still loading looks for a signal, and a listener
+/// host's boot thread and server hold signals of their own, so this one going away tells them nothing.
+impl Drop for Stopper {
+    fn drop(&mut self) {
+        self.request();
+    }
 }
 
 /// The receiving half of a [`Stopper`], owned by the boot thread.
 enum StopWait {
     Sim(ShutdownReceiver),
+    /// The pair the listener's server is bound with, and the listener loop's wake-up.
     #[cfg(feature = "wire")]
-    Listener(Receiver<()>),
+    Listener((ShutdownSignal, ShutdownReceiver), Receiver<()>),
+}
+
+impl StopWait {
+    fn sim(&self) -> &ShutdownReceiver {
+        match self {
+            StopWait::Sim(receiver) => receiver,
+            #[cfg(feature = "wire")]
+            StopWait::Listener((_, receiver), _) => receiver,
+        }
+    }
 }
 
 /// What a touch did, for the host that forwarded it.
@@ -786,32 +845,39 @@ impl Embedded {
 
     /// Stops the host and waits for it: the sim loop's last act flushes an armed recording, so the
     /// `.lrp` is whole when this returns. [`ExitCode::FAILURE`] if the boot failed, the recording could
-    /// not be ended (a full disk, say), or the sim thread panicked or did not stop within [`SIM_STOP_GRACE`] (`L4022`, the thread left detached).
+    /// not be ended (a full disk, say), the sim thread panicked, or it did not end in time (`L4022`,
+    /// the thread left detached).
+    ///
+    /// A boot that is still loading gets [`SIM_STOP_GRACE`], and runs no tick once it has loaded. A
+    /// listener host that is running is given longer, for the server's own shutdown.
     pub fn stop(self) -> ExitCode {
+        self.stop_and_wait().unwrap_or_else(|stuck| {
+            console::error_line(stuck);
+            ExitCode::FAILURE
+        })
+    }
+
+    /// [`stop`](Self::stop), handing back the `L4022` of a host that did not end in time.
+    fn stop_and_wait(self) -> Result<ExitCode, Diagnostic> {
         self.request_stop();
         // Dropping the intake ends a loop that missed the signal.
         drop(self.intake);
-        let joined = match self.stopper {
-            // The boot thread is the sim loop: a wedged sim must not hang the caller.
-            Stopper::Sim(signal) => match join_sim(self.boot, SIM_STOP_GRACE, &signal) {
-                Ok(joined) => joined,
-                Err(stuck) => {
-                    console::error_line(stuck);
-                    return ExitCode::FAILURE;
-                }
-            },
-            // The boot thread ends in `host_listener`, whose server teardown is bounded itself.
-            #[cfg(feature = "wire")]
-            Stopper::Listener(_) => self.boot.join(),
-        };
-        match joined {
+        // A load, a wedged tick or a slow teardown must not hang the caller.
+        let joined = join_boot(
+            self.boot,
+            &self.running,
+            SIM_STOP_GRACE,
+            self.stopper.running_limit(),
+            self.stopper.signal(),
+        )?;
+        Ok(match joined {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(payload) => {
                 console::error_line(ludion_engine::live::sim_thread_panicked(payload.as_ref()));
                 ExitCode::FAILURE
             }
-        }
+        })
     }
 
     /// Gives up on a boot thread that did not end `waited` after a stop was asked for: reports `L4022`
@@ -820,12 +886,7 @@ impl Embedded {
     /// nothing on the calling thread needs releasing first.
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
     pub(crate) fn abandon(self, waited: Duration) -> ExitCode {
-        let activity = match &self.stopper {
-            Stopper::Sim(signal) => signal.activity(),
-            #[cfg(feature = "wire")]
-            Stopper::Listener(_) => Activity::Stopping,
-        };
-        console::error_line(sim_thread_stuck(activity, waited));
+        console::error_line(sim_thread_stuck(self.stopper.signal().activity(), waited));
         ExitCode::FAILURE
     }
 
@@ -833,13 +894,7 @@ impl Embedded {
     /// whose main thread the boot needs while it unwinds waits on [`ended`](Self::ended) first.
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
     pub(crate) fn request_stop(&self) {
-        match &self.stopper {
-            Stopper::Sim(signal) => signal.signal(),
-            #[cfg(feature = "wire")]
-            Stopper::Listener(stop) => {
-                let _ = stop.try_send(());
-            }
-        }
+        self.stopper.request();
     }
 
     /// [`request_within`](Self::request_within) once the boot serves its intake; before that, queues
@@ -895,17 +950,45 @@ impl Embedded {
     }
 }
 
-/// The stop channel matching the host shape: the listener loop selects over a plain channel, the sim
-/// loop takes its own signal.
+/// The stop channels matching the host shape: every host's sim loop takes a signal, and a listener
+/// loop also selects over a plain channel.
 fn stop_pair(options: &StartOptions) -> (Stopper, StopWait) {
+    let (signal, receiver) = ludion_engine::live::shutdown_channel();
     #[cfg(feature = "wire")]
     if options.listen.is_some() {
         let (tx, rx) = crossbeam_channel::bounded(1);
-        return (Stopper::Listener(tx), StopWait::Listener(rx));
+        let stopper = Stopper::Listener(signal.clone(), tx);
+        return (stopper, StopWait::Listener((signal, receiver), rx));
     }
     let _ = options;
-    let (signal, receiver) = ludion_engine::live::shutdown_channel();
     (Stopper::Sim(signal), StopWait::Sim(receiver))
+}
+
+/// Waits for a boot thread that was asked to stop: `limit` from the call, and `running_limit`, if
+/// there is one, from the moment `running` is seen. A thread that outlasts it is left detached, and
+/// the answer is the `L4022` naming its activity.
+#[allow(clippy::disallowed_methods)] // a host's patience is wall-clock time; the sim never sees it
+fn join_boot<T>(
+    boot: JoinHandle<T>,
+    running: &AtomicBool,
+    mut limit: Duration,
+    mut running_limit: Option<Duration>,
+    signal: &ShutdownSignal,
+) -> Result<std::thread::Result<T>, Diagnostic> {
+    let mut since = Instant::now();
+    while !boot.is_finished() {
+        if running.load(Ordering::Acquire)
+            && let Some(longer) = running_limit.take()
+        {
+            limit = longer;
+            since = Instant::now();
+        }
+        if Instant::now().duration_since(since) >= limit {
+            return Err(sim_thread_stuck(signal.activity(), limit));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(boot.join())
 }
 
 /// Applies the host-level render settings `options` names to the freshly built `engine`. An unset
@@ -931,7 +1014,8 @@ fn run_boot(boot: Boot) -> bool {
         scene,
         record_path,
         surface,
-        options,
+        #[cfg_attr(not(test), allow(unused_mut))]
+        mut options,
         intake,
         stop,
         resize,
@@ -956,10 +1040,16 @@ fn run_boot(boot: Boot) -> bool {
             // its own to print.
             #[cfg(feature = "wire")]
             let builder = match options.argv.as_deref().and_then(parse_run_argv) {
-                Some(args) => match crate::run_short_circuit(builder, &args, &roots) {
-                    Ok(code) => return code == ExitCode::SUCCESS,
-                    Err((builder, _scene)) => builder,
-                },
+                Some(args) => {
+                    stop.sim().set_argv_mode(true);
+                    match crate::run_short_circuit(builder, &args, &roots) {
+                        Ok(code) => return code == ExitCode::SUCCESS,
+                        Err((builder, _scene)) => {
+                            stop.sim().set_argv_mode(false);
+                            builder
+                        }
+                    }
+                }
                 None => builder,
             };
             let Ok(mut engine) = crate::prepare_game_engine(
@@ -984,6 +1074,11 @@ fn run_boot(boot: Boot) -> bool {
             // Arm recording before the engine moves into its loop — a host-side switch, not a
             // protocol command — so the session header captures this run's scene reference and seed.
             if let Some(record_path) = &options.record {
+                // Creating the file truncates it, and by now it may hold the finished recording of
+                // the host that replaced this one.
+                if stop.sim().is_signalled() {
+                    return end_early(engine, stop.sim());
+                }
                 let sink = match File::create(record_path) {
                     Ok(sink) => sink,
                     Err(error) => {
@@ -1057,7 +1152,7 @@ fn run_boot(boot: Boot) -> bool {
         Ok(caps) => caps,
         Err(diagnostic) => return fail(diagnostic),
     };
-    let audio = host::wire_audio(&mut engine, project_root.clone(), caps);
+    let audio = host::wire_audio(&mut engine, project_root, caps);
 
     // From here the boot only serves its intake: transitions are answered, not queued.
     running.store(true, Ordering::Release);
@@ -1065,11 +1160,29 @@ fn run_boot(boot: Boot) -> bool {
     // into the server it binds. Every other host runs the sim loop right here.
     #[cfg(feature = "wire")]
     let shutdown = match stop {
-        StopWait::Listener(stop) => {
+        StopWait::Listener(sim, wake) => {
+            // Binding starts a sim, and a game's first tick can take the player's suspended run.
+            if sim.1.is_signalled() {
+                // The audio session ends once the engine's sender is gone, so the engine goes first.
+                let ended_well = end_early(engine, &sim.1);
+                return after_audio(audio, ended_well);
+            }
             let addr = options
                 .listen
                 .as_deref()
                 .expect("a listener host names its address");
+            #[cfg(test)]
+            if let Some(hook) = options.hooks.before_sim.take() {
+                hook();
+            }
+            #[cfg(test)]
+            let after_bind = options.hooks.after_bind.take();
+            let after_bind = |_server: &ludion_server::Server| {
+                #[cfg(test)]
+                if let Some(hook) = after_bind {
+                    hook(_server.wire_shutdown());
+                }
+            };
             let ended_well = host_listener(
                 engine,
                 addr,
@@ -1082,8 +1195,9 @@ fn run_boot(boot: Boot) -> bool {
                     window_flag: options.window_flag,
                 },
                 &intake,
-                &stop,
-                &project_root,
+                &wake,
+                sim,
+                after_bind,
             );
             return after_audio(audio, ended_well);
         }
@@ -1094,12 +1208,26 @@ fn run_boot(boot: Boot) -> bool {
     // Only the listener's header reads these.
     #[cfg(not(feature = "wire"))]
     let _ = (record_path, attached);
+    #[cfg(test)]
+    if let Some(hook) = options.hooks.before_sim.take() {
+        hook();
+    }
     // No listener, so no transport: the loop still presents into an attached surface.
     let ended_well = match run_live(engine, intake, shutdown, None) {
         Ok(()) => true,
         Err(diagnostic) => fail(diagnostic),
     };
     after_audio(audio, ended_well)
+}
+
+/// Ends a boot that a stop reached before its sim started: an armed recording is closed and the
+/// engine dropped. Returns whether it ended well.
+fn end_early(mut engine: Engine, stop: &ShutdownReceiver) -> bool {
+    stop.set_stopping();
+    match engine.stop_recording() {
+        Ok(()) => true,
+        Err(diagnostic) => fail(diagnostic),
+    }
 }
 
 /// Waits (bounded) for the audio session to end, then passes `ended_well` through. The process may
@@ -1139,13 +1267,16 @@ fn host_listener(
     opts: host::HostOptions<'_>,
     intake: &Receiver<StampedCommand>,
     stop: &Receiver<()>,
-    project_root: &Path,
+    sim: (ShutdownSignal, ShutdownReceiver),
+    after_bind: impl FnOnce(&ludion_server::Server),
 ) -> bool {
-    let server = match ludion_server::Server::bind(engine, addr) {
+    let project_root = engine.project_root().to_path_buf();
+    let server = match ludion_server::Server::bind_with_shutdown(engine, addr, sim) {
         Ok(server) => server,
         Err(diagnostic) => return fail(diagnostic),
     };
-    let asset_watch = host::watch_project(&server, project_root);
+    after_bind(&server);
+    let asset_watch = host::watch_project(&server, &project_root);
     host::announce(&server, &opts);
 
     let sink = server.command_sink();
@@ -2655,6 +2786,11 @@ mod tests {
         assert_eq!(verified.stop(), ExitCode::SUCCESS);
 
         let missing = with_argv(&content, &["game", "--replay-verify", "missing.lrp"]);
+        // Waited for, so that a loaded box does not turn the verdict into a stop given up on.
+        assert_eq!(
+            missing.ended().recv_timeout(Duration::from_secs(30)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        );
         assert_eq!(missing.stop(), ExitCode::FAILURE, "a failing mode fails");
     }
 
@@ -2666,5 +2802,485 @@ mod tests {
         let embedded = with_argv(&content, &["game", "-NSDocumentRevisionsDebugMode", "YES"]);
         step_hash(&embedded, 1);
         assert_eq!(embedded.stop(), ExitCode::SUCCESS);
+    }
+
+    /// A stop that comes while the host still loads: how long it takes, what it says, and what it
+    /// leaves of a suspended run.
+    #[cfg(feature = "wire")]
+    mod bounded_stop {
+        use super::*;
+        use crossbeam_channel::{RecvTimeoutError, bounded, unbounded};
+        use ludion_engine::RunSave;
+        use ludion_engine::live::Activity;
+        use std::sync::atomic::AtomicUsize;
+
+        /// How long a test waits for something that must happen before it calls it a hang.
+        const HANG: Duration = Duration::from_secs(60);
+        /// The longest a stop of a loading host may take: well past its limit, well short of a hang.
+        const WATCHDOG: Duration = SIM_STOP_GRACE.saturating_add(Duration::from_secs(30));
+
+        /// `builder` with a boot that stays in its load until the sender is dropped, and the
+        /// receiver that reports the boot got there.
+        fn held(builder: EngineBuilder) -> (EngineBuilder, Sender<()>, Receiver<()>) {
+            let (release, gate) = bounded::<()>(0);
+            let (there, reached) = bounded::<()>(1);
+            let held = builder.components(move |_| {
+                let _ = there.send(());
+                let _ = gate.recv();
+                Ok(())
+            });
+            (held, release, reached)
+        }
+
+        fn listening(hooks: BootHooks) -> StartOptions {
+            StartOptions {
+                listen: Some("127.0.0.1:0".into()),
+                hooks,
+                ..StartOptions::default()
+            }
+        }
+
+        fn host(content: &Path, builder: EngineBuilder, options: StartOptions) -> Embedded {
+            Embedded::start(builder, roots(content), None, options)
+                .unwrap_or_else(|d| panic!("{d}"))
+        }
+
+        /// Every file of the save folder, by name.
+        fn saved(content: &Path) -> Vec<(String, Vec<u8>)> {
+            let mut files: Vec<_> = std::fs::read_dir(content.join("save-root/save"))
+                .expect("the save folder")
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    (name, std::fs::read(entry.path()).unwrap())
+                })
+                .collect();
+            files.sort();
+            files
+        }
+
+        /// A content root holding a run the player suspended.
+        fn suspended_run(name: &str) -> PathBuf {
+            let content = content_root(name);
+            let saver = builder().run_save().system("suspend", |world, _| {
+                if let Some(run) = world.resource_mut::<RunSave>()
+                    && run.pending().is_none()
+                {
+                    run.suspend();
+                }
+            });
+            let saver = host(&content, saver, paused());
+            step_hash(&saver, 1);
+            assert_eq!(saver.stop(), ExitCode::SUCCESS);
+            assert_eq!(saved(&content).len(), 1, "a run was suspended");
+            content
+        }
+
+        /// The game that takes the suspended run up in its first tick, counting its ticks.
+        fn resuming() -> (EngineBuilder, Arc<AtomicUsize>, Receiver<()>) {
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let (ticked, first_tick) = unbounded::<()>();
+            let count = ticks.clone();
+            let game = builder().run_save().system("resume", move |world, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = ticked.send(());
+                if let Some(run) = world.resource_mut::<RunSave>()
+                    && run.pending().is_some()
+                {
+                    run.resume();
+                }
+            });
+            (game, ticks, first_tick)
+        }
+
+        /// Records that the listener was bound, then holds its thread until the first tick ran or
+        /// the engine is gone, so a sim that was going to tick has ticked.
+        fn watch_bind(first_tick: Receiver<()>) -> (BootHooks, Arc<AtomicBool>) {
+            let bound = Arc::new(AtomicBool::new(false));
+            let flag = bound.clone();
+            let hooks = BootHooks {
+                after_bind: Some(Box::new(move |engine_gone| {
+                    flag.store(true, Ordering::SeqCst);
+                    crossbeam_channel::select! {
+                        recv(first_tick) -> _ => {}
+                        recv(engine_gone) -> _ => {}
+                        default(HANG) => {}
+                    }
+                })),
+                ..BootHooks::default()
+            };
+            (hooks, bound)
+        }
+
+        /// Stops `host` on a thread of its own, so a stop that hangs fails the test instead.
+        #[allow(clippy::disallowed_methods)]
+        fn stopping(host: Embedded) -> Receiver<(Result<ExitCode, Diagnostic>, Duration)> {
+            let (done, answer) = bounded(1);
+            std::thread::spawn(move || {
+                let asked = Instant::now();
+                let ended = host.stop_and_wait();
+                let _ = done.send((ended, asked.elapsed()));
+            });
+            answer
+        }
+
+        /// The host gave up on a load, and says so.
+        fn assert_gave_up_booting(ended: Result<ExitCode, Diagnostic>) {
+            let stuck = ended.expect_err("the stop gave up");
+            assert_eq!(stuck.code, code::SIM_THREAD_STUCK);
+            assert!(stuck.message.contains("still booting"), "{}", stuck.message);
+        }
+
+        fn wait_for_the_end(ended: &Receiver<()>) {
+            assert_eq!(
+                ended.recv_timeout(HANG),
+                Err(RecvTimeoutError::Disconnected),
+                "the boot thread did not end"
+            );
+        }
+
+        /// The control for the tests below: nobody stops this host, and it takes the run.
+        #[test]
+        fn the_resuming_game_takes_the_run_when_nothing_stops_it() {
+            for listen in [true, false] {
+                let content = suspended_run(&format!("stop-control-{listen}"));
+                let (game, _, ticked) = resuming();
+                let options = if listen {
+                    listening(BootHooks::default())
+                } else {
+                    StartOptions::default()
+                };
+                let host = host(&content, game, options);
+                for _ in 0..2 {
+                    ticked.recv_timeout(HANG).expect("a tick");
+                }
+                assert_eq!(saved(&content), [], "listen {listen}");
+                assert_eq!(host.stop(), ExitCode::SUCCESS);
+            }
+        }
+
+        fn a_held_boot_fails_the_stop_in_time(options: StartOptions, name: &str) {
+            let content = content_root(name);
+            let (game, release, reached) = held(builder());
+            let host = host(&content, game, options);
+            reached.recv_timeout(HANG).expect("the boot is loading");
+            let ended = host.ended();
+            let answer = stopping(host).recv_timeout(WATCHDOG);
+            drop(release);
+            wait_for_the_end(&ended);
+            let (stopped, took) = answer.expect("stop hung for as long as the load did");
+            eprintln!("{name}: {stopped:?} after {took:?}");
+            assert_gave_up_booting(stopped);
+            assert!(took >= SIM_STOP_GRACE, "gave up early: {took:?}");
+        }
+
+        #[test]
+        fn a_listener_host_stopped_in_a_held_boot_fails_in_time() {
+            a_held_boot_fails_the_stop_in_time(listening(BootHooks::default()), "stop-held-wire");
+        }
+
+        #[test]
+        fn a_host_without_a_listener_stopped_in_a_held_boot_fails_in_time() {
+            a_held_boot_fails_the_stop_in_time(StartOptions::default(), "stop-held-loop");
+        }
+
+        #[test]
+        fn a_stop_that_gives_up_on_a_load_says_what_was_loading() {
+            for (argv, doing) in [
+                (None, Activity::Booting),
+                (Some(["game", "--check-scene"]), Activity::ArgvMode),
+            ] {
+                for listen in [true, false] {
+                    let content = content_root(&format!("stop-doing-{listen}"));
+                    let (game, release, reached) = held(builder());
+                    let mut options = if listen {
+                        listening(BootHooks::default())
+                    } else {
+                        StartOptions::default()
+                    };
+                    options.argv = argv.map(|argv| argv.map(str::to_string).to_vec());
+                    let host = host(&content, game, options);
+                    reached.recv_timeout(HANG).expect("the boot is loading");
+                    host.request_stop();
+                    assert_eq!(host.stopper.signal().activity(), doing, "listen {listen}");
+                    let ended = host.ended();
+                    drop(release);
+                    wait_for_the_end(&ended);
+                }
+            }
+        }
+
+        /// Whether [`join_boot`] sees the end of a thread that is running after `boot` and ends
+        /// `teardown` later.
+        fn joins(
+            boot: Duration,
+            teardown: Duration,
+            limit: Duration,
+            running_limit: Option<Duration>,
+        ) -> bool {
+            let (signal, _receiver) = ludion_engine::live::shutdown_channel();
+            let running = Arc::new(AtomicBool::new(false));
+            let flag = running.clone();
+            let thread = std::thread::spawn(move || {
+                let _ = crossbeam_channel::after(boot).recv();
+                flag.store(true, Ordering::Release);
+                let _ = crossbeam_channel::after(teardown).recv();
+            });
+            join_boot(thread, &running, limit, running_limit, &signal).is_ok()
+        }
+
+        #[test]
+        fn only_a_listener_host_is_given_longer_once_it_runs() {
+            let (listener, _) = stop_pair(&listening(BootHooks::default()));
+            assert_eq!(listener.running_limit(), Some(host::LISTENER_STOP_LIMIT));
+            let (sim, _) = stop_pair(&StartOptions::default());
+            assert_eq!(sim.running_limit(), None);
+        }
+
+        /// The thread outlasts both the first limit and the longer one counted from the call, and
+        /// ends well inside the longer one counted from when it was seen running.
+        #[test]
+        fn a_host_seen_running_while_stop_waits_gets_the_longer_limit_from_then() {
+            let ms = Duration::from_millis;
+            assert!(joins(ms(2000), ms(4500), ms(4000), Some(ms(6000))));
+            assert!(!joins(Duration::ZERO, HANG, ms(300), None));
+        }
+
+        /// A host that has given up on a load, or dropped it, may be replaced by one that records
+        /// to the same path.
+        fn a_given_up_load_leaves_the_recording(listen: bool, dropped: bool) {
+            let content = content_root(&format!("stop-record-{listen}-{dropped}"));
+            let replay = content.join("session.lrp");
+            let recording = |hooks: BootHooks| StartOptions {
+                listen: listen.then(|| "127.0.0.1:0".to_string()),
+                record: Some(replay.clone()),
+                paused: true,
+                hooks,
+                ..StartOptions::default()
+            };
+            let first = host(&content, builder(), recording(BootHooks::default()));
+            step_hash(&first, 3);
+            assert_eq!(first.stop(), ExitCode::SUCCESS);
+            let finished = std::fs::read(&replay).expect("a finished recording");
+
+            let (game, release, reached) = held(builder());
+            let late = host(&content, game, recording(BootHooks::default()));
+            reached.recv_timeout(HANG).expect("the boot is loading");
+            let ended = late.ended();
+            let late = if dropped {
+                drop(late);
+                None
+            } else {
+                late.request_stop();
+                Some(late)
+            };
+            drop(release);
+            wait_for_the_end(&ended);
+            let now = std::fs::read(&replay).expect("the recording is still there");
+            assert!(
+                now == finished,
+                "the recording went from {} to {} bytes",
+                finished.len(),
+                now.len()
+            );
+            if let Some(late) = late {
+                assert_eq!(late.stop(), ExitCode::SUCCESS);
+            }
+        }
+
+        #[test]
+        fn a_load_a_listener_host_was_stopped_in_leaves_the_recording() {
+            a_given_up_load_leaves_the_recording(true, false);
+        }
+
+        #[test]
+        fn a_load_a_host_without_a_listener_was_stopped_in_leaves_the_recording() {
+            a_given_up_load_leaves_the_recording(false, false);
+        }
+
+        #[test]
+        fn a_load_a_listener_host_was_dropped_in_leaves_the_recording() {
+            a_given_up_load_leaves_the_recording(true, true);
+        }
+
+        #[test]
+        fn a_load_a_host_without_a_listener_was_dropped_in_leaves_the_recording() {
+            a_given_up_load_leaves_the_recording(false, true);
+        }
+
+        #[test]
+        fn a_boot_that_ends_while_stop_waits_binds_nothing_and_succeeds() {
+            let content = content_root("stop-released");
+            let (game, release, reached) = held(builder());
+            let (hooks, bound) = watch_bind(unbounded().1);
+            let host = host(&content, game, listening(hooks));
+            reached.recv_timeout(HANG).expect("the boot is loading");
+            host.request_stop();
+            let answer = stopping(host);
+            drop(release);
+            let (stopped, took) = answer.recv_timeout(HANG).expect("stop returns");
+            eprintln!("stop-released: {stopped:?} after {took:?}");
+            assert_eq!(stopped.expect("in time"), ExitCode::SUCCESS);
+            assert!(!bound.load(Ordering::SeqCst), "the listener was bound");
+        }
+
+        /// Stop gives up on a loading host; when the load then ends, nothing runs.
+        fn an_abandoned_load_costs_nothing(listen: bool) {
+            let name = format!("stop-abandoned-{listen}");
+            let content = suspended_run(&name);
+            let before = saved(&content);
+            let (game, ticks, first_tick) = resuming();
+            let (game, release, reached) = held(game);
+            let (hooks, bound) = watch_bind(first_tick);
+            let options = if listen {
+                listening(hooks)
+            } else {
+                StartOptions::default()
+            };
+            let host = host(&content, game, options);
+            reached.recv_timeout(HANG).expect("the boot is loading");
+            let ended = host.ended();
+            let answer = stopping(host).recv_timeout(WATCHDOG);
+            drop(release);
+            wait_for_the_end(&ended);
+            eprintln!(
+                "{name}: {answer:?}, {} ticks, file {}",
+                ticks.load(Ordering::SeqCst),
+                if saved(&content) == before {
+                    "unchanged"
+                } else {
+                    "CHANGED"
+                },
+            );
+            assert_eq!(saved(&content), before, "the suspended run");
+            assert_eq!(ticks.load(Ordering::SeqCst), 0);
+            assert!(!bound.load(Ordering::SeqCst), "the listener was bound");
+            let (stopped, _) = answer.expect("stop hung for as long as the load did");
+            assert_gave_up_booting(stopped);
+        }
+
+        #[test]
+        fn a_load_a_listener_host_was_stopped_in_costs_no_run() {
+            an_abandoned_load_costs_nothing(true);
+        }
+
+        #[test]
+        fn a_load_a_host_without_a_listener_was_stopped_in_costs_no_run() {
+            an_abandoned_load_costs_nothing(false);
+        }
+
+        /// Dropping the host is a stop too, without the wait.
+        fn a_load_dropped_costs_nothing(listen: bool) {
+            let name = format!("stop-dropped-{listen}");
+            let content = suspended_run(&name);
+            let before = saved(&content);
+            let (game, ticks, first_tick) = resuming();
+            let (game, release, reached) = held(game);
+            let (hooks, bound) = watch_bind(first_tick);
+            let options = if listen {
+                listening(hooks)
+            } else {
+                StartOptions::default()
+            };
+            let host = host(&content, game, options);
+            reached.recv_timeout(HANG).expect("the boot is loading");
+            let ended = host.ended();
+            drop(host);
+            drop(release);
+            wait_for_the_end(&ended);
+            eprintln!(
+                "{name}: {} ticks, file {}",
+                ticks.load(Ordering::SeqCst),
+                if saved(&content) == before {
+                    "unchanged"
+                } else {
+                    "CHANGED"
+                },
+            );
+            assert_eq!(saved(&content), before, "the suspended run");
+            assert_eq!(ticks.load(Ordering::SeqCst), 0);
+            assert!(!bound.load(Ordering::SeqCst), "the listener was bound");
+        }
+
+        #[test]
+        fn a_load_a_listener_host_was_dropped_in_costs_no_run() {
+            a_load_dropped_costs_nothing(true);
+        }
+
+        #[test]
+        fn a_load_a_host_without_a_listener_was_dropped_in_costs_no_run() {
+            a_load_dropped_costs_nothing(false);
+        }
+
+        /// The stop arrives after the boot last looked for one and before the sim starts.
+        fn a_stop_just_before_the_sim_starts_costs_nothing(listen: bool, dropped: bool) {
+            let name = format!("stop-late-{listen}-{dropped}");
+            let content = suspended_run(&name);
+            let before = saved(&content);
+            let (game, ticks, first_tick) = resuming();
+            let (mut hooks, _) = watch_bind(first_tick);
+            let (there, reached) = bounded::<()>(1);
+            let (go, gate) = bounded::<()>(0);
+            hooks.before_sim = Some(Box::new(move || {
+                let _ = there.send(());
+                let _ = gate.recv();
+            }));
+            let options = if listen {
+                listening(hooks)
+            } else {
+                StartOptions {
+                    hooks,
+                    ..StartOptions::default()
+                }
+            };
+            let host = host(&content, game, options);
+            reached.recv_timeout(HANG).expect("the boot is loaded");
+            let ended = host.ended();
+            let host = if dropped {
+                drop(host);
+                None
+            } else {
+                host.request_stop();
+                Some(host)
+            };
+            drop(go);
+            wait_for_the_end(&ended);
+            eprintln!(
+                "{name}: {} ticks, file {}",
+                ticks.load(Ordering::SeqCst),
+                if saved(&content) == before {
+                    "unchanged"
+                } else {
+                    "CHANGED"
+                },
+            );
+            assert_eq!(saved(&content), before, "the suspended run");
+            assert_eq!(ticks.load(Ordering::SeqCst), 0);
+            if let Some(host) = host {
+                let (stopped, took) = stopping(host).recv_timeout(HANG).expect("stop returns");
+                eprintln!("{name}: {stopped:?} after {took:?}");
+                assert_eq!(stopped.expect("in time"), ExitCode::SUCCESS);
+            }
+        }
+
+        #[test]
+        fn a_stop_before_a_listener_binds_runs_no_tick() {
+            a_stop_just_before_the_sim_starts_costs_nothing(true, false);
+        }
+
+        #[test]
+        fn a_stop_before_a_sim_loop_starts_runs_no_tick() {
+            a_stop_just_before_the_sim_starts_costs_nothing(false, false);
+        }
+
+        #[test]
+        fn a_drop_before_a_listener_binds_runs_no_tick() {
+            a_stop_just_before_the_sim_starts_costs_nothing(true, true);
+        }
+
+        #[test]
+        fn a_drop_before_a_sim_loop_starts_runs_no_tick() {
+            a_stop_just_before_the_sim_starts_costs_nothing(false, true);
+        }
     }
 }

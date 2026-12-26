@@ -66,7 +66,9 @@ bool ludion_ended(LudionEmbed *handle);
 int32_t ludion_touch(LudionEmbed *handle, uint64_t id, uint32_t phase, float x, float y);
 uint32_t ludion_touch_control_count(LudionEmbed *handle);
 bool ludion_touch_control(LudionEmbed *handle, uint32_t index, LudionTouchControl *out);
-// Consumes the handle; 0 on success.
+// Stops the host, waits for it and consumes the handle: 0 on success, 1 on a failed boot, a fatal
+// render fault, a host that did not end in time, or a NULL handle. A host that did not end in time is
+// given up on: its thread may live on.
 int32_t ludion_stop(LudionEmbed *handle);
 
 #ifdef __cplusplus

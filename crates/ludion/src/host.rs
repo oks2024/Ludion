@@ -298,6 +298,18 @@ fn second_press(pressed: &AtomicBool) -> bool {
 /// which also bounds the boot thread that waits.
 pub(crate) const AUDIO_STOP_GRACE: Duration = Duration::from_secs(2);
 
+/// Slack past a host's own bounded teardown, so its `L4022` report (with the real activity) wins
+/// over a caller that waits for it.
+#[cfg(any(feature = "wire", feature = "window"))]
+pub(crate) const STOP_MARGIN: Duration = Duration::from_secs(2);
+
+/// The longest a running listener host is waited for once asked to stop: the server's shutdown, then
+/// the audio session's end.
+#[cfg(feature = "wire")]
+pub(crate) const LISTENER_STOP_LIMIT: Duration = ludion_server::TEARDOWN_BOUND
+    .saturating_add(AUDIO_STOP_GRACE)
+    .saturating_add(STOP_MARGIN);
+
 /// Wires `engine`'s audio-event sender to a playback sink rooted at `project_root` and returns the
 /// sink. Its session ends by itself once the engine's sender is gone; a stopping host waits for that
 /// (bounded by [`AUDIO_STOP_GRACE`]) before the process can exit.

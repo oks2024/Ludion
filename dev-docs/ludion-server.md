@@ -118,6 +118,9 @@ minted `sub` id straight out of the reply body, never guessing it ahead of time;
 reply is applied by the pump (`apply_unsubscribe`). An unsubscribe naming a sub the connection does
 not own is refused `L3007` before dispatch (`accept_request`), so one client cannot close another's.
 
+A host that may have to stop the sim before the server exists makes the shutdown pair itself and
+binds with `Server::bind_with_shutdown`; the sim may then end ahead of the teardown.
+
 Teardown (`shutdown()` or `Drop`, same code): flip the connections watch, signal the sim thread, wind
 the runtime down with a bounded grace period (`SHUTDOWN_GRACE`, 5 s), join the sim thread with
 `live::join_sim` (at most `SIM_STOP_GRACE`, 5 s), then join the egress pump — by then the sim thread
@@ -126,7 +129,7 @@ join cannot hang. `shutdown()` returns `Some(L4017)` when the sim thread's `join
 panic outside any command or system boundary), and `Some(L4022)` when the sim thread was still busy
 after the grace (a `sim.step` that never ends, a system that loops): the message names what it was
 doing — `run_live` keeps that in an atomic slot carried by the shutdown pair — the thread and the pump are left detached. The hosts exit
-non-zero on either, `Drop` ignores them. A second Ctrl-C exits the process at once. `Embedded::stop` (`ludion devdocs ludion-embedding`) bounds its boot-thread join the same way: `join_sim` over `SIM_STOP_GRACE`, a stuck sim reported `L4022` with a failure exit; the wire host's listener join is unbounded because the server teardown above already is.
+non-zero on either, `Drop` ignores them. A second Ctrl-C exits the process at once. `Embedded::stop` (`ludion devdocs ludion-embedding`) bounds its boot-thread join too, in `join_boot`: `SIM_STOP_GRACE` while loading, and for a listener host `LISTENER_STOP_LIMIT` (past the teardown above) once it is running; a host still busy is reported `L4022` with a failure exit.
 
 A new socket has one `HANDSHAKE_TIMEOUT` (10 s) for the WebSocket upgrade and the `Hello`; both are
 selected against the shutdown watch, so a silent socket neither outlives the deadline nor holds

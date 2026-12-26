@@ -207,6 +207,29 @@ impl ShutdownSignal {
 /// The receiving half of a [`ShutdownSignal`], handed to [`run_live`].
 pub struct ShutdownReceiver(Receiver<()>, Arc<AtomicU32>);
 
+impl ShutdownReceiver {
+    /// Whether a stop has been signalled. The signal stays for [`run_live`] to take.
+    pub fn is_signalled(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// Reports a boot that ends without reaching [`run_live`] as winding down.
+    pub fn set_stopping(&self) {
+        self.1.store(ACTIVITY_STOPPING, Ordering::Relaxed);
+    }
+
+    /// Reports the boot, not yet in [`run_live`], as running a mode from the host's arguments
+    /// rather than loading.
+    pub fn set_argv_mode(&self, running: bool) {
+        let activity = if running {
+            ACTIVITY_ARGV_MODE
+        } else {
+            ACTIVITY_BOOTING
+        };
+        self.1.store(activity, Ordering::Relaxed);
+    }
+}
+
 /// Creates a linked [`ShutdownSignal`] / [`ShutdownReceiver`] pair for a [`run_live`] loop.
 pub fn shutdown_channel() -> (ShutdownSignal, ShutdownReceiver) {
     let (tx, rx) = crossbeam_channel::bounded(1);
@@ -222,8 +245,9 @@ const ACTIVITY_TICK: u32 = 1;
 const ACTIVITY_EMIT: u32 = 2;
 const ACTIVITY_BOOTING: u32 = 3;
 const ACTIVITY_STOPPING: u32 = 4;
+const ACTIVITY_ARGV_MODE: u32 = 5;
 /// A running command is `ACTIVITY_COMMAND + i`, `i` its index in [`Command::METHODS`].
-const ACTIVITY_COMMAND: u32 = 5;
+const ACTIVITY_COMMAND: u32 = 6;
 
 /// What the sim loop is in the middle of. The loop looks at the shutdown signal only between these
 /// steps, so the one it is in is what a stuck stop is waiting on.
@@ -241,6 +265,8 @@ pub enum Activity {
     Booting,
     /// After the loop returned: dropping the engine, flushing a recording, releasing the GPU.
     Stopping,
+    /// Before the loop starts, running a mode the host's arguments name (a replay, a check).
+    ArgvMode,
 }
 
 impl Activity {
@@ -251,6 +277,7 @@ impl Activity {
             ACTIVITY_EMIT => Activity::Emit,
             ACTIVITY_BOOTING => Activity::Booting,
             ACTIVITY_STOPPING => Activity::Stopping,
+            ACTIVITY_ARGV_MODE => Activity::ArgvMode,
             n => Command::METHODS
                 .get((n - ACTIVITY_COMMAND) as usize)
                 .map_or(Activity::Idle, |method| Activity::Command(method)),
@@ -597,9 +624,10 @@ pub fn sim_thread_stuck(activity: Activity, grace: Duration) -> Diagnostic {
             "still winding down after its last step (dropping the engine, flushing a recording, releasing the GPU)"
                 .to_string()
         }
+        Activity::ArgvMode => "still running a replay or another mode from the arguments".to_string(),
     };
     let help = match activity {
-        Activity::Booting | Activity::Stopping => {
+        Activity::Booting | Activity::Stopping | Activity::ArgvMode => {
             "the stop is slow, not wedged: a big scene or a recording flush can outlast the grace; the host exits without waiting and an armed recording may be incomplete (`ludion explain L4022`)"
         }
         _ => {

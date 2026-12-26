@@ -14988,9 +14988,10 @@ Fix: re-run the capture with `--perfetto` set, so the report carries its samples
 The host asked the sim thread to stop and it was still busy after the grace period (5 seconds). The
 message names what it was doing: running a command (a huge `sim.step` is the usual one), running a
 sim tick, or rendering a frame. The sim loop only looks at the stop request between those steps, so
-one that never returns holds the thread for good. Two other answers mean a slow stop, not a wedged
-sim: still booting (loading the scene, building the renderer), or still winding down after its last
-step (dropping the engine, flushing a recording, releasing the GPU).
+one that never returns holds the thread for good. Three other answers mean a slow stop, not a wedged
+sim: still booting (loading the scene, building the renderer), still running a replay or another mode
+from the arguments, or still winding down after its last step (dropping the engine, flushing a
+recording, releasing the GPU). A host with a listener is given longer for its teardown.
 
 The host does not wait for it: it leaves the thread detached and exits non-zero, because waiting
 would hang the process on a world nobody can reach any more. A recording that was armed is

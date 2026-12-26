@@ -99,8 +99,8 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::egress::{Egress, EgressChannels, EgressFrame};
 use ludion_engine::live::{
-    SIM_STOP_GRACE, ShutdownSignal, StampedCommand, join_sim, run_live, shutdown_channel,
-    sim_thread_panicked,
+    SIM_STOP_GRACE, ShutdownReceiver, ShutdownSignal, StampedCommand, join_sim, run_live,
+    shutdown_channel, sim_thread_panicked,
 };
 use ludion_engine::{ENGINE_VERSION, Engine};
 use ludion_protocol::command::AssetReloadParams;
@@ -165,9 +165,35 @@ impl Server {
     /// # Errors
     /// - `L3009` if the address cannot be resolved, the tokio runtime cannot be built, or the TCP
     ///   listener cannot bind (the message names the underlying cause).
-    pub fn bind(
+    pub fn bind(engine: Engine, addr: impl std::net::ToSocketAddrs) -> Result<Server, Diagnostic> {
+        Server::bind_with_shutdown(engine, addr, shutdown_channel())
+    }
+
+    /// [`bind`](Server::bind) with the sim thread's shutdown pair made by the host, which keeps a
+    /// clone of the signal: a stop signalled before the loop's first tick is seen ahead of it. The
+    /// sim may end first; [`shutdown`](Server::shutdown) is then as graceful as ever.
+    ///
+    /// # Errors
+    /// As [`bind`](Server::bind).
+    ///
+    /// # Example
+    /// ```no_run
+    /// use ludion_engine::{Engine, live::shutdown_channel};
+    /// use ludion_server::Server;
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
+    ///
+    /// let (stop, receiver) = shutdown_channel();
+    /// let server = Server::bind_with_shutdown(engine, "127.0.0.1:0", (stop.clone(), receiver))
+    ///     .unwrap();
+    /// stop.signal(); // the sim loop returns
+    /// server.shutdown();
+    /// ```
+    pub fn bind_with_shutdown(
         mut engine: Engine,
         addr: impl std::net::ToSocketAddrs,
+        (sim_shutdown, sim_shutdown_rx): (ShutdownSignal, ShutdownReceiver),
     ) -> Result<Server, Diagnostic> {
         let addr = addr
             .to_socket_addrs()
@@ -191,9 +217,8 @@ impl Server {
             .local_addr()
             .map_err(|e| startup_error(format!("could not read the bound address: {e}")))?;
 
-        // The intake queue (many producers → one sim-thread consumer) and the two shutdown seams.
+        // The intake queue (many producers → one sim-thread consumer) and the connections' shutdown.
         let (intake_tx, intake_rx) = crossbeam_channel::unbounded::<StampedCommand>();
-        let (sim_shutdown, sim_shutdown_rx) = shutdown_channel();
         let (connections_shutdown, connections_shutdown_rx) = watch::channel(false);
 
         // The wire-shutdown wake: an `engine.shutdown` command dispatched on the sim thread trips this
