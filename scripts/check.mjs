@@ -592,7 +592,7 @@ const tauriFmtStep    = { name: 'tauri-fmt',    cmd: 'cargo', args: ['fmt', ...T
 const tauriClippyStep = { name: 'tauri-clippy', cmd: 'cargo', args: ['clippy', ...TAURI_MANIFEST, '--all-targets', '--all-features', '--', '-D', 'warnings'], log: 'tauri-clippy.log' };
 const tauriTestStep   = { name: 'tauri-test',   cmd: 'cargo', args: ['test', ...TAURI_MANIFEST], log: 'tauri-test.log' };
 
-// The fuzz crate, fmt + clippy + its unit test (every document kind has a fuzz arm). `fuzz/` is a detached workspace with its own lock and target dir and
+// The fuzz crate, fmt + clippy + its unit tests (among them a short fixed run of every target). `fuzz/` is a detached workspace with its own lock and target dir and
 // a nightly pin in its own toolchain file; run from the root, `--manifest-path` leaves rustup on the
 // root's stable pin, so this lints the targets without a nightly or a sanitizer runtime (clippy
 // subsumes a plain check). Running the fuzzers stays scheduled (ci/scripts/fuzz.*). Mirrors the

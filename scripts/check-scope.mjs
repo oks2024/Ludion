@@ -81,8 +81,19 @@ function scenesAt(root, rel) {
   return rel.endsWith('.yaml') && !/^kind\s*:/m.test(readFileSync(abs, 'utf8')) ? [rel] : [];
 }
 
+// The files of other folders that `fuzz/src/*.rs` compiles with `#[path = "…"]`, repo-relative. A
+// commented-out attribute does not start its line, so it is not read.
+export function fuzzPathFiles(repoRoot) {
+  const folder = path.join(repoRoot, 'fuzz', 'src');
+  return readdirSync(folder)
+    .filter((name) => name.endsWith('.rs'))
+    .flatMap((name) => [...readFileSync(path.join(folder, name), 'utf8').matchAll(/^[ \t]*#\[path\s*=\s*"([^"]+)"\]/gm)])
+    .map((m) => path.posix.join('fuzz/src', m[1]))
+    .filter((file) => !file.startsWith('fuzz/'));
+}
+
 // The root workspace's members, read from `cargo metadata` (no build, no build lock), and the root
-// crates the detached fuzz workspace depends on by path.
+// crates the detached fuzz workspace depends on by path or compiles files of.
 export function loadWorkspace(repoRoot) {
   const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 << 20 }));
   const members = meta.packages.map((p) => ({
@@ -93,13 +104,13 @@ export function loadWorkspace(repoRoot) {
   }));
   const fuzzToml = readFileSync(path.join(repoRoot, 'fuzz', 'Cargo.toml'), 'utf8');
   const fuzzDeps = [...fuzzToml.matchAll(/^([\w-]+)\s*=\s*\{[^}]*path\s*=\s*"\.\.\/crates\//gm)].map((m) => m[1]);
-  return { members, fuzzDeps };
+  return { members, fuzzDeps, fuzzFiles: fuzzPathFiles(repoRoot) };
 }
 
 // Classifies repo-relative, `/`-separated paths. Returns the selection, or `{ error }` naming a path
 // whose reach is the whole workspace (a manifest, the lockfile, toolchain or lint config, vendored
 // crates) or that no rule claims — either needs the default suite.
-export function classify(paths, { members, fuzzDeps }, { deps = false, root = REPO_ROOT } = {}) {
+export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = false, root = REPO_ROOT } = {}) {
   const s = {
     packages: new Set(), vigil: false, vigilNode: false, tauri: false, fuzz: false,
     frontend: false, schema: false, scripts: false, drift: false, docs: false,
@@ -122,6 +133,8 @@ export function classify(paths, { members, fuzzDeps }, { deps = false, root = RE
     if (under('editor/app')) { s.frontend = true; continue; }
     if (under('editor/protocol')) { s.schema = true; continue; }
     if (under('fuzz')) { s.fuzz = true; continue; }
+    // A file the fuzz crate compiles, or a folder that holds one; its crate is selected below.
+    if (fuzzFiles.some((file) => file === p || file.startsWith(p + '/'))) s.fuzz = true;
     if (under('scripts') || under('ci/scripts') || under('.github')) {
       s.scripts = true;
       if (/drift|import-sync|ludion-bin/.test(p)) s.drift = true;
@@ -153,7 +166,8 @@ export function classify(paths, { members, fuzzDeps }, { deps = false, root = RE
       }
     }
     if (s.packages.has('ludion')) s.vigil = true;
-    if (fuzzDeps.some((d) => s.packages.has(d))) s.fuzz = true;
+    const compiled = members.filter((m) => fuzzFiles.some((file) => file.startsWith(m.dir + '/'))).map((m) => m.name);
+    if ([...fuzzDeps, ...compiled].some((d) => s.packages.has(d))) s.fuzz = true;
   }
   if (s.packages.has('ludion-protocol')) s.schema = true;
   const libs = members.filter((m) => m.lib && s.packages.has(m.name)).map((m) => m.name);

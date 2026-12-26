@@ -1,0 +1,8 @@
+{"method":"scene.load","params":{"path":"main.scene.yaml"}}
+{"method":"query.entities","params":{}}
+{"method":"component.set","params":{"entity":{"index":0,"generation":0},"component":"Transform","value":{"translation":[1.0,0.0,0.0]}}}
+{"method":"entity.spawn","params":{"components":{"Transform":{"translation":[0.0,2.0,0.0]}}}}
+{"method":"prefab.spawn","params":{"path":"crate.prefab.yaml"}}
+{"method":"sim.step","params":{"ticks":2,"hash":true}}
+{"method":"render.bounds","params":{}}
+{"method":"engine.snapshot"}

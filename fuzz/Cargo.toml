@@ -31,6 +31,12 @@ ludion-assets = { path = "../crates/ludion-assets" }
 ludion-engine = { path = "../crates/ludion-engine" }
 ludion-import = { path = "../crates/ludion-import" }
 ludion-font = { path = "../crates/ludion-font", features = ["bake"] }
+ludion-client = { path = "../crates/ludion-client" }
+# What the sources compiled by path use, in the workspace's versions.
+lewton = "0.10"
+ogg = "0.8"
+qoi = "0.4"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"
@@ -118,3 +124,89 @@ path = "fuzz_targets/font_bake.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ogg_stream"
+path = "fuzz_targets/ogg_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ktx2_read"
+path = "fuzz_targets/ktx2_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cube_lut"
+path = "fuzz_targets/cube_lut.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "viewer_frame"
+path = "fuzz_targets/viewer_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "commands"
+path = "fuzz_targets/commands.rs"
+test = false
+doc = false
+bench = false
+
+# The third-party code the short run of every target spends its time in. The `ludion-*` crates stay
+# unoptimized: they are path dependencies, so an engine edit would rebuild each one optimized.
+[profile.dev.package.zstd]
+opt-level = 1
+[profile.dev.package.zstd-sys]
+opt-level = 1
+[profile.dev.package.zstd-safe]
+opt-level = 1
+[profile.dev.package.lz4_flex]
+opt-level = 1
+[profile.dev.package.miniz_oxide]
+opt-level = 1
+[profile.dev.package.fdeflate]
+opt-level = 1
+[profile.dev.package.png]
+opt-level = 1
+[profile.dev.package.crc32fast]
+opt-level = 1
+[profile.dev.package.simd-adler32]
+opt-level = 1
+[profile.dev.package.serde]
+opt-level = 1
+[profile.dev.package.serde_json]
+opt-level = 1
+[profile.dev.package.memchr]
+opt-level = 1
+[profile.dev.package.ryu]
+opt-level = 1
+[profile.dev.package.itoa]
+opt-level = 1
+[profile.dev.package.gltf]
+opt-level = 1
+[profile.dev.package.gltf-json]
+opt-level = 1
+[profile.dev.package.lewton]
+opt-level = 1
+[profile.dev.package.ogg]
+opt-level = 1
+[profile.dev.package.qoi]
+opt-level = 1
+[profile.dev.package.skrifa]
+opt-level = 1
+[profile.dev.package.read-fonts]
+opt-level = 1
+[profile.dev.package.font-types]
+opt-level = 1
+[profile.dev.package.harfrust]
+opt-level = 1
+[profile.dev.package.nalgebra]
+opt-level = 1

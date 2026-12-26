@@ -1429,4 +1429,140 @@ mod tests {
         assert!(lines[0].contains("pruned 3 (3.0 MB)"), "{lines:?}");
         assert!(lines[1].contains("5.00 GiB") && lines[1].contains("4 GiB cap"));
     }
+
+    /// One triangle, so that hundreds of syncs stay quick.
+    const TRIANGLE: &str = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"tri","mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]}"#;
+
+    /// `record` with one thing wrong, the same for the same `seed`. `elsewhere` is a folder to name
+    /// by its full path; it lies in the test's scratch folder, as every name here does.
+    fn damage(record: &serde_json::Value, seed: u64, elsewhere: &Path) -> Vec<u8> {
+        use serde_json::{Value, json};
+        /// Entry names that reach, or look like they reach, past the folder.
+        const NAMES: [&str; 10] = [
+            "..",
+            ".",
+            "",
+            "../..",
+            "../made",
+            "a/../../made",
+            "made",
+            "A",
+            "a.",
+            "a ",
+        ];
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut record = record.clone();
+        let mut text = record.to_string().into_bytes();
+        match below(5) {
+            0 => {
+                text.truncate(below(text.len()));
+                return text;
+            }
+            1 => {
+                for _ in 0..1 + below(4) {
+                    let at = below(text.len());
+                    text[at] = below(256) as u8;
+                }
+                return text;
+            }
+            2 => {
+                let entries = record["entries"].as_object_mut().expect("entries");
+                let entry = entries.values().next().cloned().unwrap_or(json!({}));
+                let name = match below(NAMES.len() + 1) {
+                    n if n < NAMES.len() => NAMES[n].to_string(),
+                    _ => elsewhere.display().to_string(),
+                };
+                entries.insert(name, entry);
+            }
+            3 => record["importer"] = json!("another"),
+            _ => {
+                // One field of one entry, or the entry itself, becomes something else.
+                let stem = ["a", "b"][below(2)];
+                let other = [
+                    Value::Null,
+                    json!(-1),
+                    json!(""),
+                    json!([]),
+                    json!(["../../beside.txt"]),
+                    json!(["../made/by-hand.txt"]),
+                    json!({}),
+                ];
+                let value = other[below(other.len())].clone();
+                let field = ["source", "hash", "outputs", "fingerprint", ""][below(5)];
+                if field.is_empty() {
+                    record["entries"][stem] = value;
+                } else {
+                    record["entries"][stem][field] = value;
+                }
+                if below(2) == 0 {
+                    record["importer"] = json!("another");
+                }
+            }
+        }
+        record.to_string().into_bytes()
+    }
+
+    #[test]
+    fn a_damaged_record_never_removes_a_file_outside_the_derived_tree() {
+        // In the build folder. The deepest a name above climbs is `project`, inside `root`.
+        let binary = std::env::current_exe().unwrap();
+        let root = binary
+            .parent()
+            .unwrap()
+            .join(format!("ludion-sync-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("project");
+        for kit in ["a", "b"] {
+            let export = project.join("kits").join(kit);
+            std::fs::create_dir_all(&export).unwrap();
+            std::fs::write(export.join(format!("{kit}.gltf")), TRIANGLE).unwrap();
+        }
+        std::fs::write(
+            project.join("ludion.toml"),
+            "name = \"probe\"\ndefault_scene = \"scenes/main.yaml\"\n\n[[import]]\nfrom = \"kits/*/*.gltf\"\nto = \"assets/derived\"\n",
+        )
+        .unwrap();
+        let planted = [
+            root.join("outside.txt"),
+            project.join("beside.txt"),
+            project.join("assets/beside.txt"),
+            project.join("assets/made/by-hand.txt"),
+        ];
+        for path in &planted {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "planted").unwrap();
+        }
+        let cook = CookRequest::default();
+        ensure_fresh(&project, &cook).expect("the sound project syncs");
+        let record_path = project.join("assets/derived").join(RECORD_FILE);
+        let sound: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+
+        let mut accepted = 0;
+        for iteration in 0..500 {
+            let damaged = damage(&sound, iteration, &project.join("assets/made"));
+            std::fs::write(&record_path, &damaged).unwrap();
+            let synced = std::panic::catch_unwind(|| ensure_fresh(&project, &cook).is_ok());
+            let text = String::from_utf8_lossy(&damaged);
+            let synced = synced.unwrap_or_else(|_| panic!("record {iteration} panics: {text}"));
+            accepted += usize::from(synced);
+            for path in &planted {
+                let kept = std::fs::read(path).is_ok_and(|bytes| bytes == b"planted");
+                assert!(kept, "record {iteration} took {}: {text}", path.display());
+            }
+        }
+        // Some records have to get past the reader, or nothing was tried.
+        assert!(
+            accepted >= 50,
+            "only {accepted} damaged records were synced"
+        );
+        println!("{accepted} of 500 damaged records synced");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

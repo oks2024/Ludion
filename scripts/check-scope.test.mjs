@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DOCS_TESTS, UNLOADABLE_SCENES, classify, sceneVerdict, testSelection } from './check-scope.mjs';
+import { DOCS_TESTS, UNLOADABLE_SCENES, classify, fuzzPathFiles, sceneVerdict, testSelection } from './check-scope.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -37,6 +37,54 @@ test('--deps adds every dependent, vigil through the facade and fuzz through its
   assert.equal(s.fuzz, true);
   assert.equal(s.mobile, true);
   assert.equal(s.schema, true);
+});
+
+// `ludion-audio` gives the fuzz crate one file by `#[path]`, and is no path dependency of it.
+const AUDIO = {
+  members: [
+    ...WS.members,
+    { name: 'ludion-audio', dir: 'crates/ludion-audio', lib: true, deps: ['ludion-scene'] },
+  ],
+  fuzzDeps: WS.fuzzDeps,
+  fuzzFiles: ['crates/ludion-audio/src/ogg_stream.rs'],
+};
+
+test('a file the fuzz crate compiles, or a folder that holds one, selects the fuzz lane', () => {
+  for (const p of ['crates/ludion-audio/src/ogg_stream.rs', 'crates/ludion-audio/src', 'crates/ludion-audio']) {
+    for (const deps of [false, true]) {
+      const s = classify([p], AUDIO, { deps });
+      assert.equal(s.fuzz, true, `${p}, deps ${deps}`);
+      assert.deepEqual(s.packages, ['ludion-audio']);
+    }
+  }
+});
+
+test('--deps takes the crate of such a file for a fuzz dependency', () => {
+  assert.equal(classify(['crates/ludion-scene'], AUDIO, { deps: true }).fuzz, true);
+  assert.equal(classify(['crates/ludion-scene'], AUDIO).fuzz, false);
+});
+
+test('another file of that crate does not select the fuzz lane without --deps', () => {
+  assert.equal(classify(['crates/ludion-audio/src/lib.rs'], AUDIO).fuzz, false);
+});
+
+test('the fuzz sources name the files of other crates they compile', () => {
+  const files = fuzzPathFiles(ROOT);
+  for (const crate of ['ludion-audio', 'ludion-window']) {
+    assert.ok(files.some((f) => f.startsWith(`crates/${crate}/src/`)), `${crate}: ${files}`);
+  }
+  for (const file of files) assert.ok(existsSync(path.join(ROOT, file)), file);
+});
+
+test('a commented-out path attribute is not read', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'check-scope-'));
+  mkdirSync(path.join(root, 'fuzz', 'src'), { recursive: true });
+  writeFileSync(
+    path.join(root, 'fuzz', 'src', 'lib.rs'),
+    '// #[path = "../../crates/a/src/x.rs"]\n/// #[path = "../../crates/b/src/x.rs"]\n#[path = "../../crates/c/src/x.rs"]\nmod x;\n',
+  );
+  assert.deepEqual(fuzzPathFiles(root), ['crates/c/src/x.rs']);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('a crate selects the workspace check for its dependents; prose and docs do not', () => {

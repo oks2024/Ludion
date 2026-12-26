@@ -5,4 +5,6 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| ludion_fuzz::replay_reader(data));
+fuzz_target!(|data: &[u8]| {
+    ludion_fuzz::replay_reader(data);
+});

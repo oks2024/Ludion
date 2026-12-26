@@ -7,7 +7,7 @@ Coverage-guided fuzzing of the engine's parsers, quarantined from the workspace'
 (the channel is pinned there for reproducibility, the only copy). Fuzz targets ship nothing, produce no
 goldens/hashes, and run only in a scheduled bounded CI job, so the two toolchains never meet.
 
-## The eleven targets
+## The targets
 
 Each is a thin `fuzz_targets/*.rs` wrapper over a shared body in `src/lib.rs` (`ludion_fuzz::*`),
 so the coverage-guided path and the fallback driver run identical code.
@@ -22,15 +22,20 @@ so the coverage-guided path and the fallback driver run identical code.
 | `kind_roundtrip`        | every `ludion_scene::KINDS` checker, plus each kind's `check_*`/`emit_*` pair (prefabs with the built-in registry) | never panics; canonical output re-checks as the same document, up to the sorting its writer does, and re-emits byte-identical; a `KINDS` row with no fuzz arm fails on the first input |
 | `png_decode`            | `ludion_assets::decode_png`                          | never panics; an `Ok` image is `width × height` RGBA8 |
 | `wav_decode`            | `ludion_assets::decode_wav`                          | never panics |
-| `restore_snapshot`      | `Command::EngineRestore` on a fresh `Engine` (project root nonexistent) | never panics; the snapshot of a restored state restores into a second engine with the same `WorldHash`, then and ten ticks later |
+| `restore_snapshot`      | `Command::EngineRestore` on a fresh `Engine` (project root nonexistent) | never panics, no system panics; the snapshot of a restored state restores into a second engine with the same `WorldHash` and the same snapshot, then and ten ticks later. Both engines failing alike passes, unless a system panicked |
 | `gltf_import`           | `ludion_import::import` (`ExternalFiles::Refused`), without levels and with generated ones | never panics; touches no file; no level is empty unless its base is |
 | `font_bake`             | `ludion_font::bake::bake` (an SDF and a bitmap source over the bytes) | never panics; `Err` is fine |
+| `ogg_stream`            | the music reader of `ludion-audio` (compiled by path), page checksums repaired, 200 packets | never panics |
+| `ktx2_read`             | `ludion_assets::cooked::{read_ktx2, read_probe_cube}` | never panics; an image or cube it takes has whole levels |
+| `cube_lut`              | `ludion_assets::cube::parse_cube`                    | never panics; a table it takes is complete |
+| `viewer_frame`          | the frame decoder of `ludion-window` (compiled by path): an LFR1 header and a QOI, LZ4 or raw payload | never panics; a decoded frame is `width × height` RGBA8 |
+| `commands`              | `Engine::execute` on up to 20 `Command`s, one JSON object a line, in a scratch project; GPU, file-writing and engine-ending commands are left out by name | never panics, no system panics; writes no file |
 
 Seed corpora are under `corpus/<target>/` (real scene files, valid envelope JSON, hand-built valid
 LFR1 headers, the committed `games/breakout/run.lrp` and a recording that restores checkpoints, one
 document per checked kind, a scene with every top-level key, small PNG/WAV/glTF files (among them
 animated, skinned and refused ones), the committed Silkscreen face and its truncations, two real engine
-snapshots). Minimized crash reproducers, when found, are
+snapshots, small Ogg, KTX2, `.cube` and frame files, and command lists). Minimized crash reproducers, when found, are
 committed under `findings/<target>/`.
 
 ## Running (coverage-guided — libFuzzer)
@@ -44,7 +49,7 @@ cd fuzz && cargo fuzz run scene_parse -- -max_total_time=300
 
 The scheduled CI job (`ci/scripts/fuzz.{ps1,sh}`, run nightly by the private TeamCity configs) runs every target `cargo fuzz list` prints with a time budget.
 
-Every push lints this crate and runs its unit tests (every checked document kind has a `kind_roundtrip` arm and a seed it accepts, among others) on the stable pin: `cargo clippy` and `cargo test --lib` with `--manifest-path fuzz/Cargo.toml --locked`, run from the repository root so the root's toolchain applies (`scripts/check.mjs` `fuzz-fmt`, `fuzz-clippy` and `fuzz-test`, the `fuzz` steps in `ci.yml`); never `cd fuzz` for it.
+`scripts/check.mjs` (run by CI on demand) lints this crate and runs its unit tests, among them a short run of every target (2,000 inputs of fixed seeds, fewer for the three slow ones; a failing input stays at `fuzz/target/debug/fuzz-inputs/<target>.bin`) on the stable pin: `cargo clippy` and `cargo test --lib` with `--manifest-path fuzz/Cargo.toml --locked`, run from the repository root so the root's toolchain applies (`scripts/check.mjs` `fuzz-fmt`, `fuzz-clippy` and `fuzz-test`, the `fuzz` steps in `ci.yml`); never `cd fuzz` for it.
 
 ### Windows note (why the fallback driver exists)
 
@@ -70,6 +75,14 @@ cargo build --release --bin mutation_driver
 ./target/release/mutation_driver 5000000   # iterations per target (default 2_000_000)
 ./target/release/mutation_driver 2000 gltf_import <folder>   # one target, findings in <folder>
 ```
+
+## The inputs of the deterministic runs
+
+The driver and the short run draw the same inputs from `src/mutate.rs`: byte mutations of the seeds,
+taken in name order. For the targets with JSON seeds (`restore_snapshot`, `gltf_import`, `commands`)
+every second round changes values inside the parsed document instead, so that more inputs get past the
+first parse. The short run leaves `physics.json` out of `restore_snapshot`: a damaged physics block can
+ask for terabytes and abort the process.
 
 ## When a finding appears
 

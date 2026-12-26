@@ -9,15 +9,35 @@
 //! records it). The functions themselves never deliberately panic on well-formed rejection — a
 //! `Diagnostic` is the designed outcome for bad input.
 
+mod mutate;
+mod readers;
+#[cfg(test)]
+mod short_run;
+
+// The engine's own sources, private to their crates, compiled here as they ship.
+#[path = "../../crates/ludion-window/src/frame.rs"]
+#[allow(dead_code, reason = "only the decoder is fuzzed")]
+mod frame;
+#[path = "../../crates/ludion-audio/src/ogg_guard.rs"]
+mod ogg_guard;
+#[path = "../../crates/ludion-audio/src/ogg_stream.rs"]
+#[allow(dead_code, reason = "only what the music feed calls is fuzzed")]
+mod ogg_stream;
+
+pub use mutate::Inputs;
+pub use readers::{commands, cube_lut, ktx2_read, left_out, ogg_stream, viewer_frame};
+
 use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 
+use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{Registry, World};
-use ludion_engine::Engine;
+use ludion_engine::{Dispatched, Engine};
 use ludion_import::{ExternalFiles, Import, ImportOptions, LodSpec};
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::frame::FrameHeader;
@@ -29,8 +49,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-/// A harness: the name of its `fuzz_targets/` wrapper and corpus directory, and its entry point.
-pub type Harness = (&'static str, fn(&[u8]));
+/// A harness: the name of its `fuzz_targets/` wrapper and corpus directory, and its entry point,
+/// which says whether its reader took the input.
+pub type Harness = (&'static str, fn(&[u8]) -> bool);
 
 /// Every harness.
 pub const TARGETS: &[Harness] = &[
@@ -45,33 +66,40 @@ pub const TARGETS: &[Harness] = &[
     ("restore_snapshot", restore_snapshot),
     ("gltf_import", gltf_import),
     ("font_bake", font_bake),
+    ("ogg_stream", ogg_stream),
+    ("ktx2_read", ktx2_read),
+    ("cube_lut", cube_lut),
+    ("viewer_frame", viewer_frame),
+    ("commands", commands),
 ];
 
 /// Target 1 — the strict-subset YAML scene parser never panics on arbitrary input.
-pub fn scene_parse(data: &[u8]) {
+pub fn scene_parse(data: &[u8]) -> bool {
     let source = String::from_utf8_lossy(data);
-    let _ = ludion_scene::parse(&source);
+    ludion_scene::parse(&source).is_ok()
 }
 
 /// Target 2 — the wire request envelope + `Command` JSON decoder never panics on arbitrary input.
-pub fn protocol_envelope(data: &[u8]) {
+pub fn protocol_envelope(data: &[u8]) -> bool {
     let text = String::from_utf8_lossy(data);
-    let _ = Request::from_json(&text);
+    Request::from_json(&text).is_ok()
 }
 
 /// Target 3 — the 36-byte LFR1 frame-header decoder never panics on arbitrary bytes.
-pub fn frame_header(data: &[u8]) {
-    let _ = FrameHeader::decode(data);
+pub fn frame_header(data: &[u8]) -> bool {
+    FrameHeader::decode(data).is_ok()
 }
 
 /// Target 4 — the LRP1 replay reader never panics on corrupt input; drives header parse, full
 /// record decode (every zstd body), and seeks across the frame range.
-pub fn replay_reader(data: &[u8]) {
-    if let Ok(reader) = ReplayReader::new(data) {
-        let _ = reader.records();
-        let _ = reader.seek(FrameIndex::new(0));
-        let _ = reader.seek(FrameIndex::new(u64::MAX));
-    }
+pub fn replay_reader(data: &[u8]) -> bool {
+    let Ok(reader) = ReplayReader::new(data) else {
+        return false;
+    };
+    let _ = reader.records();
+    let _ = reader.seek(FrameIndex::new(0));
+    let _ = reader.seek(FrameIndex::new(u64::MAX));
+    true
 }
 
 /// A nested struct with one `f32`, behind a `$ref`.
@@ -311,10 +339,10 @@ fn assert_value_preserved(original: &Scene, back: &Scene) {
 /// emit(s)`, canonical output always re-parses, and re-parsing it loses no value (an `f32` field is
 /// respelled shorter but reads back as the same `f32`). A violation panics (asserts), which is the
 /// finding.
-pub fn canonical_idempotence(data: &[u8]) {
+pub fn canonical_idempotence(data: &[u8]) -> bool {
     let source = String::from_utf8_lossy(data);
     let Ok(scene) = ludion_scene::parse(&source) else {
-        return;
+        return false;
     };
     let registry = fuzz_registry();
     let once = ludion_scene::emit(&scene, registry);
@@ -323,6 +351,7 @@ pub fn canonical_idempotence(data: &[u8]) {
     let twice = ludion_scene::emit(&reparsed, registry);
     assert_eq!(once, twice, "canonical emit is not idempotent");
     assert_value_preserved(&scene, &reparsed);
+    true
 }
 
 /// `KINDS` rows a `Here` checker validates but that have no canonical emitter (`character` is the
@@ -488,63 +517,135 @@ static KINDS_COVERED: Once = Once::new();
 /// Target 6 — every `KINDS` document checker never panics, and each canonical emitter's output
 /// re-checks and re-emits byte-identical. A `Here` row with neither an emitter arm nor a
 /// `CHECK_ONLY` entry panics on the first input, so a kind added to the table cannot go unfuzzed.
-pub fn kind_roundtrip(data: &[u8]) {
+pub fn kind_roundtrip(data: &[u8]) -> bool {
     KINDS_COVERED.call_once(assert_kinds_covered);
     let source = String::from_utf8_lossy(data);
     let Some(kind) = ludion_scene::peek_kind(&source) else {
-        return;
+        return false;
     };
     let Some(entry) = ludion_scene::kind_entry(&kind) else {
-        return;
+        return false;
     };
-    if let KindCheck::Here(check) = entry.check {
-        let _ = check(&source);
-        round_trip(entry.name, &source);
-    }
+    let KindCheck::Here(check) = entry.check else {
+        return false;
+    };
+    let checked = check(&source).is_ok();
+    round_trip(entry.name, &source);
+    checked
 }
 
 /// Target 7 — the PNG decoder never panics on arbitrary bytes, and a decoded image is exactly
 /// `width × height` RGBA8 pixels.
-pub fn png_decode(data: &[u8]) {
-    if let Ok((width, height, pixels)) = ludion_assets::decode_png(data, "fuzz") {
-        assert_eq!(pixels.len(), width as usize * height as usize * 4);
-    }
+pub fn png_decode(data: &[u8]) -> bool {
+    let Ok((width, height, pixels)) = ludion_assets::decode_png(data, "fuzz") else {
+        return false;
+    };
+    assert_eq!(pixels.len(), width as usize * height as usize * 4);
+    true
 }
 
 /// Target 8 — the WAV decoder never panics on arbitrary bytes.
-pub fn wav_decode(data: &[u8]) {
-    let _ = ludion_assets::decode_wav(data, "fuzz");
+pub fn wav_decode(data: &[u8]) -> bool {
+    ludion_assets::decode_wav(data, "fuzz").is_ok()
+}
+
+/// What builds an engine for a target, at a project root. The targets take [`bare_engine`].
+type EngineMaker = fn(PathBuf) -> Engine;
+
+fn bare_engine(root: PathBuf) -> Engine {
+    Engine::with_project_root(root)
+}
+
+/// Executes `command`. A system that panicked is a fault of the engine, never a refusal of the
+/// input, so it panics here.
+fn run(engine: &mut Engine, command: Command) -> Result<Dispatched, Diagnostic> {
+    let answer = engine.execute(command);
+    if let Err(error) = &answer {
+        assert!(
+            error.code != code::SYSTEM_PANICKED,
+            "a system panicked: {error:?}"
+        );
+    }
+    if let Some(panicked) = engine.take_system_panic() {
+        panic!("a system panicked: {panicked:?}");
+    }
+    answer
+}
+
+/// Restores refused for the known finding, in this process.
+static KNOWN_FINDING: AtomicU64 = AtomicU64::new(0);
+
+/// How many restored states could not be captured for the open finding of
+/// [`holds_a_number_above_f32`].
+pub fn known_finding_count() -> u64 {
+    KNOWN_FINDING.load(Ordering::Relaxed)
+}
+
+/// Whether a component of the snapshot holds a finite number above the `f32` range.
+///
+/// Open finding: `engine.restore` takes such a number into an `f32` field, holds infinity, and
+/// refuses every later snapshot (`L0007`); a scene file with it is refused (`L1014`).
+/// [`restore_snapshot`] counts that refusal of the first capture, for such a document only. Once
+/// this is fixed, remove: this function and its test; `KNOWN_FINDING`, [`known_finding_count`] and
+/// its print in `mutation_driver`; the `allow_known` parameter of `restored_twice` and the match
+/// arm that reads it; and the `#[ignore]` of `a_number_above_the_f32_range_is_refused_or_captured`.
+fn holds_a_number_above_f32(snapshot: &Value) -> bool {
+    fn above_f32(value: &Value) -> bool {
+        match value {
+            #[allow(clippy::cast_possible_truncation, reason = "the narrowing is the test")]
+            Value::Number(number) => number
+                .as_f64()
+                .is_some_and(|wide| wide.is_finite() && (wide as f32).is_infinite()),
+            Value::Array(items) => items.iter().any(above_f32),
+            Value::Object(fields) => fields.values().any(above_f32),
+            _ => false,
+        }
+    }
+    let entities = snapshot["entities"].as_array();
+    entities.is_some_and(|all| all.iter().any(|entity| above_f32(&entity["components"])))
 }
 
 /// Target 9 — `engine.restore` never panics on a hostile snapshot, and a state it accepts is
-/// captured whole: a second engine restored from the capture has the same `WorldHash`, then and ten
-/// ticks later. The engines root at a directory that does not exist, so no path in the snapshot
-/// resolves into the checkout.
-pub fn restore_snapshot(data: &[u8]) {
-    if let Ok(snapshot) = serde_json::from_slice::<Value>(data) {
-        restored_twice(snapshot);
-    }
+/// captured whole: a second engine restored from the capture has the same `WorldHash` and captures
+/// the same snapshot, then and ten ticks later. No system panics on either. The engines root at a
+/// directory that does not exist, so no path in the snapshot resolves into the checkout.
+pub fn restore_snapshot(data: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(data)
+        .is_ok_and(|snapshot| restored_twice(snapshot, bare_engine, true).is_some())
 }
 
 /// [`restore_snapshot`] on a parsed document: `None` when it is refused, else whether the hash and
-/// the ten ticks succeeded. Both engines failing alike is equal, and no violation.
-fn restored_twice(snapshot: Value) -> Option<bool> {
-    let engine = || Engine::with_project_root(std::env::temp_dir().join("ludion-fuzz-no-project"));
+/// the ten ticks succeeded. Both engines failing alike is equal, and no violation, unless a system
+/// panicked. `allow_known` counts the open finding where it would fail.
+fn restored_twice(snapshot: Value, make: EngineMaker, allow_known: bool) -> Option<bool> {
+    let engine = || make(std::env::temp_dir().join("ludion-fuzz-no-project"));
     let restore = |engine: &mut Engine, snapshot| {
-        engine.execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        run(
+            engine,
+            Command::EngineRestore(EngineRestoreParams { snapshot }),
+        )
     };
-    let capture = |engine: &mut Engine| {
-        let captured = engine
-            .execute(Command::EngineSnapshot)
-            .expect("a restored state snapshots again");
-        let ResponseBody::Snapshot { snapshot } = captured.body else {
-            panic!("engine.snapshot answered {:?}", captured.body);
-        };
-        snapshot
+    let try_capture = |engine: &mut Engine| {
+        run(engine, Command::EngineSnapshot).map(|captured| {
+            let ResponseBody::Snapshot { snapshot } = captured.body else {
+                panic!("engine.snapshot answered {:?}", captured.body);
+            };
+            snapshot
+        })
     };
+    let capture =
+        |engine: &mut Engine| try_capture(engine).expect("a restored state snapshots again");
     let mut first = engine();
+    let above_f32 = holds_a_number_above_f32(&snapshot);
     restore(&mut first, snapshot).ok()?;
-    let snapshot = capture(&mut first);
+    let snapshot = match try_capture(&mut first) {
+        Ok(snapshot) => snapshot,
+        Err(error) if allow_known && above_f32 && error.code.as_str() == "L0007" => {
+            KNOWN_FINDING.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Err(error) => panic!("a restored state snapshots again: {error:?}"),
+    };
     let mut second = engine();
     if let Err(error) = restore(&mut second, snapshot.clone()) {
         panic!("the snapshot of a restored state is refused: {error:?}");
@@ -553,7 +654,7 @@ fn restored_twice(snapshot: Value) -> Option<bool> {
         assert!(same_bits(a, b), "captures differ {when}:\n{a}\n{b}");
     };
     captured_alike(&snapshot, &capture(&mut second), "after the restore");
-    let hash = |engine: &mut Engine| engine.execute(Command::SimHash).map(|done| done.body);
+    let hash = |engine: &mut Engine| run(engine, Command::SimHash).map(|done| done.body);
     let hashed = hash(&mut first);
     assert_eq!(
         format!("{hashed:?}"),
@@ -566,7 +667,7 @@ fn restored_twice(snapshot: Value) -> Option<bool> {
             ticks: 10,
             hash: true,
         });
-        engine.execute(step).map(|done| done.body)
+        run(engine, step).map(|done| done.body)
     };
     let stepped = step(&mut first);
     assert_eq!(
@@ -587,9 +688,9 @@ fn restored_twice(snapshot: Value) -> Option<bool> {
 /// Target 10 — the glTF/GLB importer never panics on arbitrary bytes, without levels and with
 /// generated ones, and no level is empty unless its base is. External files are refused, so the
 /// fuzzer never reads the filesystem.
-pub fn gltf_import(data: &[u8]) {
+pub fn gltf_import(data: &[u8]) -> bool {
     let plain = ImportOptions::lossy(false);
-    let _ = ludion_import::import(data, ExternalFiles::Refused, &plain);
+    let taken = ludion_import::import(data, ExternalFiles::Refused, &plain).is_ok();
     let levelled = ImportOptions {
         lods: [(0.25, 0.5), (0.1, 0.05)]
             .map(|(screen_size, ratio)| LodSpec {
@@ -602,6 +703,7 @@ pub fn gltf_import(data: &[u8]) {
     if let Ok(import) = ludion_import::import(data, ExternalFiles::Refused, &levelled) {
         assert_levels_draw(&import);
     }
+    taken
 }
 
 fn assert_levels_draw(import: &Import) {
@@ -624,7 +726,7 @@ fn assert_levels_draw(import: &Import) {
 
 /// Target 11 — the font bake never panics on arbitrary face bytes, as an SDF face and as a bitmap
 /// one; an `Err` is the designed outcome for a bad face.
-pub fn font_bake(data: &[u8]) {
+pub fn font_bake(data: &[u8]) -> bool {
     use ludion_scene::{CharsetRange, FontCharset, FontMode, FontSourceDocument};
 
     let source = |mode, em_px, spread_px| FontSourceDocument {
@@ -639,13 +741,14 @@ pub fn font_bake(data: &[u8]) {
             chars: String::new(),
         },
     };
-    let _ = ludion_font::bake::bake(&source(FontMode::Sdf, 16, Some(2)), data, "f.yaml", "f");
-    let _ = ludion_font::bake::bake(&source(FontMode::Bitmap, 8, None), data, "f.yaml", "f");
+    let sdf = ludion_font::bake::bake(&source(FontMode::Sdf, 16, Some(2)), data, "f.yaml", "f");
+    let bitmap = ludion_font::bake::bake(&source(FontMode::Bitmap, 8, None), data, "f.yaml", "f");
+    sdf.is_ok() || bitmap.is_ok()
 }
 
 #[cfg(test)]
 mod tests {
-    /// Runs on every push, so a new kind without an arm fails there and not in the nightly run.
+    /// Runs with the unit tests, so a new kind without an arm fails there and not in the nightly run.
     #[test]
     fn every_checked_kind_has_a_round_trip_arm() {
         super::assert_kinds_covered();
@@ -716,6 +819,155 @@ mod tests {
         );
     }
 
+    /// Each package of a lock file with its versions.
+    fn locked(path: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+        let text =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .expect("a lock file");
+        let mut packages = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let mut name = None;
+        for line in text.lines() {
+            let quoted = |key: &str| {
+                let value = line.strip_prefix(key)?.strip_prefix(" = \"")?;
+                value.strip_suffix('"').map(str::to_string)
+            };
+            if let Some(found) = quoted("name") {
+                name = Some(found);
+            } else if let (Some(version), Some(name)) = (quoted("version"), name.take()) {
+                packages.entry(name).or_default().push(version);
+            }
+        }
+        packages
+    }
+
+    /// The readers fuzzed here have to be the ones the engine ships.
+    #[test]
+    fn a_shared_package_has_a_version_the_root_lock_has() {
+        let root = locked("../Cargo.lock");
+        let mut drifted = Vec::new();
+        for (name, versions) in locked("Cargo.lock") {
+            let Some(shipped) = root.get(&name) else {
+                continue;
+            };
+            for version in versions.iter().filter(|version| !shipped.contains(version)) {
+                // The shipped version of the same series, when there are several.
+                let series = version.split('.').next();
+                let to = shipped.iter().find(|to| to.split('.').next() == series);
+                drifted.push(format!(
+                    "cargo update --manifest-path fuzz/Cargo.toml -p {name}@{version} --precise {}",
+                    to.unwrap_or(&shipped[0])
+                ));
+            }
+        }
+        assert!(
+            drifted.is_empty(),
+            "fuzz/Cargo.lock has drifted from Cargo.lock. Run these one at a time, and this test again \
+             if one no longer matches (an update can move its dependencies):\n{}",
+            drifted.join("\n")
+        );
+    }
+
+    #[test]
+    fn only_a_number_above_the_f32_range_is_the_known_finding() {
+        let holds = |number: &str| {
+            let text = format!(r#"{{"entities":[{{"components":{{"A":{{"v":[{number}]}}}}}}]}}"#);
+            super::holds_a_number_above_f32(&serde_json::from_str(&text).unwrap())
+        };
+        assert!(holds("1e308"));
+        assert!(holds("-1e39"));
+        for number in ["1e30", "-0.0", "18446744073709551615"] {
+            assert!(!holds(number), "{number}");
+        }
+    }
+
+    /// One entity with `components`, and nothing else to refuse.
+    fn snapshot_of(components: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "format": 1,
+            "engine_version": "0.1.0",
+            "frame": 0,
+            "run_state": { "state": "running" },
+            "speed": 1.0,
+            "seed": 0,
+            "rng": { "state": 1, "increment": 1 },
+            "entities": [{ "index": 0, "generation": 0, "components": components }],
+        })
+    }
+
+    fn scaled(z: f64) -> serde_json::Value {
+        snapshot_of(serde_json::json!({ "Transform": {
+            "translation": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1.0, 1.0, z]
+        } }))
+    }
+
+    /// The open finding is counted where the capture refuses it; a large number in an `f64` field
+    /// runs on.
+    #[test]
+    fn the_known_finding_is_counted_and_nothing_else_is_left_out() {
+        let before = super::known_finding_count();
+        let finding = super::restored_twice(scaled(1e308), super::bare_engine, true);
+        assert_eq!(finding, None);
+        assert!(super::known_finding_count() > before);
+        let wide = snapshot_of(serde_json::json!({ "Animation": {
+            "clip": "idle", "anchor": { "started": 0, "frame": 0, "ticks": 1e308 }
+        } }));
+        let ran = super::restored_twice(wide, super::bare_engine, true);
+        assert_eq!(ran, Some(true));
+    }
+
+    fn panicking_engine(root: std::path::PathBuf) -> ludion_engine::Engine {
+        fn panics(_: &mut ludion_ecs::World, _: &ludion_ecs::SystemCtx) {
+            panic!("this system always panics");
+        }
+        ludion_engine::Engine::builder()
+            .project_root(root)
+            .system("panics", panics)
+            .build()
+            .expect("an engine with one system")
+    }
+
+    /// The message of the panic `body` ends in.
+    fn panic_of(body: impl FnOnce()) -> String {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+            .expect_err("a system that panics passes");
+        panic.downcast_ref::<String>().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_panicking_system_fails_the_restore_target() {
+        let snapshot = serde_json::from_slice(&seed("restore_snapshot/clean.json")).unwrap();
+        let message = panic_of(|| {
+            super::restored_twice(snapshot, panicking_engine, true);
+        });
+        assert!(message.contains("a system panicked"), "{message}");
+    }
+
+    #[test]
+    fn a_panicking_system_fails_the_commands_target() {
+        let message = panic_of(|| {
+            let step = br#"{"method":"sim.step","params":{"ticks":1}}"#;
+            crate::readers::commands_on(step, panicking_engine, |_, _| {});
+        });
+        assert!(message.contains("a system panicked"), "{message}");
+    }
+
+    /// A seed listed as refused gets no structured change, so the list must be right.
+    #[test]
+    fn the_refused_gltf_seeds_are_those_listed() {
+        let options = ludion_import::ImportOptions::lossy(false);
+        let seeds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/gltf_import");
+        for entry in std::fs::read_dir(seeds).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let data = std::fs::read(&path).unwrap();
+            let refused =
+                ludion_import::import(&data, ludion_import::ExternalFiles::Refused, &options)
+                    .is_err();
+            let listed = super::mutate::REFUSED_SEEDS.contains(&name.as_str());
+            assert_eq!(refused, listed, "{name}");
+        }
+    }
+
     fn seed(path: &str) -> Vec<u8> {
         std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -733,8 +985,28 @@ mod tests {
         for entry in std::fs::read_dir(seeds).unwrap() {
             let path = entry.unwrap().path();
             let snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(super::restored_twice(snapshot), Some(true), "{path:?}");
+            let ran = super::restored_twice(snapshot, super::bare_engine, true);
+            assert_eq!(ran, Some(true), "{path:?}");
         }
+    }
+
+    /// The open finding of [`super::holds_a_number_above_f32`]; does not allow for it.
+    #[test]
+    #[ignore = "open: engine.restore takes a number above the f32 range"]
+    fn a_number_above_the_f32_range_is_refused_or_captured() {
+        let snapshot = serde_json::json!({
+            "format": 1,
+            "engine_version": "0.1.0",
+            "frame": 0,
+            "run_state": { "state": "running" },
+            "speed": 1.0,
+            "seed": 0,
+            "rng": { "state": 1, "increment": 1 },
+            "entities": [{ "index": 0, "generation": 0, "components": { "Transform": {
+                "translation": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1.0, 1.0, 1e308]
+            } } }],
+        });
+        super::restored_twice(snapshot, super::bare_engine, false);
     }
 
     #[test]

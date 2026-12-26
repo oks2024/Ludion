@@ -4,4 +4,6 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| ludion_fuzz::kind_roundtrip(data));
+fuzz_target!(|data: &[u8]| {
+    ludion_fuzz::kind_roundtrip(data);
+});

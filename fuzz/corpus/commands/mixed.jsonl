@@ -1,0 +1,8 @@
+{"method":"scene.check","params":{"path":"main.scene.yaml"}}
+{"method":"asset.reload","params":{"path":"crate.prefab.yaml"}}
+{"method":"sim.pause"}
+{"method":"sim.set_speed","params":{"speed":2.0}}
+{"method":"input.inject","params":{"event":{"kind":"key_down","key":"Space"}}}
+{"method":"render.size","params":{"width":640,"height":360}}
+{"method":"checkpoint.restore","params":{"name":"a"}}
+{"method":"ai.describe"}
