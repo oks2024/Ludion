@@ -61,15 +61,16 @@ use crate::components::{
     Animation, BlendDepth, Camera, CameraOffset, ClipAnchor, Decal,
     DecalBlend as DecalBlendAuthored, DecalMap, DecalReceiverSet, DirectionalLight, DropShadow,
     Environment, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, IkTargets,
-    MapWrap, Mesh, MeshBlend, MeshGrid, MeshSource, ParentJoint, ParticleEmitter, PointLight,
-    PostProcess, PostProfile, ProbeShape, Projection, ReflectionProbe, Rim, SkinBone, SpotLight,
-    Sprite, SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial, UiRect,
-    UiScrollBar, UiShape, UiSlider, UiText,
+    MapWrap, Mesh, MeshBlend, MeshGrid, MeshSource, ParentJoint, ParticleEmitter, ParticleSpace,
+    PointLight, PostProcess, PostProfile, ProbeShape, Projection, ReflectionProbe, Rim, SkinBone,
+    SpotLight, Sprite, SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial,
+    UiRect, UiScrollBar, UiShape, UiSlider, UiText,
 };
 use crate::components::{AnimationLayer, AnimationLayers, BlendClock, LayerMode, layer_weight_at};
 use crate::components::{ExposureMode, GrainMotion, Metering};
 use crate::dialogue::Subtitles;
 use crate::docs::DocStore;
+use crate::emitter_history::EmitterHistory;
 use crate::entity_list::EntityList;
 use crate::extract_observer::{AssemblyCounts, ExtractPhase, SkinCounts, WalkCounts};
 use crate::fonts::FontLibrary;
@@ -3630,6 +3631,9 @@ fn decal_map(
 /// A world holding emitters therefore hashes and records exactly as one without them, and pausing an
 /// engine freezes the plume rather than reshuffling it.
 ///
+/// A `space: world` emitter is drawn from its [`EmitterHistory`] instead, by the world camera even
+/// in a viewmodel hierarchy, and draws nothing before its history holds a release.
+///
 /// Emitters evaluate in parallel through [`par::par_map_chunks`], whose results come back in chunk
 /// order and are concatenated in it, so the list is the same at any thread count and the order
 /// above holds. A frame with fewer than [`PARTICLE_PAR_MIN_LIVE`] live particles runs the same code
@@ -3658,6 +3662,8 @@ fn extract_particles(
 ) -> Vec<ParticleInstance> {
     let camera_inverse = viewmodel.map(|(_, model)| crate::viewmodel::camera_inverse(model));
     let local_basis = CameraBasis::from_view(Mat4::IDENTITY);
+    let history = world.resource::<EmitterHistory>();
+    let origin = poses.origin();
     let mut emitters = Vec::new();
     let mut live = 0;
     for (_, id) in ids.with::<ParticleEmitter>(world) {
@@ -3670,8 +3676,25 @@ fn extract_particles(
         let Some(now) = clocks.instant(world, emitter.clock) else {
             continue;
         };
-        let pose = render_pose(world, poses, id);
         let texture = textures.get(&id).copied();
+        if emitter.space == ParticleSpace::World {
+            if let Some(ring) = history.and_then(|history| history.ring(id)) {
+                live += ring.released();
+                // Its records carry their own poses.
+                emitters.push((
+                    id,
+                    Cow::Borrowed(emitter),
+                    Transform::default(),
+                    basis,
+                    false,
+                    texture,
+                    now,
+                    Some(ring),
+                ));
+            }
+            continue;
+        }
+        let pose = render_pose(world, poses, id);
         live += particles::live_bound(emitter, now, particle_density);
         // A viewmodel emitter simulates in the first-person camera's frame, so its particles are
         // camera-local and `compose_viewmodel` places them on the drawn camera.
@@ -3688,6 +3711,7 @@ fn extract_particles(
                 true,
                 texture,
                 now,
+                None,
             )),
             None => {
                 // The floor is a height, so off the world origin the emitter is a lowered copy.
@@ -3698,7 +3722,16 @@ fn extract_particles(
                         ..emitter.clone()
                     }),
                 };
-                emitters.push((id, lowered, pose.transform(), basis, false, texture, now));
+                emitters.push((
+                    id,
+                    lowered,
+                    pose.transform(),
+                    basis,
+                    false,
+                    texture,
+                    now,
+                    None,
+                ));
             }
         }
     }
@@ -3709,20 +3742,42 @@ fn extract_particles(
             par::par_map_chunks(&emitters, PARTICLE_PAR_CHUNK, |_, chunk| {
                 chunk
                     .iter()
-                    .flat_map(|(id, emitter, transform, basis, gun, texture, now)| {
-                        particles::evaluate_keyed(
-                            emitter,
-                            transform,
-                            *now,
-                            particle_density,
-                            *basis,
-                        )
-                        .map(|(stream, mut p)| {
-                            p.viewmodel = *gun;
-                            p.texture = *texture;
-                            p.shadowed &= !*gun;
-                            (particles::instance_key(*id, emitter.started, stream), p)
-                        })
+                    .flat_map(|(id, emitter, transform, basis, gun, texture, now, ring)| {
+                        let world = ring.map(|ring| {
+                            particles::evaluate_world(
+                                ring,
+                                emitter,
+                                now.to_game_time(),
+                                particle_density,
+                                origin,
+                                *basis,
+                            )
+                        });
+                        let local = ring.is_none().then(|| {
+                            particles::evaluate_keyed(
+                                emitter,
+                                transform,
+                                *now,
+                                particle_density,
+                                *basis,
+                            )
+                        });
+                        // A world emitter's indices run on across `started`, so the key ignores it.
+                        let started = if ring.is_some() {
+                            FrameIndex::ZERO
+                        } else {
+                            emitter.started
+                        };
+                        world
+                            .into_iter()
+                            .flatten()
+                            .chain(local.into_iter().flatten())
+                            .map(move |(stream, mut p)| {
+                                p.viewmodel = *gun;
+                                p.texture = *texture;
+                                p.shadowed &= !*gun;
+                                (particles::instance_key(*id, started, stream), p)
+                            })
                     })
                     .collect::<Vec<_>>()
             })
@@ -3744,15 +3799,31 @@ fn extract_particles(
         par::par_map_chunks(&emitters, PARTICLE_PAR_CHUNK, |_, chunk| {
             chunk
                 .iter()
-                .flat_map(|(_, emitter, transform, basis, gun, texture, now)| {
-                    particles::evaluate(emitter, transform, *now, particle_density, *basis).map(
-                        |mut p| {
+                .flat_map(|(_, emitter, transform, basis, gun, texture, now, ring)| {
+                    let world = ring.map(|ring| {
+                        particles::evaluate_world(
+                            ring,
+                            emitter,
+                            now.to_game_time(),
+                            particle_density,
+                            origin,
+                            *basis,
+                        )
+                        .map(|(_, p)| p)
+                    });
+                    let local = ring.is_none().then(|| {
+                        particles::evaluate(emitter, transform, *now, particle_density, *basis)
+                    });
+                    world
+                        .into_iter()
+                        .flatten()
+                        .chain(local.into_iter().flatten())
+                        .map(move |mut p| {
                             p.viewmodel = *gun;
                             p.texture = *texture;
                             p.shadowed &= !*gun;
                             p
-                        },
-                    )
+                        })
                 })
                 .collect::<Vec<_>>()
         })

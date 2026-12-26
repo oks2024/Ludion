@@ -1,6 +1,7 @@
 # Plan: Particles — a stateless engine emitter and its editor surface
 
 > Status: **Wave 4 COMPLETE (2026-09-06) — the plan's mechanized half is in the tree; what remains is the pinned-box measurements and the human sittings.**
+> **2026-12-25 log — world-space particles (an external game's request).** `ParticleEmitter.space: world` and `.inherit_velocity`: an unhashed, unsnapshotted release history sampled once per tick (one record per releasing tick, settings captured at release), drawn as a closed form of (record, index, now). `local` is byte-identical. A playhead clock is refused (L2119). Bare hosts sample too, so `ludion render` shows the plume. Gallery `staged/particles-world`, example `world_emitter`, `ludion docs particles-world`; golden and pinned cost owed.
 > **2026-12-05 log — textured particles (an external game's request 0022).** `ParticleEmitter.texture`, `.flipbook` (`loop` at `fps` or `life`, frame picked from gameplay age at draw time) and `.soft` ship as drawn-only fields (L2116–L2118, L1101 for a missing sheet), drawn by textured and soft pipeline variants of the one particle shader; decision 13. The `textured_particles` example, `ludion docs particle-textures` and the gallery folder `examples/gallery/particles-textured/`; the pinned first bless and the plain-variant re-check are owed.
 > **2026-11-22 log — shadowed and stretched particles (an external game's request 0018 W4b).** `ParticleEmitter.shadowed` (lit particles take the sun and granted local-light shadow taps) and `.stretch` (a capsule along the world velocity) ship, both omitted from the text at their defaults; the two deferrals above fired. `Plan/rain-and-wet.md` D32–D34; the gallery scene `particles-shadowed`.
 > **2026-11-02 log — lit particles (an external game's request 0037).** `ParticleEmitter.lit` (serde-default false, omitted from text when false, so no hash, snapshot or replay moved): a lit particle's colour is albedo × the light at its centre, the lit sprite's rule (`snippets/billboard_light.wgsl`, one definition shared with `sprite.wgsl`), shaded once per centre in the vertex stage. Gallery `particles-lit`, `docs/particles.md`. Decision 5 amended below.
@@ -325,6 +326,9 @@ thing was and reaped on a countdown — the `Fragment`/`ChargeTelegraph` reconci
 (`movement.rs:414`) at one entity per burst instead of one per point. Recorded as a limitation, not
 hidden: a world-space `space:` option is the first thing a stateful design would offer and the
 first thing this design cannot.
+*Reversed in part 2026-12-25:* an external game needed particles that stay where a moving emitter
+released them, which the burst-left-behind idiom does not give, so the deferred item's trigger fired.
+`space: world` ships beside the closed form; `local` is unchanged and stays the default.
 
 **3. One flat component, `ParticleEmitter`, widgetable by the generic inspector as-is.** Every field
 is a scalar, a fixed array or a unit enum, because a nested struct or a tagged enum is the raw-JSON
@@ -612,8 +616,6 @@ regions (gutter and packing, and a second path beside the loose PNG).
 - **Textured particles** — shipped as decision 13; atlas frames stay out (one sheet per emitter).
 - **A `kind: effect` preset document** — trigger: one effect authored on three or more entity kinds
   in the reference game, or the Game Designer view wanting a doc form for it.
-- **World-space emission from a moving emitter** (decision 2) — trigger: a sitting judging the
-  burst-left-behind trail idiom insufficient for the tracer bolt.
 - **Shadow-map sampling for lit particles** — trigger: a sitting sees motes glowing behind a wall. Fired by an external game's request 0018 W4b, see `Plan/rain-and-wet.md` D32–D34.
 - **A wrap term for lit particles** — trigger: a sitting sees a mote lane dim near the lamp's plane at a level camera (the `|n·l|` zero; `docs/particles.md` Gotchas).
 - **Soft-depth intersection** (fading a particle where it crosses geometry) — trigger: hard cuts at

@@ -43,6 +43,8 @@ pub mod attack_places;
 pub mod audio;
 mod audio_occlusion;
 mod audio_zones;
+#[cfg(test)]
+mod bare_emitter_tests;
 mod base_provenance;
 pub mod bisect;
 mod blend_clock;
@@ -73,6 +75,7 @@ pub mod dialogue;
 mod dispatch;
 mod docs;
 pub mod egress;
+pub mod emitter_history;
 mod engine;
 mod entity_list;
 mod extract;
@@ -255,16 +258,16 @@ pub use components::{
     MeshGrid, MeshSource, Name, NavAgent, NavAvoidance, NavBehaviour, NavBlocker, NavBlockerMode,
     NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState, NavOrbitSense, NavReplan,
     NavRoute, NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint,
-    ParticleBlend, ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight,
-    PostProcess, ProbeShape, Projection, ReflectionProbe, Require, Residue, Rim, SightPoint,
-    SightTarget, SightZone, SkinBone, SkyMode, SpotLight, Sprite, SpriteBlend, Static, Text,
-    TextDecoration, TextOutline, TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind,
-    UiAnchorShow, UiClipShape, UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir,
-    UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit,
-    UiList, UiListItem, UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot,
-    UiSpan, UiText, UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView,
-    UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor,
-    Viewmodel, ViewmodelLens, Visibility, builtin_registry, crossfade,
+    ParticleBlend, ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, ParticleSpace,
+    Perceiver, PointLight, PostProcess, ProbeShape, Projection, ReflectionProbe, Require, Residue,
+    Rim, SightPoint, SightTarget, SightZone, SkinBone, SkyMode, SpotLight, Sprite, SpriteBlend,
+    Static, Text, TextDecoration, TextOutline, TextShadow, TileAppearance, Tilemap, Transform,
+    UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus,
+    UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout, UiLayoutDirection,
+    UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiScrollBar, UiSlider,
+    UiSliderDirection, UiSlot, UiSpan, UiText, UiTooltip, UiTooltipInterrupt, UiTooltipSide,
+    UiTooltipState, UiTooltipView, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue,
+    UiValueStep, UiWorldAnchor, Viewmodel, ViewmodelLens, Visibility, builtin_registry, crossfade,
 };
 pub use components::{AnimGraphState, PoseSnapshot, SnapshotPart};
 pub use components::{

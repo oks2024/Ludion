@@ -6922,6 +6922,24 @@ pub enum ParticleBlend {
     Additive,
 }
 
+/// The frame a released particle stays in.
+///
+/// Doc comments on both variants, for [`EmitShape`]'s reason.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleSpace {
+    /// Particles live in the emitter's frame: they move and turn with the entity.
+    #[default]
+    Local,
+    /// A particle keeps the place, direction and settings it was released with while the emitter
+    /// moves on.
+    World,
+}
+
+fn is_local_space(space: &ParticleSpace) -> bool {
+    *space == ParticleSpace::Local
+}
+
 /// How a [`ParticleFlipbook`] steps through its frames.
 ///
 /// Doc comments on both variants, for [`EmitShape`]'s reason.
@@ -6965,22 +6983,32 @@ pub const PARTICLE_MAX_LIVE_PER_EMITTER: u32 = 4096;
 /// A visual effect described by numbers rather than by entities: a plume, a burst, a spill of
 /// sparks (`Plan/particles-engine-and-editor.md` decisions 1–4).
 ///
-/// **Particles are a pure function of `(this component, its clock)`.** `extract()` computes the live
+/// **A `local` emitter's particles are a pure function of `(this component, its clock)`.** `extract()` computes the live
 /// set analytically every frame — particle *i* of the continuous stream is released at
 /// `started + i / rate`, a burst's *j* at `started`, and each one's position, size and colour follow
 /// in closed form from its age. Nothing is spawned, pooled, or stepped, so a particle is never a
 /// `WorldHash` term, never a replay record and never an inspector row; a paused engine renders the
 /// same frame twice, and a restored snapshot renders what the recorded session rendered.
 ///
-/// **Particles live in the emitter's frame.** Every offset is anchored at the entity's *current*
-/// [`Transform`] translation, so a moving emitter carries its plume with it; `Transform.rotation`
-/// orients the emission cone (whose axis is the emitter's local **+Y**) while `gravity` stays world
-/// −Y; and the uniform `Transform.scale.x` multiplies the spawn extent, the speeds and both sizes —
-/// the [`Sprite`]/[`GroundMarker`] "authored × entity scale" convention. A trail left behind by a
-/// moving thing is therefore one short burst emitter spawned where the thing was, not a `space:`
-/// option this design does not have.
+/// **With `space: local` (the default) particles live in the emitter's frame.** Every offset is
+/// anchored at the entity's *current* [`Transform`] translation, so a moving emitter carries its
+/// plume with it; `Transform.rotation` orients the emission cone (whose axis is the emitter's local
+/// **+Y**) while `gravity` stays world −Y; and the uniform `Transform.scale.x` multiplies the spawn
+/// extent, the speeds and both sizes — the [`Sprite`]/[`GroundMarker`] "authored × entity scale"
+/// convention.
 ///
-/// **An endless emitter is in steady state at every instant, including frame 0.** With
+/// **With `space: world` a particle stays where it was released.** It keeps the pose, direction and
+/// settings of its release tick while the entity moves, turns, or changes `rate`, colour or size;
+/// only `texture` and `flipbook` are read live, one texture being resolved per emitter per frame.
+/// The release history is sampled once per tick and is not sim state: never hashed, never
+/// snapshotted, empty after a load, a restore or a spawn, and dropped with the emitter, with
+/// `space: local` again, or when `clock` changes or runs backward. To let particles finish, write
+/// `rate: 0` and despawn after `life[1]`. A `clock.playhead` is refused (`L2119`). A hidden emitter
+/// draws nothing but keeps recording. A teleport by the host while the sim is paused is not seen as
+/// a cut. With display-paced present, a tick's new particles appear together, up to a tick ahead of
+/// the drawn emitter.
+///
+/// **An endless `local` emitter is in steady state at every instant, including frame 0.** With
 /// `duration: 0` the live window admits negative indices — the emitter has "always been running" —
 /// so an authored ambient plume is full in a gallery golden and in the editor's first frame with no
 /// warm-up. `started`, a tick on its clock, therefore matters only to bursts and to finite emitters:
@@ -7130,6 +7158,15 @@ pub struct ParticleEmitter {
         skip_serializing_if = "playback_clock::is_game_clock"
     )]
     pub clock: PlaybackClock,
+    /// The frame released particles stay in (default `local`, omitted from the text).
+    #[serde(default, skip_serializing_if = "is_local_space")]
+    pub space: ParticleSpace,
+    /// With `space: world`, the share of the emitter's own velocity added to each particle at its
+    /// release, in `[0, 1]` (default `0.0`). Inert with `local`. Omitted from the text when zero.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(extend("x-ui-range" = [0.0, 1.0]))]
+    pub inherit_velocity: f32,
 }
 
 impl Default for ParticleEmitter {
@@ -7162,6 +7199,8 @@ impl Default for ParticleEmitter {
             flipbook: None,
             soft: None,
             clock: PlaybackClock::Game,
+            space: ParticleSpace::Local,
+            inherit_velocity: 0.0,
         }
     }
 }
@@ -7301,6 +7340,11 @@ impl SemanticValidate for ParticleEmitter {
         {
             out.push(particle_soft_invalid(soft, "/soft"));
         }
+        if value.get("space").and_then(Value::as_str) == Some("world")
+            && value.get("clock").and_then(|c| c.get("playhead")).is_some()
+        {
+            out.push(particle_world_space_playhead("/clock"));
+        }
 
         out
     }
@@ -7344,6 +7388,18 @@ fn particle_flipbook_needs_texture(pointer: &str) -> Diagnostic {
     )
     .with_path(pointer.to_string())
     .with_help("add a texture: path to the sprite sheet, or remove the flipbook")
+}
+
+/// `L2119` — a `ParticleEmitter` with `space: world` plays on a `Playhead`, which may run backward
+/// or jump.
+fn particle_world_space_playhead(pointer: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::PARTICLE_WORLD_SPACE_PLAYHEAD,
+        "ParticleEmitter has space: world on a playhead clock; a world emitter records what it \
+         releases, so it needs a clock that only runs forward",
+    )
+    .with_path(pointer.to_string())
+    .with_help("use clock: game or real, or space: local")
 }
 
 /// Pushes an `L2107` if `value` is present and is not a finite, non-negative number.
@@ -8660,6 +8716,7 @@ mod tests {
             "start_size",
             "end_size",
             "softness",
+            "inherit_velocity",
         ] {
             assert!(
                 props[field]["x-ui-range"].is_array(),
@@ -10206,6 +10263,48 @@ mod tests {
                 .unwrap();
         assert_eq!(bare.mode, ParticleFlipbookMode::Loop);
         assert!(serde_json::to_value(&bare).unwrap().get("fps").is_some());
+    }
+
+    /// `space` and `inherit_velocity` write no key at their defaults and round-trip otherwise.
+    #[test]
+    fn particle_world_space_is_absent_by_default_and_round_trips() {
+        let json = serde_json::to_value(ParticleEmitter::default()).unwrap();
+        for key in ["space", "inherit_velocity"] {
+            assert!(json.get(key).is_none(), "{key} serialized at its default");
+        }
+        let emitter = ParticleEmitter {
+            space: ParticleSpace::World,
+            inherit_velocity: 0.5,
+            ..ParticleEmitter::default()
+        };
+        let json = serde_json::to_value(&emitter).unwrap();
+        assert_eq!(json["space"], serde_json::json!("world"));
+        assert_eq!(json["inherit_velocity"], serde_json::json!(0.5));
+        assert_eq!(
+            serde_json::from_value::<ParticleEmitter>(json).unwrap(),
+            emitter
+        );
+        refused_with(
+            "ParticleEmitter",
+            "        inherit_velocity: 1.5\n",
+            "L1014",
+            "/inherit_velocity",
+        );
+    }
+
+    /// A world emitter on a playhead is `L2119` at `/clock`; a local one is accepted.
+    #[test]
+    fn a_world_particle_emitter_on_a_playhead_is_l2119() {
+        let clock = "        clock:\n          playhead:\n            index: 0\n            generation: 0\n";
+        refused_with(
+            "ParticleEmitter",
+            &format!("        space: world\n{clock}"),
+            "L2119",
+            "/clock",
+        );
+        let local = refusals("ParticleEmitter", &format!("        space: local\n{clock}"));
+        assert!(local.is_empty(), "{local:?}");
+        assert!(ludion_core::codes::explain("L2119").is_some());
     }
 
     /// A looping flipbook without `fps`, or with a zero or overflowing one, is `L2116` at

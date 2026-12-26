@@ -10464,7 +10464,7 @@
   "ParticleEmitter": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "ParticleEmitter",
-    "description": "A visual effect described by numbers rather than by entities: a plume, a burst, a spill of\nsparks (`Plan/particles-engine-and-editor.md` decisions 1–4).\n\n**Particles are a pure function of `(this component, its clock)`.** `extract()` computes the live\nset analytically every frame — particle *i* of the continuous stream is released at\n`started + i / rate`, a burst's *j* at `started`, and each one's position, size and colour follow\nin closed form from its age. Nothing is spawned, pooled, or stepped, so a particle is never a\n`WorldHash` term, never a replay record and never an inspector row; a paused engine renders the\nsame frame twice, and a restored snapshot renders what the recorded session rendered.\n\n**Particles live in the emitter's frame.** Every offset is anchored at the entity's *current*\n[`Transform`] translation, so a moving emitter carries its plume with it; `Transform.rotation`\norients the emission cone (whose axis is the emitter's local **+Y**) while `gravity` stays world\n−Y; and the uniform `Transform.scale.x` multiplies the spawn extent, the speeds and both sizes —\nthe [`Sprite`]/[`GroundMarker`] \"authored × entity scale\" convention. A trail left behind by a\nmoving thing is therefore one short burst emitter spawned where the thing was, not a `space:`\noption this design does not have.\n\n**An endless emitter is in steady state at every instant, including frame 0.** With\n`duration: 0` the live window admits negative indices — the emitter has \"always been running\" —\nso an authored ambient plume is full in a gallery golden and in the editor's first frame with no\nwarm-up. `started`, a tick on its clock, therefore matters only to bursts and to finite emitters:\ngame code stamps it when the *choice* happens, and re-stamping it every frame restarts the effect every frame\n([`Animation`]'s own warning).",
+    "description": "A visual effect described by numbers rather than by entities: a plume, a burst, a spill of\nsparks (`Plan/particles-engine-and-editor.md` decisions 1–4).\n\n**A `local` emitter's particles are a pure function of `(this component, its clock)`.** `extract()` computes the live\nset analytically every frame — particle *i* of the continuous stream is released at\n`started + i / rate`, a burst's *j* at `started`, and each one's position, size and colour follow\nin closed form from its age. Nothing is spawned, pooled, or stepped, so a particle is never a\n`WorldHash` term, never a replay record and never an inspector row; a paused engine renders the\nsame frame twice, and a restored snapshot renders what the recorded session rendered.\n\n**With `space: local` (the default) particles live in the emitter's frame.** Every offset is\nanchored at the entity's *current* [`Transform`] translation, so a moving emitter carries its\nplume with it; `Transform.rotation` orients the emission cone (whose axis is the emitter's local\n**+Y**) while `gravity` stays world −Y; and the uniform `Transform.scale.x` multiplies the spawn\nextent, the speeds and both sizes — the [`Sprite`]/[`GroundMarker`] \"authored × entity scale\"\nconvention.\n\n**With `space: world` a particle stays where it was released.** It keeps the pose, direction and\nsettings of its release tick while the entity moves, turns, or changes `rate`, colour or size;\nonly `texture` and `flipbook` are read live, one texture being resolved per emitter per frame.\nThe release history is sampled once per tick and is not sim state: never hashed, never\nsnapshotted, empty after a load, a restore or a spawn, and dropped with the emitter, with\n`space: local` again, or when `clock` changes or runs backward. To let particles finish, write\n`rate: 0` and despawn after `life[1]`. A `clock.playhead` is refused (`L2119`). A hidden emitter\ndraws nothing but keeps recording. A teleport by the host while the sim is paused is not seen as\na cut. With display-paced present, a tick's new particles appear together, up to a tick ahead of\nthe drawn emitter.\n\n**An endless `local` emitter is in steady state at every instant, including frame 0.** With\n`duration: 0` the live window admits negative indices — the emitter has \"always been running\" —\nso an authored ambient plume is full in a gallery golden and in the editor's first frame with no\nwarm-up. `started`, a tick on its clock, therefore matters only to bursts and to finite emitters:\ngame code stamps it when the *choice* happens, and re-stamping it every frame restarts the effect every frame\n([`Animation`]'s own warning).",
     "type": "object",
     "properties": {
       "shape": {
@@ -10750,6 +10750,21 @@
       "clock": {
         "description": "The clock the emitter plays on (default `game`, omitted from the text). `game` is the gameplay\ninstant, which a `GameClock` hold freezes; `real` is the sim tick, which keeps running through\none; `{ playhead: <entity> }` is that entity's [`Playhead::at`], so the particles drawn are a\nfunction of the position alone: it may run backward or jump. `started` is a tick on this clock.\nA playhead that does not resolve draws nothing (`L2310`).",
         "$ref": "#/$defs/PlaybackClock"
+      },
+      "space": {
+        "description": "The frame released particles stay in (default `local`, omitted from the text).",
+        "$ref": "#/$defs/ParticleSpace"
+      },
+      "inherit_velocity": {
+        "description": "With `space: world`, the share of the emitter's own velocity added to each particle at its\nrelease, in `[0, 1]` (default `0.0`). Inert with `local`. Omitted from the text when zero.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "x-ui-range": [
+          0.0,
+          1.0
+        ]
       }
     },
     "$defs": {
@@ -10888,6 +10903,21 @@
               "playhead"
             ],
             "additionalProperties": false
+          }
+        ]
+      },
+      "ParticleSpace": {
+        "description": "The frame a released particle stays in.\n\nDoc comments on both variants, for [`EmitShape`]'s reason.",
+        "oneOf": [
+          {
+            "description": "Particles live in the emitter's frame: they move and turn with the entity.",
+            "type": "string",
+            "const": "local"
+          },
+          {
+            "description": "A particle keeps the place, direction and settings it was released with while the emitter\nmoves on.",
+            "type": "string",
+            "const": "world"
           }
         ]
       }

@@ -733,11 +733,21 @@ pub fn sim_posed_joint_probe(
     sim_posed_joint(world, skin, joint, game(now), clock_at).ok()
 }
 
-/// `entity`'s world origin at gameplay instant `instant`, as a melee socket reads it: the
+/// `entity`'s world origin at gameplay instant `instant`, as a melee socket reads it:
+/// [`posed_affine`] at the origin.
+pub(crate) fn posed_point(world: &World, entity: EntityId, instant: GameTime) -> Option<[f32; 3]> {
+    posed_affine(world, entity, instant).map(|affine| affine.transform_point([0.0; 3]))
+}
+
+/// `entity`'s world affine at gameplay instant `instant`: the
 /// [`world_affine`] fold with each `ParentJoint` level at the joint's clip pose
 /// ([`sim_posed_joint`], `BlendClock` phases at this instant), its rest pose on any
 /// [`SocketMiss`] (a voxel assembly included). `None` iff `entity` has no `Transform`.
-pub(crate) fn posed_point(world: &World, entity: EntityId, instant: GameTime) -> Option<[f32; 3]> {
+pub(crate) fn posed_affine(
+    world: &World,
+    entity: EntityId,
+    instant: GameTime,
+) -> Option<ludion_core::math::Affine3> {
     let local = |id| {
         world
             .get::<crate::components::Transform>(id)
@@ -762,7 +772,7 @@ pub(crate) fn posed_point(world: &World, entity: EntityId, instant: GameTime) ->
             fold(level);
         }
     }
-    acc.map(|affine| affine.transform_point([0.0; 3]))
+    acc
 }
 
 /// The clip pose of `node`'s `ParentJoint` joint on its parent skin at `instant`; `None` on a miss.

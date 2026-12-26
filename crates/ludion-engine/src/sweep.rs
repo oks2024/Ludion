@@ -342,20 +342,8 @@ pub fn render_frame_strip(
         if !diagnostics.is_empty() {
             return Err(diagnostics);
         }
-        let (scene, world) = crate::render::expanded_world(project_root, &registry, &scene)?;
-        let mut driver = crate::scene_physics::bare_driver(world, &scene, project_root, false);
-        driver.run_ticks(frame);
-        if let Some(d) = driver.take_system_panic() {
-            return Err(vec![d]);
-        }
-
-        render_scenes.push(extract_from_camera(
-            driver.world(),
-            (layout.cell_w, layout.cell_h),
-            ludion_assets::AssetRoot::content(project_root),
-            driver.time(),
-            QualityParams::FULL.particle_density,
-        )?);
+        let size = (layout.cell_w, layout.cell_h);
+        render_scenes.push(frame_scene(project_root, &registry, &scene, frame, size)?);
         cells.push(FrameCell {
             frame,
             label,
@@ -467,6 +455,30 @@ fn prepare_cell(
         applied_base,
         original,
     })
+}
+
+/// One frame strip cell before any GPU work: `scene` in the bare host after `frame` ticks.
+pub(crate) fn frame_scene(
+    project_root: &Path,
+    registry: &Registry,
+    scene: &Scene,
+    frame: u64,
+    size: (u32, u32),
+) -> Result<RenderScene, Vec<Diagnostic>> {
+    let (scene, world) = crate::render::expanded_world(project_root, registry, scene)?;
+    let mut driver = crate::scene_physics::bare_driver(world, &scene, project_root, false);
+    driver.step(frame);
+    while crate::emitter_history::advance_sampled(&mut driver) {}
+    if let Some(d) = driver.take_system_panic() {
+        return Err(vec![d]);
+    }
+    extract_from_camera(
+        driver.world(),
+        size,
+        ludion_assets::AssetRoot::content(project_root),
+        driver.time(),
+        QualityParams::FULL.particle_density,
+    )
 }
 
 /// Appends the burned-in label as a screen-space `UiText` entity.

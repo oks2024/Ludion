@@ -345,7 +345,7 @@ pub use ludion_engine::{
     NoiseId, NoiseRecord, NoiseZone, NoiseZoneShape, PARTICLE_MAX_LIVE_PER_EMITTER, PanBounds,
     PanGlide, PanGlideRequest, PanGlideZoom, PanHeight, PanLimits, PanMargin, PanPlace, PanRig,
     PanShowRequest, PanSteps, PanTravel, PanXyRig, ParentJoint, ParticleBlend, ParticleEmitter,
-    ParticleFlipbook, ParticleFlipbookMode, PathDocument, PathFollower, PathFrame,
+    ParticleFlipbook, ParticleFlipbookMode, ParticleSpace, PathDocument, PathFollower, PathFrame,
     PathInterpolation, PathMetric, PathMode, PathOrient, PathRequest, PathSampler, PathStatus,
     PatternDoc, PatternPlayer, PendingNoise, Perceiver, PerceiverMemory, PerceiverStatus,
     PerceptionConfig, PerceptionResults, PerceptionState, PlaybackControls, PlaybackInput,

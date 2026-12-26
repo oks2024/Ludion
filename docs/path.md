@@ -117,7 +117,8 @@ and `None` for a non-follower, a follower that posed nothing, or straight after 
 **Teleports.** A tick that wraps an open `loop` path, or moves further than `|speed|·dt + 0.5 m`, is a
 teleport (the slack keeps a game-driven `phase` at `speed: 0` carrying its riders). A `kinematic`
 follower is then snapped to the new pose with zero velocity instead of driven, so riders are left
-behind, not launched. For a smaller deliberate jump call `teleport_kinematic(world, entity)` after
+behind, not launched. An open loop's wrap also cuts presentation and world particles. For a
+smaller deliberate jump call `teleport_kinematic(world, entity)` after
 writing the pose.
 
 ## Rules

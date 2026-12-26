@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use ludion_ecs::{Parent, World};
+use ludion_sim::RunState;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,15 @@ pub(crate) fn cut_presentation(world: &mut World, id: EntityId) {
         None => {
             world.insert_resource(PresentCuts(vec![id]));
         }
+    }
+}
+
+/// Whether the next advance of a driver in `state` runs a tick.
+pub(crate) fn will_tick(state: RunState) -> bool {
+    match state {
+        RunState::Running => true,
+        RunState::Stepping { remaining } => remaining > 0,
+        _ => false,
     }
 }
 

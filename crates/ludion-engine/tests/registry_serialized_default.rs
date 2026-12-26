@@ -192,6 +192,7 @@ fn fixtures(name: &str) -> Vec<Value> {
         "Animation" => vec![json!({}), json!({ "clock": { "playhead": entity_ref() } })],
         "ParticleEmitter" => vec![
             json!({}),
+            json!({ "space": "world", "inherit_velocity": 0.5 }),
             json!({ "lit": true, "shadowed": true, "stretch": 1.5 }),
             json!({
                 "texture": "fx/smoke.png",

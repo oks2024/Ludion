@@ -79,7 +79,8 @@ whatever is blurred behind it. Bloom, exposure, tonemap, grade and SMAA apply as
 A `ParticleEmitter` whose entity is `Viewmodel` or has a `Viewmodel` ancestor is a viewmodel emitter:
 no extra field. It simulates in the camera's frame, draws last through the lens inside the gun's depth
 slice, and stays on the drawn muzzle (see `viewmodel-muzzle.yaml`). It is render-only, so `WorldHash`
-is unchanged. **Parent it to an unscaled muzzle node**, never to a non-uniformly scaled mesh: particles
+is unchanged. With `space: world` it is drawn by the world camera, not the lens (`ludion docs
+particles-world`). **Parent it to an unscaled muzzle node**, never to a non-uniformly scaled mesh: particles
 read `scale.x`, so a squashed gun squashes the flash. Lingering smoke moves with the camera by
 construction; put it on a world emitter. `ludion docs particles`.
 

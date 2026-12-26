@@ -549,7 +549,7 @@ pub(crate) fn scene_file_driver(
     // `run_ticks` spelled out, so the debug drawing rolls over at each tick boundary as the engine's
     // own does.
     driver.step(frames);
-    while driver.advance() {
+    while crate::emitter_history::advance_sampled(&mut driver) {
         if let Some(draw) = driver.world_mut().resource_mut::<DebugDraw>() {
             draw.end_tick();
         }

@@ -184,7 +184,7 @@ pub(crate) fn run(
     for _ in 0..=preview.at {
         release(driver.world_mut(), handle);
         driver.step(1);
-        driver.advance();
+        crate::emitter_history::advance_sampled(driver);
         if ended.is_none()
             && let Some(events) = driver.world().resource::<SequenceEvents>()
         {

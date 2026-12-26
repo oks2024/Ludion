@@ -449,6 +449,10 @@ pub fn path_follow(world: &mut World, ctx: &SystemCtx) {
         if teleported {
             ludion_physics::teleport_kinematic(world, id);
         }
+        // Only the wrap: a game-driven `phase` can teleport every tick.
+        if wrapped {
+            crate::interpolation::cut_presentation(world, id);
+        }
         // A path lives in its parent's frame, so a parented follower's debug geometry is drawn
         // through the parent's world affine.
         let parent = world

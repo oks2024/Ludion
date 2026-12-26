@@ -1784,12 +1784,7 @@ impl Engine {
     /// marks until a frame hands them over.
     fn before_tick(&mut self) {
         self.freeze_probe_world_before_tick();
-        let will_tick = match self.driver.run_state() {
-            RunState::Running => true,
-            RunState::Stepping { remaining } => remaining > 0,
-            _ => false,
-        };
-        if will_tick {
+        if crate::interpolation::will_tick(self.driver.run_state()) {
             crate::interpolation::clear_cuts(self.driver.world_mut());
         }
     }
@@ -2208,12 +2203,7 @@ impl Engine {
         let Some(mut observer) = self.tick_observer.take() else {
             return self.advance_live_unwatched();
         };
-        let will_tick = match self.driver.run_state() {
-            RunState::Running => true,
-            RunState::Stepping { remaining } => remaining > 0,
-            _ => false,
-        };
-        let probe = will_tick
+        let probe = crate::interpolation::will_tick(self.driver.run_state())
             && observer.before_tick(self.driver.frame(), self.driver.world(), &self.registry);
         let ran = if probe {
             let frame = self.driver.frame();
@@ -2379,6 +2369,7 @@ impl Engine {
         self.sync_audio_emitters(frame);
         let now = self.driver.time();
         crate::trail::sample_trails(self.driver.world_mut(), now);
+        crate::emitter_history::sample_emitters(self.driver.world_mut(), now);
         self.sync_attached_voices(frame);
         self.sync_ducks(frame);
         self.drain_profile(frame);

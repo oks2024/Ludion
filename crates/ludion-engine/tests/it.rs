@@ -292,4 +292,5 @@ mod ui_wheel;
 mod view_blend;
 mod viewmodel;
 mod voxelizer;
+mod world_emitter;
 mod world_tween;

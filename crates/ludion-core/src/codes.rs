@@ -2512,6 +2512,11 @@ pub mod code {
     /// `ludion-components`' validator; the scene is refused.
     pub const PARTICLE_FLIPBOOK_NEEDS_TEXTURE: DiagnosticCode = DiagnosticCode::new("L2118");
 
+    /// `L2119` — a `ParticleEmitter` with `space: world` plays on a `clock.playhead`. Raised by
+    /// `ludion-components`' validator, and by `ludion-engine` for a component built in Rust, which
+    /// then draws nothing.
+    pub const PARTICLE_WORLD_SPACE_PLAYHEAD: DiagnosticCode = DiagnosticCode::new("L2119");
+
     /// `L2340` — a `GroundMarker` ring is not drawable as authored: `thickness` above `radius`, or
     /// `fill` outside `[0, 1]`; or a `DropShadow` authors `type: ring`. Raised by `ludion-components`'
     /// `GroundMarker` and `DropShadow` semantic validators.
@@ -12723,6 +12728,22 @@ Fix: add a `texture` naming the sprite sheet, or remove the `flipbook`.
       flipbook: { columns: 4, rows: 2, mode: life }",
     },
     CodeEntry {
+        code: code::PARTICLE_WORLD_SPACE_PLAYHEAD,
+        severity: Severity::Error,
+        title: "a world ParticleEmitter is on a playhead clock",
+        explanation: "\
+A `ParticleEmitter` authors `space: world` and a `clock: { playhead: ... }`. A world emitter records
+what it releases tick by tick, and a playhead may run backward or jump, so there is no history to
+draw from. The JSON Pointer names `/clock`. The scene is refused; a component built in Rust draws
+nothing and is reported once.
+
+Fix: use `clock: game` or `clock: real`, or keep the playhead with `space: local`.
+
+    ParticleEmitter:
+      space: world
+      clock: real",
+    },
+    CodeEntry {
         code: code::GROUND_MARKER_RING_INVALID,
         severity: Severity::Error,
         title: "GroundMarker ring is not drawable",
@@ -17138,6 +17159,7 @@ mod tests {
         code::PARTICLE_FLIPBOOK_INVALID,
         code::PARTICLE_SOFT_INVALID,
         code::PARTICLE_FLIPBOOK_NEEDS_TEXTURE,
+        code::PARTICLE_WORLD_SPACE_PLAYHEAD,
         code::GROUND_MARKER_RING_INVALID,
         code::GROUND_MARKER_STYLE_INVALID,
         code::GROUND_MARKER_CLIP_INVALID,

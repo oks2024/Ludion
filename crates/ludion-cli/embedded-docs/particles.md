@@ -71,6 +71,8 @@ ParticleEmitter:
   # flipbook: ...                    # read the texture as a frame grid (default none; `ludion docs particle-textures`)
   # soft: 0.5                        # fade near opaque geometry, metres (default none; `ludion docs particle-textures`)
   # clock: real                      # real | game | { playhead: <entity> } (default game; see Rules)
+  # space: world                     # local (default) | world (`ludion docs particles-world`)
+  # inherit_velocity: 0.5            # world only, [0,1] (default 0; `ludion docs particles-world`)
 ```
 
 An empty `ParticleEmitter: {}` is a live, endless white plume — every field defaults to something
@@ -82,8 +84,8 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
 
 ## Rules
 
-- **A particle is a pure function of `(emitter, its clock)` — never an entity, a pool, or a GPU
-  sim.** Every frame recomputes the live set analytically: continuous particle *i* releases at
+- **A `local` particle is a pure function of `(emitter, its clock)` — never an entity, a pool, or a
+  GPU sim.** Every frame recomputes the live set analytically: continuous particle *i* releases at
   `started + i / rate`, burst particle *j* at `started`, and each one's position/size/colour follow
   in closed form from its age. Nothing is spawned or stepped, so a particle is never a `WorldHash`
   term, replay record or inspector row — a paused engine renders the same frame
@@ -96,14 +98,15 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   jumped (`ludion docs world-tweens`). `started` counts on the same clock; before it a burst or finite
   emitter draws nothing. An unresolved playhead draws nothing (`L2310`), and a sim emitter needs a sim
   playhead (`L1036`).
-- **Particles live in the emitter's `Transform`, not world space.** Every offset anchors at the
-  entity's *current* translation, so a moving emitter carries its plume with it. `Transform.rotation`
-  orients the emission cone (axis local **+Y**); `gravity` always pulls world −Y regardless of
-  rotation. The uniform `Transform.scale.x` multiplies `extent`, both `speed` bounds, and both size
-  fields — the `Sprite`/`GroundMarker` "authored × entity scale" convention.
-- **A trail behind a moving object is a one-point `Trail`** (`ludion docs weapon-trails`), not
-  particles: there is no `space: world` option and none is coming (world-anchored weather is `Rain`,
-  `ludion docs weather`). A band swept between two points is a `Trail` too.
+- **With `space: local` (the default), particles live in the emitter's `Transform`.** Every offset
+  anchors at the entity's *current* translation, so a moving emitter carries its plume with it.
+  `space: world` leaves them where they were released (`ludion docs particles-world`); that topic's
+  rules replace the closed-form, playhead and frame-0 rules here. `Transform.rotation` orients the
+  emission cone (axis local **+Y**); `gravity` always pulls world −Y regardless of rotation. The
+  uniform `Transform.scale.x` multiplies `extent`, both `speed` bounds, and both size fields — the
+  `Sprite`/`GroundMarker` "authored × entity scale" convention.
+- **A continuous band behind a moving point is a `Trail`** (`ludion docs weapon-trails`), one point
+  or swept between two; world-anchored weather is `Rain` (`ludion docs weather`).
 - **A sheet instead of the disc:** `texture`, `flipbook` and `soft` — layout, frame rules and limits
   in `ludion docs particle-textures`.
 - **`started` is a stamp, not a trigger — write it once, when the choice happens.** A burst releases
@@ -113,7 +116,7 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   the effect every frame and it never ages past zero — `Animation`'s identical rule. Under a held
   `GameClock` a `ctx.frame` stamp starts late, not wrong: `ludion docs game-clock`. The runnable pattern (a
   key-triggered burst beside an always-on plume): `crates/ludion/examples/particle_burst.rs`.
-- **An endless emitter (`duration: 0.0`) is in steady state at every instant, including frame 0.**
+- **An endless `local` emitter (`duration: 0.0`) is in steady state at every instant, including frame 0.**
   The live window admits negative particle indices — the emitter "has always been running" — so an
   authored ambient plume is full in a gallery golden and in the editor's first frame, with no
   warm-up. `started` therefore matters only to bursts and finite emitters.
@@ -209,6 +212,7 @@ outside needs `Environment.ambient` low (ambient lights every mote equally). See
 
 ## Next
 
+- `ludion docs particles-world` — `space: world`, particles that stay behind a moving emitter.
 - `ludion docs components` — declaring components, drift safety, and the built-in visual set.
 - `ludion docs screen-ui` — the sibling screen-space draw order (after the scene pass, not in it).
 - `ludion docs ground-telegraphs` — `GroundMarker`, the other analytic scene-pass primitive.

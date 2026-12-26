@@ -1,0 +1,138 @@
+# Feature: ParticleEmitter.space world - particles stay where they were released. A carrier rides a
+# closed loop at 30 m/s; its child emitter leaves a lit, soft, shadowed plume that hangs along the
+# line travelled while the puffs grow, slow through drag and rise. The rate is constant here: the bare
+# render host has no data track for emitter fields (the `world_emitter` example writes it live). A world emitter starts empty at tick 0, so
+# render with `--frames`. Unblessed: it lives in staged/ until a pinned machine blesses it.
+format: 1
+name: "particles-world - ParticleEmitter: world space along a fast loop"
+seed: 1
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 11.0
+          - 24.0
+        rotation:
+          - -24.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: sun
+    components:
+      DirectionalLight:
+        direction:
+          - 0.55
+          - -0.6
+          - -0.3
+        color:
+          - 1.0
+          - 0.96
+          - 0.84
+        intensity: 1.4
+  - name: dusk
+    components:
+      Environment:
+        sky_zenith:
+          - 0.03
+          - 0.05
+          - 0.11
+        sky_horizon:
+          - 0.16
+          - 0.17
+          - 0.22
+        sky_ground:
+          - 0.04
+          - 0.04
+          - 0.05
+        ambient:
+          - 0.09
+          - 0.1
+          - 0.13
+  - name: lamp
+    components:
+      Transform:
+        translation:
+          - -7.0
+          - 3.0
+          - 3.0
+      PointLight:
+        color:
+          - 1.0
+          - 0.6
+          - 0.25
+        intensity: 6.0
+        range: 14.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 40.0
+          - 1.0
+          - 30.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.05
+          - 0.055
+          - 0.065
+          - 1.0
+  - name: carrier
+    components:
+      Transform: {}
+      PathFollower:
+        path: paths/world-loop.path.yaml
+        speed: 30.0
+        orient: yaw
+      Mesh:
+        shape: cube
+        color:
+          - 0.8
+          - 0.15
+          - 0.1
+          - 1.0
+  - name: plume
+    components:
+      Parent:
+        index: 5
+        generation: 0
+      Transform: {}
+      ParticleEmitter:
+        space: world
+        inherit_velocity: 0.05
+        shape: sphere
+        extent:
+          - 0.25
+          - 0.25
+          - 0.25
+        rate: 260.0
+        life:
+          - 1.2
+          - 1.8
+        speed:
+          - 0.3
+          - 1.0
+        spread_deg: 60.0
+        gravity: -0.6
+        drag: 1.8
+        start_size: 0.7
+        end_size: 2.4
+        start_color:
+          - 0.85
+          - 0.85
+          - 0.87
+          - 0.34
+        end_color:
+          - 0.8
+          - 0.8
+          - 0.82
+          - 0.0
+        softness: 1.0
+        lit: true
+        shadowed: true
+        soft: 0.9
+        seed: 5

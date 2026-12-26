@@ -11,7 +11,9 @@
 //! - **[`evaluate`]** — a [`ParticleEmitter`] plus a [`Transform`] plus a [`ClockInstant`] in, a stream
 //!   of [`ParticleInstance`]s out. It reads *nothing else*: no world, no resource, no accumulated
 //!   state, no clock. The same three arguments therefore give the same particles in any process, on
-//!   any thread count, at any point of a replay, and after any `engine.restore`.
+//!   any thread count, at any point of a replay, and after any `engine.restore`. A `space: world`
+//!   emitter is the exception: its particles are a closed form of the release history
+//!   ([`emitter_history`](crate::emitter_history)), which [`evaluate`] does not read.
 //!
 //! **A particle is an index, not an object.** Continuous particle `i` is released at
 //! `started + i / rate` and lives `life_i` seconds; the burst's `j` is released at `started`. Each
@@ -25,20 +27,22 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ludion_assets::AssetRoot;
+use ludion_core::codes::code;
 use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Quat, Vec3};
 use ludion_core::math::{cos, exp_m1 as expm1, powf, sin, sqrt};
 use ludion_core::rng::DeterministicRng;
-use ludion_core::time::FrameIndex;
+use ludion_core::time::{FrameIndex, GameTime, Q16_PER_TICK};
 use ludion_ecs::World;
 use ludion_renderer::{ParticleInstance, TextureImage};
 
 use crate::components::{
     EmitShape, PARTICLE_MAX_LIVE_PER_EMITTER, ParticleBlend, ParticleEmitter, ParticleFlipbook,
-    ParticleFlipbookMode, Transform,
+    ParticleFlipbookMode, ParticleSpace, PlaybackClock, Transform,
 };
+use crate::emitter_history::{EmitterRing, ReleasePose};
 use crate::entity_list::EntityList;
 use crate::extract::{SceneAssets, TextureSite, resolve_texture, rotation_quat};
 use crate::hierarchy::FrameVisibility;
@@ -634,7 +638,7 @@ impl EmitterContext {
         now: ClockInstant,
         basis: CameraBasis,
     ) -> Self {
-        let cone = 1.0 - cos(emitter.spread_deg.clamp(0.0, 180.0).to_radians());
+        let cone = cone_fraction(&emitter);
         EmitterContext {
             translation: Vec3::from(transform.translation),
             rotation: rotation_quat(transform.rotation),
@@ -698,43 +702,85 @@ impl EmitterContext {
         }
         // On the release tick the seconds age can read a hair below zero.
         let age = age.max(0.0);
-        let speed = lerp(self.emitter.speed[0], self.emitter.speed[1], rng.next_f32());
+        // Age in seconds is `num / den`, kept undivided so the flipbook frame divides once.
+        let frame_age = match stream {
+            Stream::Continuous(i) => (self.ticks * rate - i as f64 * self.hz, self.hz * rate),
+            Stream::Burst(_) => (self.ticks, self.hz),
+        };
+        Release {
+            settings: &self.emitter,
+            flipbook: self.emitter.flipbook.as_ref(),
+            translation: self.translation,
+            rotation: self.rotation,
+            scale: self.scale,
+            inherited: Vec3::ZERO,
+            cone: self.cone,
+            basis: self.basis,
+            floor: self.emitter.floor,
+        }
+        .particle(rng, life, age, frame_age)
+    }
+}
+
+/// Where and how a live particle was released.
+struct Release<'a> {
+    settings: &'a ParticleEmitter,
+    flipbook: Option<&'a ParticleFlipbook>,
+    translation: Vec3,
+    rotation: Quat,
+    scale: f32,
+    /// The share of the emitter's velocity the particle starts with.
+    inherited: Vec3,
+    cone: f32,
+    basis: CameraBasis,
+    /// The floor height, in the frame of `translation`.
+    floor: f32,
+}
+
+impl Release<'_> {
+    /// The live particle drawn `age` seconds after its release, `rng` standing after its life draw;
+    /// `None` below the floor. `frame_age` is the age as `num / den` seconds.
+    fn particle(
+        &self,
+        mut rng: DeterministicRng,
+        life: f32,
+        age: f64,
+        frame_age: (f64, f64),
+    ) -> Option<ParticleInstance> {
+        let settings = self.settings;
+        let speed = lerp(settings.speed[0], settings.speed[1], rng.next_f32());
         let direction = cone_direction(&mut rng, self.cone);
-        let offset = shape_offset(&mut rng, &self.emitter);
+        let offset = shape_offset(&mut rng, settings);
 
         let age = age as f32;
+        let mut velocity = self.rotation * (direction * (speed * self.scale));
+        // Adding a zero vector would turn a `-0.0` into `0.0`.
+        if self.inherited != Vec3::ZERO {
+            velocity += self.inherited;
+        }
         let motion = Motion::ballistic(
             self.rotation * (offset * self.scale),
-            self.rotation * (direction * (speed * self.scale)),
-            self.emitter.gravity,
-            self.emitter.drag,
+            velocity,
+            settings.gravity,
+            settings.drag,
         );
         let center = self.translation + motion.position_at(age);
-        if center.y < self.emitter.floor {
+        if center.y < self.floor {
             return None;
         }
 
         // Render-only, and only when asked for, so an unstretched emitter does no extra work.
-        let streak = if self.emitter.stretch > 0.0 {
-            motion.velocity_at(age) * (self.emitter.stretch / 60.0)
+        let streak = if settings.stretch > 0.0 {
+            motion.velocity_at(age) * (settings.stretch / 60.0)
         } else {
             Vec3::ZERO
         };
 
-        let uv = match &self.emitter.flipbook {
-            Some(flipbook) => {
-                // Age in seconds is `num / den`, kept undivided so the frame divides once.
-                let (num, den) = match stream {
-                    Stream::Continuous(i) => {
-                        (self.ticks * rate - i as f64 * self.hz, self.hz * rate)
-                    }
-                    Stream::Burst(_) => (self.ticks, self.hz),
-                };
-                frame_uv(
-                    flipbook,
-                    flipbook_frame(flipbook, num, den, f64::from(life)),
-                )
-            }
+        let uv = match self.flipbook {
+            Some(flipbook) => frame_uv(
+                flipbook,
+                flipbook_frame(flipbook, frame_age.0, frame_age.1, f64::from(life)),
+            ),
             None => ParticleInstance::FULL_UV,
         };
 
@@ -742,8 +788,8 @@ impl EmitterContext {
         let mut color = [0.0f32; 4];
         for (channel, slot) in color.iter_mut().enumerate() {
             *slot = lerp(
-                self.emitter.start_color[channel],
-                self.emitter.end_color[channel],
+                settings.start_color[channel],
+                settings.end_color[channel],
                 phase,
             );
         }
@@ -751,23 +797,121 @@ impl EmitterContext {
             center,
             right: self.basis.right,
             up: self.basis.up,
-            size: lerp(self.emitter.start_size, self.emitter.end_size, phase) * self.scale,
+            size: lerp(settings.start_size, settings.end_size, phase) * self.scale,
             color,
-            softness: self.emitter.softness,
-            additive: self.emitter.blend == ParticleBlend::Additive,
-            lit: self.emitter.lit,
-            shadowed: self.emitter.lit && self.emitter.shadowed,
+            softness: settings.softness,
+            additive: settings.blend == ParticleBlend::Additive,
+            lit: settings.lit,
+            shadowed: settings.lit && settings.shadowed,
             streak,
             viewmodel: false,
-            medium: self.emitter.medium.unwrap_or(1.0),
+            medium: settings.medium.unwrap_or(1.0),
             texture: None,
             uv,
-            soft: self.emitter.soft.unwrap_or(0.0),
+            soft: settings.soft.unwrap_or(0.0),
         })
     }
 }
 
-/// Latches `L2310` for every emitter whose playhead does not resolve: it draws nothing.
+/// The particles of a `space: world` emitter at gameplay instant `now` of its clock, in
+/// `(continuous ascending, then burst ascending)` order, relative to the render `origin`. `live` is
+/// the component now: it supplies `flipbook`, and everything else comes from each record.
+///
+/// `density` keeps an even stride of the released particles, a subset that never re-rolls one.
+pub(crate) fn evaluate_world<'a>(
+    ring: &'a EmitterRing,
+    live: &'a ParticleEmitter,
+    now: GameTime,
+    density: f32,
+    origin: Vec3,
+    basis: CameraBasis,
+) -> impl Iterator<Item = (Stream, ParticleInstance)> + 'a {
+    let density = f64::from(clamped_density(density));
+    let kept = move |i: i64| {
+        density >= 1.0 || ((i + 1) as f64 * density).floor() > (i as f64 * density).floor()
+    };
+    let (now_q16, hz) = (now.as_q16() as f64, f64::from(now.rate().hz()));
+    let seconds_per_tick = now.rate().seconds_per_tick();
+    // The records were taken in this clock's units; another clock reads nothing from them.
+    let current = ring.clock() == live.clock;
+    // The cap leaves out the oldest of each stream.
+    let (stream_excess, burst_excess) = ring.excess();
+
+    let particle = move |settings: &ParticleEmitter,
+                         pose: ReleasePose,
+                         inherited: Vec3,
+                         index: i64,
+                         salt: u64,
+                         released_q16: f64| {
+        let ticks = (now_q16 - released_q16) / Q16_PER_TICK as f64;
+        let mut rng =
+            DeterministicRng::derived_salted(settings.seed, FrameIndex::new(index as u64), salt);
+        let life = lerp(settings.life[0], settings.life[1], rng.next_f32());
+        if !life.is_finite() || life <= 0.0 || !(0.0..f64::from(life) * hz).contains(&ticks) {
+            return None;
+        }
+        let inherit = settings.inherit_velocity;
+        Release {
+            settings,
+            flipbook: live.flipbook.as_ref(),
+            // The origin comes off first, so a far scene keeps its precision.
+            translation: pose.translation - origin,
+            rotation: pose.rotation,
+            scale: pose.scale,
+            inherited: if inherit > 0.0 && inherit.is_finite() {
+                inherited * inherit
+            } else {
+                Vec3::ZERO
+            },
+            cone: cone_fraction(settings),
+            basis,
+            floor: settings.floor - origin.y,
+        }
+        .particle(rng, life, ticks * seconds_per_tick, (ticks, hz))
+    };
+
+    let stream = ring
+        .stream
+        .iter()
+        .flat_map(|record| record.indices().map(move |i| (record, i)))
+        .skip(stream_excess as usize)
+        .filter(move |&(_, i)| current && kept(i))
+        .filter_map(move |(record, i)| {
+            let [p0, p1] = record.phase;
+            let u = (i as f64 - p0) / (p1 - p0);
+            let released = record.from_q16 as f64 + u * (record.to_q16 - record.from_q16) as f64;
+            particle(
+                &record.settings,
+                record.pose[0].lerp(record.pose[1], u as f32),
+                record.velocity,
+                i,
+                PARTICLE_SALT_CONTINUOUS,
+                released,
+            )
+            .map(|p| (Stream::Continuous(i), p))
+        });
+    let bursts = ring
+        .bursts
+        .iter()
+        .flat_map(|record| (0..i64::from(record.count)).map(move |j| (record, record.base + j)))
+        .skip(burst_excess as usize)
+        .filter(move |&(_, i)| current && kept(i))
+        .filter_map(move |(record, i)| {
+            particle(
+                &record.settings,
+                record.pose,
+                record.velocity,
+                i,
+                PARTICLE_SALT_BURST,
+                record.at_q16 as f64,
+            )
+            .map(|p| (Stream::Burst(i), p))
+        });
+    stream.chain(bursts)
+}
+
+/// Latches `L2310` for every emitter whose playhead does not resolve, and `L2119` for every world
+/// emitter on a playhead: each draws nothing.
 pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String, Diagnostic)>) {
     if world.component_count::<ParticleEmitter>() == 0 {
         return;
@@ -776,6 +920,23 @@ pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String
         let Some(emitter) = world.get::<ParticleEmitter>(id).ok().flatten() else {
             continue;
         };
+        if emitter.space == ParticleSpace::World
+            && matches!(emitter.clock, PlaybackClock::Playhead(_))
+        {
+            let key = crate::diagnostics::offender_key(world, id);
+            degraded.push((
+                format!("{key}/emitter-world-playhead"),
+                Diagnostic::new(
+                    code::PARTICLE_WORLD_SPACE_PLAYHEAD,
+                    format!(
+                        "{id}'s `ParticleEmitter` has space: world on a playhead clock; no \
+                         particles are drawn"
+                    ),
+                )
+                .with_help("use clock: game or real, or space: local"),
+            ));
+            continue;
+        }
         report_unresolved(
             world,
             id,
@@ -915,14 +1076,23 @@ fn shape_offset(rng: &mut DeterministicRng, emitter: &ParticleEmitter) -> Vec3 {
     }
 }
 
-/// `emitter` with its `rate` and `burst` scaled by `density` (clamped to `0..=1`; a non-finite
-/// density is read as full).
-fn thinned(emitter: &ParticleEmitter, density: f32) -> ParticleEmitter {
-    let density = if density.is_finite() {
+/// `density` clamped to `0..=1`; a non-finite one is read as full.
+fn clamped_density(density: f32) -> f32 {
+    if density.is_finite() {
         density.clamp(0.0, 1.0)
     } else {
         1.0
-    };
+    }
+}
+
+/// `1 − cos(spread_deg)`, the cone's cap fraction.
+fn cone_fraction(emitter: &ParticleEmitter) -> f32 {
+    1.0 - cos(emitter.spread_deg.clamp(0.0, 180.0).to_radians())
+}
+
+/// `emitter` with its `rate` and `burst` scaled by [`clamped_density`].
+fn thinned(emitter: &ParticleEmitter, density: f32) -> ParticleEmitter {
+    let density = clamped_density(density);
     if density >= 1.0 {
         return emitter.clone();
     }
@@ -969,6 +1139,7 @@ mod tests {
     use std::f32::consts::FRAC_PI_2;
 
     use super::*;
+    use crate::emitter_history::EmitterHistory;
     use ludion_core::math::f64 as math64;
     use ludion_core::time::{GameTime, SimTime, TickRate};
 
@@ -2215,5 +2386,97 @@ mod tests {
                 let _ = drawn(&emitter, now);
             }
         }
+    }
+
+    /// An engine holding one still-to-moving world emitter `e` at `at`, plus its id.
+    fn world_engine(emitter: ParticleEmitter, at: Vec3) -> (crate::Engine, EntityId) {
+        let mut engine = crate::Engine::builder().build().expect("boots");
+        engine
+            .load_inline_scene("format: 1\nentities: []\n")
+            .expect("loads");
+        let world = engine.world_mut();
+        let id = world.spawn();
+        let transform = Transform {
+            translation: at.to_array(),
+            ..Transform::default()
+        };
+        world.insert(id, transform).unwrap();
+        world.insert(id, emitter).unwrap();
+        (engine, id)
+    }
+
+    #[test]
+    fn world_keys_stay_ascending_and_living_across_a_burst_re_stamp() {
+        let (mut engine, id) = world_engine(
+            ParticleEmitter {
+                space: ParticleSpace::World,
+                rate: 60.0,
+                burst: 4,
+                life: [10.0, 10.0],
+                ..ParticleEmitter::default()
+            },
+            Vec3::ZERO,
+        );
+        let keys = |engine: &mut crate::Engine| {
+            let (_, data) = engine.extract_present_scene().expect("extracts");
+            assert!(data.particles.windows(2).all(|w| w[0] < w[1]));
+            data.particles
+        };
+        for _ in 0..4 {
+            engine.advance_live();
+        }
+        let before = keys(&mut engine);
+        assert_eq!(before.len(), 3 + 4);
+
+        let emitter = engine.world_mut().get_mut::<ParticleEmitter>(id).unwrap();
+        emitter.unwrap().started = FrameIndex::new(4);
+        engine.advance_live();
+        let after = keys(&mut engine);
+        assert_eq!(after.len(), 4 + 8);
+        assert!(before.iter().all(|key| after.contains(key)), "{after:?}");
+    }
+
+    #[test]
+    fn a_far_render_origin_draws_the_same_relative_centres() {
+        // On the 1/256 m grid, so that adding it to a coordinate is exact.
+        let far = Vec3::new(51_200.0, 1_024.0, -51_200.0);
+        let drawn = |origin: Vec3| {
+            let (mut engine, id) = world_engine(
+                ParticleEmitter {
+                    space: ParticleSpace::World,
+                    rate: 60.0,
+                    life: [10.0, 10.0],
+                    speed: [1.0, 2.0],
+                    gravity: 10.0,
+                    floor: origin.y - 0.05,
+                    inherit_velocity: 0.5,
+                    ..ParticleEmitter::default()
+                },
+                origin,
+            );
+            for tick in 1..=30 {
+                let transform = engine.world_mut().get_mut::<Transform>(id).unwrap();
+                let step = Vec3::new(0.25, 0.0, 0.125) * tick as f32;
+                transform.unwrap().translation = (origin + step).to_array();
+                engine.advance_live();
+            }
+            let world = engine.world();
+            let history = world.resource::<EmitterHistory>().expect("sampled");
+            let emitter = world.get::<ParticleEmitter>(id).unwrap().unwrap();
+            let now = GameTime::from(at(30));
+            evaluate_world(
+                history.ring(id).expect("a ring"),
+                emitter,
+                now,
+                1.0,
+                origin,
+                BASIS,
+            )
+            .map(|(_, p)| p.center.to_array().map(f32::to_bits))
+            .collect::<Vec<_>>()
+        };
+        let near = drawn(Vec3::ZERO);
+        assert!(!near.is_empty() && near.len() < 29, "{}", near.len());
+        assert_eq!(drawn(far), near);
     }
 }
