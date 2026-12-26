@@ -1987,6 +1987,60 @@ mod tests {
         assert_eq!(code, ExitCode::FAILURE);
     }
 
+    /// A fault that waits when the loop ends on `engine.shutdown` does not turn the host's exit
+    /// into a failure.
+    #[cfg(feature = "wire")]
+    #[test]
+    fn a_fault_found_on_the_way_out_leaves_the_exit_code() {
+        let content = content_root("fault-on-the-way-out");
+        let scene = content.join("scenes/main.yaml");
+        let mut engine = builder()
+            .load_scene_file(&scene)
+            .unwrap_or_else(|d| panic!("{d}"));
+        engine.queue_render_fault(Diagnostic::new(code::RENDER_DEVICE_LOST, "test fault"));
+        let (go, gate) = crossbeam_channel::bounded::<()>(0);
+        let hooks = BootHooks {
+            before_sim: Some(Box::new(move || {
+                let _ = gate.recv();
+            })),
+            ..BootHooks::default()
+        };
+        let embedded = Embedded::start_from(
+            Source::Built {
+                engine,
+                scene,
+                record_path: None,
+            },
+            None,
+            StartOptions {
+                hooks,
+                ..StartOptions::default()
+            },
+        )
+        .unwrap_or_else(|d| panic!("{d}"));
+        // Waits in the intake for the loop's first drain.
+        let (shutdown, _reply) = StampedCommand::new(Command::EngineShutdown);
+        embedded
+            .intake
+            .send(shutdown)
+            .expect("the boot holds the intake");
+        drop(go);
+        assert_eq!(
+            embedded.ended().recv_timeout(Duration::from_secs(10)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        );
+        assert!(
+            embedded.render_fault().try_recv().is_err(),
+            "the host was told"
+        );
+        let code = crate::host::host_until(
+            embedded,
+            crossbeam_channel::never(),
+            crossbeam_channel::never(),
+        );
+        assert_eq!(code, ExitCode::SUCCESS);
+    }
+
     /// A fatal render fault reaches stderr exactly once whatever the host does with the fault
     /// channel: one that never reads it (the public API has no way to), [`crate::host::host_until`]
     /// and a native host polling `ludion_ended`.
@@ -2044,11 +2098,8 @@ mod tests {
         let embedded = start_faulted(&format!("faulted-{host}-child"));
         match host.as_str() {
             "public" => {
-                // The loop absorbs the queued fault before it answers the second command.
-                for _ in 0..2 {
-                    embedded.request(Command::SimHash).expect("the sim answers");
-                }
-                embedded.stop();
+                // Stops at once: the loop reports a waiting fault however soon the stop lands.
+                assert_eq!(embedded.stop(), ExitCode::SUCCESS);
             }
             "headless" => {
                 let code = crate::host::host_until(

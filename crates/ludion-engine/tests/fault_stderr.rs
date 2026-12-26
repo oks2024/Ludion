@@ -178,7 +178,7 @@ fn engine(case: &str, dir: &Path) -> Engine {
             engine.load_inline_scene(EMPTY_SCENE).expect("loads");
             engine.attach_present_backend(Box::new(BrokenWindow));
         }
-        "fatal" => {
+        "fatal" | "fatal_stopped" | "fatal_orphaned" | "fatal_shutdown" | "fatal_taken" => {
             engine.load_inline_scene(EMPTY_SCENE).expect("loads");
             engine.queue_render_fault(Diagnostic::new(code::RENDER_DEVICE_LOST, "test fault"));
         }
@@ -253,6 +253,26 @@ fn child() {
     };
     let (intake, intake_rx) = unbounded();
     let (shutdown, shutdown_rx) = shutdown_channel();
+    // The way out is ready before the loop starts.
+    if let Some(way_out) = case.strip_prefix("fatal_") {
+        let queue = |command| {
+            let (stamped, _reply) = StampedCommand::new(command);
+            intake.send(stamped).expect("the intake is open");
+        };
+        match way_out {
+            "stopped" => shutdown.signal(),
+            "orphaned" => drop(intake),
+            "shutdown" => queue(Command::EngineShutdown),
+            // One past the most a drain takes, so a whole pass runs before the way out.
+            "taken" => {
+                (0..1024).for_each(|_| queue(Command::SimHash));
+                queue(Command::EngineShutdown);
+            }
+            _ => unreachable!("no such way out"),
+        }
+        run_live(engine, intake_rx, shutdown_rx, None).expect("a clean stop");
+        return;
+    }
     let sim = thread::spawn(move || run_live(engine, intake_rx, shutdown_rx, None));
     let send = |command| {
         let (stamped, reply) = StampedCommand::new(command);
@@ -390,6 +410,24 @@ fn a_loaded_scene_prints_the_windows_failure_again() {
 fn a_fatal_fault_with_no_listener_prints_once() {
     let stderr = stderr_of("fatal");
     assert_eq!(count(&stderr, "error[L2011]"), 1, "{stderr}");
+}
+
+/// However the loop ends, and whether or not a pass had taken the fault by then.
+#[test]
+fn a_fatal_fault_is_printed_once_on_every_way_out() {
+    thread::scope(|scope| {
+        for case in [
+            "fatal_stopped",
+            "fatal_orphaned",
+            "fatal_shutdown",
+            "fatal_taken",
+        ] {
+            scope.spawn(move || {
+                let stderr = stderr_of(case);
+                assert_eq!(count(&stderr, "error[L2011]"), 1, "{case}: {stderr}");
+            });
+        }
+    });
 }
 
 #[test]

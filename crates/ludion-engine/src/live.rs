@@ -351,7 +351,13 @@ pub fn run_live(
 ) -> Result<(), Diagnostic> {
     shutdown.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
     engine.set_live_host();
-    live_loop(&mut engine, intake, &shutdown, egress);
+    let mut egress_state = EgressState::new(engine.subscriptions().frames_opened());
+    live_loop(&mut engine, intake, &shutdown, egress, &mut egress_state);
+    // A fault no pass has seen still owes the developer its line. The host is not told: one whose
+    // loop has ended is ending already, and news of a fault would turn its exit into a failure.
+    if let Some(fault) = engine.take_queued_render_fault() {
+        print_render_failure(&mut engine, &mut egress_state, &fault);
+    }
     // The engine (wgpu, a recording's flush) drops after this store, so a stop that hangs there is
     // reported as winding down rather than as "between steps".
     shutdown.1.store(ACTIVITY_STOPPING, Ordering::Relaxed);
@@ -423,10 +429,10 @@ fn live_loop(
     intake: Receiver<StampedCommand>,
     shutdown: &ShutdownReceiver,
     egress: Option<EgressChannels>,
+    egress_state: &mut EgressState,
 ) {
     let mut next_tick = Instant::now();
     let mut paced_speed = engine.speed();
-    let mut egress_state = EgressState::new(engine.subscriptions().frames_opened());
     let mut pending_capture: Option<PendingCapture> = None;
     // Read once, never per-pass: an unset `LUDION_TICK_TRACE` costs one `Option` test per tick and
     // nothing else (the same discipline as the live profiler's `Option<Box<LivePerf>>`). See
@@ -448,7 +454,7 @@ fn live_loop(
             engine,
             &intake,
             &mut pending_capture,
-            &mut egress_state,
+            egress_state,
             &shutdown.1,
             &mut pending_input,
             &mut consumed_motion,
@@ -526,10 +532,10 @@ fn live_loop(
             publish_perf_windows(engine);
         }
         if let Some(fault) = engine.take_queued_render_fault() {
-            absorb_render_failure(engine, &mut egress_state, fault);
+            absorb_render_failure(engine, egress_state, fault);
         }
         if egress.is_some() || engine.present_attached() {
-            emit_egress(engine, egress.as_ref(), &mut egress_state, latest_tick);
+            emit_egress(engine, egress.as_ref(), egress_state, latest_tick);
         }
         discard_undeliverable_events(engine, egress.is_some());
         shutdown.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
@@ -1122,6 +1128,15 @@ fn emit_egress(
 
 /// Handles a failed render or collect: latch, report and log it as its code demands.
 fn absorb_render_failure(engine: &mut Engine, state: &mut EgressState, diag: Diagnostic) {
+    print_render_failure(engine, state, &diag);
+    // After the print: a host told of the fault may end the process at once.
+    if ludion_renderer::ends_rendering(diag.code) {
+        engine.report_render_fault(&diag);
+    }
+}
+
+/// [`absorb_render_failure`] short of telling the host: latch, print and log.
+fn print_render_failure(engine: &mut Engine, state: &mut EgressState, diag: &Diagnostic) {
     // No GPU: stop trying until a new frame subscription opens (see the epoch check in
     // `emit_egress`).
     if diag.code == code::RENDER_NO_ADAPTER {
@@ -1129,11 +1144,9 @@ fn absorb_render_failure(engine: &mut Engine, state: &mut EgressState, diag: Dia
         return;
     }
     // A lost or stalled device (`L2011`, `L2013`) or a dead window surface (`L2007`) never
-    // recovers: latch no-render so the dead GPU is not re-extracted every pass, and tell an armed
-    // host once. The session keeps simulating; ending it is the window host's call, never the sim
-    // thread's.
-    let fatal = ludion_renderer::ends_rendering(diag.code);
-    if fatal {
+    // recovers: latch no-render so the dead GPU is not re-extracted every pass. The session keeps
+    // simulating; ending it is the window host's call, never the sim thread's.
+    if ludion_renderer::ends_rendering(diag.code) {
         state.gpu_unavailable = true;
     }
     // Any failure but a missing adapter (a missing texture `L1101`, a bad extract, a readback error
@@ -1146,10 +1159,6 @@ fn absorb_render_failure(engine: &mut Engine, state: &mut EgressState, diag: Dia
     // The stderr latch is asked on every failing pass: after a load `last_render_error` can still
     // hold this failure, and the new world must print it.
     engine.announce_fault(&rendered, diag.clone(), event, true);
-    // After the print: a host told of the fault may end the process at once.
-    if fatal {
-        engine.report_render_fault(&diag);
-    }
     if event {
         state.last_render_error = Some(rendered);
     }
@@ -1334,6 +1343,52 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_waiting_at_a_stop_is_not_told_to_the_host() {
+        let (engine, faults) = faulted();
+        let (_intake_tx, intake) = crossbeam_channel::unbounded();
+        let (signal, receiver) = shutdown_channel();
+        signal.signal();
+        run_live(engine, intake, receiver, None).expect("a clean stop");
+        assert!(told(&faults).is_empty());
+    }
+
+    #[test]
+    fn a_fault_waiting_when_every_producer_is_gone_is_not_told_to_the_host() {
+        let (engine, faults) = faulted();
+        let (intake_tx, intake) = crossbeam_channel::unbounded::<StampedCommand>();
+        drop(intake_tx);
+        let (_signal, receiver) = shutdown_channel();
+        run_live(engine, intake, receiver, None).expect("a clean stop");
+        assert!(told(&faults).is_empty());
+    }
+
+    #[test]
+    fn a_fault_waiting_at_an_engine_shutdown_is_not_told_to_the_host() {
+        let (engine, faults) = faulted();
+        let (intake_tx, intake) = crossbeam_channel::unbounded();
+        let (stamped, _reply) = StampedCommand::new(Command::EngineShutdown);
+        intake_tx.send(stamped).unwrap();
+        let (_signal, receiver) = shutdown_channel();
+        run_live(engine, intake, receiver, None).expect("a clean stop");
+        assert!(told(&faults).is_empty());
+    }
+
+    /// The shutdown sits one past the first drain's cap, so a whole pass runs before the way out.
+    #[test]
+    fn a_fault_a_pass_has_taken_is_not_reported_again() {
+        let (engine, faults) = faulted();
+        let (intake_tx, intake) = crossbeam_channel::unbounded();
+        let commands = std::iter::repeat_n(Command::SimHash, MAX_COMMANDS_PER_DRAIN)
+            .chain([Command::EngineShutdown]);
+        for command in commands {
+            intake_tx.send(StampedCommand::new(command).0).unwrap();
+        }
+        let (_signal, receiver) = shutdown_channel();
+        run_live(engine, intake, receiver, None).expect("a clean stop");
+        assert_eq!(told(&faults), [code::RENDER_DEVICE_LOST]);
+    }
+
+    #[test]
     fn activity_round_trips_through_the_slot() {
         let (signal, rx) = shutdown_channel();
         assert_eq!(signal.activity(), Activity::Booting);
@@ -1496,6 +1551,20 @@ mod tests {
             .load_inline_scene("format: 1\nseed: 7\nentities: []\n")
             .unwrap();
         engine
+    }
+
+    /// An engine with a fatal fault waiting and a host armed to be told of it. The channel is
+    /// unbounded, so a second report would show.
+    fn faulted() -> (Engine, Receiver<Diagnostic>) {
+        let mut engine = engine();
+        let (notify, faults) = crossbeam_channel::unbounded();
+        engine.arm_render_fault_notify(notify);
+        engine.queue_render_fault(Diagnostic::new(code::RENDER_DEVICE_LOST, "test fault"));
+        (engine, faults)
+    }
+
+    fn told(faults: &Receiver<Diagnostic>) -> Vec<ludion_core::diagnostics::DiagnosticCode> {
+        faults.try_iter().map(|fault| fault.code).collect()
     }
 
     #[test]
