@@ -39,10 +39,9 @@ const NAMED: usize = 5;
 struct Needed {
     required: BTreeSet<String>,
     drawn: BTreeSet<String>,
-    /// The sequences playing, each with the tick its players furthest behind have passed.
-    sequences: BTreeMap<String, Option<u32>>,
-    /// The text of each sequence reloaded before the save.
-    reloaded: BTreeMap<String, String>,
+    /// The sequences playing, by path and by the text its world had reloaded for it, if any, each
+    /// with the tick its players furthest behind have passed.
+    sequences: BTreeMap<(String, Option<String>), Option<u32>>,
 }
 
 fn is_sound(path: &str) -> bool {
@@ -87,13 +86,17 @@ fn collect_world(registry: &Registry, world: &Value, held: &BTreeSet<String>, ne
             .filter_map(|reload| reload.get("key").and_then(Value::as_str))
             .map(ludion_core::paths::normalize),
     );
-    let reloaded = reloads.into_iter().flatten().filter_map(|reload| {
-        let text = |field| reload.get(field).and_then(Value::as_str);
-        (text("kind")? == SEQUENCE_KIND).then_some(())?;
-        let key = ludion_core::paths::normalize(text("key")?);
-        Some((key, text("document")?.to_string()))
-    });
-    needed.reloaded.extend(reloaded);
+    // The sequences this world reloaded before the save.
+    let reloaded: BTreeMap<String, &str> = reloads
+        .into_iter()
+        .flatten()
+        .filter_map(|reload| {
+            let text = |field| reload.get(field).and_then(Value::as_str);
+            (text("kind")? == SEQUENCE_KIND).then_some(())?;
+            let key = ludion_core::paths::normalize(text("key")?);
+            Some((key, text("document")?))
+        })
+        .collect();
     // Without physics nothing reads a collider's mesh.
     let physics = world
         .get("scene_physics")
@@ -116,9 +119,11 @@ fn collect_world(registry: &Registry, world: &Value, held: &BTreeSet<String>, ne
                     if let Some(sequence) = sequence {
                         let passed = value.get("applied_through").and_then(Value::as_u64);
                         let passed = passed.and_then(|tick| u32::try_from(tick).ok());
+                        let path = ludion_core::paths::normalize(sequence);
+                        let text = reloaded.get(&path).map(|text| (*text).to_string());
                         needed
                             .sequences
-                            .entry(ludion_core::paths::normalize(sequence))
+                            .entry((path, text))
                             .and_modify(|earliest| *earliest = (*earliest).min(passed))
                             .or_insert(passed);
                     }
@@ -320,8 +325,8 @@ impl Engine {
         let played: Vec<String> = needed
             .sequences
             .iter()
-            .filter_map(|(path, &passed)| {
-                let text = needed.reloaded.get(path).cloned();
+            .filter_map(|((path, reloaded), &passed)| {
+                let text = reloaded.clone();
                 let text = text.or_else(|| self.doc_texts.get(path).map(|doc| doc.text.clone()));
                 let text = text.or_else(|| {
                     std::fs::read_to_string(ludion_assets::resolve(root, path).ok()?).ok()
@@ -670,6 +675,55 @@ mod tests {
         let needed = engine(&dir).needed_files(&reloaded);
         assert!(needed.required.is_empty(), "held");
         assert_eq!(needed.drawn, all);
+    }
+
+    /// A sequence of one transform key along `path`.
+    fn cut_along(path: &str) -> String {
+        format!(
+            "format: 1\nkind: sequence\nroles:\n  - hero\nlength_ticks: 40\ntracks:\n  \
+             transform:\n    - at: 2\n      role: hero\n      path: {path}\n      over: 4\n"
+        )
+    }
+
+    /// A world playing `cut.yaml`, reloaded to a text along `path` if one is given.
+    fn playing(path: Option<&str>) -> Value {
+        let mut world = world(player(None));
+        if let Some(path) = path {
+            world["doc_reloads"] = json!([{
+                "kind": "sequence", "key": "cut.yaml", "document": cut_along(path), "applied": 1,
+            }]);
+        }
+        world
+    }
+
+    #[test]
+    fn a_reload_is_read_before_the_inline_text() {
+        let dir = ScratchDir::new("save-files-reload-first");
+        let engine = Engine::builder()
+            .project_root(dir.path())
+            .sequences()
+            .doc_text("cut.yaml", &cut_along("inline.yaml"))
+            .build()
+            .expect("boots");
+        let needed = engine.needed_files(&playing(Some("new.yaml")));
+        assert_eq!(needed.drawn, names(&["new.yaml"]));
+    }
+
+    #[test]
+    fn each_world_reads_its_own_reload_of_a_sequence() {
+        let dir = ScratchDir::new("save-files-reload-per-world");
+        write(&dir, "cut.yaml", &cut_along("file.yaml"));
+        let engine = engine(&dir);
+        for (run, slot, expected) in [
+            (Some("new.yaml"), Some("old.yaml"), ["new.yaml", "old.yaml"]),
+            (None, Some("old.yaml"), ["file.yaml", "old.yaml"]),
+            (Some("new.yaml"), None, ["file.yaml", "new.yaml"]),
+        ] {
+            let mut document = playing(run);
+            document["checkpoints"] = json!({ "slots": [{ "slot": playing(slot) }] });
+            let needed = engine.needed_files(&document);
+            assert_eq!(needed.drawn, names(&expected), "{run:?} {slot:?}");
+        }
     }
 
     #[test]
