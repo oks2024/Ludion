@@ -104,6 +104,30 @@ fn needs_gpu_the_followed_object_and_the_hub_stay_sharp_while_the_rest_blurs() {
     assert!(changed(&ring) > 300, "ring: {}", changed(&ring));
 }
 
+/// Settings a presentation system may write blur the frame as a sim entity's do.
+#[test]
+fn needs_gpu_blur_authored_on_a_presentation_entity_is_the_sim_entitys() {
+    let presented = |scene: &str| {
+        let moved = scene.replace(
+            "  - name: look\n",
+            "  - name: look\n    presentation: true\n",
+        );
+        assert_ne!(moved, scene, "the scene names its look entity");
+        moved
+    };
+    let (Some(on), Some(off)) = (
+        png(&presented(SCENE), TICK),
+        png(&presented(&unblurred()), TICK),
+    ) else {
+        return;
+    };
+    assert!(on != off, "the shutter changes nothing");
+    assert!(
+        Some(on) == png(SCENE, TICK),
+        "the sim entity's blur differs"
+    );
+}
+
 #[test]
 fn needs_gpu_tick_zero_has_no_blur() {
     let (Some(on), Some(off)) = (png(SCENE, 0), png(&unblurred(), 0)) else {

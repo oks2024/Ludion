@@ -62,20 +62,9 @@ struct Moved {
 
 /// The blur the main frame authors, `None` when off.
 fn authored(world: &World) -> Option<MotionBlur> {
-    let on = |blur: &MotionBlur| blur.shutter > 0.0 && blur.max_streak > 0.0;
-    // Cheap for the scenes without it: no `EntityList` is built.
-    world
-        .entity_indices_with(TypeId::of::<PostProcess>())
-        .filter_map(|slot| {
-            world
-                .get::<PostProcess>(world.live_id_at(slot)?)
-                .ok()
-                .flatten()
-        })
-        .any(|post| on(&post.motion_blur))
-        .then(|| EntityList::of(world))
-        .and_then(|ids| main_post(world, &ids).map(|(_, post)| post.motion_blur))
-        .filter(on)
+    let (_, post) = main_post(world, &EntityList::carriers::<PostProcess>(world))?;
+    let blur = post.motion_blur;
+    (blur.shutter > 0.0 && blur.max_streak > 0.0).then_some(blur)
 }
 
 fn camera(world: &World, ids: &EntityList, origin: Vec3) -> Option<TickCamera> {

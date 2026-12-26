@@ -32,7 +32,8 @@ object, a crossing one and a spinning wheel.
 | `max_streak` | `[0, 0.25]` | `0.05` | Longest streak as a fraction of the frame height (54 px at 1080p). Raise for a stronger sense of speed; lower to keep fast things readable. `0` is off. |
 | `samples` | `[2, 64]` | `16` | Taps along a streak. Raise when long streaks band; each tap costs GPU time. |
 
-Out of range is `L1014`.
+Out of range is `L1014`. The `PostProcess` may sit on a sim or a presentation entity; on the latter
+a presentation system may write it (`ludion docs presentation`).
 
 ## What blurs
 

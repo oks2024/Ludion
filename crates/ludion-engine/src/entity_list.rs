@@ -38,6 +38,27 @@ impl EntityList {
         }
     }
 
+    /// The carriers of `T` alone, simulation and presentation: [`with`](Self::with) finds the same
+    /// ones through it as through [`of`](Self::of), without listing the world.
+    pub(crate) fn carriers<T: 'static>(world: &World) -> Self {
+        let slots: Vec<u32> = world.entity_indices_with(TypeId::of::<T>()).collect();
+        let mut ids: Vec<EntityId> = slots
+            .iter()
+            .filter_map(|&slot| world.live_id_at(slot))
+            .collect();
+        if ids.len() < slots.len() {
+            ids.extend(
+                world
+                    .presentation_entities()
+                    .filter(|id| slots.binary_search(&id.index()).is_ok()),
+            );
+        }
+        Self {
+            ids,
+            walked: AtomicU32::new(0),
+        }
+    }
+
     /// No entities: a walk over it finds nothing.
     pub(crate) fn empty() -> Self {
         Self {
