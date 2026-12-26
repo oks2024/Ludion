@@ -33,8 +33,10 @@ pub(crate) fn restore(
     params: EngineRestoreParams,
 ) -> Result<ResponseBody, Diagnostic> {
     let report = engine.restore_from_value(&params.snapshot)?;
-    // The restored world is not the file's: a later restart names no path.
-    engine.set_current_scene_path(None);
+    // Only a recording's keyframe names its level file; any other restored world has none, so a
+    // later restart names no path.
+    let level = crate::snapshot::level_path(&params.snapshot).map(str::to_string);
+    engine.set_current_scene_path(level);
     engine.assume_base_edits();
     // The world was replaced — notify `scene.changed` subscribers (dropped if none are open).
     engine.push_event(Event::SceneChanged(SceneChangedData {

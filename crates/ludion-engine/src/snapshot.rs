@@ -261,12 +261,18 @@ struct SnapshotDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<String>,
     /// A key capture in progress and the last one's result, present only when a capture is open or
-    /// the result is not `Idle`. Restored only by `engine.restore` and a replay seek, never by a
-    /// run-save resume or a checkpoint. Never hashed, and left out of the wire schema: opaque to
-    /// clients.
+    /// the result is not `Idle`. Restored only by `engine.restore` and a replay seek; a run-save
+    /// resume keeps an open one as cancelled, and a checkpoint restores none. Never hashed, and
+    /// left out of the wire schema: opaque to clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     input_capture: Option<Value>,
+    /// The level file the world came from, present only in a recording's keyframe
+    /// ([`capture_keyframe`]): `engine.restore` of one adopts it, so the world hashes as the
+    /// run's did. Left out of the wire schema: opaque to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    scene_path: Option<String>,
     /// The nav settings, present only when they differ from the builder's: a setting the game
     /// changed at run time. Absent restores the builder's. Left out of the wire schema: opaque to
     /// clients.
@@ -552,13 +558,40 @@ pub(crate) fn snapshot_schema() -> Value {
 /// # Errors
 /// Propagates a component serialization failure (`L0007`) or a missing RNG resource (`L3008`).
 pub(crate) fn capture(engine: &Engine) -> Result<Value, Diagnostic> {
+    snapshot_value(&engine_doc(engine)?)
+}
+
+/// A level path as a file that may leave this machine carries it: `None` for one that leaves the
+/// project.
+pub(crate) fn project_path(path: &str) -> Option<String> {
+    ludion_core::paths::content_refusal(path)
+        .is_none()
+        .then(|| path.replace('\\', "/"))
+}
+
+/// [`capture`] as a recording's keyframe, which also names the level file.
+pub(crate) fn capture_keyframe(engine: &Engine) -> Result<Value, Diagnostic> {
+    let mut doc = engine_doc(engine)?;
+    doc.scene_path = engine.current_scene_path().and_then(project_path);
+    snapshot_value(&doc)
+}
+
+/// The level file a snapshot names, if it is a keyframe and the path stays inside the project.
+pub(crate) fn level_path(snapshot: &Value) -> Option<&str> {
+    snapshot
+        .get("scene_path")?
+        .as_str()
+        .filter(|path| ludion_core::paths::content_refusal(path).is_none())
+}
+
+fn engine_doc(engine: &Engine) -> Result<SnapshotDoc, Diagnostic> {
     let mut doc = session_doc(engine)?;
     doc.checkpoints = engine.checkpoints_doc()?;
     doc.sequence_seek = engine.sequence_seek.as_ref().map(|stash| SequenceSeekDoc {
         player: stash.player,
         snapshot: Value::clone(&stash.snapshot),
     });
-    snapshot_value(&doc)
+    Ok(doc)
 }
 
 /// Captures the world the way a `sequence.seek` stash holds it: a session snapshot with neither a
@@ -667,6 +700,7 @@ fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnos
         input_bindings: None,
         settings: None,
         input_capture: None,
+        scene_path: None,
         nav_config: engine.world().resource::<crate::Nav>().and_then(|nav| {
             let builder = engine.nav_config.as_ref().map(comparable_nav);
             changed_setting(&comparable_nav(nav.config()), builder.as_ref(), |c| {
@@ -1823,7 +1857,8 @@ fn restore_decoded(
     // A slot's own document has no store; only a session restore installs one.
     let checkpoints = match (&mode, doc.checkpoints.take()) {
         (RestoreMode::Session(_) | RestoreMode::Resume, Some(store)) => {
-            Some(store.into_store().map_err(|reason| {
+            let from_save = matches!(mode, RestoreMode::Resume);
+            Some(store.into_store(from_save).map_err(|reason| {
                 Diagnostic::new(
                     code::PROTOCOL_SNAPSHOT_INVALID,
                     format!("snapshot document is not a valid engine snapshot: {reason}"),

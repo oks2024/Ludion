@@ -67,6 +67,7 @@ At one boundary: every `discard`, then every `capture` in call order, then the *
 - A restore wins over a scene switch requested the same frame: the switch is dropped and reported (`L4205`).
 - A `RunSave::resume` the same frame replaces the store with the suspended one and the restore is refused (`L4204`).
 - A scene load clears every slot; a scene switch keeps them. An `engine.restore`, a `ludion dev` restart, a replay seek and a `RunSave` resume **install the slots the snapshot carries** (a snapshot taken with none installs none).
+- After a restore from a file, a restart reads the level file as it is now (`ludion docs scene-transitions`).
 
 ## Recording and replay
 

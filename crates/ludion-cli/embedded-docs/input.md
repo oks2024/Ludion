@@ -198,8 +198,8 @@ Reads: `pressed` / `held` / `released` (buttons; `released` waits for the last h
 `axis` (`axis1`), `axis2`. An unknown name reads inactive or zero and is reported once through
 `take_unknown()`; with the builder opt-in the engine reports each unknown name once as `L4270`.
 Gestures start fresh after `scene.load` and a run-save resume; a load keeps the overrides. A scene
-switch and a checkpoint restore carry `Actions` over, an open capture included: the next key still binds,
-with no menu in the arriving world too, so call `cancel_capture` first. `engine.restore` and a replay seek continue it,
+switch and a checkpoint restore carry `Actions` over; they and a restart end an open capture as
+`Cancelled`, since the menu that asked for the key is gone. `engine.restore` and a replay seek continue it,
 because the snapshot holds its gesture state, overrides and key capture (an open one, a waiting conflict
 or the result). A run-save resume ends an open one as `Cancelled` and drops a result; one that does not fit the map is `Cancelled` with a
 `L4271` warning. A fresh layer **latches** an input already held on its first tick (a trigger already at or

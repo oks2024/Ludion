@@ -10,9 +10,12 @@ use ludion_engine::{
     ReplayPlaybackConfig, ResumeOutcome, RunRecording, RunRecordingConfig, RunRecordingRequest,
     RunSave, replay_hashes_with,
 };
-use ludion_protocol::Command;
-use ludion_protocol::command::{InputInjectParams, SceneLoadParams};
+use ludion_engine::{SceneSwitch, Transform};
+use ludion_protocol::command::{
+    InputInjectParams, SceneLoadParams, SceneSaveParams, SequencePlayParams, SequenceSeekParams,
+};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
+use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{InputState, Key, WorldHash};
 use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
@@ -804,4 +807,204 @@ fn a_resumed_run_that_records_and_captures_replays_to_its_trace() {
     let bytes = std::fs::read(engine.run_recording_path("run")).unwrap();
     let replayed = replay_hashes_with(leveled(&dir, false), &bytes, &dir).unwrap();
     assert_eq!(replayed, live);
+}
+
+// A restart after a load rebuilds the level as its file is now; a recording carries what it reads.
+
+const UPDATED: &str = "format: 1\nname: hub\nseed: 5\nentities:\n  - name: t\n    components:\n      Tally:\n        sum: 0\n        edges: 0\n        held: 0\n  - name: u\n    components:\n      Transform: {}\n";
+
+fn restart_at_six(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 6 {
+        world
+            .resource_mut::<SceneSwitch>()
+            .unwrap()
+            .restart(Vec::new());
+    }
+}
+
+fn restarting(dir: &Path, persist: bool) -> EngineBuilder {
+    leveled(dir, persist).system("restart", restart_at_six)
+}
+
+/// Suspends the level `level.yaml`, updates its file, then resumes it in an engine of `builder`.
+fn resumed_before_an_update(dir: &Path, builder: impl Fn(&Path) -> EngineBuilder) -> Engine {
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    let mut engine = boot(builder(dir));
+    load_level(&mut engine);
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .suspend();
+    engine.advance_live();
+    drop(engine);
+    std::fs::write(dir.join("level.yaml"), UPDATED).unwrap();
+    let mut engine = boot(builder(dir));
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .resume();
+    engine.advance_live();
+    assert!(engine.run_save_error().is_none());
+    assert_eq!(engine.world().entities().count(), 1);
+    engine
+}
+
+fn restarted_count(engine: &mut Engine) -> usize {
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .restart(Vec::new());
+    engine.advance_live();
+    engine.world().entities().count()
+}
+
+#[test]
+fn a_recording_started_after_a_resume_carries_the_level_as_its_file_is_now() {
+    let dir = fresh_dir("restart-recorded");
+    let mut engine = resumed_before_an_update(&dir, |dir| restarting(dir, true));
+    let live = record_capture(&mut engine);
+    let bytes = std::fs::read(engine.run_recording_path("run")).unwrap();
+    let reader = ReplayReader::new(&bytes).unwrap();
+    let ludion_protocol::replay::SceneRef::Inline { document } = &reader.header().scene else {
+        panic!("inline");
+    };
+    assert!(document.contains("name: u"), "{document}");
+    let replayed = replay_hashes_with(restarting(&dir, false), &bytes, &dir).unwrap();
+    assert_eq!(replayed, live);
+}
+
+#[test]
+fn a_restart_under_a_recording_keeps_the_text_the_recording_started_from() {
+    let dir = fresh_dir("restart-while-recording");
+    let mut engine = resumed_before_an_update(&dir, |dir| restarting(dir, true));
+    start(&mut engine, "run");
+    engine.advance_live();
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    assert_eq!(restarted_count(&mut engine), 2);
+}
+
+#[test]
+fn a_recording_over_a_level_file_that_does_not_build_keeps_the_saved_text_and_tries_again() {
+    let dir = fresh_dir("restart-recorded-broken");
+    let mut engine = resumed_before_an_update(&dir, |dir| leveled(dir, true));
+    std::fs::write(dir.join("level.yaml"), "format: 1\nentities: 7\n").unwrap();
+    start(&mut engine, "run");
+    engine.advance_live();
+    assert_eq!(engine.run_recording_error(), None);
+    assert_eq!(engine.world().entities().count(), 1);
+    // Under the recording a restart keeps the text the recording carries.
+    std::fs::write(dir.join("level.yaml"), UPDATED).unwrap();
+    assert_eq!(restarted_count(&mut engine), 1);
+    recording(&mut engine).stop();
+    engine.advance_live();
+    std::fs::write(dir.join("level.yaml"), UPDATED).unwrap();
+    assert_eq!(restarted_count(&mut engine), 2);
+}
+
+#[test]
+fn a_recording_start_that_read_the_file_is_as_good_as_a_load_of_it() {
+    let dir = fresh_dir("restart-recorded-once");
+    let mut engine = resumed_before_an_update(&dir, |dir| leveled(dir, true));
+    start(&mut engine, "run");
+    engine.advance_live();
+    recording(&mut engine).stop();
+    engine.advance_live();
+    // The file's text is what the session knows, so a save over it is no conflict.
+    engine
+        .execute(Command::SceneSave(SceneSaveParams {
+            path: "level.yaml".into(),
+            force: false,
+        }))
+        .unwrap();
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    assert_eq!(restarted_count(&mut engine), 2);
+}
+
+#[test]
+fn a_keyframe_names_no_path_outside_the_project() {
+    let dir = fresh_dir("keyframe-outside");
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    let sidecar = dir.join("session.json");
+    let mut first = boot(leveled(&dir, true));
+    first.set_scene_session_file(Some(sidecar.clone()));
+    load_level(&mut first);
+    let taken = first.execute(Command::EngineSnapshot).unwrap().body;
+    let ResponseBody::Snapshot { snapshot } = taken else {
+        panic!("a snapshot: {taken:?}");
+    };
+    let text = std::fs::read_to_string(&sidecar).unwrap();
+    let outside = text.replace("level.yaml", "../level.yaml");
+    assert_ne!(outside, text);
+    std::fs::write(&sidecar, outside).unwrap();
+
+    let mut engine = boot(leveled(&dir, true));
+    let params = ludion_protocol::command::EngineRestoreParams { snapshot };
+    engine.execute(Command::EngineRestore(params)).unwrap();
+    engine.adopt_scene_session(&sidecar).unwrap();
+    start(&mut engine, "run");
+    engine.advance_live();
+    recording(&mut engine).stop();
+    engine.advance_live();
+    let bytes = std::fs::read(engine.run_recording_path("run")).unwrap();
+    let reader = ReplayReader::new(&bytes).unwrap();
+    let start = ludion_core::time::FrameIndex::new(0);
+    let keyframe = reader.seek(start).unwrap().keyframe.unwrap().1;
+    assert!(keyframe.get("entities").is_some());
+    assert_eq!(keyframe.get("scene_path"), None);
+}
+
+#[test]
+fn a_playback_that_falls_back_leaves_the_next_restart_reading_the_level_file() {
+    let dir = fresh_dir("restart-after-playback");
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    let mut recorder = boot(leveled(&dir, true));
+    record_capture(&mut recorder);
+    drop(recorder);
+    std::fs::write(dir.join("back.yaml"), "not a scene\n").unwrap();
+    let mut engine = resumed_before_an_update(&dir, |dir| leveled(dir, true));
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("run", "back.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"));
+    while engine.advance_live() {}
+    assert_eq!(engine.playing(), None);
+    assert_eq!(restarted_count(&mut engine), 2);
+}
+
+#[test]
+fn a_sequence_seek_leaves_the_next_restart_reading_the_level_file() {
+    let dir = fresh_dir("restart-after-seek");
+    std::fs::write(
+        dir.join("intro.yaml"),
+        "format: 1\nkind: sequence\nlength_ticks: 100\ntracks: {}\n",
+    )
+    .unwrap();
+    let mut engine = resumed_before_an_update(&dir, |dir| leveled(dir, true).sequences());
+    let played = engine
+        .execute(Command::SequencePlay(SequencePlayParams {
+            sequence: "intro.yaml".into(),
+            bindings: Default::default(),
+        }))
+        .unwrap();
+    let ResponseBody::Sequence { player, .. } = played.body else {
+        panic!("a sequence reply: {played:?}");
+    };
+    engine.advance_live();
+    engine
+        .execute(Command::SequenceSeek(SequenceSeekParams {
+            player,
+            tick: 3,
+        }))
+        .unwrap();
+    // A seek leaves the sim paused.
+    engine.execute(Command::SimResume).unwrap();
+    restarted_count(&mut engine);
+    let added = engine.world_mut().query_ids::<(&Transform,)>().count();
+    assert_eq!(added, 1, "the file's second entity");
 }

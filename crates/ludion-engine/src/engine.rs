@@ -330,6 +330,9 @@ pub struct Engine {
     /// the first load or switch, and after `engine.restore` or `load_inline_scene` (the world no
     /// longer comes from a file). What a restart's `scene.changed` names.
     current_scene_path: Option<String>,
+    /// Whether the held scene text came out of a save, so a restart tries the level file first.
+    /// Never hashed, saved or snapshotted.
+    scene_from_save: bool,
     /// Where `engine.snapshot` writes the scene-session sidecar; `None` writes none.
     scene_session_file: Option<PathBuf>,
     /// The frame, scene identity and scene path the last snapshot captured: a later `scene.save`
@@ -1053,6 +1056,7 @@ impl Engine {
             full_copies: BTreeSet::new(),
             base_provenance: None,
             current_scene_path: None,
+            scene_from_save: false,
             scene_session_file: None,
             scene_session_stamp: None,
             current_request: None,
@@ -2616,7 +2620,7 @@ impl Engine {
         frame: FrameIndex,
     ) -> Result<Option<Diagnostic>, Diagnostic> {
         self.report_unsnapshotted_settings();
-        match crate::snapshot::capture(self) {
+        match crate::snapshot::capture_keyframe(self) {
             Ok(snapshot) => {
                 crate::recording::write_keyframe(recorder, frame, &snapshot)
                     .map_err(io_to_diagnostic)?;
@@ -3892,7 +3896,12 @@ impl Engine {
             RunState::Stepping { remaining } => self.driver.step(remaining),
         }
         self.driver.set_speed(speed);
-        self.set_current_scene_path(None);
+        self.set_current_scene_path(
+            saved
+                .scene_path
+                .filter(|path| ludion_core::paths::content_refusal(path).is_none()),
+        );
+        self.scene_from_save = true;
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::Restore,
             path: None,
@@ -4412,7 +4421,21 @@ impl Engine {
         };
         let path = self.run_recording_path(name);
         let host_state = (self.current_scene_path.clone(), self.driver.speed());
-        if let Err(errors) = self.load_scene_carrying_profile(text, "") {
+        // After a load from a save the level file comes first, as for a restart; the recording
+        // then carries what was loaded.
+        let from_save = self.scene_from_save;
+        let fresh = self
+            .saved_level_file()
+            .is_some_and(|(level, resolved, fresh)| {
+                let loaded = self
+                    .load_scene_carrying_profile(fresh.clone(), &level)
+                    .is_ok();
+                if loaded {
+                    self.set_scene_base(resolved, fresh);
+                }
+                loaded
+            });
+        if !fresh && let Err(errors) = self.load_scene_carrying_profile(text, "") {
             let detail = errors
                 .first()
                 .map_or_else(String::new, |d| d.message.clone());
@@ -4423,6 +4446,7 @@ impl Engine {
             return;
         }
         self.current_scene_path.clone_from(&host_state.0);
+        self.scene_from_save = from_save && !fresh;
         self.driver.set_speed(host_state.1);
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::Load,
@@ -4770,6 +4794,7 @@ impl Engine {
             return_text,
             fallback_path: self.current_scene_path.clone(),
             fallback_text: self.current_scene_text(),
+            fallback_from_save: self.scene_from_save,
         };
         // The live input goes on following this machine's devices while the world replays.
         let mut live_input = InputState::default();
@@ -4908,6 +4933,7 @@ impl Engine {
             return_text,
             fallback_path,
             fallback_text,
+            fallback_from_save,
         } = playback.saved;
         self.doc_texts = doc_texts;
         self.profile_off_disk = profile_off_disk;
@@ -4960,6 +4986,7 @@ impl Engine {
                     && self.load_scene_with_profile(text, "", profile_text).is_ok()
                 {
                     self.set_current_scene_path(fallback_path);
+                    self.scene_from_save = fallback_from_save;
                 } else {
                     // The replayed world is still up: it must not be named after any scene.
                     self.set_current_scene_path(None);
@@ -5274,17 +5301,57 @@ impl Engine {
         self.finish_transition(outcome, record_error, Some(scene_path));
     }
 
-    /// Performs a requested restart: rebuilds the current scene from the text the session holds,
-    /// never from disk, and writes no record (a replay holds the same text and the rebuild stays in
-    /// its prefab epoch). A session with no inline scene text rejects it, live and under replay alike.
+    /// Performs a requested restart and writes no record. It rebuilds the current scene from the
+    /// text the session holds, which a replay holds too, staying in its prefab epoch; after a load
+    /// from a save it tries the level file first ([`saved_level_file`](Engine::saved_level_file)).
+    /// A session with no inline scene text rejects it, live and under replay alike.
     fn restart_scene(&mut self, carry: Vec<EntityId>) {
         let Some(text) = self.current_scene_text() else {
             self.report_transition(Some(crate::transition::restart_no_scene()));
             return;
         };
-        let outcome = crate::transition::perform_restart(self, carry, &text);
         let path = self.current_scene_path.clone();
+        let mut file_error = None;
+        if let Some((level, resolved, fresh)) = self.saved_level_file() {
+            let rebuilt =
+                crate::transition::perform_restart(self, carry.clone(), &fresh, Some(level));
+            match rebuilt {
+                Ok(warning) => {
+                    self.set_scene_base(resolved, fresh);
+                    self.scene_from_save = false;
+                    self.finish_transition(Ok(warning), None, path);
+                    return;
+                }
+                Err(error) => file_error = Some(error),
+            }
+        }
+        let mut outcome = crate::transition::perform_restart(self, carry, &text, None);
+        if let Some(error) = file_error {
+            match &mut outcome {
+                Ok(_) => {
+                    let level = path.as_deref().unwrap_or_default();
+                    self.announce(crate::transition::level_file_unbuilt(level, error));
+                }
+                Err(rejected) => rejected.related.push(error),
+            }
+        }
         self.finish_transition(outcome, None, path);
+    }
+
+    /// The level file as it is now, as `(path, resolved, text)`, for a session whose held text came
+    /// out of a save and may predate an update. A recording and a replay keep the held text, which
+    /// is all the file they make or read carries.
+    fn saved_level_file(&self) -> Option<(String, PathBuf, String)> {
+        if !self.scene_from_save || self.is_recording() || self.replaying_scenes() {
+            return None;
+        }
+        let path = self.current_scene_path()?;
+        if ludion_core::paths::content_refusal(path).is_some() {
+            return None;
+        }
+        let resolved = self.project_root.join(path);
+        let text = std::fs::read_to_string(&resolved).ok()?;
+        Some((path.to_string(), resolved, text))
     }
 
     /// The tail both transitions share: the world was replaced, so `scene.changed` subscribers hear
@@ -7598,6 +7665,14 @@ impl Engine {
         self.scene_bases.insert(base_key(&resolved), text);
     }
 
+    pub(crate) fn scene_from_save(&self) -> bool {
+        self.scene_from_save
+    }
+
+    pub(crate) fn set_scene_from_save(&mut self, from_save: bool) {
+        self.scene_from_save = from_save;
+    }
+
     pub(crate) fn current_scene_path(&self) -> Option<&str> {
         self.current_scene_path.as_deref()
     }
@@ -9655,7 +9730,7 @@ impl Engine {
         crate::recording::write_inline_docs(&mut recorder, self.frame(), &self.doc_texts)
             .map_err(io_to_diagnostic)?;
         self.report_unsnapshotted_settings();
-        let snapshot = crate::snapshot::capture(self)?;
+        let snapshot = crate::snapshot::capture_keyframe(self)?;
         crate::recording::write_keyframe(&mut recorder, self.frame(), &snapshot)
             .map_err(io_to_diagnostic)?;
         self.recorder = Some(recorder);
@@ -9742,10 +9817,7 @@ impl Engine {
     /// one that stays inside the project, so a shared file shows no folder of this machine.
     fn carried_scene_path(&self) -> Option<String> {
         self.checkpoints.as_ref()?;
-        let path = self.current_scene_path()?;
-        ludion_core::paths::content_refusal(path)
-            .is_none()
-            .then(|| path.replace('\\', "/"))
+        crate::snapshot::project_path(self.current_scene_path()?)
     }
 
     /// What a recording's header carries of the session, keyed by kind: the input overrides and,
@@ -10519,7 +10591,8 @@ pub(crate) struct RestoredWorld {
     /// whose layer starts fresh. Restored into the world's `Actions` once the overrides are in.
     pub actions: Option<ludion_sim::actions::ActionState>,
     /// The snapshot's key capture ([`Actions::capture_state`](ludion_sim::actions::Actions::capture_state));
-    /// `None` when it carries none, and for a resume or a checkpoint.
+    /// `None` when it carries none, and for a resume, which keeps an open one as cancelled, or a
+    /// checkpoint, which leaves the live world's and cancels an open one.
     pub input_capture: Option<serde_json::Value>,
     /// The settings the restored world runs under.
     pub configs: SimConfigs,
@@ -10772,6 +10845,13 @@ impl Engine {
             for carry in &self.resource_carriers {
                 carry(self.driver.world_mut(), driver.world_mut());
             }
+            // The screen that asked for a key belonged to the world being replaced.
+            if let Some(actions) = driver
+                .world_mut()
+                .resource_mut::<ludion_sim::actions::Actions>()
+            {
+                actions.cancel_capture();
+            }
         }
         // Held input: a load is a new session (the fresh state `SimDriver` came with), a restore
         // continues the snapshot's held input and its pending injected events, a switch carries the
@@ -10840,6 +10920,13 @@ impl Engine {
         }
         self.seed = seed;
         self.scene = scene;
+        // `resume_run` and `restore_slot` set it again after this.
+        if matches!(
+            kind,
+            Rebuild::Load { .. } | Rebuild::Restore { .. } | Rebuild::Switch { restart: false, .. }
+        ) {
+            self.scene_from_save = false;
+        }
         if base_provenance.is_some() {
             self.base_provenance = base_provenance;
         }

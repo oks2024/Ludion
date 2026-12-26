@@ -12,8 +12,8 @@ use ludion_core::codes::code;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
-    Engine, EngineBuilder, ReplayPlayback, ReplayPlaybackConfig, ResumeOutcome, RunRecording,
-    RunRecordingConfig, RunSave, replay_hashes_with,
+    CheckpointConfig, Checkpoints, Engine, EngineBuilder, ReplayPlayback, ReplayPlaybackConfig,
+    ResumeOutcome, RunRecording, RunRecordingConfig, RunSave, SceneSwitch, replay_hashes_with,
 };
 use ludion_protocol::command::{EngineRestoreParams, InputInjectParams, SceneLoadParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
@@ -2073,4 +2073,101 @@ fn the_previous_reader_takes_bindings_with_the_line() {
             .fields
     };
     assert_eq!(read(&full), read(without_line_one(&full)));
+}
+
+// ───────────────────────────── a key capture across a world replacement ─────────────────────────
+
+fn replacing_game(root: &Path) -> Engine {
+    let next = format!("{SCENE}  - name: start\n    components:\n      Transform: {{}}\n");
+    std::fs::write(root.join("content/next.yaml"), next).unwrap();
+    booted(builder(root, false, false).checkpoints(CheckpointConfig { max_slots: 1 }))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Replace {
+    Checkpoint,
+    Switch,
+    Restart,
+}
+
+fn replace(engine: &mut Engine, how: Replace) {
+    let world = engine.world_mut();
+    match how {
+        Replace::Checkpoint => world.resource_mut::<Checkpoints>().unwrap().restore("a"),
+        Replace::Switch => {
+            let switch = world.resource_mut::<SceneSwitch>().unwrap();
+            switch.request("next.yaml", "start", Vec::new());
+        }
+        Replace::Restart => {
+            let switch = world.resource_mut::<SceneSwitch>().unwrap();
+            switch.restart(Vec::new());
+        }
+    }
+    engine.advance_live();
+    engine.advance_live();
+}
+
+fn capture_slot(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .capture("a");
+    engine.advance_live();
+}
+
+const REPLACEMENTS: [Replace; 3] = [Replace::Checkpoint, Replace::Switch, Replace::Restart];
+
+#[test]
+fn a_replaced_world_ends_an_open_capture_as_cancelled() {
+    for how in REPLACEMENTS {
+        for conflict in [false, true] {
+            let root = fresh_dir("capture-replaced");
+            let mut engine = replacing_game(&root);
+            capture_slot(&mut engine);
+            start_capture(&mut engine);
+            if conflict {
+                tap(&mut engine, "Space");
+                assert!(matches!(
+                    capture_result(&engine),
+                    CaptureResult::Conflict { .. }
+                ));
+            }
+            replace(&mut engine, how);
+            assert_eq!(engine.last_transition_error(), None, "{how:?}");
+            assert_eq!(
+                capture_result(&engine),
+                CaptureResult::Cancelled,
+                "{how:?} {conflict}"
+            );
+            tap(&mut engine, "F");
+            assert_eq!(scan_key(&engine), Some(Key::M), "{how:?}: nothing is bound");
+        }
+    }
+}
+
+#[test]
+fn a_finished_capture_survives_a_replaced_world() {
+    for how in REPLACEMENTS {
+        let root = fresh_dir("capture-kept");
+        let mut engine = replacing_game(&root);
+        capture_slot(&mut engine);
+        start_capture(&mut engine);
+        tap(&mut engine, "F");
+        replace(&mut engine, how);
+        assert_eq!(capture_result(&engine), CaptureResult::Bound, "{how:?}");
+        assert_eq!(scan_key(&engine), Some(Key::F), "{how:?}");
+    }
+}
+
+#[test]
+fn a_refused_switch_leaves_a_capture_open() {
+    let root = fresh_dir("capture-refused");
+    let mut engine = replacing_game(&root);
+    start_capture(&mut engine);
+    let switch = engine.world_mut().resource_mut::<SceneSwitch>().unwrap();
+    switch.request("gone.yaml", "start", Vec::new());
+    engine.advance_live();
+    assert!(engine.last_transition_error().is_some());
+    assert_eq!(capture_result(&engine), CaptureResult::Pending);
 }

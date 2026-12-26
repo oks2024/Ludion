@@ -335,7 +335,7 @@ fn a_suspend_does_not_move_the_world_hash() {
 
 use ludion_core::rng::DeterministicRng;
 use ludion_engine::ResumeOutcome;
-use ludion_protocol::command::{InputInjectParams, SceneLoadParams};
+use ludion_protocol::command::{CheckpointNameParams, InputInjectParams, SceneLoadParams};
 use ludion_sim::{InputState, Key};
 use serde_json::json;
 
@@ -1970,4 +1970,384 @@ fn discard_on_one(world: &mut World, ctx: &SystemCtx) {
     {
         run.discard();
     }
+}
+
+// A restart after a load rebuilds the level as its file is now.
+
+const LONE: &str = "  - name: u\n    components:\n      Transform: {}\n";
+
+fn restart(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .restart(Vec::new());
+    engine.advance_live();
+}
+
+fn entities(engine: &Engine) -> usize {
+    engine.world().entities().count()
+}
+
+fn execute(engine: &mut Engine, command: Command) {
+    engine.execute(command).unwrap();
+}
+
+fn load_file_level(engine: &mut Engine, path: &str) {
+    execute(
+        engine,
+        Command::SceneLoad(SceneLoadParams { path: path.into() }),
+    );
+}
+
+fn leveled(dir: &Path) -> EngineBuilder {
+    tally_game(dir, true).checkpoints(CheckpointConfig { max_slots: 2 })
+}
+
+/// Suspends the level `hub.yaml`, then resumes it in a new engine.
+fn resumed_level(dir: &Path) -> Engine {
+    suspended_run_from_a_file(dir);
+    let mut engine = boot_tally(leveled(dir));
+    resumed(&mut engine);
+    engine
+}
+
+/// How many `L3018` the engine has put out.
+fn unresolved(engine: &Engine) -> usize {
+    let entries = engine.reported_diagnostics().entries();
+    entries
+        .iter()
+        .filter(|entry| entry.diagnostic.code.as_str() == "L3018")
+        .count()
+}
+
+#[test]
+fn a_restart_after_a_resume_rebuilds_the_level_as_its_file_is_now() {
+    let dir = fresh_dir("restart-current");
+    let mut engine = resumed_level(&dir);
+    write(&dir, "hub.yaml", &format!("{TALLY_HUB}{LONE}"));
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 2);
+    assert!(engine.last_transition_error().is_none());
+}
+
+#[test]
+fn a_resumed_run_suspends_with_its_level_path_again() {
+    let dir = fresh_dir("restart-path-again");
+    let mut engine = resumed_level(&dir);
+    request_suspend(&mut engine);
+    assert_eq!(read_envelope(&dir)["scene_path"], "hub.yaml");
+}
+
+#[test]
+fn a_checkpoint_of_a_resumed_run_restarts_from_the_file_again() {
+    let dir = fresh_dir("restart-checkpoint");
+    let mut engine = resumed_level(&dir);
+    let named = || CheckpointNameParams { name: "a".into() };
+    execute(&mut engine, Command::CheckpointCapture(named()));
+    write(&dir, "hub.yaml", &format!("{TALLY_HUB}{LONE}"));
+    restart(&mut engine);
+    execute(&mut engine, Command::CheckpointRestore(named()));
+    assert_eq!(entities(&engine), 1);
+    let three = format!("{TALLY_HUB}{LONE}{}", LONE.replace("name: u", "name: v"));
+    write(&dir, "hub.yaml", &three);
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 3);
+}
+
+#[test]
+fn a_restart_after_a_resume_resolves_the_base_beside_the_level() {
+    let dir = fresh_dir("restart-base");
+    let base = format!("format: 1\nname: hub\nseed: 5\nentities:\n{LONE}");
+    write(&dir, "levels/base.yaml", &base);
+    write(&dir, "levels/child.yaml", "format: 1\nbase: base.yaml\n");
+    let mut a = tally_game(&dir, true)
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    load_file_level(&mut a, "levels/child.yaml");
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+    drop(a);
+    let mut engine = boot_tally(tally_game(&dir, true));
+    resumed(&mut engine);
+    let two = format!("{base}{}", LONE.replace("name: u", "name: v"));
+    write(&dir, "levels/base.yaml", &two);
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 2);
+}
+
+#[test]
+fn a_restart_after_a_resume_reads_a_path_that_holds_dot_dot() {
+    const GATE: &str =
+        "format: 1\nname: b\nentities:\n  - name: gate\n    components:\n      Transform: {}\n";
+    let dir = fresh_dir("restart-dot-dot");
+    std::fs::create_dir(dir.join("a")).unwrap();
+    write(&dir, "b.yaml", GATE);
+    let mut a = tally_game(&dir, true)
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    a.load_inline_scene(TALLY_HUB).unwrap();
+    a.world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("a/../b.yaml", "gate", Vec::new());
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+    drop(a);
+    assert_eq!(read_envelope(&dir)["scene_path"], "a/../b.yaml");
+    let mut engine = boot_tally(tally_game(&dir, true));
+    resumed(&mut engine);
+    write(&dir, "b.yaml", &format!("{GATE}{LONE}"));
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 2);
+}
+
+const CRATE_V1: &str = "format: 1\nkind: prefab\nname: crate\nentities:\n  - name: base\n    components:\n      Transform: {}\n";
+const YARD: &str =
+    "format: 1\nname: yard\nseed: 5\nentities:\n  - name: placed\n    prefab: crate.prefab.yaml\n";
+
+/// A level of one prefab, suspended, and the prefab then renamed by an update.
+fn resumed_before_a_renamed_prefab(dir: &Path) -> Engine {
+    write(dir, "crate.prefab.yaml", CRATE_V1);
+    write(dir, "hub.yaml", YARD);
+    let mut a = tally_game(dir, true)
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    load_file_level(&mut a, "hub.yaml");
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+    drop(a);
+    std::fs::remove_file(dir.join("crate.prefab.yaml")).unwrap();
+    let mut engine = boot_tally(tally_game(dir, true));
+    resumed(&mut engine);
+    engine
+}
+
+#[test]
+fn a_restart_after_an_update_renamed_a_prefab_uses_the_new_level() {
+    let dir = fresh_dir("restart-prefab");
+    let mut engine = resumed_before_a_renamed_prefab(&dir);
+    write(&dir, "box.prefab.yaml", CRATE_V1);
+    write(
+        &dir,
+        "hub.yaml",
+        &format!("{}{LONE}", YARD.replace("crate.", "box.")),
+    );
+    restart(&mut engine);
+    assert!(engine.last_transition_error().is_none());
+    assert_eq!(entities(&engine), 2);
+}
+
+#[test]
+fn a_broken_level_file_restarts_from_the_saved_text_until_it_is_repaired() {
+    let dir = fresh_dir("restart-broken");
+    let mut engine = resumed_level(&dir);
+    write(&dir, "hub.yaml", "format: 1\nentities: 7\n");
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 1);
+    let entries = engine.reported_diagnostics().entries();
+    let line = entries
+        .iter()
+        .find(|entry| entry.diagnostic.code.as_str() == "L3018")
+        .expect("one line");
+    assert_eq!(
+        line.diagnostic.message,
+        "the level file `hub.yaml` does not build; the restart used the text from the save"
+    );
+    assert!(!line.diagnostic.related.is_empty(), "the file's errors");
+    assert_eq!(unresolved(&engine), 1);
+    assert!(engine.last_transition_error().is_none(), "it restarted");
+    write(&dir, "hub.yaml", &format!("{TALLY_HUB}{LONE}"));
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 2);
+}
+
+#[test]
+fn a_restart_neither_text_can_build_is_rejected_and_names_an_update() {
+    let dir = fresh_dir("restart-neither");
+    let mut engine = resumed_before_a_renamed_prefab(&dir);
+    write(&dir, "hub.yaml", "format: 1\nentities: 7\n");
+    let before = entities(&engine);
+    restart(&mut engine);
+    assert_eq!(entities(&engine), before);
+    let error = engine.last_transition_error().expect("rejected");
+    assert_eq!(error.code.as_str(), "L3018");
+    assert!(
+        error.help.as_deref().unwrap().contains("update"),
+        "{error:?}"
+    );
+    let files = error
+        .related
+        .iter()
+        .any(|d| d.to_string().contains("entities"));
+    assert!(files, "the file's errors are related: {error:?}");
+}
+
+#[test]
+fn a_missing_level_file_restarts_from_the_saved_text_and_says_nothing() {
+    let dir = fresh_dir("restart-missing");
+    let mut engine = resumed_level(&dir);
+    std::fs::remove_file(dir.join("hub.yaml")).unwrap();
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 1);
+    assert_eq!(unresolved(&engine), 0);
+    assert!(engine.last_transition_error().is_none());
+}
+
+#[test]
+fn a_restart_of_a_session_that_loaded_no_save_keeps_the_loaded_text() {
+    let dir = fresh_dir("restart-unmarked");
+    write(&dir, "hub.yaml", TALLY_HUB);
+    let mut engine = boot_tally(leveled(&dir));
+    load_file_level(&mut engine, "hub.yaml");
+    write(&dir, "hub.yaml", &format!("{TALLY_HUB}{LONE}"));
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 1);
+}
+
+#[test]
+fn a_saved_path_outside_the_project_is_never_read() {
+    let dir = fresh_dir("restart-outside");
+    let outside = dir.join("x.yaml");
+    write(&dir, "x.yaml", &format!("{TALLY_HUB}{LONE}"));
+    let absolute = outside.to_str().unwrap().replace('\\', "/");
+    for (i, path) in ["../x.yaml", &absolute].into_iter().enumerate() {
+        let root = dir.join(format!("game{i}"));
+        std::fs::create_dir(&root).unwrap();
+        suspended_run_from_a_file(&root);
+        let text = std::fs::read_to_string(suspend_file(&root)).unwrap();
+        let start = text.find(r#""head_hash":""#).unwrap();
+        let end = start + text[start..].find(r#"","#).unwrap() + 2;
+        let text = format!("{}{}", &text[..start], &text[end..]).replace(
+            r#""scene_path":"hub.yaml""#,
+            &format!(r#""scene_path":"{path}""#),
+        );
+        std::fs::write(suspend_file(&root), text).unwrap();
+        let mut engine = boot_tally(tally_game(&root, true));
+        resumed(&mut engine);
+        restart(&mut engine);
+        assert_eq!(entities(&engine), 1, "{path}");
+    }
+}
+
+// The level file is read again only until something else has read a level.
+
+fn two_lones() -> String {
+    format!("{TALLY_HUB}{LONE}{}", LONE.replace("name: u", "name: v"))
+}
+
+fn save_scene(engine: &mut Engine, path: &str) {
+    let params = ludion_protocol::command::SceneSaveParams {
+        path: path.into(),
+        force: false,
+    };
+    execute(engine, Command::SceneSave(params));
+}
+
+#[test]
+fn a_slot_inside_a_resumed_run_restarts_from_the_file() {
+    let dir = fresh_dir("restart-slot-in-run");
+    let named = || CheckpointNameParams { name: "a".into() };
+    write(&dir, "hub.yaml", TALLY_HUB);
+    let mut first = boot_tally(leveled(&dir));
+    load_file_level(&mut first, "hub.yaml");
+    execute(&mut first, Command::CheckpointCapture(named()));
+    request_suspend(&mut first);
+    drop(first);
+
+    let mut engine = boot_tally(leveled(&dir));
+    resumed(&mut engine);
+    execute(&mut engine, Command::CheckpointRestore(named()));
+    write(&dir, "hub.yaml", &format!("{TALLY_HUB}{LONE}"));
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 2);
+}
+
+#[test]
+fn a_restart_that_read_the_file_is_as_good_as_a_load_of_it() {
+    let dir = fresh_dir("restart-once");
+    let mut engine = resumed_level(&dir);
+    write(&dir, "hub.yaml", &format!("{TALLY_HUB}{LONE}"));
+    restart(&mut engine);
+    // The file's text is what the session knows, so a save over it is no conflict.
+    save_scene(&mut engine, "hub.yaml");
+    write(&dir, "hub.yaml", &two_lones());
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 2);
+}
+
+#[test]
+fn a_load_after_a_resume_ends_the_reading_of_the_level_file() {
+    let dir = fresh_dir("restart-after-load");
+    let mut engine = resumed_level(&dir);
+    load_file_level(&mut engine, "hub.yaml");
+    write(&dir, "hub.yaml", &two_lones());
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 1);
+}
+
+#[test]
+fn a_switch_after_a_resume_ends_the_reading_of_the_level_file() {
+    let dir = fresh_dir("restart-after-switch");
+    let mut engine = resumed_level(&dir);
+    write(
+        &dir,
+        "other.yaml",
+        "format: 1\nentities:\n  - name: gate\n    components:\n      Transform: {}\n",
+    );
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("other.yaml", "gate", Vec::new());
+    engine.advance_live();
+    let switched = entities(&engine);
+    write(&dir, "other.yaml", &two_lones());
+    restart(&mut engine);
+    assert_eq!(entities(&engine), switched);
+}
+
+#[test]
+fn a_path_outside_the_project_in_a_checkpoint_file_is_never_read() {
+    let dir = fresh_dir("restart-slot-outside");
+    let root = dir.join("game");
+    std::fs::create_dir(&root).unwrap();
+    write(&dir, "x.yaml", &format!("{TALLY_HUB}{LONE}"));
+    write(&root, "hub.yaml", TALLY_HUB);
+    let mut first = boot_tally(leveled(&root));
+    load_file_level(&mut first, "hub.yaml");
+    let checkpoints = first.world_mut().resource_mut::<Checkpoints>().unwrap();
+    checkpoints.capture("a");
+    checkpoints.persist("a");
+    first.advance_live();
+    drop(first);
+
+    let file = root.join("save/checkpoint.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut held: Value = serde_json::from_str(&text).unwrap();
+    let fields = held.as_object_mut().unwrap();
+    fields.remove("body_hash");
+    fields.remove("head_hash");
+    let text = held
+        .to_string()
+        .replace(r#""scene_path":"hub.yaml""#, r#""scene_path":"../x.yaml""#);
+    assert!(text.contains("../x.yaml"), "{text}");
+    std::fs::write(&file, text).unwrap();
+
+    let mut engine = boot_tally(leveled(&root));
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .load_disk();
+    engine.advance_live();
+    restart(&mut engine);
+    assert_eq!(entities(&engine), 1);
+    assert_eq!(unresolved(&engine), 0);
 }

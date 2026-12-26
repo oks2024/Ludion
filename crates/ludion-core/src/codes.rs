@@ -2882,7 +2882,8 @@ pub mod code {
 
     /// `L3018` — a mid-run scene switch could not load or validate its target district, so the switch
     /// was rejected and the sim continues in the current district (the switch is transactional).
-    /// Raised by `ludion-engine`'s transition drain.
+    /// Raised by `ludion-engine`'s transition drain, also for a restart whose scene cannot be built,
+    /// and for a level file that cannot, after a load from a save.
     pub const TRANSITION_TARGET_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L3018");
 
     /// `L3019` — a mid-run scene switch loaded its target district but found no entity named by the

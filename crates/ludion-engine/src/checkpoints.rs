@@ -212,6 +212,8 @@ pub(crate) struct Slot {
     pub(crate) clock: GameClock,
     pub(crate) scene_path: Option<String>,
     pub(crate) authored_names: StableSet<String>,
+    /// The engine's `scene_from_save` when the slot was made. In memory only.
+    pub(crate) from_save: bool,
 }
 
 /// How filing a disk file's slot went.
@@ -954,6 +956,7 @@ fn read_slot(
                 scene_path: file.scene_path,
                 authored_names: file.authored_names,
                 document,
+                from_save: true,
             })
             .map_err(|e| e.to_string())
         });
@@ -987,6 +990,7 @@ struct SlotParts {
     scene_path: Option<String>,
     authored_names: Vec<String>,
     document: Value,
+    from_save: bool,
 }
 
 /// A document-bodied [`Slot`]: the clock is the document's own and `game_frame` is recomputed from
@@ -1010,6 +1014,7 @@ fn slot_from_parts(parts: SlotParts) -> Result<Slot, String> {
         clock,
         scene_path: parts.scene_path,
         authored_names: parts.authored_names.into_iter().collect(),
+        from_save: parts.from_save,
     })
 }
 
@@ -1060,11 +1065,11 @@ pub(crate) struct CheckpointsDoc {
 pub(crate) type RestoredStore = (BTreeMap<String, Slot>, Option<RestoreOutcome>);
 
 impl CheckpointsDoc {
-    /// The store a restore installs.
+    /// The store a restore installs; `from_save` when the snapshot is a save file's.
     ///
     /// # Errors
     /// The reason a slot is unusable: an invalid or repeated name, or an unreadable clock.
-    pub(crate) fn into_store(self) -> Result<RestoredStore, String> {
+    pub(crate) fn into_store(self, from_save: bool) -> Result<RestoredStore, String> {
         let mut slots = BTreeMap::new();
         for doc in self.slots {
             validate_name(&doc.name).map_err(|reason| {
@@ -1081,6 +1086,7 @@ impl CheckpointsDoc {
                 scene_path: doc.scene_path,
                 authored_names: doc.authored_names,
                 document: doc.slot,
+                from_save,
             })
             .map_err(|e| format!("the snapshot's checkpoint {name:?} is unreadable: {e}"))?;
             if slots.insert(name.clone(), slot).is_some() {
@@ -2094,6 +2100,7 @@ impl Engine {
             clock: self.live_clock(),
             scene_path: self.current_scene_path().map(str::to_string),
             authored_names: self.authored_names().into_owned(),
+            from_save: self.scene_from_save(),
         })
     }
 
@@ -2248,6 +2255,7 @@ impl Engine {
             }
         };
         self.set_current_scene_path(slot.scene_path.clone());
+        self.set_scene_from_save(slot.from_save);
         self.assume_base_edits();
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::CheckpointRestore,
@@ -2911,6 +2919,7 @@ mod tests {
             clock,
             scene_path: Some("scenes/hub.yaml".to_string()),
             authored_names: ["b".to_string(), "a".to_string()].into_iter().collect(),
+            from_save: false,
         }
     }
 

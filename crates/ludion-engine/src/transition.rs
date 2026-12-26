@@ -343,9 +343,10 @@ pub(crate) fn perform(
     )
 }
 
-/// Performs a requested restart: [`perform`] pointed at the session's own scene, whose held
-/// `scene_text` the drain supplies. The anchor steps (6, `L3019`, `L3029`) do not apply: carried
-/// entities keep their translation. The prefab outcomes the library holds are inherited, not re-read.
+/// Performs a requested restart: [`perform`] pointed at the session's own scene, whose
+/// `scene_text` the drain supplies, with `scene_path` when it was read from that file. The anchor
+/// steps (6, `L3019`, `L3029`) do not apply: carried entities keep their translation. The prefab
+/// outcomes the library holds are inherited, not re-read.
 ///
 /// # Errors
 /// `L3018` if the held scene or a prefab it names can no longer be built; the data-doc walk's
@@ -354,6 +355,7 @@ pub(crate) fn perform_restart(
     engine: &mut Engine,
     carry: Vec<EntityId>,
     scene_text: &str,
+    scene_path: Option<String>,
 ) -> Result<Option<Diagnostic>, Diagnostic> {
     let reads = engine.restart_reads();
     rebuild(
@@ -361,14 +363,15 @@ pub(crate) fn perform_restart(
         Arrival {
             carry,
             anchor: None,
-            scene_path: None,
+            scene_path,
         },
         scene_text,
         reads,
     )
 }
 
-/// Where a rebuild lands: a switch names a path and an anchor, a restart neither.
+/// Where a rebuild lands: a switch names a path and an anchor, a restart no anchor and, for the
+/// level file, its path.
 struct Arrival {
     carry: Vec<EntityId>,
     anchor: Option<String>,
@@ -1111,16 +1114,28 @@ fn target_unresolved(scene_path: &str, diagnostics: Vec<Diagnostic>) -> Diagnost
     .with_related(crate::commands::collapse(diagnostics))
 }
 
-/// Builds the `L3018` rejection for a restart whose held scene could not be rebuilt.
+/// The `L3018` for a restart that fell back to the held text, from the level file's own rejection.
+pub(crate) fn level_file_unbuilt(path: &str, rejection: Diagnostic) -> Diagnostic {
+    let mut line = Diagnostic::new(
+        code::TRANSITION_TARGET_UNRESOLVED,
+        format!("the level file `{path}` does not build; the restart used the text from the save"),
+    )
+    .with_help("repair the file: the next restart reads it again");
+    line.related = rejection.related;
+    line
+}
+
+/// Builds the `L3018` for a restart whose scene, held or read from its file, could not be built.
 fn restart_unresolved(scene_name: &str, diagnostics: Vec<Diagnostic>) -> Diagnostic {
     Diagnostic::new(
         code::TRANSITION_TARGET_UNRESOLVED,
         format!("the current scene `{scene_name}` could not be rebuilt for a restart"),
     )
     .with_help(
-        "a restart rebuilds the scene text the session holds, so the cause is a prefab the \
-         scene names that no longer builds; the restart was rejected and the sim continues in \
-         the current world",
+        "a restart rebuilds the scene text the session holds (after a load from a save, the \
+         level file first), so the cause is a prefab the scene names that no longer builds, or \
+         a game update the saved text predates; a rejected restart leaves the current world \
+         running",
     )
     .with_related(crate::commands::collapse(diagnostics))
 }

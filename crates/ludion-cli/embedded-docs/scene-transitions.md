@@ -126,11 +126,18 @@ the prefab texts read or reloaded so far. A scene or prefab file edited on disk 
 restart; `scene.load`, a `request` to the scene's own path, or `asset.reload` for a prefab picks the edit
 up. **Data docs are the exception**: they re-walk disk on every rebuild, with this session's reloads
 on top, so a doc gone bad rejects the restart and a doc edited without `asset.reload` is picked up.
+
+**After a load from a save** (a run-save resume, or a checkpoint restore from a file) the held text may
+predate a game update, so a restart reads the level file first; so does the start of a recording, which
+then carries that text. A file that is missing leaves the held text in use. One that does not build does
+too: a restart reports its `L3018`, a recording's start says nothing. If neither builds, the restart is
+rejected. Under a recording or a replay a restart uses the held text.
+
 A replay walks its own disk and only `DocReload` records travel in the `.lrp`, so a doc edited between
 recording and replay can make the replay diverge, as across a `request`.
 
 It fails like a switch minus the anchor codes: `L3018` when the held scene or a prefab no longer
-builds, or the session holds no scene text at all; a data doc gone bad reports the doc walk's own code
+builds (an update can do that to a saved text), or the session holds no scene text at all; a data doc gone bad reports the doc walk's own code
 (`L1101`, `L1119`/`L1120`). The live world is untouched.
 
 ## When a switch fails

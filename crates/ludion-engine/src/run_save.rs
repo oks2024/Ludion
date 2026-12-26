@@ -743,6 +743,8 @@ pub(crate) struct SavedRun {
     pub snapshot: Value,
     /// The content hash of the whole file.
     pub hash: u64,
+    /// The level file the run was in, if the file says.
+    pub scene_path: Option<String>,
     /// The drawn files the run was already without when it was written, if the file says.
     pub missing_files: Option<Vec<String>>,
 }
@@ -836,6 +838,7 @@ pub(crate) fn read(
             frame,
             snapshot,
             hash: ludion_assets::content_hash(text.as_bytes()),
+            scene_path: file.scene_path,
             missing_files: file.missing_files,
         })),
         Err(mut refused) => {

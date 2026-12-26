@@ -149,6 +149,7 @@ impl Engine {
             .as_mut()
             .map(|state| (std::mem::take(&mut state.slots), state.last_restore.take()));
         let scene_path = self.current_scene_path().map(str::to_string);
+        let from_save = self.scene_from_save();
         // The same world rewound, often many times a second while scrubbing: what was reported of
         // it stays.
         let reported = self.take_reported();
@@ -160,6 +161,7 @@ impl Engine {
         }
         restored?;
         self.set_current_scene_path(scene_path);
+        self.set_scene_from_save(from_save);
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::Restore,
             path: None,

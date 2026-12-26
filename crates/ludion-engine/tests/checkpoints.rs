@@ -2587,3 +2587,50 @@ fn an_inline_scene_carries_no_level_path() {
     let reader = ReplayReader::new(&bytes).unwrap();
     assert!(reader.header().save_docs.is_empty());
 }
+
+/// The keyframe a recording writes as it arms, in the level loaded from `next.yaml`.
+fn arm_keyframe(dir: &Path) -> Value {
+    let none = script(&[]);
+    let (_, bytes) = record_loaded(dir, "next.yaml", &none, |engine, live| {
+        tick(engine, live, 2);
+    });
+    let reader = ReplayReader::new(&bytes).unwrap();
+    let seek = reader.seek(FrameIndex::ZERO).unwrap();
+    seek.keyframe.expect("the arm keyframe").1
+}
+
+#[test]
+fn a_capture_after_restoring_a_keyframe_hashes_as_in_the_run_it_came_from() {
+    let dir = fresh_dir("keyframe-path");
+    let captured = |engine: &mut Engine| {
+        capture_over_the_wire(engine);
+        full_hash(engine)
+    };
+    let mut live = boot(game(&dir, 4, script(&[])));
+    assert!(load(&mut live, "next.yaml"));
+    let expected = captured(&mut live);
+
+    let mut restored = boot(game(&dir, 4, script(&[])));
+    restored
+        .execute(Command::EngineRestore(EngineRestoreParams {
+            snapshot: arm_keyframe(&dir),
+        }))
+        .unwrap();
+    assert_eq!(captured(&mut restored), expected);
+}
+
+#[test]
+fn only_a_keyframe_carries_the_level_path() {
+    let dir = fresh_dir("keyframe-only");
+    assert_eq!(arm_keyframe(&dir)["scene_path"], "next.yaml");
+    let mut engine = boot(game(&dir, 4, script(&[])));
+    assert!(load(&mut engine, "next.yaml"));
+    capture_over_the_wire(&mut engine);
+    let ResponseBody::Snapshot { snapshot } = engine.execute(Command::EngineSnapshot).unwrap().body
+    else {
+        panic!("a snapshot");
+    };
+    assert!(snapshot.get("scene_path").is_none());
+    let slot = &snapshot["checkpoints"]["slots"][0]["slot"];
+    assert!(slot.get("entities").is_some() && slot.get("scene_path").is_none());
+}

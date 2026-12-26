@@ -208,6 +208,7 @@ pub(crate) struct SavedHost {
     pub(crate) return_text: String,
     pub(crate) fallback_path: Option<String>,
     pub(crate) fallback_text: Option<String>,
+    pub(crate) fallback_from_save: bool,
 }
 
 /// The wall-clock pace of a playing replay. It sets the live loop's pacing only; a tick's `dt` never

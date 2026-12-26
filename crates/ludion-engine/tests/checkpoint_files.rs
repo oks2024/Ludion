@@ -13,14 +13,18 @@ use super::player_profile::{
 };
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
+use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    CheckpointFileInfo, Checkpoints, Engine, EngineBuilder, RefusalKind, ReplayPlayback,
-    ReplayPlaybackConfig, RestoreOutcome, RunRecording, RunRecordingConfig, replay_with,
+    CheckpointConfig, CheckpointFileInfo, Checkpoints, DiskDrift, Engine, EngineBuilder,
+    RefusalKind, ReplayPlayback, ReplayPlaybackConfig, RestoreOutcome, RunRecording,
+    RunRecordingConfig, SceneSwitch, replay_with,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::{EngineRestoreParams, SceneLoadParams, SceneSaveParams};
 use ludion_sim::WorldHash;
 use ludion_testkit::ScratchDir;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
@@ -1333,4 +1337,88 @@ fn a_named_file_with_no_list_still_needs_its_sequence() {
     assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
     assert_eq!(std::fs::read(&path).unwrap(), old);
     assert_eq!(listing(&dir), ["one.json"]);
+}
+
+// A restart after a load rebuilds the level as its file is now.
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+struct OldGear {
+    hp: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+struct NewGear {
+    power: u32,
+}
+
+fn drop_gears(world: &mut World, _: &SystemCtx) {
+    let geared: Vec<_> = world.query_ids::<(&OldGear,)>().map(|(id, _)| id).collect();
+    for id in geared {
+        world.despawn(id).unwrap();
+    }
+}
+
+/// A level of one plain entity and one that the run despawns, whose `Gear` field an update renames.
+fn gear_level(field: &str, extra: &str) -> String {
+    format!(
+        "format: 1\nname: hub\nseed: 5\nentities:\n  - name: a\n    components:\n      \
+         Transform: {{}}\n  - name: b\n    components:\n      Gear:\n        {field}: 3\n{extra}"
+    )
+}
+
+fn geared(dir: &Path, updated: bool) -> Engine {
+    let builder = Engine::builder()
+        .project_root(dir)
+        .persist_profile()
+        .checkpoints(CheckpointConfig { max_slots: 2 })
+        .checkpoint_disk_drift(DiskDrift::Migrate);
+    let builder = if updated {
+        builder.components(|registry| registry.register::<NewGear>("Gear").map(drop))
+    } else {
+        builder
+            .components(|registry| registry.register::<OldGear>("Gear").map(drop))
+            .system("drop_gears", drop_gears)
+    };
+    let mut engine = builder.build().expect("boots");
+    engine
+        .load_inline_scene("format: 1\nname: title\nentities: []\n")
+        .unwrap();
+    engine
+}
+
+#[test]
+fn a_restart_after_a_disk_load_rebuilds_the_level_as_its_file_is_now() {
+    for (label, continued) in [("restart-continue", true), ("restart-named", false)] {
+        let dir = fresh_dir(label);
+        std::fs::write(dir.join("hub.yaml"), gear_level("hp", "")).unwrap();
+        let mut engine = geared(&dir, false);
+        engine
+            .execute(Command::SceneLoad(SceneLoadParams {
+                path: "hub.yaml".into(),
+            }))
+            .unwrap();
+        engine.advance_live();
+        ask(&mut engine, |c| c.capture("a"));
+        ask(&mut engine, |c| c.persist("a"));
+        ask(&mut engine, |c| c.persist_file("one", "one"));
+        drop(engine);
+
+        let third = "  - name: c\n    components:\n      Transform: {}\n";
+        std::fs::write(dir.join("hub.yaml"), gear_level("power", third)).unwrap();
+        let mut engine = geared(&dir, true);
+        if continued {
+            ask(&mut engine, |c| c.load_disk());
+        } else {
+            ask(&mut engine, |c| c.load_file("one"));
+        }
+        assert_eq!(engine.world().entities().count(), 1, "{label}");
+        engine
+            .world_mut()
+            .resource_mut::<SceneSwitch>()
+            .unwrap()
+            .restart(Vec::new());
+        engine.advance_live();
+        assert!(engine.last_transition_error().is_none(), "{label}");
+        assert_eq!(engine.world().entities().count(), 3, "{label}");
+    }
 }
