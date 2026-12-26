@@ -17,6 +17,7 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::path::Path;
 
+use ludion_assets::PngCompression;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
@@ -571,7 +572,8 @@ type FrameSink<'a> = dyn FnMut(u64, &[u8]) -> Result<(), Diagnostic> + 'a;
 /// The sim always drives from frame 0 (replay state is cumulative), so a `from` past 0 costs the same
 /// setup — only the render is skipped below the window. Frame naming and disk I/O are the caller's
 /// policy: `on_frame(frame_index, png_bytes)` is invoked once per rendered frame, in ascending frame
-/// order. Rendering needs a GPU adapter; on an adapterless machine the first render returns `L2003`
+/// order. The PNGs are [`PngCompression::Fast`]: larger files, the pixels of
+/// [`Engine::render_png`]. Rendering needs a GPU adapter; on an adapterless machine the first render returns `L2003`
 /// and the caller graceful-skips exactly as golden tests do.
 ///
 /// The engine is built through `prepare_replay`, so it never enables profile persistence — an
@@ -585,7 +587,7 @@ type FrameSink<'a> = dyn FnMut(u64, &[u8]) -> Result<(), Diagnostic> + 'a;
 /// # Errors
 /// - `L3021` if the window falls outside the replay's recorded range (`from > to`, or `to` past the
 ///   final frame).
-/// - `L2003` (and other render diagnostics) surfaced from [`Engine::render_png`].
+/// - `L2003` (and other render diagnostics) surfaced from [`Engine::render_rgba`].
 /// - Every error [`replay_hashes_with`] can raise (a malformed `.lrp`, an unresolved scene, a
 ///   dispatch failure while driving).
 ///
@@ -864,7 +866,10 @@ impl DriveHook for RenderHook<'_, '_> {
         if frame < self.window.from || self.last_rendered == Some(frame) {
             return Ok(true);
         }
-        let png = engine.render_png(self.window.width, self.window.height)?;
+        // Fast: a clip's frames are read once by whatever assembles them.
+        let png = engine
+            .render_rgba(self.window.width, self.window.height)?
+            .encode_png_with(PngCompression::Fast)?;
         (self.on_frame)(frame, &png)?;
         self.drawn.extend(engine.debug_draw_drawn());
         self.rendered += 1;

@@ -555,6 +555,9 @@ pub use ludion_renderer::{
     AntiAliasing, DebugView, FrameSize, GpuUploads, LookMotion, PresentSize, ProbePrune, Quality,
     QualityParams, RenderScale, dump_frame_graph_json,
 };
+// What [`Engine::render_rgba`] returns, and the choice its PNG encoder takes.
+pub use ludion_assets::PngCompression;
+pub use ludion_renderer::RenderedImage;
 // The metered exposure `ludion render` prints ([`RenderOutcome::metered`]).
 pub use ludion_renderer::MeterReading;
 

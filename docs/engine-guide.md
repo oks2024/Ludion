@@ -46,6 +46,7 @@ report `L0008` from a game project.
 - `ludion docs checkpoints` — capture the world into a named slot and restore it after a death.
 - `ludion docs verify-loop` — `cargo test`: sim assertions, `WorldHash`, and golden images.
 - `ludion docs running` — hosting a scene, attaching peers, `render.bounds`, recording.
+- `ludion docs offline-frames` — a tool that renders many frames: raw pixels, fast PNGs.
 - `ludion docs export` — `ludion export`: a game as an Xcode project for iOS.
 - `ludion docs quality` — per-machine render quality: `--quality`, the presets, the override file.
 - `ludion docs anti-aliasing` — SMAA 1x: `--aa`, the runtime switch, and what it won't fix.

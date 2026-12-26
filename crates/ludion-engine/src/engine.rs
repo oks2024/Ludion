@@ -8427,9 +8427,9 @@ impl Engine {
 
     /// Renders the current post-step world at `width` × `height` and encodes it as PNG bytes.
     ///
-    /// This is the reusable core shared by the `render.screenshot` handler (which base64-wraps the
-    /// bytes for the wire) and the offline replay-to-frames render
-    /// ([`replay_render_frames`](crate::replay_render_frames), which writes them straight to disk).
+    /// This is the core of the `render.screenshot` handler, which base64-wraps the bytes for the
+    /// wire. For many frames in a row, [`render_rgba`](Engine::render_rgba) leaves the encoding, most
+    /// of the time of a large frame, to the caller.
     /// Deterministic on a given adapter: two calls at the same frame produce byte-identical PNGs.
     ///
     /// # Errors
@@ -8437,6 +8437,33 @@ impl Engine {
     /// encode diagnostic.
     pub fn render_png(&mut self, width: u32, height: u32) -> Result<Vec<u8>, Diagnostic> {
         self.render_png_through(width, height, false)
+    }
+
+    /// Renders the current post-step world at `width` × `height` and returns its pixels unencoded:
+    /// 8-bit sRGB RGBA, tightly packed, top row first.
+    ///
+    /// The same image as [`render_png`](Engine::render_png), for a host that hands frames to
+    /// something other than a PNG file (a video encoder's pipe, a thumbnail sheet) or picks its own
+    /// [`PngCompression`](crate::PngCompression) through
+    /// [`RenderedImage::encode_png_with`].
+    ///
+    /// # Errors
+    /// As [`render_png`](Engine::render_png).
+    ///
+    /// # Example
+    /// ```no_run
+    /// use ludion_engine::{Engine, PngCompression};
+    /// # fn main() -> Result<(), ludion_core::diagnostics::Diagnostic> {
+    /// let mut engine = Engine::builder().build()?;
+    /// let frame = engine.render_rgba(1920, 1080)?;
+    /// assert_eq!(frame.rgba.len(), 1920 * 1080 * 4);
+    /// let png = frame.encode_png_with(PngCompression::Fast)?;
+    /// # drop(png);
+    /// # Ok(()) }
+    /// ```
+    pub fn render_rgba(&mut self, width: u32, height: u32) -> Result<RenderedImage, Diagnostic> {
+        self.render_image(width, height, false)
+            .map_err(crate::commands::collapse)
     }
 
     /// The human-readable adapter this engine renders on, `"<name> (<backend>)"`, e.g.

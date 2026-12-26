@@ -64,7 +64,8 @@ within 5 s is reported as `L4022` and the host exits non-zero. Peers attach to t
   render the whole session. Resolution is **`--width`/`--height`** (default 1920×1080). A window past
   the replay's final frame is an `L3021`, and so is a replay with an `engine.restore` or a
   `scene.load` after its first tick (it resets the frame numbering); no GPU adapter is an `L2003`.
-  This is the CLI seam behind the engine-level `ludion_engine::replay_render_frames`.
+  This is the CLI seam behind the engine-level `ludion_engine::replay_render_frames`; a tool that
+  renders its own frames is `ludion docs offline-frames`.
 - **`--profile-replay <FILE>`** times a committed `.lrp` tick by tick through *your* engine builder and
   prints one `ProfileReport` JSON — the answer to "which system hitches, and at which frame?", which a
   median hides. Every system, sequential cost and the frame total carries a `tail` (`max_ms`,

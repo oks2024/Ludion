@@ -663,9 +663,47 @@ pub fn decode_png(bytes: &[u8], label: &str) -> Result<(u32, u32, Vec<u8>), Diag
 /// assert_eq!(&a[1..4], b"PNG");
 /// ```
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    encode_png_with(width, height, rgba, PngCompression::Balanced)
+}
+
+/// How hard a PNG encoder works. The pixels are the same either way, and each choice is
+/// deterministic; the bytes differ between the two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PngCompression {
+    /// What [`encode_png`] uses: smaller files, for images that are kept or committed.
+    #[default]
+    Balanced,
+    /// About ten times faster on a 1080p frame, in a file two to four times larger: for frames a
+    /// tool reads once (a video encoder's input).
+    Fast,
+}
+
+/// [`encode_png`] at a chosen [`PngCompression`].
+///
+/// # Errors
+/// As [`encode_png`].
+///
+/// # Example
+/// ```
+/// use ludion_assets::{PngCompression, decode_png, encode_png_with};
+/// let rgba = [255, 0, 0, 255, 0, 255, 0, 255];
+/// let png = encode_png_with(2, 1, &rgba, PngCompression::Fast).unwrap();
+/// let (width, height, pixels) = decode_png(&png, "frame.png").unwrap();
+/// assert_eq!((width, height, pixels.as_slice()), (2, 1, rgba.as_slice()));
+/// ```
+pub fn encode_png_with(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    compression: PngCompression,
+) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        // `Balanced` is the encoder's own default: committed images and goldens hold its bytes.
+        if compression == PngCompression::Fast {
+            encoder.set_compression(png::Compression::Fast);
+        }
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder

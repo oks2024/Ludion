@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use ludion_assets::PngCompression;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 
@@ -26,7 +27,17 @@ impl RenderedImage {
     /// assert_eq!(&a[1..4], b"PNG");
     /// ```
     pub fn encode_png(&self) -> Result<Vec<u8>, Diagnostic> {
-        ludion_assets::encode_png(self.width, self.height, &self.rgba).map_err(png_failure)
+        self.encode_png_with(PngCompression::Balanced)
+    }
+
+    /// [`encode_png`](Self::encode_png) at a chosen [`PngCompression`]: the same pixels, other
+    /// bytes. `Fast` is for frames another tool reads once.
+    ///
+    /// # Errors
+    /// `L2006` if the PNG cannot be encoded.
+    pub fn encode_png_with(&self, compression: PngCompression) -> Result<Vec<u8>, Diagnostic> {
+        ludion_assets::encode_png_with(self.width, self.height, &self.rgba, compression)
+            .map_err(png_failure)
     }
 
     /// Encodes this image as a PNG and writes it to `path`.

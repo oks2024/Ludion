@@ -1097,7 +1097,7 @@ fn needs_gpu_debug_lines_appear_only_when_their_category_is_enabled() {
 /// never heard of debug draw, and turning debug draw on moves no `WorldHash`.
 #[test]
 fn needs_gpu_a_replay_renders_debug_lines_without_moving_its_hashes() {
-    use ludion_engine::{DebugCategories, ReplayFramesRequest};
+    use ludion_engine::{DebugCategories, PngCompression, ReplayFramesRequest};
     use ludion_protocol::command::{Command, SimStepParams};
     use std::ops::ControlFlow;
 
@@ -1178,7 +1178,8 @@ fn needs_gpu_a_replay_renders_debug_lines_without_moving_its_hashes() {
     ludion_engine::replay_with(probe_game(), &bytes, &project.0, |engine, frame| {
         let frame = frame.as_u64();
         if (1..=3).contains(&frame) && untouched.last().is_none_or(|(last, _)| *last != frame) {
-            untouched.push((frame, engine.render_png(160, 90)?));
+            let image = engine.render_rgba(160, 90)?;
+            untouched.push((frame, image.encode_png_with(PngCompression::Fast)?));
         }
         Ok(ControlFlow::Continue(()))
     })

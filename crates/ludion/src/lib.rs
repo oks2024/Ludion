@@ -131,6 +131,8 @@ pub use ludion_engine::dialogue;
 pub use ludion_engine::localization;
 /// Timelines of camera, animation, ui, audio, dialogue and event keys (`ludion docs sequences`).
 pub use ludion_engine::sequences;
+/// The pixels of a frame and the choice of PNG compression (`ludion docs offline-frames`).
+pub use ludion_engine::{PngCompression, RenderedImage};
 /// The walkability grid and flow-field types behind [`prelude::Nav`].
 pub use ludion_nav as nav;
 

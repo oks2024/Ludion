@@ -201,6 +201,7 @@ mod reflection_parity;
 mod registry_serialized_default;
 mod render_extent_snapshot;
 mod render_layers;
+mod render_rgba;
 mod render_view;
 mod render_views;
 mod replay_game_identity;
