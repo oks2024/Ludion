@@ -64,6 +64,7 @@ ParticleEmitter:
   softness: 0.8                      # 0 = hard circle, 1 = gaussian smudge (default 0.5, [0,1]: L1014)
   lit: false                         # true: colour is albedo x the light at the particle's centre (default false; omitted from text when false)
   shadowed: false                    # with lit: one sun tap and one tap per shadow-granted light at the centre (default false; omitted when false)
+  light_wrap: 0.0                    # with lit: 0 = a flat disc facing the camera, 1 = lit the same from every direction ([0,1]: L1014; omitted when 0)
   stretch: 0.0                       # >0: a capsule along the world velocity, core length stretch x |v| / 60 m (default 0 = disc, >= 0: L1014; omitted when 0)
   seed: 101                          # names this emitter's random stream (default 0)
   medium: 1.0                        # fog medium scale, [0,1] (default 1.0; L1014; `ludion docs atmosphere`)
@@ -148,6 +149,8 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   sun, all two-sided; under `Environment.clouds` the sun is shaded by the cloud layer
   (`ludion docs clouds`). There is no IBL or probe term. Both blends take it (additive lit motes add
   albedo × light). Alpha is untouched. Lit particles are unshadowed unless `shadowed: true`.
+  `light_wrap` takes each light's and the sun's facing factor from `|n·l|` toward 1, for a puff that
+  is a volume (smoke, dust, steam); range, spot cone, shadows, cloud shade and ambient are unchanged.
 - **`shadowed: true` (with `lit`) shades a particle's centre through the shadow maps.** Each centre
   takes one sun tap (the anchored map or the first covering cascade) and one tap per shadow-granted
   local light, so a plume behind a casting wall goes dark where the wall blocks the light. It is
@@ -192,7 +195,8 @@ outside needs `Environment.ambient` low (ambient lights every mote equally). See
 
 - A lit particle's light term is `|n·l|` with `n` the camera-facing normal, so a mote in the plane
   through the lamp perpendicular to the view dims toward zero. A mote field lying in the lamp's plane
-  under a near-level camera shows a dim lane there: give the field depth or the camera some pitch.
+  under a near-level camera shows a dim lane there, and a smoke plume a grey stretch as it passes
+  beside the lamp: set `light_wrap` (0.5 is usually enough).
 - A lit particle reads the light cell at its centre. A centre off-screen reads the nearest edge tile's
   lights, so a large disc close to the camera can shade slightly differently from its visible part.
 - With display-paced present, a playhead jump blends the old and new particles for one tick.

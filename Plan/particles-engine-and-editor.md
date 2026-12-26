@@ -617,7 +617,7 @@ regions (gutter and packing, and a second path beside the loose PNG).
 - **A `kind: effect` preset document** — trigger: one effect authored on three or more entity kinds
   in the reference game, or the Game Designer view wanting a doc form for it.
 - **Shadow-map sampling for lit particles** — trigger: a sitting sees motes glowing behind a wall. Fired by an external game's request 0018 W4b, see `Plan/rain-and-wet.md` D32–D34.
-- **A wrap term for lit particles** — trigger: a sitting sees a mote lane dim near the lamp's plane at a level camera (the `|n·l|` zero; `docs/particles.md` Gotchas).
+- **A wrap term for lit particles** — shipped as `ParticleEmitter.light_wrap` (default 0): an external game's smoke crossing a lamp went grey where the lamp stands level with the particle (the `|n·l|` zero).
 - **Soft-depth intersection** (fading a particle where it crosses geometry) — trigger: hard cuts at
   the ground reading wrong at a sitting; needs a depth copy or a later pass, both real costs.
 - **Per-particle rotation / spin, stretched sparks along velocity, sub-emitters, collision** —

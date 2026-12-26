@@ -204,6 +204,7 @@ mod tests {
             texture: None,
             uv: ParticleInstance::FULL_UV,
             soft: 0.0,
+            light_wrap: 0.0,
         });
         scene.trails.push(TrailStrip {
             points: vec![TrailPoint {

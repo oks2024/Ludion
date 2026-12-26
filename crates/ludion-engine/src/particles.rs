@@ -809,6 +809,11 @@ impl Release<'_> {
             texture: None,
             uv,
             soft: settings.soft.unwrap_or(0.0),
+            light_wrap: if settings.light_wrap.is_nan() {
+                0.0
+            } else {
+                settings.light_wrap.clamp(0.0, 1.0)
+            },
         })
     }
 }
@@ -2174,14 +2179,15 @@ mod tests {
         assert!((big.center.y - unit.center.y * 3.0).abs() < 1e-4);
     }
 
-    /// The blend and lit flags and the camera basis travel verbatim onto every instance, at full
-    /// and at a thinned density.
+    /// The blend and lit flags, `light_wrap` and the camera basis travel onto every instance, at
+    /// full and at a thinned density. A `light_wrap` outside 0..1 is clamped, and a NaN reads 0.
     #[test]
     fn the_blend_flag_and_camera_basis_reach_every_instance() {
         let emitter = ParticleEmitter {
             blend: ParticleBlend::Additive,
             softness: 0.25,
             lit: true,
+            light_wrap: 0.75,
             ..endless()
         };
         let basis = CameraBasis {
@@ -2192,10 +2198,23 @@ mod tests {
             let instances: Vec<_> =
                 evaluate(&emitter, &Transform::default(), at(0), density, basis).collect();
             assert!(!instances.is_empty());
+            assert!(instances.iter().all(|p| {
+                p.additive
+                    && p.lit
+                    && p.softness == 0.25
+                    && p.light_wrap == 0.75
+                    && p.right == basis.right
+            }));
+        }
+        for (written, read) in [(-1.0, 0.0), (2.0, 1.0), (f32::NAN, 0.0)] {
+            let wild = ParticleEmitter {
+                light_wrap: written,
+                ..emitter.clone()
+            };
             assert!(
-                instances.iter().all(|p| {
-                    p.additive && p.lit && p.softness == 0.25 && p.right == basis.right
-                })
+                evaluate(&wild, &Transform::default(), at(0), 1.0, basis)
+                    .all(|p| p.light_wrap == read),
+                "{written}"
             );
         }
         let unlit = ParticleEmitter {

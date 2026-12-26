@@ -57,7 +57,7 @@ struct VsIn {
     @location(6) motion: vec4<f32>,
     // The sampled sheet cell (u0, v0, u1, v1), top-left origin.
     @location(7) uv: vec4<f32>,
-    // x = the textured flag (0 or 1; the variant carries it), y = the soft-fade distance in metres (0 never fades), zw = 0.
+    // x = the textured flag (0 or 1; the variant carries it), y = the soft-fade distance in metres (0 never fades), z = the lit wrap in [0, 1], w = 0.
     @location(8) extra: vec4<f32>,
 };
 
@@ -108,9 +108,9 @@ fn particle_light(in: VsIn) -> vec3<f32> {
     let n = cross(in.right, in.up);
     let cloud = billboard_sun_cloud(in.center);
     if (in.motion.w > 0.5) {
-        return shade_billboard_shadowed(in.center, n, frag, true, 0.0, 0.0, cloud);
+        return shade_billboard_shadowed(in.center, n, frag, true, 0.0, 0.0, cloud, in.extra.z);
     }
-    return shade_two_sided(in.center, n, frag, cloud);
+    return shade_two_sided(in.center, n, frag, cloud, in.extra.z);
 }
 
 struct VsOut {

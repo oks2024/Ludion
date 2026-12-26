@@ -82,9 +82,9 @@ fn rain_shade(p: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     let cloud = billboard_sun_cloud(p);
     if (rain.shade.x > 0.5 || rain.shade.y > 0.0) {
         let shadowed = rain.shade.x > 0.5;
-        return shade_billboard_shadowed(p, cam - p, frag, shadowed, rain.shade.y, rain.shade.z, cloud);
+        return shade_billboard_shadowed(p, cam - p, frag, shadowed, rain.shade.y, rain.shade.z, cloud, 0.0);
     }
-    return shade_two_sided(p, cam - p, frag, cloud);
+    return shade_two_sided(p, cam - p, frag, cloud, 0.0);
 }
 
 const OFF_SCREEN = vec4<f32>(2.0, 2.0, 2.0, 1.0);

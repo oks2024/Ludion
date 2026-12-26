@@ -7508,6 +7508,7 @@ mod tests {
             texture: None,
             uv: crate::scene::ParticleInstance::FULL_UV,
             soft: 0.0,
+            light_wrap: 0.0,
         }
     }
 

@@ -887,6 +887,7 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         texture: _,
         uv: _,
         soft: _,
+        light_wrap: _,
     } in particles
     {}
     see(!trails.is_empty(), "trails");

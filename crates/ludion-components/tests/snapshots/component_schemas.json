@@ -10765,6 +10765,17 @@
           0.0,
           1.0
         ]
+      },
+      "light_wrap": {
+        "description": "With `lit`, how far light wraps round each particle, in `[0, 1]` (default `0.0`): `0` lights\nit as a flat disc facing the camera, `1` the same from every direction. Inert without `lit`.\nOmitted from the text when zero.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "x-ui-range": [
+          0.0,
+          1.0
+        ]
       }
     },
     "$defs": {

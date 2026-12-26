@@ -102,6 +102,7 @@ fn shade_billboard_shadowed(
     backlight: f32,
     g: f32,
     sun_cloud: f32,
+    wrap: f32,
 ) -> vec3<f32> {
     var acc = lights.ambient.rgb;
     let normal = normalize(n);
@@ -116,13 +117,14 @@ fn shade_billboard_shadowed(
         let range = max(light.position.w, 1e-3);
         let atten = clamp(1.0 - dist / range, 0.0, 1.0);
         let l = select(vec3<f32>(0.0), normalize(to_light), dist > 0.0);
-        let ndl = abs(dot(normal, l));
+        let ndl = mix(abs(dot(normal, l)), 1.0, wrap);
         let tap = select(1.0, local_tap(index, p, l, dist), shadowed);
         let lobe = mix(1.0, hg4pi(dot(-l, v), g), backlight);
         acc = acc + light.color.rgb * spot_factor(light, l) * ndl * atten * atten * tap * lobe;
     }
     let tap = select(1.0, sun_tap(p), shadowed);
     let lobe = mix(1.0, hg4pi(dot(sun.direction.xyz, v), g), backlight);
-    acc = acc + lights.sun_color.rgb * abs(dot(normal, lights.sun_direction.xyz)) * tap * lobe * sun_cloud;
+    let ndl = mix(abs(dot(normal, lights.sun_direction.xyz)), 1.0, wrap);
+    acc = acc + lights.sun_color.rgb * ndl * tap * lobe * sun_cloud;
     return acc;
 }

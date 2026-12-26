@@ -94,7 +94,7 @@ fn sprite_light(in: VsOut) -> vec3<f32> {
     if ((in.flags & FLAG_CLOUD_PIXEL) != 0u) {
         sun_cloud = billboard_sun_cloud(in.world_pos);
     }
-    return shade_two_sided(in.world_pos, in.normal, in.clip.xy, sun_cloud);
+    return shade_two_sided(in.world_pos, in.normal, in.clip.xy, sun_cloud, 0.0);
 }
 
 @fragment

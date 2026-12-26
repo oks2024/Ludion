@@ -242,8 +242,8 @@ struct ParticleInstanceRaw {
     motion: [f32; 4],
     /// The sampled sheet cell `[u0, v0, u1, v1]` at `@location(7)`.
     uv: [f32; 4],
-    /// `(textured, soft, 0, 0)` at `@location(8)`: `1.0` for a textured particle, and the
-    /// soft-fade distance in metres.
+    /// `(textured, soft, light_wrap, 0)` at `@location(8)`: `1.0` for a textured particle, the
+    /// soft-fade distance in metres and the lit particle's wrap.
     extra: [f32; 4],
 }
 
@@ -5199,7 +5199,7 @@ fn particle_raws_textured(
                     if p.texture.is_some() { 1.0 } else { 0.0 },
                     // A viewmodel particle draws through the lens depth slice and never fades.
                     if p.viewmodel { 0.0 } else { p.soft },
-                    0.0,
+                    p.light_wrap,
                     0.0,
                 ],
             };

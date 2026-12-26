@@ -203,6 +203,7 @@ mod tests {
             texture: None,
             uv: ParticleInstance::FULL_UV,
             soft: 0.0,
+            light_wrap: 0.0,
         });
         scene.camera.view = camera_model.inverse();
         scene.camera.position = camera_model.w_axis.truncate();

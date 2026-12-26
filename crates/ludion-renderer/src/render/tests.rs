@@ -24,6 +24,7 @@ mod film;
 mod gpu_cull;
 mod grain_motion;
 mod lit_additive;
+mod lit_wrap;
 mod lod_maps;
 mod lut;
 mod medium_scatter;
@@ -14267,6 +14268,7 @@ fn particle(center: Vec3, size: f32, color: [f32; 4], softness: f32) -> Particle
         texture: None,
         uv: ParticleInstance::FULL_UV,
         soft: 0.0,
+        light_wrap: 0.0,
     }
 }
 

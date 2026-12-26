@@ -235,6 +235,9 @@ pub struct ParticleInstance {
     pub uv: [f32; 4],
     /// Soft-particle fade distance in metres; `0.0` is off.
     pub soft: f32,
+    /// How far light wraps round a lit particle, in `[0, 1]`: `0` is the flat two-sided disc, `1`
+    /// takes every light and the sun head-on whatever their direction. Only meaningful with `lit`.
+    pub light_wrap: f32,
 }
 
 impl ParticleInstance {

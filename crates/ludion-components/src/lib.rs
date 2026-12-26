@@ -7209,6 +7209,13 @@ pub struct ParticleEmitter {
     #[schemars(range(min = 0.0, max = 1.0))]
     #[schemars(extend("x-ui-range" = [0.0, 1.0]))]
     pub inherit_velocity: f32,
+    /// With `lit`, how far light wraps round each particle, in `[0, 1]` (default `0.0`): `0` lights
+    /// it as a flat disc facing the camera, `1` the same from every direction. Inert without `lit`.
+    /// Omitted from the text when zero.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(extend("x-ui-range" = [0.0, 1.0]))]
+    pub light_wrap: f32,
 }
 
 impl Default for ParticleEmitter {
@@ -7243,6 +7250,7 @@ impl Default for ParticleEmitter {
             clock: PlaybackClock::Game,
             space: ParticleSpace::Local,
             inherit_velocity: 0.0,
+            light_wrap: 0.0,
         }
     }
 }
@@ -8768,6 +8776,7 @@ mod tests {
             "end_size",
             "softness",
             "inherit_velocity",
+            "light_wrap",
         ] {
             assert!(
                 props[field]["x-ui-range"].is_array(),
@@ -10340,6 +10349,29 @@ mod tests {
             "        inherit_velocity: 1.5\n",
             "L1014",
             "/inherit_velocity",
+        );
+    }
+
+    /// `light_wrap` writes no key at its default, round-trips otherwise and is range-checked.
+    #[test]
+    fn particle_light_wrap_is_absent_by_default_and_round_trips() {
+        let json = serde_json::to_value(ParticleEmitter::default()).unwrap();
+        assert!(json.get("light_wrap").is_none());
+        let emitter = ParticleEmitter {
+            light_wrap: 0.5,
+            ..ParticleEmitter::default()
+        };
+        let json = serde_json::to_value(&emitter).unwrap();
+        assert_eq!(json["light_wrap"], serde_json::json!(0.5));
+        assert_eq!(
+            serde_json::from_value::<ParticleEmitter>(json).unwrap(),
+            emitter
+        );
+        refused_with(
+            "ParticleEmitter",
+            "        light_wrap: 1.5\n",
+            "L1014",
+            "/light_wrap",
         );
     }
 

@@ -194,6 +194,7 @@ fn fixtures(name: &str) -> Vec<Value> {
             json!({}),
             json!({ "space": "world", "inherit_velocity": 0.5 }),
             json!({ "lit": true, "shadowed": true, "stretch": 1.5 }),
+            json!({ "lit": true, "light_wrap": 0.5 }),
             json!({
                 "texture": "fx/smoke.png",
                 "flipbook": { "columns": 4, "rows": 2, "fps": 12.0 },

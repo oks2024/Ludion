@@ -2,7 +2,8 @@
 # closed loop at 30 m/s; its child emitter leaves a lit, soft, shadowed plume that hangs along the
 # line travelled while the puffs grow, slow through drag and rise. The rate is constant here: the bare
 # render host has no data track for emitter fields (the `world_emitter` example writes it live). A world emitter starts empty at tick 0, so
-# render with `--frames`. Unblessed: it lives in staged/ until a pinned machine blesses it.
+# render with `--frames`. `light_wrap: 0.5` keeps the plume lit where it passes level with the lamp
+# (at 0 that stretch is grey) without washing out the near stretch as 1 does. Unblessed: it lives in staged/ until a pinned machine blesses it.
 format: 1
 name: "particles-world - ParticleEmitter: world space along a fast loop"
 seed: 1
@@ -134,5 +135,6 @@ entities:
         softness: 1.0
         lit: true
         shadowed: true
+        light_wrap: 0.5
         soft: 0.9
         seed: 5
