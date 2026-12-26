@@ -78,9 +78,10 @@ frame, run-state, speed, seed, scene ref, the RNG state verbatim, the embedded p
 entity with its `(index, generation)` and components in registration order. Restore is exact for the
 *observable* world — same live-id set, same components, same continuing RNG — and rebuilds the driver
 while leaving registry, project root, render settings, subscriptions and recording sink untouched
-(`L3008` on a malformed or incompatible document). The same document doubles as the replay keyframe
-format. A keyframe also names the level file (`capture_keyframe`), which `engine.restore` adopts, so
-a capture after it hashes as in the run; no other snapshot carries it.
+(`L3008` on a malformed or incompatible document, `L1014` on a number above its field's `f32`
+range). The same document doubles as the replay keyframe format. A keyframe also names the level
+file (`capture_keyframe`), which `engine.restore` adopts, so a capture after it hashes as in the
+run; no other snapshot carries it.
 
 A snapshot of a session running rigid-body dynamics also carries one additive `physics` field:
 base64 of the solver state's binary codec, absent when the session has no `PhysicsWorld` resource.

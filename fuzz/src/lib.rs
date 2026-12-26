@@ -30,7 +30,6 @@ pub use readers::{commands, cube_lut, ktx2_read, left_out, ogg_stream, viewer_fr
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 
 use ludion_core::codes::code;
@@ -572,52 +571,19 @@ fn run(engine: &mut Engine, command: Command) -> Result<Dispatched, Diagnostic> 
     answer
 }
 
-/// Restores refused for the known finding, in this process.
-static KNOWN_FINDING: AtomicU64 = AtomicU64::new(0);
-
-/// How many restored states could not be captured for the open finding of
-/// [`holds_a_number_above_f32`].
-pub fn known_finding_count() -> u64 {
-    KNOWN_FINDING.load(Ordering::Relaxed)
-}
-
-/// Whether a component of the snapshot holds a finite number above the `f32` range.
-///
-/// Open finding: `engine.restore` takes such a number into an `f32` field, holds infinity, and
-/// refuses every later snapshot (`L0007`); a scene file with it is refused (`L1014`).
-/// [`restore_snapshot`] counts that refusal of the first capture, for such a document only. Once
-/// this is fixed, remove: this function and its test; `KNOWN_FINDING`, [`known_finding_count`] and
-/// its print in `mutation_driver`; the `allow_known` parameter of `restored_twice` and the match
-/// arm that reads it; and the `#[ignore]` of `a_number_above_the_f32_range_is_refused_or_captured`.
-fn holds_a_number_above_f32(snapshot: &Value) -> bool {
-    fn above_f32(value: &Value) -> bool {
-        match value {
-            #[allow(clippy::cast_possible_truncation, reason = "the narrowing is the test")]
-            Value::Number(number) => number
-                .as_f64()
-                .is_some_and(|wide| wide.is_finite() && (wide as f32).is_infinite()),
-            Value::Array(items) => items.iter().any(above_f32),
-            Value::Object(fields) => fields.values().any(above_f32),
-            _ => false,
-        }
-    }
-    let entities = snapshot["entities"].as_array();
-    entities.is_some_and(|all| all.iter().any(|entity| above_f32(&entity["components"])))
-}
-
 /// Target 9 — `engine.restore` never panics on a hostile snapshot, and a state it accepts is
 /// captured whole: a second engine restored from the capture has the same `WorldHash` and captures
 /// the same snapshot, then and ten ticks later. No system panics on either. The engines root at a
 /// directory that does not exist, so no path in the snapshot resolves into the checkout.
 pub fn restore_snapshot(data: &[u8]) -> bool {
     serde_json::from_slice::<Value>(data)
-        .is_ok_and(|snapshot| restored_twice(snapshot, bare_engine, true).is_some())
+        .is_ok_and(|snapshot| restored_twice(snapshot, bare_engine).is_some())
 }
 
 /// [`restore_snapshot`] on a parsed document: `None` when it is refused, else whether the hash and
 /// the ten ticks succeeded. Both engines failing alike is equal, and no violation, unless a system
-/// panicked. `allow_known` counts the open finding where it would fail.
-fn restored_twice(snapshot: Value, make: EngineMaker, allow_known: bool) -> Option<bool> {
+/// panicked.
+fn restored_twice(snapshot: Value, make: EngineMaker) -> Option<bool> {
     let engine = || make(std::env::temp_dir().join("ludion-fuzz-no-project"));
     let restore = |engine: &mut Engine, snapshot| {
         run(
@@ -625,27 +591,17 @@ fn restored_twice(snapshot: Value, make: EngineMaker, allow_known: bool) -> Opti
             Command::EngineRestore(EngineRestoreParams { snapshot }),
         )
     };
-    let try_capture = |engine: &mut Engine| {
-        run(engine, Command::EngineSnapshot).map(|captured| {
-            let ResponseBody::Snapshot { snapshot } = captured.body else {
-                panic!("engine.snapshot answered {:?}", captured.body);
-            };
-            snapshot
-        })
+    let capture = |engine: &mut Engine| {
+        let captured =
+            run(engine, Command::EngineSnapshot).expect("a restored state snapshots again");
+        let ResponseBody::Snapshot { snapshot } = captured.body else {
+            panic!("engine.snapshot answered {:?}", captured.body);
+        };
+        snapshot
     };
-    let capture =
-        |engine: &mut Engine| try_capture(engine).expect("a restored state snapshots again");
     let mut first = engine();
-    let above_f32 = holds_a_number_above_f32(&snapshot);
     restore(&mut first, snapshot).ok()?;
-    let snapshot = match try_capture(&mut first) {
-        Ok(snapshot) => snapshot,
-        Err(error) if allow_known && above_f32 && error.code.as_str() == "L0007" => {
-            KNOWN_FINDING.fetch_add(1, Ordering::Relaxed);
-            return None;
-        }
-        Err(error) => panic!("a restored state snapshots again: {error:?}"),
-    };
+    let snapshot = capture(&mut first);
     let mut second = engine();
     if let Err(error) = restore(&mut second, snapshot.clone()) {
         panic!("the snapshot of a restored state is refused: {error:?}");
@@ -867,19 +823,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_a_number_above_the_f32_range_is_the_known_finding() {
-        let holds = |number: &str| {
-            let text = format!(r#"{{"entities":[{{"components":{{"A":{{"v":[{number}]}}}}}}]}}"#);
-            super::holds_a_number_above_f32(&serde_json::from_str(&text).unwrap())
-        };
-        assert!(holds("1e308"));
-        assert!(holds("-1e39"));
-        for number in ["1e30", "-0.0", "18446744073709551615"] {
-            assert!(!holds(number), "{number}");
-        }
-    }
-
     /// One entity with `components`, and nothing else to refuse.
     fn snapshot_of(components: serde_json::Value) -> serde_json::Value {
         serde_json::json!({
@@ -900,18 +843,12 @@ mod tests {
         } }))
     }
 
-    /// The open finding is counted where the capture refuses it; a large number in an `f64` field
-    /// runs on.
     #[test]
-    fn the_known_finding_is_counted_and_nothing_else_is_left_out() {
-        let before = super::known_finding_count();
-        let finding = super::restored_twice(scaled(1e308), super::bare_engine, true);
-        assert_eq!(finding, None);
-        assert!(super::known_finding_count() > before);
+    fn a_large_number_in_an_f64_field_restores_and_runs() {
         let wide = snapshot_of(serde_json::json!({ "Animation": {
             "clip": "idle", "anchor": { "started": 0, "frame": 0, "ticks": 1e308 }
         } }));
-        let ran = super::restored_twice(wide, super::bare_engine, true);
+        let ran = super::restored_twice(wide, super::bare_engine);
         assert_eq!(ran, Some(true));
     }
 
@@ -937,7 +874,7 @@ mod tests {
     fn a_panicking_system_fails_the_restore_target() {
         let snapshot = serde_json::from_slice(&seed("restore_snapshot/clean.json")).unwrap();
         let message = panic_of(|| {
-            super::restored_twice(snapshot, panicking_engine, true);
+            super::restored_twice(snapshot, panicking_engine);
         });
         assert!(message.contains("a system panicked"), "{message}");
     }
@@ -985,28 +922,14 @@ mod tests {
         for entry in std::fs::read_dir(seeds).unwrap() {
             let path = entry.unwrap().path();
             let snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            let ran = super::restored_twice(snapshot, super::bare_engine, true);
+            let ran = super::restored_twice(snapshot, super::bare_engine);
             assert_eq!(ran, Some(true), "{path:?}");
         }
     }
 
-    /// The open finding of [`super::holds_a_number_above_f32`]; does not allow for it.
     #[test]
-    #[ignore = "open: engine.restore takes a number above the f32 range"]
     fn a_number_above_the_f32_range_is_refused_or_captured() {
-        let snapshot = serde_json::json!({
-            "format": 1,
-            "engine_version": "0.1.0",
-            "frame": 0,
-            "run_state": { "state": "running" },
-            "speed": 1.0,
-            "seed": 0,
-            "rng": { "state": 1, "increment": 1 },
-            "entities": [{ "index": 0, "generation": 0, "components": { "Transform": {
-                "translation": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1.0, 1.0, 1e308]
-            } } }],
-        });
-        super::restored_twice(snapshot, super::bare_engine, false);
+        super::restored_twice(scaled(1e308), super::bare_engine);
     }
 
     #[test]

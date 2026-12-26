@@ -4544,7 +4544,10 @@ exist.
 
 Fix: adjust the value to the shape the schema declares. `ludion explain` cannot print per-component
 schemas; the registry is the source of truth, and `engine.describe` exports every registered
-component's schema over the wire.",
+component's schema over the wire.
+
+`engine.restore` keeps a failing value of a snapshot and reports it, except a number above its `f32`
+field's range, which refuses the restore.",
     },
     CodeEntry {
         code: code::SCENE_RESERVED_COMPONENT,

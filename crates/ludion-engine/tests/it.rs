@@ -207,6 +207,7 @@ mod render_views;
 mod replay_game_identity;
 mod replay_playback;
 mod replay_with;
+mod restore_numbers;
 mod restore_settings;
 mod room_prewarm_bench;
 mod root_motion;

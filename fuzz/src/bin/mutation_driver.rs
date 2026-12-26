@@ -81,10 +81,6 @@ fn main() {
             }
         }
         println!("{target:24} {iterations} execs, {taken} taken, {hits} finding(s)");
-        let known = ludion_fuzz::known_finding_count();
-        if target == "restore_snapshot" && known > 0 {
-            println!("{target:24} refused for the open finding: {known}");
-        }
     }
 
     let _ = panic::take_hook();

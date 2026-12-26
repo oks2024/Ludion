@@ -1397,6 +1397,8 @@ fn rebuild_ids(doc: &SnapshotDoc) -> Result<ludion_ecs::World, Diagnostic> {
 ///   **kept**, exactly as captured — Rust code may legitimately hold a value outside its authored
 ///   range, and a restore must reproduce the live world — and each failure is reported into
 ///   `Diagnostics` with a path under `/entities/<i>/components/<Name>` (or `/presentation/<i>/…`).
+///   The exception is a number above its field's `f32` range, in a component or the residue: held
+///   as infinity it could not be written back, so it refuses the whole restore (`L1014`).
 ///
 /// An empty report means a clean, lossless restore. Under [`DriftPolicy::Refuse`] any report entry
 /// is instead an `L1401` error, raised before the engine is touched; under
@@ -1707,7 +1709,7 @@ fn restore_decoded(
                 &mut invalid,
                 lossless,
                 &mut lost,
-            );
+            )?;
         }
     }
     engine.restore_end(RestorePhase::Components);
@@ -1716,6 +1718,7 @@ fn restore_decoded(
         install_columns(engine.registry(), &mut world, columns)?;
     }
     engine.restore_end(RestorePhase::Columns);
+    check_residue_numbers(engine.registry(), &doc.residue)?;
     if lossless {
         check_residue(engine.registry(), &doc.residue, &mut lost);
     }
@@ -1995,6 +1998,105 @@ fn check_residue(
     }
 }
 
+/// The JSON pointer, below `document`, of the first number of it that `written`, the value it came
+/// back as, holds `null` for: a number its field could not hold, kept as infinity.
+fn lost_number(document: &Value, written: &Value) -> Option<String> {
+    match (document, written) {
+        (Value::Number(_), Value::Null) => Some(String::new()),
+        (Value::Object(document), Value::Object(written)) => {
+            written.iter().find_map(|(key, value)| {
+                let below = lost_number(document.get(key)?, value)?;
+                let key = key.replace('~', "~0").replace('/', "~1");
+                Some(format!("/{key}{below}"))
+            })
+        }
+        (Value::Array(document), Value::Array(written)) => document
+            .iter()
+            .zip(written)
+            .enumerate()
+            .find_map(|(i, (document, value))| {
+                lost_number(document, value).map(|below| format!("/{i}{below}"))
+            }),
+        _ => None,
+    }
+}
+
+/// Refuses component `name` of `entity` when a number of `document`, the value it was read from,
+/// is held as infinity: every later snapshot of the session would fail. `written` is the component
+/// serialized again. Only a document holding a number an `f32` cannot is looked at further, so a
+/// restore of any other costs one scan of it. `at` is the pointer of `document`.
+fn refuse_infinity(
+    registry: &ludion_ecs::Registry,
+    world: &ludion_ecs::World,
+    entity: EntityId,
+    name: &str,
+    document: &Value,
+    written: &Value,
+    at: &str,
+) -> Result<(), Diagnostic> {
+    if !holds_a_wide_number(document) {
+        return Ok(());
+    }
+    let Some(info) = registry.get(name) else {
+        return Ok(());
+    };
+    let Some(erased) = info.serialize_erased(world, entity)? else {
+        return Ok(());
+    };
+    let non_finite = ludion_sim::non_finite_count(erased)
+        .map_err(|error| info.serialize_failed(entity, &error))?;
+    if non_finite == 0 {
+        return Ok(());
+    }
+    let below = lost_number(document, written).unwrap_or_default();
+    Err(Diagnostic::new(
+        code::SCENE_COMPONENT_MISMATCH,
+        format!("component `{name}` holds a number outside the f32 range (±3.4e38)"),
+    )
+    .with_path(format!("{at}{below}"))
+    .with_help("correct the number in the document; the running world was not replaced"))
+}
+
+/// Whether `value` holds a number an `f32` cannot.
+fn holds_a_wide_number(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .is_some_and(|wide| wide.abs() > f64::from(f32::MAX)),
+        Value::Array(items) => items.iter().any(holds_a_wide_number),
+        Value::Object(fields) => fields.values().any(holds_a_wide_number),
+        _ => false,
+    }
+}
+
+/// [`refuse_infinity`] for the residue, which stays a document until its scene is loaded again.
+/// Only a component holding a number an `f32` cannot is read, into a throwaway world.
+fn check_residue_numbers(
+    registry: &ludion_ecs::Registry,
+    residue: &[SceneResidueDoc],
+) -> Result<(), Diagnostic> {
+    let mut probe = ludion_ecs::World::new();
+    for (i, scene) in residue.iter().enumerate() {
+        for (j, record) in scene.records.iter().enumerate() {
+            for (k, (name, value)) in record.bag.iter().enumerate() {
+                if !holds_a_wide_number(value) {
+                    continue;
+                }
+                let entity = probe.spawn();
+                if registry
+                    .deserialize_insert(name, value, &mut probe, entity)
+                    .is_ok()
+                    && let Ok(Some(written)) = registry.serialize(name, &probe, entity)
+                {
+                    let at = format!("/residue/{i}/records/{j}/bag/{k}/1");
+                    refuse_infinity(registry, &probe, entity, name, value, &written, &at)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Migrates one snapshotted component onto `entity`, pushing a [`RestoreEntry`] for any drift.
 ///
 /// The three outcomes (drop-unregistered / drop-undeserializable / kept-with-field-diff) are exactly
@@ -2002,6 +2104,9 @@ fn check_residue(
 /// pushes nothing. Under `lossless`, a kept component whose restored value no longer contains the
 /// snapshot's is named in `lost`. A kept component whose value fails its schema or semantic check also lands in
 /// `invalid`, each diagnostic's path prefixed with `doc_path/components/<name>`.
+///
+/// # Errors
+/// `L1014` for a kept value that cannot be written back: a number above its field's `f32` range.
 #[allow(clippy::too_many_arguments)]
 fn migrate_component(
     registry: &ludion_ecs::Registry,
@@ -2014,14 +2119,14 @@ fn migrate_component(
     invalid: &mut Vec<Diagnostic>,
     lossless: bool,
     lost: &mut Vec<String>,
-) {
+) -> Result<(), Diagnostic> {
     // 1. A component this build no longer registers is dropped (L3015).
     if registry.get(name).is_none() {
         entries.push(RestoreEntry::ComponentUnregistered {
             entity,
             component: name.to_string(),
         });
-        return;
+        return Ok(());
     }
 
     // 1b. The value is checked as a scene or wire value would be, but only reported: it is kept either
@@ -2042,7 +2147,7 @@ fn migrate_component(
             component: name.to_string(),
             error: diagnostic.message,
         });
-        return;
+        return Ok(());
     }
 
     // Reported only now: a value that was dropped above is not "kept", and says so already.
@@ -2057,7 +2162,20 @@ fn migrate_component(
     // 3. Kept — but compute the honest field diff by re-serializing the inserted value and comparing
     //    its keys against the snapshot's. Keys only the re-serialized value has were filled from
     //    defaults; keys only the snapshot had were dropped from the type. Report only a real change.
-    if let Ok(Some(reserialized)) = registry.serialize(name, world, entity) {
+    let written = registry.serialize(name, world, entity);
+    if let Ok(Some(reserialized)) = &written {
+        let at = format!("{doc_path}/components/{name}");
+        refuse_infinity(
+            registry,
+            world,
+            entity,
+            name,
+            snapshot_value,
+            reserialized,
+            &at,
+        )?;
+    }
+    if let Ok(Some(reserialized)) = written {
         let (filled, removed) = crate::field_diff::diff_fields(snapshot_value, &reserialized);
         // The key diff misses a change inside a list, an enum value or a number.
         if lossless && !crate::field_diff::contains(&reserialized, snapshot_value) {
@@ -2076,6 +2194,7 @@ fn migrate_component(
             });
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
