@@ -121,6 +121,7 @@ pub fn view_scene(scene: &RenderScene, index: usize) -> RenderScene {
     out.viewmodel = None;
     // A view has no mask to draw.
     out.silhouettes = Silhouettes::default();
+    out.motion = None;
     out.debug_view = None;
     out.ui.clear();
     out.screen_effects = scene.views[index].screen_effects.clone();

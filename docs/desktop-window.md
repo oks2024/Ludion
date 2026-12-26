@@ -49,7 +49,7 @@ fn main() -> std::process::ExitCode {
 ## Gotchas
 
 - `ludion export --target windows` packages the player (`ludion docs export`); no installer yet.
-- The window is vsync'd and display-paced (no tearing): a presenter thread draws it, so the sim keeps its 60 Hz tick whatever the panel's rate. There is no interpolation yet, so on 120/144 Hz panels each tick shows for two or more refreshes; interpolation is tracked as an external game's request 0026 part 2.
+- The window is vsync'd and display-paced (no tearing): a presenter thread draws it, so the sim keeps its 60 Hz tick whatever the panel's rate. By default each tick shows for two or more refreshes on a 120/144 Hz panel; `Engine::builder().present_interpolation(true)` blends between ticks instead (`ludion docs presentation`).
 
 ## Next
 

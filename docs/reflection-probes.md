@@ -112,7 +112,8 @@ onto the volume from there. `Transform.scale` is ignored — size the shape, nev
 - **`shape`, `blend` and `priority` never recapture** — they only change how the cube is projected
   and weighted. Moving the probe recaptures it. What it sees (geometry, lights, `Environment`, the
   textures) is the world at the last load or requested refreeze, so an in-session edit waits for one; the quality
-  and an engine shader change give a new store key too. The grade (`PostProcess`) never does.
+  and an engine shader change give a new store key too: after an engine update that adds or changes
+  a shader every stored probe misses once, so run `ludion bake-probes`. The grade (`PostProcess`) never does.
 - **The store is per-machine, derived and ignored** — `.ludion/cooked/probes/` beside the project;
   only the text is committed. `ludion render` and `ludion test` never read it: they capture fresh,
   so a golden never depends on whether a store exists. Hosts read it and capture on a miss.

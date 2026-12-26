@@ -37,6 +37,10 @@
 //!   see the painted colour. The projector then paints the `multiply`/`add` decals.
 //! - **transparents** — the sky, ground markers, sprites/billboards (alpha, depth-tested), particles
 //!   and text, over the same target.
+//! - **velocity / motion_blur** — present only with motion blur ([`PostChain::motion_blur`]) and no debug
+//!   view: each pixel's screen motion over one tick, then a gather of `scene` along it, after
+//!   `transparents`. Bloom, depth of field and `composite` read the blurred target in place of `scene`;
+//!   the exposure meter keeps reading `scene`.
 //! - **bloom_threshold / bloom_down_1..5 / bloom_up_4..0** — a six-level bloom pyramid: a bright-pass
 //!   writing level 0, five progressive 13-tap downsamples (Karis-averaged on the first, so a lone
 //!   bright pixel cannot ride the chain down as a firefly) and five 3×3 tent upsamples adding each
@@ -293,6 +297,12 @@ pub mod pass {
     /// opaque one. Present only when the scene has a transparent and fog or depth of field
     /// ([`PostChain::transparent_depth_scheduled`](super::PostChain::transparent_depth_scheduled)).
     pub const TRANSPARENT_DEPTH: &str = "transparent_depth";
+    /// Each pixel's screen motion over one tick (current uv minus previous uv) into an `Rg16Float`
+    /// target: the camera's from `scene_depth`, then the moving meshes' redrawn over it. Present only
+    /// when [`PostChain::motion_blur_scheduled`](super::PostChain::motion_blur_scheduled).
+    pub const VELOCITY: &str = "velocity";
+    /// The gather of `scene` along [`VELOCITY`], in linear HDR; present with it.
+    pub const MOTION_BLUR: &str = "motion_blur";
     /// Bright-pass threshold into the half-res bloom chain: it writes the pyramid's level 0.
     pub const BLOOM_THRESHOLD: &str = "bloom_threshold";
     /// The pyramid's progressive downsamples. **Index `i` is the pass that writes level `i + 1`,
@@ -1101,6 +1111,9 @@ pub struct PostChain {
     /// [`TextureUsage::CopySrc`], because each such group draws against a scratch copy of it. Content, so
     /// `masked` keeps it. `false` leaves the descriptor, and so the graph's dump, as it was.
     pub blend_nearest: bool,
+    /// The scene blurs movement: [`pass::VELOCITY`] and [`pass::MOTION_BLUR`]. It does not depend on
+    /// what moved, so a camera cut leaves the graph unchanged. Content, so `masked` keeps it.
+    pub motion_blur: bool,
 }
 
 impl PostChain {
@@ -1302,6 +1315,10 @@ impl PostChain {
             rain_shadowed: scene.rain.is_some_and(|r| r.lit && r.shadowed),
             particles_shadowed: scene.particles.iter().any(|p| p.shadowed && !p.viewmodel),
             particles_soft: scene.particles.iter().any(|p| p.soft > 0.0 && !p.viewmodel),
+            motion_blur: scene
+                .motion
+                .as_ref()
+                .is_some_and(|m| m.shutter > 0.0 && m.max_streak > 0.0 && m.samples > 0),
         }
     }
 
@@ -1317,6 +1334,13 @@ impl PostChain {
             && !self.rain_view
             && !self.irradiance_view
             && !self.exposure_meter_view
+    }
+
+    /// Whether this frame runs the `velocity` and `motion_blur` passes: the scene blurs movement and
+    /// no debug view stands in for the finished picture. The one predicate the graph and the recorder
+    /// share.
+    pub fn motion_blur_scheduled(self) -> bool {
+        self.motion_blur && self.view().is_none()
     }
 
     /// Whether this frame runs the painterly passes: the scene paints and no debug view stands in for
@@ -1886,6 +1910,16 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         desc.usages.push(ludion_render_graph::TextureUsage::CopySrc);
         graph.transient("exposure", desc)
     });
+    // The motion vectors and the blurred scene, on the same append-before-`final` terms.
+    let motion = chain.motion_blur_scheduled().then(|| {
+        (
+            graph.transient(pass::VELOCITY, TextureDesc::layer_color(render_w, render_h)),
+            graph.transient(
+                pass::MOTION_BLUR,
+                TextureDesc::hdr_color(render_w, render_h),
+            ),
+        )
+    });
     // Declared before any post-composite resource so the output's handle (and hence the minimal
     // graph's resource list) is identical to the pre-UI graph.
     let output = graph.output("final", TextureDesc::present_target(width, height));
@@ -2216,10 +2250,32 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
             scene_depth,
         );
     }
+    // The blurred scene replaces `scene` for bloom, depth of field and `composite`, so streaked
+    // highlights bloom; the exposure meter keeps the unblurred one.
+    let blurred = motion.map(|(velocity, blurred)| {
+        let pass = graph.add_external_pass(
+            pass::VELOCITY,
+            pass::VELOCITY,
+            vec![scene_depth],
+            vec![velocity],
+        );
+        // A chained mesh is redrawn at the level the cull selected for the camera.
+        if let Some((_, instances, args)) = cull {
+            graph.read_buffers(pass, &[instances, args]);
+        }
+        graph.add_external_pass(
+            pass::MOTION_BLUR,
+            pass::MOTION_BLUR,
+            vec![scene, velocity, scene_depth],
+            vec![blurred],
+        );
+        blurred
+    });
+    let lit = blurred.unwrap_or(scene);
     graph.add_external_pass(
         pass::BLOOM_THRESHOLD,
         pass::BLOOM_THRESHOLD,
-        vec![scene],
+        vec![lit],
         vec![bloom_bright],
     );
     // Reads what bloom reads: the finished HDR scene, plus the depth that tells sky from surface.
@@ -2323,7 +2379,7 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
             pass::DOF_COC,
             pass::DOF_COC,
             // The transparent layer is the optional slot, declared last.
-            [scene, scene_depth]
+            [lit, scene_depth]
                 .into_iter()
                 .chain(transparent_layer)
                 .collect(),
@@ -2386,7 +2442,7 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     // optional-slot rule `fullscreen_effect` states: the recorder walks the optional slots in their
     // fixed binding order and consumes a real input for each present one, so the graph must declare
     // the present ones in that same order, behind the required reads.
-    let mut composite_reads = vec![scene, bloom, scene_depth];
+    let mut composite_reads = vec![lit, bloom, scene_depth];
     composite_reads.extend(shafts_term);
     composite_reads.extend(dof_term);
     composite_reads.extend(transparent_layer);
@@ -3270,6 +3326,8 @@ mod tests {
                 } else {
                     AntiAliasing::Off
                 },
+                // Content like the rain: masking keeps it.
+                motion_blur: bits & 1 != 0,
             };
             // The march reads the shadow map, so no scene derives shafts without one. The sixteen
             // combinations that pair them are not chains that exist, and `masked` is free to clear
@@ -5903,6 +5961,7 @@ mod tests {
             decal_receivers: true,
             transparent_cover: true,
             fog: true,
+            motion_blur: true,
             ..PostChain::default()
         };
         let (graph, _) = build_frame_graph(FrameSize::native(8192, 8192), fullest);
@@ -5912,6 +5971,91 @@ mod tests {
             passes <= ludion_render_graph::PassTimingRing::<u64>::MAX_PASSES,
             "the fullest graph schedules {passes} passes; raise PassTimingRing::MAX_PASSES",
         );
+    }
+
+    #[test]
+    fn motion_blur_adds_two_passes_and_nothing_when_off() {
+        let size = FrameSize::native(960, 540);
+        let chain = PostChain {
+            dof: true,
+            exposure_meter: true,
+            ..PostChain::default()
+        };
+        let (off, _) = build_frame_graph(size, chain);
+        let (on, _) = build_frame_graph(
+            size,
+            PostChain {
+                motion_blur: true,
+                ..chain
+            },
+        );
+        let mut expected = pass_names(&off);
+        let after = expected.iter().position(|&p| p == "transparents").unwrap() + 1;
+        expected.splice(after..after, [pass::VELOCITY, pass::MOTION_BLUR]);
+        assert_eq!(pass_names(&on), expected);
+        let mut resources = resource_names(&off);
+        let before = resources.len() - 1;
+        resources.splice(before..before, ["velocity", "motion_blur"]);
+        assert_eq!(resource_names(&on), resources);
+        assert_eq!(format_of(&on, "velocity"), "rg16float");
+        assert_eq!(reads_of(&on, pass::VELOCITY), ["scene_depth"]);
+        assert_eq!(writes_of(&on, pass::VELOCITY), ["velocity"]);
+        assert_eq!(
+            reads_of(&on, pass::MOTION_BLUR),
+            ["scene", "velocity", "scene_depth"]
+        );
+        for reader in ["bloom_threshold", "dof_coc", "composite"] {
+            assert_eq!(reads_of(&on, reader)[0], "motion_blur", "{reader}");
+        }
+        assert_eq!(reads_of(&on, "exposure_meter")[0], "scene");
+
+        let view = PostChain {
+            motion_blur: true,
+            probe_view: true,
+            ..chain
+        };
+        assert!(!view.motion_blur_scheduled());
+        let (graph, _) = build_frame_graph(size, view);
+        assert!(!pass_names(&graph).contains(&pass::VELOCITY));
+        assert!(!resource_names(&graph).contains(&"motion_blur"));
+    }
+
+    #[test]
+    fn for_scene_blurs_only_with_a_shutter_a_streak_and_samples() {
+        let motion = crate::MotionData {
+            shutter: 0.5,
+            max_streak: 0.1,
+            samples: 8,
+            camera: None,
+            meshes: Vec::new(),
+        };
+        let chain = |motion: Option<crate::MotionData>| {
+            let mut scene = RenderScene::empty((64, 64));
+            scene.motion = motion;
+            PostChain::for_scene(&scene)
+        };
+        assert!(!chain(None).motion_blur);
+        assert!(chain(Some(motion.clone())).motion_blur);
+        for off in [
+            crate::MotionData {
+                shutter: 0.0,
+                ..motion.clone()
+            },
+            crate::MotionData {
+                shutter: f32::NAN,
+                ..motion.clone()
+            },
+            crate::MotionData {
+                max_streak: 0.0,
+                ..motion.clone()
+            },
+            crate::MotionData {
+                samples: 0,
+                ..motion
+            },
+        ] {
+            assert!(!chain(Some(off)).motion_blur);
+        }
     }
 
     /// Under a resample the `ldr` seam is half-float, so the output dither the resample applies has

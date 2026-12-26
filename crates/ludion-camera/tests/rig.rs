@@ -4249,3 +4249,17 @@ fn a_show_on_the_tick_of_a_resize_ends_on_the_scale_that_holds_it() {
         scale_height(3.0, 1080, 16.0).to_bits()
     );
 }
+
+#[test]
+fn only_a_rewrite_with_no_blend_reports_a_hard_switch() {
+    let path = straight();
+    let mut rig = rig_with(rigid([0.0, 2.0, 4.0]));
+    let target = [0.0, 0.0, -10.0];
+    assert!(!tick(&mut rig, &path, target, 0).hard_switch, "the load");
+    assert!(!tick(&mut rig, &path, target, 1).hard_switch, "unchanged");
+    rig.rig.blend_in.seconds = 0.5;
+    assert!(!tick(&mut rig, &path, target, 2).hard_switch, "blended");
+    rig.rig.blend_in.seconds = 0.0;
+    assert!(tick(&mut rig, &path, target, 3).hard_switch);
+    assert!(!tick(&mut rig, &path, target, 4).hard_switch, "unchanged");
+}

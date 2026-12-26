@@ -1329,7 +1329,7 @@ pub(super) fn chained_asset() -> Arc<MeshData> {
     Arc::new(base)
 }
 
-fn lod_scene(chained: bool) -> RenderScene {
+pub(super) fn lod_scene(chained: bool) -> RenderScene {
     let mut scene = fog_scene(96, 96);
     scene.camera.view = lod_camera().view;
     scene.camera.projection = lod_camera().projection;

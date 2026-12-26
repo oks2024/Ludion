@@ -1786,6 +1786,7 @@ impl Engine {
         self.freeze_probe_world_before_tick();
         if crate::interpolation::will_tick(self.driver.run_state()) {
             crate::interpolation::clear_cuts(self.driver.world_mut());
+            crate::tick_motion::before_tick(self.driver.world_mut());
         }
     }
 
@@ -2350,6 +2351,9 @@ impl Engine {
     /// A quit requested in the same frame as a switch wins: the world the switch would rebuild is the
     /// one the host is about to tear down, and the rebuild would only wipe the pending quit.
     fn drain_frame_boundary(&mut self, frame: FrameIndex) -> bool {
+        // First: what follows may edit, switch or restore the world the tick left.
+        let tick = self.driver.time().ticks();
+        crate::tick_motion::after_tick(self.driver.world_mut(), tick);
         crate::prefab::sweep_presentation_parts(self.driver.world_mut());
         self.drain_prefab_texts();
         self.drain_debug_draw();

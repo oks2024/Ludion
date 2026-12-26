@@ -136,6 +136,7 @@ pub(crate) fn world_key(
         ground_markers: _,
         ground_marker_profiles: _,
         silhouettes: _,
+        motion: _,
         blended: _,
         drop_shadows: _,
         decals: _,

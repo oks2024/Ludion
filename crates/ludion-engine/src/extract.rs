@@ -2392,6 +2392,7 @@ fn extract_inner(
         sky,
         layered: None,
         screen_effects: screen_effects.frame,
+        motion: None,
     };
     if let Some(data) = scene.viewmodel.as_mut() {
         data.particles = scene
@@ -2449,6 +2450,17 @@ fn extract_inner(
             drawn_camera_model(world, &ids, cam, origin),
         );
     }
+    // Before the layer split, which renumbers the mesh indices it holds.
+    scene.motion = crate::tick_motion::motion(
+        world,
+        &scene,
+        mesh_owners.as_slices().1,
+        static_count,
+        &projectile_keys,
+        sim_now,
+        view.is_some(),
+        &ids,
+    );
     let static_instances_copied = if scene.meshes.shares(&static_flat.instances) {
         0
     } else {
@@ -2615,7 +2627,7 @@ impl BlendKeys {
 /// The entity whose blend delta moves `id`: the outermost parent across a resolved `ParentJoint`
 /// on the way up, else `id` itself. Reads through the unrecorded hierarchy accessors (`parent_of`,
 /// `joint_rest`), so it records no access.
-fn socket_key(world: &World, id: EntityId) -> EntityId {
+pub(crate) fn socket_key(world: &World, id: EntityId) -> EntityId {
     let mut key = id;
     let mut node = id;
     for _ in 0..=crate::hierarchy::MAX_HIERARCHY_DEPTH {
@@ -3007,7 +3019,10 @@ fn extract_post(world: &World, ids: &EntityList, now: GameTime, origin: Vec3) ->
 
 /// The `PostProcess` that images the main frame and its entity index: the lowest-`EntityId` one
 /// without a `PostProfile` (a profile is a view's named look, never the scene's).
-fn main_post<'w>(world: &'w World, ids: &EntityList) -> Option<(usize, &'w PostProcess)> {
+pub(crate) fn main_post<'w>(
+    world: &'w World,
+    ids: &EntityList,
+) -> Option<(usize, &'w PostProcess)> {
     ids.with::<PostProcess>(world).find_map(|(index, id)| {
         get::<PostProcess>(world, id)
             .filter(|_| !world.has::<PostProfile>(id))
@@ -5442,7 +5457,8 @@ fn transform_of(world: &World, id: EntityId) -> Transform {
 /// An entity's world pose as render draws it. A root (or an entity degraded to one) is today's
 /// arithmetic verbatim — its stored [`Transform`]; a child draws its exact world affine, shear kept.
 /// Each accessor decomposes only what its site needs.
-struct RenderPose {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct RenderPose {
     local: Transform,
     affine: Option<Affine3>,
 }
@@ -5474,7 +5490,7 @@ impl RenderPose {
         ))
     }
 
-    fn model(&self) -> Mat4 {
+    pub(crate) fn model(&self) -> Mat4 {
         self.world()
             .unwrap_or_else(|| transform_matrix(&self.local))
     }
@@ -5526,7 +5542,7 @@ fn render_pose(world: &World, poses: &mut WorldAffines, id: EntityId) -> RenderP
 }
 
 /// [`render_pose`] reading the stored [`Transform`] through a column the caller built once.
-fn render_pose_with(
+pub(crate) fn render_pose_with(
     transforms: &ReadColumn<'_, Transform>,
     world: &World,
     poses: &mut WorldAffines,
@@ -11231,6 +11247,7 @@ mod tests {
                     paint: 0.8,
                     paint_size: 0.005,
                     paint_near: 12.0,
+                    motion_blur: Default::default(),
                 },
             )
             .unwrap();

@@ -187,7 +187,7 @@ fn remap_indices(indices: &mut Vec<u32>, remap: &[Option<u32>]) {
 impl RenderScene {
     /// Drops every item `keep` marks false from its list, in order, and rewrites every index that points
     /// into a filtered list: silhouette meshes (and the styles nothing uses), decal receivers, drop-shadow
-    /// excludes, and the viewmodel's locals and particles. The static prefix is recomputed only when a
+    /// excludes, motion meshes, and the viewmodel's locals and particles. The static prefix is recomputed only when a
     /// static mesh is dropped. `mesh_assets`, `textures`, `ground_marker_profiles` and `bone_palette`
     /// are never touched. Returns each item's new index.
     ///
@@ -242,6 +242,17 @@ impl RenderScene {
             });
         if self.silhouettes.meshes.len() != before {
             self.drop_unused_silhouette_styles();
+        }
+        if let Some(motion) = &mut self.motion {
+            motion
+                .meshes
+                .retain_mut(|m| match mapped(&remap.meshes, m.mesh) {
+                    Some(new) => {
+                        m.mesh = new;
+                        true
+                    }
+                    None => false,
+                });
         }
         for decal in &mut self.decals {
             match &mut decal.receivers {
@@ -325,6 +336,7 @@ pub fn split_layers(full: RenderScene, masks: LayerMasks) -> (RenderScene, Remap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motion::{MeshMotion, MotionData};
     use crate::render::view_scene;
     use crate::scene::{
         DecalBlend, DecalInstance, DecalMaps, DropShadowInstance, GiData, GroundMarkerShape,
@@ -448,6 +460,19 @@ mod tests {
             }],
         });
         scene.drop_shadows.push(scene.drop_shadows[0].clone());
+        let moving = |mesh: u32| MeshMotion {
+            mesh,
+            pivot: Vec3::ZERO,
+            turn: Mat3::IDENTITY,
+            shift: Vec3::X,
+        };
+        scene.motion = Some(MotionData {
+            shutter: 1.0,
+            max_streak: 0.1,
+            samples: 8,
+            camera: None,
+            meshes: vec![moving(1), moving(2), moving(3)],
+        });
         let mut keep = Keep::all(&scene);
         keep.meshes = masks.keep(DEFAULT_LAYER_BIT).meshes;
         keep.drop_shadows = vec![true, false];
@@ -466,6 +491,7 @@ mod tests {
         assert_eq!(scene.decals[2].receivers, DecalReceivers::Unskinned);
         assert_eq!(scene.drop_shadows.len(), 1);
         assert_eq!(scene.drop_shadows[0].exclude, [1]);
+        assert_eq!(scene.motion.as_ref().unwrap().meshes, [moving(1)]);
         let viewmodel = scene.viewmodel.as_ref().unwrap();
         assert_eq!(viewmodel.locals.len(), 1);
         assert_eq!(viewmodel.locals[0].mesh, 1);

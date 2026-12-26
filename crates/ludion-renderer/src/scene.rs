@@ -2461,6 +2461,9 @@ pub struct RenderScene {
     /// The screen effects applied over the frame, in draw order, at most [`crate::MAX_SCREEN_EFFECTS`].
     /// Empty leaves the frame unchanged.
     pub screen_effects: Vec<crate::screen_effect::ScreenEffectData>,
+    /// The movement of the last tick, blurred by the `velocity` and `motion_blur` passes. `None`
+    /// leaves the frame byte-identical to one without the field.
+    pub motion: Option<crate::motion::MotionData>,
 }
 
 impl RenderScene {
@@ -2539,6 +2542,7 @@ impl RenderScene {
             sky: SkyMode::Gradient,
             layered: None,
             screen_effects: Vec::new(),
+            motion: None,
         }
     }
 }

@@ -175,6 +175,7 @@ const GPU_BODY_EXEMPT = new Map([
 ]);
 // `needs_gpu_` files with no marker of their own, with the real reason.
 const GPU_FILE_EXEMPT = new Map([
+  ['crates/ludion-renderer/src/render/tests/motion_blur.rs', 'skip_or_renderer in tests.rs puts the device up'],
   ['crates/ludion-engine/tests/local_shadow_fade.rs', 'profile_scene puts the device up inside the library call'],
   ['crates/ludion-renderer/src/render/tests/atmosphere.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/atmosphere_light.rs', 'skip_or_renderer in render.rs puts the device up'],

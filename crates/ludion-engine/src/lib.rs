@@ -202,6 +202,7 @@ pub mod target_assist;
 mod terrain;
 mod terrain_draw;
 mod thrust;
+mod tick_motion;
 mod tick_observer;
 mod trace;
 pub mod trail;

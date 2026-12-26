@@ -67,6 +67,8 @@ pub struct RigOutput {
     pub no_whole_scale: bool,
     /// A pan rig carried out a `place` or a cutting `show` this tick.
     pub cut: bool,
+    /// The rig's config was rewritten with a `blend_in` of no seconds, so the pose jumped to it.
+    pub hard_switch: bool,
 }
 
 /// Advances `rig` one tick and returns the camera pose, or `None` (touching nothing but the pan
@@ -174,6 +176,13 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
         .as_ref()
         .is_some_and(|blend| unusable_blend(blend, input.game_frame));
     let snapped = rig.state.snap || rig.state.last_applied.is_none() || bad_blend;
+    // Reported on a snapped tick too: the engine tracks runs of per-tick rewrites.
+    let hard_switch = rig.rig.blend_in.seconds <= 0.0
+        && rig
+            .state
+            .last_applied
+            .as_ref()
+            .is_some_and(|last| *last != rig.rig);
     if snapped {
         snap(rig, target, input.target, sampler);
     } else if rig.state.last_applied.as_ref() != Some(&rig.rig) {
@@ -244,6 +253,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
         limits_skipped: driven.limits_skipped,
         no_whole_scale: driven.no_whole_scale,
         cut: driven.cut,
+        hard_switch,
         ..resolved.view
     })
 }
@@ -782,5 +792,6 @@ fn post_aim(rig: &CameraRig, pose: &Pose) -> RigOutput {
         limits_skipped: false,
         no_whole_scale: false,
         cut: false,
+        hard_switch: false,
     }
 }

@@ -73,6 +73,7 @@ mod local_shadow;
 mod look_motion;
 mod mesh;
 mod mipgen;
+mod motion;
 mod presenter;
 mod prev_tick;
 mod probe;
@@ -140,6 +141,7 @@ pub use look_motion::{LookCounts, LookMotion};
 pub use ludion_font::GlyphQuad;
 pub use ludion_render_graph::PresentOutcome;
 pub use mesh::{max_mesh_indices, max_mesh_vertices};
+pub use motion::{CameraMotion, MeshMotion, MotionData};
 pub use presenter::{
     PresentBackend, PresentPacket, PresentSettings, Presenter, PresenterNote, TickStamp,
     WindowBackend, ends_rendering,

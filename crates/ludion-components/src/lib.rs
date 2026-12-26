@@ -2113,6 +2113,38 @@ pub struct PostLut {
     pub strength: f32,
 }
 
+/// Per-pixel blur of what moved over one tick, applied by [`PostProcess::motion_blur`].
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct MotionBlur {
+    /// Share of 1/60 s the exposure lasts, in `[0, 1]` (default `0.0`, off). `0.5` is a
+    /// 180-degree shutter. It does not depend on the tick rate, and a slowed game clock shortens
+    /// the streaks by itself.
+    #[serde(default)]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(extend("x-ui-range" = [0.0, 1.0]))]
+    pub shutter: f32,
+    /// Longest streak as a fraction of the frame height, in `[0, 0.25]` (default `0.05`, 54 px at
+    /// 1080p).
+    #[serde(default = "max_streak_default")]
+    #[schemars(range(min = 0.0, max = 0.25))]
+    #[schemars(extend("x-ui-range" = [0.0, 0.25]))]
+    pub max_streak: f32,
+    /// Taps along a streak, in `[2, 64]` (default `16`).
+    #[serde(default = "motion_samples_default")]
+    #[schemars(range(min = 2, max = 64))]
+    pub samples: u32,
+}
+
+impl Default for MotionBlur {
+    fn default() -> Self {
+        Self {
+            shutter: 0.0,
+            max_streak: max_streak_default(),
+            samples: motion_samples_default(),
+        }
+    }
+}
+
 /// The scene's post-process (imaging) settings. **Opt-in singleton** — the lowest-`EntityId`
 /// `PostProcess` wins (the [`Environment`] / [`DirectionalLight`] precedent), and its **absence is
 /// meaningful**: a scene with no `PostProcess` renders through the engine's hardcoded post defaults
@@ -2934,6 +2966,13 @@ pub struct PostProcess {
     #[schemars(range(min = 0.0))]
     #[schemars(extend("x-ui-range" = [0.0, 50.0]))]
     pub paint_near: f32,
+    /// Motion blur of the meshes and camera that moved over the last tick (default off).
+    ///
+    /// Main frame only: a `PostProfile` view ignores it. A transparent surface takes the motion of
+    /// what is behind it. The first frame of a scene or of a restored snapshot has none, and nor
+    /// does a tick the game clock holds.
+    #[serde(default, skip_serializing_if = "is_motion_blur_default")]
+    pub motion_blur: MotionBlur,
 }
 
 impl SemanticValidate for PostProcess {
@@ -3205,6 +3244,7 @@ impl Default for PostProcess {
             paint: 0.0,
             paint_size: paint_size_default(),
             paint_near: 0.0,
+            motion_blur: MotionBlur::default(),
         }
     }
 }
@@ -7667,6 +7707,15 @@ fn paint_size_default() -> f32 {
 fn is_paint_size_default(value: &f32) -> bool {
     *value == paint_size_default()
 }
+fn max_streak_default() -> f32 {
+    0.05
+}
+fn motion_samples_default() -> u32 {
+    16
+}
+fn is_motion_blur_default(value: &MotionBlur) -> bool {
+    *value == MotionBlur::default()
+}
 fn one3() -> [f32; 3] {
     [1.0; 3]
 }
@@ -11902,6 +11951,49 @@ mod tests {
         }
     }
 
+    /// Unauthored motion blur writes no key, so `WorldHash` and committed replays do not move.
+    #[test]
+    fn an_unauthored_motion_blur_serializes_nothing() {
+        let json = serde_json::to_value(PostProcess::default()).unwrap();
+        assert!(json.get("motion_blur").is_none(), "leaked into {json}");
+        let authored = serde_json::to_value(PostProcess {
+            motion_blur: MotionBlur {
+                shutter: 0.5,
+                ..MotionBlur::default()
+            },
+            ..PostProcess::default()
+        })
+        .unwrap();
+        assert_eq!(authored["motion_blur"]["shutter"], 0.5);
+    }
+
+    #[test]
+    fn out_of_range_motion_blur_is_a_schema_error_in_a_scene() {
+        let registry = builtin_registry();
+        for (field, literal) in [
+            ("shutter", "-0.1"),
+            ("shutter", "1.5"),
+            ("max_streak", "-0.1"),
+            ("max_streak", "0.3"),
+            ("samples", "1"),
+            ("samples", "65"),
+        ] {
+            let bad = format!(
+                "format: 1\nentities:\n  - components:\n      PostProcess:\n        \
+                 motion_blur:\n          {field}: {literal}\n"
+            );
+            let diagnostics = ludion_scene::check(&bad, &registry).unwrap_err();
+            let pointer = format!("/entities/0/components/PostProcess/motion_blur/{field}");
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code.as_str() == "L1014"
+                        && d.path.as_deref() == Some(pointer.as_str())),
+                "expected an L1014 at {pointer}: {diagnostics:?}"
+            );
+        }
+    }
+
     /// `L1273` names the offending pointer for each rule, and a valid authored look passes.
     #[test]
     fn invalid_ssr_fields_reach_l1273() {
@@ -12104,6 +12196,11 @@ mod tests {
             paint: 0.8,
             paint_size: 0.005,
             paint_near: 12.0,
+            motion_blur: MotionBlur {
+                shutter: 0.5,
+                max_streak: 0.1,
+                samples: 24,
+            },
         };
         let json = serde_json::to_value(&post).unwrap();
         assert_eq!(json["tonemap"], serde_json::json!("aces"));

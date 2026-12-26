@@ -28,6 +28,7 @@ mod lod_maps;
 mod lut;
 mod medium_scatter;
 mod mesh_medium;
+mod motion_blur;
 mod paint;
 mod particle_shadows;
 mod rain;
@@ -179,6 +180,18 @@ fn fullscreen_layouts_follow_the_binding_convention() {
             shader_gen::COMPOSITE_BINDING,
         ],
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    );
+    // Three input textures: the motion gather loads scene, velocity and depth, and never samples
+    // its sampler.
+    assert_eq!(
+        [
+            shader_gen::MOTION_SCENE_BINDING,
+            shader_gen::MOTION_VELOCITY_BINDING,
+            shader_gen::MOTION_DEPTH_BINDING,
+            shader_gen::MOTION_SAMP_BINDING,
+            shader_gen::MOTION_PARAMS_BINDING,
+        ],
+        [0, 1, 2, 3, 4],
     );
     // Three input textures: the depth-of-field prefilter samples the scene, loads its depth, in
     // the graph pass's declared read order, and loads the transparent layer in the *optional* slot

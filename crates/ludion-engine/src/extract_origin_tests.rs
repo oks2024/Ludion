@@ -655,6 +655,7 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         sky: _,        // a mode
         layered,
         screen_effects,
+        motion: _, // steps, not positions
     } = scene;
 
     for EnvironmentData {
@@ -1138,7 +1139,8 @@ pub(crate) fn differing(a: &RenderScene, b: &RenderScene) -> Vec<&'static str> {
         nebula,
         sky,
         layered,
-        screen_effects
+        screen_effects,
+        motion
     )
 }
 

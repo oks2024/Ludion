@@ -317,20 +317,26 @@ pub fn world_affine(world: &World, entity: EntityId) -> Option<Affine3> {
 /// A value per entity slot, valid only for the generation it was stored under. Dense, so a lookup
 /// is an index; the sim and presentation ranges each get their own vector.
 #[derive(Clone)]
-struct SlotTable<T: Copy> {
+pub(crate) struct SlotTable<T: Copy> {
     sim: Vec<Option<(u32, T)>>,
     presentation: Vec<Option<(u32, T)>>,
 }
 
 impl<T: Copy> SlotTable<T> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sim: Vec::new(),
             presentation: Vec::new(),
         }
     }
 
-    fn get(&self, id: EntityId) -> Option<T> {
+    /// Forgets every value, keeping the allocations.
+    pub(crate) fn clear(&mut self) {
+        self.sim.clear();
+        self.presentation.clear();
+    }
+
+    pub(crate) fn get(&self, id: EntityId) -> Option<T> {
         let (slots, at) = self.slots(id);
         match slots.get(at) {
             Some(Some((generation, value))) if *generation == id.generation() => Some(*value),
@@ -338,7 +344,7 @@ impl<T: Copy> SlotTable<T> {
         }
     }
 
-    fn set(&mut self, id: EntityId, value: T) {
+    pub(crate) fn set(&mut self, id: EntityId, value: T) {
         let generation = id.generation();
         let (slots, at) = self.slots_mut(id);
         if slots.len() <= at {

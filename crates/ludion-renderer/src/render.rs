@@ -26,6 +26,7 @@ mod irradiance_view;
 mod medium_pass;
 mod mesh_batch;
 mod mesh_pipeline;
+mod motion_blur;
 mod rain;
 use rain::WetInput;
 mod refused_mesh;
@@ -3125,6 +3126,9 @@ impl Renderer {
         let (lut_view, lut_params) = self.lut_view(scene);
         let terrain = self.prepare_terrain(scene, &sun_maps, reuse_frame_buffers)?;
 
+        let motion = chain
+            .motion_blur_scheduled()
+            .then(|| motion_blur::MotionFrame::new(scene, size));
         let recorder = FrameRecorder {
             face_sunlight: false,
             r: self,
@@ -3201,6 +3205,7 @@ impl Renderer {
             drop_shadows,
             occlusion_atlas,
             decals,
+            motion,
             local_shadow,
             sun_cascades,
             sun_cascade_view,
@@ -5589,6 +5594,8 @@ struct FrameRecorder<'a> {
     occlusion_atlas: Option<OcclusionAtlas>,
     /// The scene's drawable decals, packed; empty when the graph schedules no decal work.
     decals: DecalFrame,
+    /// The `velocity` and `motion_blur` passes' upload; `Some` exactly when the graph declares them.
+    motion: Option<motion_blur::MotionFrame>,
     /// This frame's local-light shadow grants, or `None` when the graph schedules no `local_shadow`
     /// pass, and the world bounds of every `scene.meshes` instance the per-view cull tests (empty
     /// without a plan).
@@ -5667,6 +5674,8 @@ impl PassRecorder for FrameRecorder<'_> {
             pass::RAIN_OCCLUSION => self.record_rain_occlusion(pass),
             pass::DECAL_RECEIVERS => self.record_decal_receivers(pass),
             pass::DECALS_LIT => self.record_decals_lit(pass),
+            pass::VELOCITY => self.record_velocity(pass),
+            pass::MOTION_BLUR => self.record_motion_blur(pass),
             pass::PROJECTOR => self.record_projector(pass),
             pass::HIZ_SEED | pass::HIZ_REDUCE => self.record_hiz(pass),
             pass::SSR_COLOR_SEED | pass::SSR_COLOR_REDUCE => self.record_ssr_color(pass),
@@ -7147,94 +7156,9 @@ impl FrameRecorder<'_> {
     /// index is exact for any scene a frame can hold. A list holding [`TERRAIN_RECEIVER`] redraws the
     /// camera's terrain patches too.
     fn record_decal_receivers(&self, pass: &mut RecordedPass<'_>) {
-        let culled = culled_buffers(pass.buffer_reads, self.cull.as_ref());
-        // Every draw's instance sources in one buffer, the draws' offsets into it kept alongside. An
-        // instance no decal lists holds `RECV_NONE`, so a draw of the cull's compacted slice (which
-        // keeps every instance) claims nothing for it.
-        const RECV_NONE: u32 = u32::MAX;
-        let mut ids: Vec<u32> = Vec::new();
-        let mut bases: Vec<u32> = Vec::new();
-        let sources_of_draws = || {
-            self.mesh_draws
-                .iter()
-                .map(|d| &d.sources)
-                .chain(self.mesh_asset_draws.iter().map(|d| &d.sources))
-        };
-        for draw_sources in sources_of_draws() {
-            bases.push(ids.len() as u32);
-            ids.extend(draw_sources.iter().map(|id| {
-                if self.decals.receivers.binary_search(id).is_ok() {
-                    *id
-                } else {
-                    RECV_NONE
-                }
-            }));
-        }
-        debug_assert!(
-            ids.iter()
-                .all(|&id| id < TERRAIN_RECEIVER || id == RECV_NONE),
-            "a receiver id is below TERRAIN_RECEIVER, exact through the +0.5 round",
-        );
-        let ids_buf = init_buffer(
-            pass.device,
-            wgpu::BufferUsages::STORAGE,
-            &storage_bytes(&ids),
-        );
-        // Where each draw's instances come from: an asset draw with a chain redraws the levels the
-        // cull selected for the camera, so the redraw's depth is the scene pass's; the rest redraw
-        // their own packed instances.
-        let chained = |draw: &MeshAssetDraw| culled.filter(|_| draw.level_count(culled, 0) > 1);
-        let draw_inputs: Vec<(&[u32], &wgpu::Buffer, Option<u32>)> = self
-            .mesh_draws
-            .iter()
-            .map(|d| (d.sources.as_slice(), &d.instances, None))
-            .chain(self.mesh_asset_draws.iter().map(|d| match chained(d) {
-                Some(c) => (d.sources.as_slice(), c.instances(), Some(d.first)),
-                None => (d.sources.as_slice(), &d.instances, None),
-            }))
-            .collect();
-        let draw_bgs: Vec<Option<wgpu::BindGroup>> = bases
-            .iter()
-            .zip(&draw_inputs)
-            .map(|(&base, &(draw_sources, instances, culled_first))| {
-                if only_ranges(draw_sources, &self.decals.receivers).is_empty() {
-                    return None;
-                }
-                let uniform = shader_gen::RecvDraw {
-                    base,
-                    culled: u32::from(culled_first.is_some()),
-                    inst_first: culled_first.unwrap_or(0),
-                    pad0: 0,
-                };
-                let buf = init_buffer(
-                    pass.device,
-                    wgpu::BufferUsages::UNIFORM,
-                    bytemuck::bytes_of(&uniform),
-                );
-                Some(pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("decal receivers bind group"),
-                    layout: self.r.layouts.get(LayoutId::DecalReceiver),
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: shader_gen::RECV_DEPTH_BINDING,
-                            resource: wgpu::BindingResource::TextureView(pass.inputs[0]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: shader_gen::RECV_IDS_BINDING,
-                            resource: ids_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: shader_gen::RECV_DRAW_BINDING,
-                            resource: buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: shader_gen::RECV_INSTANCES_BINDING,
-                            resource: instances.as_entire_binding(),
-                        },
-                    ],
-                }))
-            })
-            .collect();
+        let layout = self.r.layouts.get(LayoutId::DecalReceiver);
+        let receivers = &self.decals.receivers;
+        let draw_bgs = self.listed_bind_groups(pass, receivers, receivers, layout, None);
 
         let listed_ground = self
             .decals
@@ -7257,8 +7181,123 @@ impl FrameRecorder<'_> {
                 (terrain, bind_group)
             });
 
+        let buffer_reads = pass.buffer_reads;
         let mut rp = pass.begin_clear(wgpu::Color::TRANSPARENT);
-        rp.set_pipeline(self.r.pipeline(ShaderId::DecalReceiver));
+        self.draw_listed(
+            &mut rp,
+            buffer_reads,
+            &self.decals.receivers,
+            &draw_bgs,
+            ShaderId::DecalReceiver,
+        );
+        if let Some((terrain, bind_group)) = &ground {
+            rp.set_bind_group(1, bind_group, &[]);
+            let pipeline = self
+                .r
+                .camera_terrain_pipeline(terrain, CameraTerrain::Receiver);
+            terrain.draw(&mut rp, pipeline, terrain.main.clone());
+        }
+    }
+
+    /// One group-1 bind group per mesh draw (`None` for a draw holding no listed mesh), for a redraw
+    /// of the meshes in `listed` (ascending): the fragment of a listed instance reads its entry of
+    /// `values`, parallel to `listed`. `extra` is bound after the shared four.
+    fn listed_bind_groups(
+        &self,
+        pass: &RecordedPass<'_>,
+        listed: &[u32],
+        values: &[u32],
+        layout: &wgpu::BindGroupLayout,
+        extra: Option<(u32, &wgpu::Buffer)>,
+    ) -> Vec<Option<wgpu::BindGroup>> {
+        let culled = culled_buffers(pass.buffer_reads, self.cull.as_ref());
+        let sources_of_draws = self
+            .mesh_draws
+            .iter()
+            .map(|d| d.sources.as_slice())
+            .chain(self.mesh_asset_draws.iter().map(|d| d.sources.as_slice()));
+        let (ids, bases) = listed_ids(sources_of_draws, listed, values);
+        if bases.iter().all(Option::is_none) {
+            return bases.iter().map(|_| None).collect();
+        }
+        let ids_buf = init_buffer(
+            pass.device,
+            wgpu::BufferUsages::STORAGE,
+            &storage_bytes(&ids),
+        );
+        // Where each draw's instances come from: an asset draw with a chain redraws the levels the
+        // cull selected for the camera, so the redraw's depth is the scene pass's; the rest redraw
+        // their own packed instances.
+        let chained = |draw: &MeshAssetDraw| culled.filter(|_| draw.level_count(culled, 0) > 1);
+        let draw_inputs: Vec<(&wgpu::Buffer, Option<u32>)> = self
+            .mesh_draws
+            .iter()
+            .map(|d| (&d.instances, None))
+            .chain(self.mesh_asset_draws.iter().map(|d| match chained(d) {
+                Some(c) => (c.instances(), Some(d.first)),
+                None => (&d.instances, None),
+            }))
+            .collect();
+        bases
+            .iter()
+            .zip(&draw_inputs)
+            .map(|(&base, &(instances, culled_first))| {
+                let base = base?;
+                let uniform = shader_gen::RecvDraw {
+                    base,
+                    culled: u32::from(culled_first.is_some()),
+                    inst_first: culled_first.unwrap_or(0),
+                    pad0: 0,
+                };
+                let buf = init_buffer(
+                    pass.device,
+                    wgpu::BufferUsages::UNIFORM,
+                    bytemuck::bytes_of(&uniform),
+                );
+                let mut entries = vec![
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::RECV_DEPTH_BINDING,
+                        resource: wgpu::BindingResource::TextureView(pass.inputs[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::RECV_IDS_BINDING,
+                        resource: ids_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::RECV_DRAW_BINDING,
+                        resource: buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::RECV_INSTANCES_BINDING,
+                        resource: instances.as_entire_binding(),
+                    },
+                ];
+                entries.extend(extra.map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }));
+                Some(pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("listed redraw bind group"),
+                    layout,
+                    entries: &entries,
+                }))
+            })
+            .collect()
+    }
+
+    /// Redraws the listed meshes with `id`'s pipelines, each draw under its group from
+    /// [`listed_bind_groups`](Self::listed_bind_groups).
+    fn draw_listed(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        buffer_reads: &[&wgpu::Buffer],
+        listed: &[u32],
+        draw_bgs: &[Option<wgpu::BindGroup>],
+        id: ShaderId,
+    ) {
+        let culled = culled_buffers(buffer_reads, self.cull.as_ref());
+        let chained = |draw: &MeshAssetDraw| culled.filter(|_| draw.level_count(culled, 0) > 1);
+        rp.set_pipeline(self.r.pipeline(id));
         rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
         let mut variant = MeshVariant::PLAIN;
         let mut draw_bgs = draw_bgs.iter();
@@ -7268,10 +7307,10 @@ impl FrameRecorder<'_> {
             if draw.viewmodel {
                 continue;
             }
-            let kept = only_ranges(&draw.sources, &self.decals.receivers);
+            let kept = only_ranges(&draw.sources, listed);
             if draw.variant() != variant {
                 variant = draw.variant();
-                rp.set_pipeline(self.mesh_pipeline(ShaderId::DecalReceiver, variant));
+                rp.set_pipeline(self.mesh_pipeline(id, variant));
             }
             rp.set_bind_group(1, draw_bg, &[]);
             rp.set_bind_group(MATERIAL_GROUP, &self.r.default_material_bg, &[]);
@@ -7290,7 +7329,7 @@ impl FrameRecorder<'_> {
             }
             if draw.variant() != variant {
                 variant = draw.variant();
-                rp.set_pipeline(self.mesh_pipeline(ShaderId::DecalReceiver, variant));
+                rp.set_pipeline(self.mesh_pipeline(id, variant));
             }
             rp.set_bind_group(1, draw_bg, &[]);
             if let Some(culled) = chained(draw) {
@@ -7313,7 +7352,7 @@ impl FrameRecorder<'_> {
                 }
                 continue;
             }
-            let kept = only_ranges(&draw.sources, &self.decals.receivers);
+            let kept = only_ranges(&draw.sources, listed);
             rp.set_bind_group(MATERIAL_GROUP, &draw.mesh.material_bg, &[]);
             rp.set_vertex_buffer(0, draw.mesh.vertices.slice(..));
             rp.set_vertex_buffer(1, draw.instances.slice(draw.instance_bytes()));
@@ -7321,13 +7360,6 @@ impl FrameRecorder<'_> {
             for range in kept {
                 rp.draw_indexed(0..draw.mesh.index_count, 0, range);
             }
-        }
-        if let Some((terrain, bind_group)) = &ground {
-            rp.set_bind_group(1, bind_group, &[]);
-            let pipeline = self
-                .r
-                .camera_terrain_pipeline(terrain, CameraTerrain::Receiver);
-            terrain.draw(&mut rp, pipeline, terrain.main.clone());
         }
     }
 
@@ -8941,6 +8973,41 @@ fn tonemap_selector(operator: TonemapOperator) -> u32 {
 
 // --- GPU resource construction helpers -----------------------------------------------------------
 
+/// Marks an instance of a listed redraw's draw that claims nothing.
+const RECV_NONE: u32 = u32::MAX;
+
+/// The instance values of a listed redraw: for each draw holding a mesh of `listed` (ascending),
+/// every one of its instances' entry in `values` (parallel to `listed`), `RECV_NONE` for an unlisted
+/// one, so a draw of the cull's compacted slice (which keeps every instance) claims nothing for it.
+/// Beside them, each draw's offset into those values, `None` for a draw holding no listed mesh.
+fn listed_ids<'a>(
+    draws: impl Iterator<Item = &'a [u32]>,
+    listed: &[u32],
+    values: &[u32],
+) -> (Vec<u32>, Vec<Option<u32>>) {
+    let mut ids: Vec<u32> = Vec::new();
+    let bases = draws
+        .map(|sources| {
+            if listed.is_empty() || only_ranges(sources, listed).is_empty() {
+                return None;
+            }
+            let base = ids.len() as u32;
+            ids.extend(
+                sources
+                    .iter()
+                    .map(|id| listed.binary_search(id).map_or(RECV_NONE, |at| values[at])),
+            );
+            Some(base)
+        })
+        .collect();
+    debug_assert!(
+        ids.iter()
+            .all(|&id| id < TERRAIN_RECEIVER || id == RECV_NONE),
+        "a listed value is below TERRAIN_RECEIVER, exact through the +0.5 round",
+    );
+    (ids, bases)
+}
+
 /// The bytes of a storage-buffer array, or one zeroed element when it is empty: a zero-sized buffer
 /// cannot be bound, and a shader that never indexes the array never reads the stand-in.
 fn storage_bytes<T: Pod>(items: &[T]) -> Vec<u8> {
@@ -9972,6 +10039,9 @@ pub(crate) enum ShaderId {
     TerrainPrepass,
     TerrainShadow,
     TerrainReceiver,
+    Velocity,
+    VelocityCamera,
+    MotionBlur,
 }
 
 /// Everything about one shader that is a constant: its file name, its compiled-in body, the shared
@@ -9997,7 +10067,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 62;
+const SHADER_COUNT: usize = 65;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -10781,6 +10851,38 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Some(LayoutId::Terrain),
         ],
     },
+    ShaderDesc {
+        id: ShaderId::Velocity,
+        file_name: "velocity.wgsl",
+        body: include_str!("shaders/velocity.wgsl"),
+        snippets: &[
+            Snippet::Camera,
+            Snippet::Skin,
+            Snippet::Bayer,
+            Snippet::MeshMaterial,
+        ],
+        layouts: &[
+            Some(LayoutId::CameraSkin),
+            Some(LayoutId::Velocity),
+            None,
+            None,
+            Some(LayoutId::MeshMaterial),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::VelocityCamera,
+        file_name: "velocity_camera.wgsl",
+        body: include_str!("shaders/velocity_camera.wgsl"),
+        snippets: &[Snippet::FullscreenVs, Snippet::Depth],
+        layouts: &[Some(LayoutId::VelocityCamera)],
+    },
+    ShaderDesc {
+        id: ShaderId::MotionBlur,
+        file_name: "motion_blur.wgsl",
+        body: include_str!("shaders/motion_blur.wgsl"),
+        snippets: &[Snippet::FullscreenVs, Snippet::Hdr],
+        layouts: &[Some(LayoutId::MotionBlur)],
+    },
 ];
 
 impl ShaderId {
@@ -11235,6 +11337,12 @@ enum LayoutId {
     TerrainShadow,
     /// The terrain's receiver-id draw: the scene depth it tests against.
     TerrainReceiver,
+    /// The moving meshes' velocity redraw: the receiver-id group plus the per-mesh motions.
+    Velocity,
+    /// The camera's velocity: `scene_depth` and the reprojection.
+    VelocityCamera,
+    /// The motion-blur gather.
+    MotionBlur,
     /// The physical sky's group 1: the atmosphere's two tables and their sampler.
     AtmosphereLuts,
     /// The slab march's group 2: its parameters, noise textures, ambient table and sampler.
@@ -11246,7 +11354,7 @@ enum LayoutId {
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 64;
+const LAYOUT_COUNT: usize = 67;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -11501,6 +11609,18 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         create: shader_gen::create_recv_depth_bgl,
     },
     LayoutDesc {
+        id: LayoutId::Velocity,
+        create: shader_gen::create_recv_depth_recv_ids_recv_draw_recv_instances_recv_motions_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::VelocityCamera,
+        create: shader_gen::create_vel_camera_depth_vel_camera_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::MotionBlur,
+        create: shader_gen::create_motion_scene_motion_velocity_motion_depth_motion_samp_motion_params_bgl,
+    },
+    LayoutDesc {
         id: LayoutId::AtmosphereLuts,
         create: shader_gen::create_atmosphere_t_lut_atmosphere_sky_view_atmosphere_samp_bgl,
     },
@@ -11673,6 +11793,17 @@ fn build_pipeline(
         ShaderId::DecalReceiver => {
             return twinned(build_decal_receiver_pipeline, &module(device, label, src));
         }
+        ShaderId::Velocity => {
+            return twinned(build_velocity_pipeline, &module(device, label, src));
+        }
+        ShaderId::VelocityCamera => build_fullscreen_pipeline(
+            device,
+            label,
+            src,
+            &layout,
+            wgpu::TextureFormat::Rg16Float,
+            None,
+        ),
         ShaderId::Terrain => {
             return terrain_draw::terrain_pipelines(device, label, src, &layout);
         }
@@ -11713,7 +11844,8 @@ fn build_pipeline(
         | ShaderId::BloomDown
         | ShaderId::BloomUp
         | ShaderId::LensDown
-        | ShaderId::LensUp => {
+        | ShaderId::LensUp
+        | ShaderId::MotionBlur => {
             build_fullscreen_pipeline(device, label, src, &layout, HDR_FORMAT, None)
         }
         // The SMAA edge and weight passes write half-float linear transients (the blend writes the
@@ -12306,6 +12438,30 @@ fn build_decal_receiver_pipeline(
     layout: &wgpu::PipelineLayout,
     variant: MeshVariant,
 ) -> wgpu::RenderPipeline {
+    let format = wgpu::TextureFormat::R32Float;
+    build_listed_redraw_pipeline(device, label, shader, layout, variant, format)
+}
+
+fn build_velocity_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    variant: MeshVariant,
+) -> wgpu::RenderPipeline {
+    let format = wgpu::TextureFormat::Rg16Float;
+    build_listed_redraw_pipeline(device, label, shader, layout, variant, format)
+}
+
+/// A redraw of listed meshes with no depth attachment, the fragment testing against `scene_depth`.
+fn build_listed_redraw_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    variant: MeshVariant,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -12330,7 +12486,7 @@ fn build_decal_receiver_pipeline(
             module: shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
-                format: wgpu::TextureFormat::R32Float,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],

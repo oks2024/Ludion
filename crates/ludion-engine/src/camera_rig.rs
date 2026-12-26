@@ -368,7 +368,9 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     let Some(output) = output else {
         return;
     };
-    if snaps || output.cut {
+    let hard_cut = output.hard_switch
+        && crate::interpolation::hard_switch_cuts(world, entity, ctx.frame.as_u64());
+    if snaps || output.cut || hard_cut {
         crate::interpolation::cut_presentation(world, entity);
     }
     if let Ok(Some(transform)) = world.get_mut::<Transform>(entity) {

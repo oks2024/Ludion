@@ -338,16 +338,19 @@ fn release_pose(world: &World, entity: EntityId, instant: GameTime) -> Option<Re
     pose.is_finite().then_some(pose)
 }
 
-/// One tick of a bare host followed by [`sample_emitters`], as the engine's frame boundary does;
-/// `false` when no tick was left to run. Every host that steps a [`SimDriver`] and then extracts
-/// ticks through this, or its world emitters draw nothing.
+/// One tick of a bare host's driver, tracked as the engine tracks its own: cuts cleared and
+/// [`tick_motion`](crate::tick_motion) around the tick, then [`sample_emitters`], as the engine's
+/// frame boundary does; `false` when no tick was left to run. Every host that steps a [`SimDriver`]
+/// and then extracts ticks through this, or its world emitters draw nothing and nothing blurs.
 pub(crate) fn advance_sampled(driver: &mut SimDriver) -> bool {
     if crate::interpolation::will_tick(driver.run_state()) {
         crate::interpolation::clear_cuts(driver.world_mut());
+        crate::tick_motion::before_tick(driver.world_mut());
     }
     let ran = driver.advance();
     if ran {
         let now = driver.time();
+        crate::tick_motion::after_tick(driver.world_mut(), now.ticks());
         sample_emitters(driver.world_mut(), now);
     }
     ran

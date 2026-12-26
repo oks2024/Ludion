@@ -33,7 +33,7 @@ the *image* the scene pass produced. One entity can carry both, as separate comp
 Most of the stack is branches in one `composite` pass, run in one pinned order:
 
 ```text
-chromatic aberration → depth of field → + bloom + halation + anamorphic → the medium (haze, then beams)
+motion blur → chromatic aberration → depth of field → + bloom + halation + anamorphic → the medium (haze, then beams)
   → exposure × metered correction → tonemap → grade → LUT → vignette → paint → grain → dither
 ```
 
@@ -256,6 +256,9 @@ A machine can run the filter at reduced extent, which is the quality axis `paint
 `examples/gallery/painterly.yaml` is the worked scene; the same frame without the filter is
 `ludion render --scene examples/gallery/painterly.yaml --set /entities/1/components/PostProcess/paint=0.0 --out off.png`.
 
+Motion blur is one struct field, `motion_blur { shutter, max_streak, samples }`, off by default:
+`ludion docs motion-blur`.
+
 ## Rules
 
 Every scalar rides its schema range, so an out-of-range value is an `L1014` naming the field with a
@@ -276,6 +279,7 @@ whole roster and records, in its header, the sweep or the measurement behind eve
 
 ## Next
 
+- `ludion docs motion-blur` — per-pixel blur of what moved over one tick.
 - `ludion docs atmosphere` — fog and light shafts as one participating medium.
 - `ludion docs lighting` — the sun and its shadow map.
 - `ludion docs environment` — the sky and image-based lighting.

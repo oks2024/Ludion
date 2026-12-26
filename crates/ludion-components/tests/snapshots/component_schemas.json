@@ -12302,6 +12302,10 @@
           0.0,
           50.0
         ]
+      },
+      "motion_blur": {
+        "description": "Motion blur of the meshes and camera that moved over the last tick (default off).\n\nMain frame only: a `PostProfile` view ignores it. A transparent surface takes the motion of\nwhat is behind it. The first frame of a scene or of a restored snapshot has none, and nor\ndoes a tick the game clock holds.",
+        "$ref": "#/$defs/MotionBlur"
       }
     },
     "$defs": {
@@ -12395,6 +12399,44 @@
             "const": "animated"
           }
         ]
+      },
+      "MotionBlur": {
+        "description": "Per-pixel blur of what moved over one tick, applied by [`PostProcess::motion_blur`].",
+        "type": "object",
+        "properties": {
+          "shutter": {
+            "description": "Share of 1/60 s the exposure lasts, in `[0, 1]` (default `0.0`, off). `0.5` is a\n180-degree shutter. It does not depend on the tick rate, and a slowed game clock shortens\nthe streaks by itself.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "default": 0.0,
+            "x-ui-range": [
+              0.0,
+              1.0
+            ]
+          },
+          "max_streak": {
+            "description": "Longest streak as a fraction of the frame height, in `[0, 0.25]` (default `0.05`, 54 px at\n1080p).",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 0.25,
+            "default": 0.05000000074505806,
+            "x-ui-range": [
+              0.0,
+              0.25
+            ]
+          },
+          "samples": {
+            "description": "Taps along a streak, in `[2, 64]` (default `16`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 2,
+            "maximum": 64,
+            "default": 16
+          }
+        }
       }
     }
   },

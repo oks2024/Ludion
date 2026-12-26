@@ -393,18 +393,23 @@ impl Beat<'_> {
         } else {
             (playhead.saturating_sub(span.at) as f32 / span.over as f32).min(1.0)
         };
-        self.write_span(span, u);
+        if let Some(entity) = self.write_span(span, u)
+            && span.over == 0
+        {
+            crate::interpolation::cut_presentation(self.world, entity);
+        }
     }
 
-    /// Writes `span` at progress `u` to its role's entity, degrading the key when it cannot.
-    fn write_span(&mut self, span: &TransformSpan, u: f32) {
-        let Some(index) = self.resolve(&span.role) else {
-            return;
-        };
+    /// Writes `span` at progress `u` to its role's entity, degrading the key when it cannot. Returns
+    /// the entity written.
+    fn write_span(&mut self, span: &TransformSpan, u: f32) -> Option<EntityId> {
+        let index = self.resolve(&span.role)?;
         let entity = self.roles[index].entity;
         if let Err(message) = write_span(self.world, entity, span, u) {
             self.degrade(&format!("transform:{}", span.role), message);
+            return None;
         }
+        Some(entity)
     }
 
     /// The span `key` starts: the role's current world pose and the target, fixed now. `None` (the

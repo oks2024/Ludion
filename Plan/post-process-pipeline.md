@@ -961,6 +961,13 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
 - **Motion blur / velocity target** — the MRT seam exists after wave 7. Note it is *not* ruled
   out by determinism the way TAA is: with previous transforms held as world state, velocity is a
   pure function of world state and needs no history image. Trigger: on demand.
+  **Answered 2026-12-26 (an external game's request):** `PostProcess.motion_blur` ships. Velocity is a
+  function of two ticks of world state, in its own `velocity` resource holding unscaled per-tick
+  motion that a later temporal pass can read; a plain gather runs before bloom (`ludion docs
+  motion-blur`). Remaining: tile-max / neighbour-max gather, quality scaling, a budget group, a
+  pinned golden and a measured cost.
+  Still meshes, 10k meshes, unpinned M5, indicative: blur on minus off, tick + extract, is 0.43 ms
+  unmarked and 0.19 ms `Static`.
 - **Clustered forward (Forward+)** — trigger: measured light-count pressure past the 16-light cap
   plus nearest-16 selection. Deferred shading is rejected as a direction, not merely deferred.
   **Answered by `Plan/clustered-forward.md`**: the trigger fired (torch-lit districts plus

@@ -88,6 +88,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "medium_scatter.wgsl",
     "medium_scatter_blur.wgsl",
     "mesh.wgsl",
+    "motion_blur.wgsl",
     "paint_blend.wgsl",
     "paint_down.wgsl",
     "paint_filter.wgsl",
@@ -131,6 +132,8 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "ui_shape.wgsl",
     "ui_text.wgsl",
     "upscale.wgsl",
+    "velocity.wgsl",
+    "velocity_camera.wgsl",
 ];
 
 /// WGSL global names of `texture_2d<f32>` bindings that are **not** filterable (an `R32Float`
@@ -630,6 +633,20 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
             "output_encode.wgsl",
         ],
     ),
+    (
+        "velocity.wgsl",
+        &[
+            "camera.wgsl",
+            "skin.wgsl",
+            "bayer.wgsl",
+            "mesh_material.wgsl",
+        ],
+    ),
+    (
+        "velocity_camera.wgsl",
+        &["fullscreen_vs.wgsl", "depth.wgsl"],
+    ),
+    ("motion_blur.wgsl", &["fullscreen_vs.wgsl", "hdr.wgsl"]),
 ];
 
 /// The ordered snippet file names composed ahead of shader `file_name`, or an empty slice if it

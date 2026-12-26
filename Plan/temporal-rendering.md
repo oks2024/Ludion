@@ -21,6 +21,8 @@ Earlier records bear on it, and this one overturns none of them:
 - `global-illumination.md` §7 separates path-independent world-space caches from screen-space history.
 - `reflections.md` decision 12 holds a trigger of its own, for temporal SSR.
 
+A velocity target now exists (motion blur, `post-process-pipeline.md`); nothing else in this record changes.
+
 ## Requirement
 
 Results stay quick to validate (`engine-pillars.md`, Pillar 3; `dev-docs/determinism.md`).

@@ -46,6 +46,19 @@ pub(crate) fn cut_presentation(world: &mut World, id: EntityId) {
     }
 }
 
+/// The camera rig and sim tick of the last rewrite with no blend. Unhashed, like [`PresentCuts`].
+struct LastHardSwitch(EntityId, u64);
+
+/// Records that `rig` switched with no blend on `tick` and returns whether that is a cut: not when it
+/// did so on the tick before too, which is a game rewriting its rig every tick.
+pub(crate) fn hard_switch_cuts(world: &mut World, rig: EntityId, tick: u64) -> bool {
+    let follows = world
+        .resource::<LastHardSwitch>()
+        .is_some_and(|last| last.0 == rig && last.1 + 1 == tick);
+    world.insert_resource(LastHardSwitch(rig, tick));
+    !follows
+}
+
 /// Whether the next advance of a driver in `state` runs a tick.
 pub(crate) fn will_tick(state: RunState) -> bool {
     match state {
@@ -72,6 +85,14 @@ pub(crate) fn clear_cuts(world: &mut World) {
 /// The keys cut this tick, ascending and unique: each key whose own id, or any `Parent` ancestor's,
 /// carries [`NoInterpolate`] or is in [`PresentCuts`].
 pub(crate) fn snap_set(world: &World, keys: impl Iterator<Item = EntityId>) -> Vec<EntityId> {
+    let marked = world.component_count::<NoInterpolate>() != 0;
+    if !marked
+        && world
+            .resource::<PresentCuts>()
+            .is_none_or(|cuts| cuts.0.is_empty())
+    {
+        return Vec::new();
+    }
     let cuts: BTreeSet<EntityId> = world
         .resource::<PresentCuts>()
         .map_or_else(BTreeSet::new, |cuts| cuts.0.iter().copied().collect());

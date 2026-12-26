@@ -2277,11 +2277,12 @@ pub fn load_budget(path: &Path) -> Result<Budget, Diagnostic> {
 /// shadow or a `multiply`/`add` decal, `decals_lit` only for an `alpha` or `coat` decal, `decal_receivers`
 /// only for a decal that lists receiver meshes, `transparent_depth` only for a scene with a
 /// sprite, particle or world text under fog or depth of field, `cull` only for a scene with a world
-/// mesh and culling on, `rain_occlusion` only for a scene with a `Rain`, `lens_down_1..5` and `lens_up_0..4` only for a scene with anamorphic streaks, `cloud_march` only for slab clouds).
+/// mesh and culling on, `rain_occlusion` only for a scene with a `Rain`, `lens_down_1..5` and `lens_up_0..4` only for a scene with anamorphic streaks, `cloud_march` only for slab clouds,
+/// `velocity` and `motion_blur` only for a scene that blurs movement).
 /// Static and scene-independent, unlike
 /// [`SimProfile::systems`]: a report's own `gpu.passes` list is *not* the producible set, because a
 /// missing adapter or a UI-free scene leaves it incomplete without that being a budget-key mistake.
-const KNOWN_PASS_NAMES: [&str; 72] = [
+const KNOWN_PASS_NAMES: [&str; 74] = [
     ludion_renderer::graph::pass::CULL,
     ludion_renderer::graph::pass::SHADOW,
     ludion_renderer::graph::pass::LOCAL_SHADOW,
@@ -2294,6 +2295,8 @@ const KNOWN_PASS_NAMES: [&str; 72] = [
     ludion_renderer::graph::pass::REFLECTIONS,
     ludion_renderer::graph::pass::TRANSPARENTS,
     ludion_renderer::graph::pass::TRANSPARENT_DEPTH,
+    ludion_renderer::graph::pass::VELOCITY,
+    ludion_renderer::graph::pass::MOTION_BLUR,
     ludion_renderer::graph::pass::HIZ_SEED,
     ludion_renderer::graph::pass::HIZ_REDUCE,
     ludion_renderer::graph::pass::SSR_COLOR_SEED,
@@ -6075,6 +6078,7 @@ gpu_frame_max_ms = 9.5
             rain_shadowed: false,
             particles_shadowed: false,
             particles_soft: false,
+            motion_blur: true,
             blended: false,
             blend_nearest: false,
             aa: ludion_renderer::AntiAliasing::Off,
