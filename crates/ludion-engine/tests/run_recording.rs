@@ -6,11 +6,13 @@ use ludion_core::rng::DeterministicRng;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, EngineBuilder, Profile, ResumeOutcome, RunRecording, RunRecordingConfig,
-    RunRecordingRequest, RunSave, replay_hashes_with,
+    CheckpointConfig, Checkpoints, Engine, EngineBuilder, Profile, ReplayPlayback,
+    ReplayPlaybackConfig, ResumeOutcome, RunRecording, RunRecordingConfig, RunRecordingRequest,
+    RunSave, replay_hashes_with,
 };
+use ludion_protocol::Command;
+use ludion_protocol::command::{InputInjectParams, SceneLoadParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
-use ludion_protocol::{Command, command::InputInjectParams};
 use ludion_sim::{InputState, Key, WorldHash};
 use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
@@ -711,4 +713,95 @@ fn a_suspend_in_a_lockstep_step_finalizes_the_open_run_recording() {
         bytes,
         "later ticks do not extend it"
     );
+}
+
+fn leveled(dir: &Path, persist: bool) -> EngineBuilder {
+    game(dir, persist, 3600)
+        .checkpoints(CheckpointConfig { max_slots: 2 })
+        .replay_playback(ReplayPlaybackConfig::default())
+        .run_save()
+        .system("capture", capture_at_four)
+}
+
+fn capture_at_four(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 4 {
+        world.resource_mut::<Checkpoints>().unwrap().capture("a");
+    }
+}
+
+fn load_level(engine: &mut Engine) {
+    engine
+        .execute(Command::SceneLoad(SceneLoadParams {
+            path: "level.yaml".into(),
+        }))
+        .unwrap();
+}
+
+/// Starts a run, captures a checkpoint in it and stops; the run's live trace.
+fn record_capture(engine: &mut Engine) -> Trace {
+    start(engine, "run");
+    engine.advance_live();
+    let mut live = vec![sample(engine)];
+    for _ in 0..10 {
+        engine.advance_live();
+        live.push(sample(engine));
+    }
+    recording(engine).stop();
+    engine.advance_live();
+    live.push(sample(engine));
+    live
+}
+
+#[test]
+fn a_run_recorded_in_a_level_file_replays_and_plays_back_its_capture() {
+    let dir = fresh_dir("level-capture");
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    let mut engine = boot(leveled(&dir, true));
+    load_level(&mut engine);
+    let live = record_capture(&mut engine);
+    let bytes = std::fs::read(engine.run_recording_path("run")).unwrap();
+    let replayed = replay_hashes_with(leveled(&dir, false), &bytes, &dir).unwrap();
+    assert_eq!(replayed, live);
+
+    let mut engine = boot(leveled(&dir, true));
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("run", "level.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"));
+    let mut played = vec![sample(&mut engine)];
+    while engine.advance_live() {
+        played.push(sample(&mut engine));
+    }
+    assert_eq!(played, replayed);
+}
+
+#[test]
+fn a_resumed_run_that_records_and_captures_replays_to_its_trace() {
+    let dir = fresh_dir("resumed-capture");
+    std::fs::write(dir.join("level.yaml"), HUB).unwrap();
+    let mut engine = boot(leveled(&dir, true));
+    load_level(&mut engine);
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .suspend();
+    engine.advance_live();
+    drop(engine);
+
+    let mut engine = boot(leveled(&dir, true));
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .resume();
+    engine.advance_live();
+    assert!(engine.run_save_error().is_none());
+    let live = record_capture(&mut engine);
+    let bytes = std::fs::read(engine.run_recording_path("run")).unwrap();
+    let replayed = replay_hashes_with(leveled(&dir, false), &bytes, &dir).unwrap();
+    assert_eq!(replayed, live);
 }

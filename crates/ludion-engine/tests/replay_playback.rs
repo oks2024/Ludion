@@ -1559,3 +1559,54 @@ fn a_playback_refuses_load_disk_as_a_replay_verify_does() {
     }
     assert!(refused, "the recording asks for the disk slot");
 }
+
+#[test]
+fn a_header_entry_this_build_does_not_know_is_no_fault() {
+    let dir = fresh_dir("unknown-entry");
+    record(&dir, "run", None);
+    let path = dir.join("save/replays/run.lrp");
+    let bytes = std::fs::read(&path).unwrap();
+    let reader = ReplayReader::new(&bytes).unwrap();
+    let mut header = reader.header().clone();
+    header
+        .save_docs
+        .insert("from-a-newer-build".into(), "anything".into());
+    let mut writer = ReplayWriter::new(Vec::new(), &header).unwrap();
+    for record in &reader.records().unwrap() {
+        writer.write_record(record).unwrap();
+    }
+    std::fs::write(
+        dir.join("save/replays/newer.lrp"),
+        writer.into_inner().unwrap(),
+    )
+    .unwrap();
+
+    let headless = |name: &str| {
+        let bytes = std::fs::read(dir.join(format!("save/replays/{name}.lrp"))).unwrap();
+        let mut trace = Trace::new();
+        let engine = replay_with(game(&dir, false, None), &bytes, &dir, |engine, _| {
+            trace.push(sample(engine));
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
+        .unwrap();
+        (trace, engine.reported_diagnostics().entries().len())
+    };
+    let played = |name: &str| {
+        let mut engine = boot(game(&dir, true, None));
+        playback(&mut engine).play(name, "hub.yaml");
+        engine.advance_live();
+        assert_eq!(engine.playing(), Some(name));
+        let mut trace: Trace = vec![sample(&mut engine)];
+        while engine.advance_live() {
+            trace.push(sample(&mut engine));
+        }
+        assert!(matches!(
+            outcome(&engine),
+            Some(PlaybackOutcome::Finished { .. })
+        ));
+        (trace, engine.reported_diagnostics().entries().len())
+    };
+    assert_eq!(headless("newer"), headless("run"));
+    assert_eq!(played("newer"), played("run"));
+    assert_eq!(played("newer").1, 0);
+}

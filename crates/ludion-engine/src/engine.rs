@@ -9644,6 +9644,10 @@ impl Engine {
         keyframe_interval: u64,
         game: Option<ludion_protocol::replay::GameIdentity>,
     ) -> Result<(), Diagnostic> {
+        // The hash covers the path's text, so the session spells it as the header does.
+        if let Some(path) = self.carried_scene_path() {
+            self.current_scene_path = Some(path);
+        }
         let mut header = self.replay_header();
         header.game = game;
         let writer = ReplayWriter::new(sink, &header).map_err(io_to_diagnostic)?;
@@ -9734,9 +9738,19 @@ impl Engine {
         }
     }
 
-    /// What a recording's header carries of this machine, keyed by kind: the input overrides and,
-    /// when not the defaults, the settings and the device facts (so a default header stays
-    /// byte-identical).
+    /// The level file's path as a recording carries it: only where checkpoints hash it, and only
+    /// one that stays inside the project, so a shared file shows no folder of this machine.
+    fn carried_scene_path(&self) -> Option<String> {
+        self.checkpoints.as_ref()?;
+        let path = self.current_scene_path()?;
+        ludion_core::paths::content_refusal(path)
+            .is_none()
+            .then(|| path.replace('\\', "/"))
+    }
+
+    /// What a recording's header carries of the session, keyed by kind: the input overrides and,
+    /// when not the defaults, the settings, the device facts and the level's path (so a default
+    /// header stays byte-identical).
     fn save_docs_text(&self) -> BTreeMap<String, String> {
         let mut docs = BTreeMap::new();
         if let Some(text) = self.input_bindings_text() {
@@ -9754,6 +9768,9 @@ impl Engine {
                 crate::replay::INPUT_DEVICES_KEY.to_string(),
                 serde_json::to_string(&devices).expect("plain data serializes"),
             );
+        }
+        if let Some(path) = self.carried_scene_path() {
+            docs.insert(crate::replay::SCENE_PATH_KEY.to_string(), path);
         }
         docs
     }

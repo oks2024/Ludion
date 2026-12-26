@@ -21,6 +21,10 @@ first tick: it is refused with `L3047` at a frame other than 0 or with no scene 
 would not describe the state the recording starts from. The scene ref is the scene **text, inline**
 (`scene.load` stores `SceneRef::Inline`, never the path it read), which is what makes a recording
 self-contained: it reproduces the identical `WorldHash` sequence from any directory or machine.
+A checkpoint slot stores the level file's path and the hash covers it, so where the engine keeps
+checkpoints the header's `save_docs` carries it as `scene-path`: project-relative with `/`, absent for a
+path outside the project or an inline scene (the session respells its own with `/` as it arms). It is an
+identity: a replay sets it on the inline scene and never opens it.
 A write that fails mid-session stops the recording and reports `L3042` through `Diagnostics`;
 `stop_recording` returns it once.
 

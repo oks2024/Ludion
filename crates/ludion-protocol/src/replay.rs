@@ -171,9 +171,10 @@ pub struct ReplayHeader {
     /// so a session header keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<GameIdentity>,
-    /// Per-machine save documents in force at record time, keyed by save-doc kind
-    /// (`input-bindings`), valued with their canonical text: the at-start state a replay installs
-    /// instead of reading the machine's own file, so a committed session reproduces on any machine.
+    /// What was in force at record time that the scene text does not say: per-machine save
+    /// documents keyed by save-doc kind (`input-bindings`), valued with their canonical text, and
+    /// session facts (`input-devices`, `scene-path`). A replay installs them instead of reading the
+    /// machine's own files, so a committed session reproduces on any machine.
     /// Outside `replay_content_hash`. **Additive within [`REPLAY_FORMAT_VERSION`] `1`, no bump**, the
     /// same posture as `profile`; omitted when empty, so a header without one keeps its bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

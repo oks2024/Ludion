@@ -6,7 +6,7 @@ description: Player run recordings: record, suspend, game identity, play back in
 
 **Scope:** Recording a player's run to a `.lrp` from inside the game, playing it back in the game's own window, listing and deleting recordings, and verifying one. The profile and the suspend file are `ludion docs player-profiles`; hosting flags and `--record` sessions are `ludion docs running`; the key and menu side is `ludion docs presentation`; the test loop is `ludion docs verify-loop`.
 
-A run recording is an ordinary `.lrp` replay of one run, written by the game at runtime instead of by `--record`. It carries the scene text, the seed, the profile at the start and every input, so it replays to the live trace on any machine with the same build.
+A run recording is an ordinary `.lrp` replay of one run, written by the game at runtime instead of by `--record`. It carries the scene text, the seed, the profile at the start and every input, so it replays to the live trace on any machine with the same build. A game with checkpoints also records the level file's path, relative to the project, as a name only: the file is not read.
 
 ## The loop
 

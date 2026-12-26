@@ -173,6 +173,7 @@ pub(super) enum Act {
     LoadFile(&'static str),
     DiscardFile(&'static str),
     Switch,
+    Restart,
     Hold,
     Suspend,
     Resume,
@@ -249,6 +250,10 @@ fn director(script: Script) -> impl Fn(&mut World, &SystemCtx) + Send + Sync + '
                     "gate".to_string(),
                     Vec::new(),
                 ),
+                Act::Restart => world
+                    .resource_mut::<SceneSwitch>()
+                    .unwrap()
+                    .restart(Vec::new()),
                 Act::Hold => world.resource_mut::<GameClock>().unwrap().hold(),
                 Act::Suspend => world.resource_mut::<RunSave>().unwrap().suspend(),
                 Act::Resume => world.resource_mut::<RunSave>().unwrap().resume(),
@@ -2476,4 +2481,109 @@ fn a_continue_slot_with_no_list_asks_only_for_required_files() {
     assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
     assert_eq!(std::fs::read_to_string(checkpoint_file(&dir)).unwrap(), old);
     assert!(backups(&dir).is_empty());
+}
+
+/// [`record_drive`] for a session whose level was loaded from the file `path` before arming.
+fn record_loaded(
+    dir: &Path,
+    path: &str,
+    acts: &Script,
+    drive: impl FnOnce(&mut Engine, &mut Trace),
+) -> (Trace, Vec<u8>) {
+    let sink = SharedSink::default();
+    let mut engine = boot(game(dir, 4, acts.clone()));
+    assert!(load(&mut engine, path), "{path}");
+    engine.set_recording(sink.clone()).unwrap();
+    let mut live = vec![sample(&mut engine)];
+    drive(&mut engine, &mut live);
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+    (live, bytes)
+}
+
+fn scene_path_entry(bytes: &[u8]) -> Option<String> {
+    let reader = ReplayReader::new(bytes).unwrap();
+    reader.header().save_docs.get("scene-path").cloned()
+}
+
+fn wire_capture_mid_run(engine: &mut Engine, live: &mut Trace) {
+    tick(engine, live, 3);
+    capture_over_the_wire(engine);
+    settle(engine, live);
+    tick(engine, live, 5);
+}
+
+#[test]
+fn a_capture_in_a_level_loaded_before_arming_replays_to_the_live_hashes() {
+    let dir = fresh_dir("armed-loaded");
+    let by_game = script(&[(5, Act::Capture("a"))]);
+    let (live, bytes) = record_loaded(&dir, "next.yaml", &by_game, |engine, live| {
+        tick(engine, live, 10);
+    });
+    assert_replays(&dir, &by_game, &live, &bytes);
+
+    let none = script(&[]);
+    let (live, bytes) = record_loaded(&dir, "next.yaml", &none, wire_capture_mid_run);
+    assert_replays(&dir, &none, &live, &bytes);
+}
+
+#[test]
+fn a_restore_and_a_restart_in_a_level_loaded_before_arming_replay() {
+    let dir = fresh_dir("armed-restart");
+    let acts = script(&[
+        (5, Act::Capture("a")),
+        (9, Act::Restore("a")),
+        (14, Act::Restart),
+        (18, Act::Capture("b")),
+    ]);
+    let (live, bytes) = record_loaded(&dir, "next.yaml", &acts, |engine, live| {
+        tick(engine, live, 24);
+    });
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+#[test]
+fn a_level_path_is_carried_as_the_session_spells_it_with_forward_slashes() {
+    let dir = fresh_dir("armed-spelling");
+    std::fs::create_dir(dir.join("levels")).unwrap();
+    std::fs::write(dir.join("levels/b.yaml"), NEXT).unwrap();
+    let acts = script(&[(5, Act::Capture("a"))]);
+    for (given, carried) in [
+        ("next.yaml", "next.yaml"),
+        ("levels\\b.yaml", "levels/b.yaml"),
+    ] {
+        // A host where `\` does not separate folders refuses the last one.
+        if !load(&mut boot(game(&dir, 4, acts.clone())), given) {
+            assert!(given.contains('\\'), "{given}");
+            continue;
+        }
+        let (live, bytes) = record_loaded(&dir, given, &acts, |engine, live| {
+            tick(engine, live, 10);
+        });
+        assert_eq!(
+            scene_path_entry(&bytes).as_deref(),
+            Some(carried),
+            "{given}"
+        );
+        assert_replays(&dir, &acts, &live, &bytes);
+    }
+}
+
+#[test]
+fn a_carried_level_path_is_never_opened() {
+    let dir = fresh_dir("armed-unread");
+    let acts = script(&[(5, Act::Capture("a")), (9, Act::Restart)]);
+    let (live, bytes) = record_loaded(&dir, "next.yaml", &acts, |engine, live| {
+        tick(engine, live, 14);
+    });
+    std::fs::remove_file(dir.join("next.yaml")).unwrap();
+    assert_replays(&dir, &acts, &live, &bytes);
+}
+
+#[test]
+fn an_inline_scene_carries_no_level_path() {
+    let dir = fresh_dir("armed-inline");
+    let (_, bytes) = record_drive(&dir, &script(&[]), |engine, live| tick(engine, live, 2));
+    let reader = ReplayReader::new(&bytes).unwrap();
+    assert!(reader.header().save_docs.is_empty());
 }

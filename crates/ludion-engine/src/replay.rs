@@ -1078,6 +1078,17 @@ pub(crate) fn scan_replay(
 /// No file has this kind: the facts are the machine's, not the player's.
 pub(crate) const INPUT_DEVICES_KEY: &str = "input-devices";
 
+/// The key of a replay header's `save_docs` entry holding the level file's path. An identity the
+/// world hash covers: a replay never opens it.
+pub(crate) const SCENE_PATH_KEY: &str = "scene-path";
+
+/// The level path a recording starts with; an entry the recorder would not write counts as absent.
+fn header_scene_path(header: &ReplayHeader) -> Option<String> {
+    let path = header.save_docs.get(SCENE_PATH_KEY)?;
+    let inside = ludion_core::paths::content_refusal(path).is_none();
+    (inside && !path.contains('\\')).then(|| path.clone())
+}
+
 /// The device facts a recording starts with: the header's entry, or the defaults without one.
 ///
 /// # Errors
@@ -1246,6 +1257,7 @@ fn load_header_scene(engine: &mut Engine, header: &ReplayHeader) -> Result<(), D
             }),
         SceneRef::Inline { document } => {
             engine.load_inline_scene(document).map_err(collapse)?;
+            engine.set_current_scene_path(header_scene_path(header));
             Ok(())
         }
     }
@@ -1988,5 +2000,100 @@ mod scan_refusal_tests {
             error.message.contains("sim.step") && error.message.contains("frame 3"),
             "{error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod scene_path_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    const SCENE: &str = "format: 1\nname: hub\nentities: []\n";
+
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine::builder()
+            .checkpoints(crate::CheckpointConfig::default())
+            .build()
+            .expect("boots")
+    }
+
+    fn recorded_header(path: &str) -> ReplayHeader {
+        let mut engine = engine();
+        engine.load_inline_scene(SCENE).unwrap();
+        engine.set_current_scene_path(Some(path.to_string()));
+        let sink = Sink::default();
+        engine.set_recording(sink.clone()).unwrap();
+        engine.stop_recording().unwrap();
+        let bytes = sink.0.lock().unwrap().clone();
+        ReplayReader::new(&bytes).unwrap().header().clone()
+    }
+
+    #[test]
+    fn a_header_names_only_a_path_inside_the_project() {
+        let entry = |path| recorded_header(path).save_docs.get("scene-path").cloned();
+        assert_eq!(entry("levels/one.yaml").as_deref(), Some("levels/one.yaml"));
+        // Carried as spelled: the hash covers the text, so `..` is not folded away.
+        assert_eq!(entry("a/../b.yaml").as_deref(), Some("a/../b.yaml"));
+        for path in [
+            "/x.yaml",
+            "C:/x.yaml",
+            "C:\\x.yaml",
+            "../x.yaml",
+            "a/../../x.yaml",
+        ] {
+            assert_eq!(entry(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_session_without_checkpoints_names_no_level() {
+        let mut engine = Engine::builder().build().expect("boots");
+        engine.load_inline_scene(SCENE).unwrap();
+        engine.set_current_scene_path(Some("one.yaml".to_string()));
+        assert!(engine.replay_header().save_docs.is_empty());
+    }
+
+    #[test]
+    fn a_missing_or_bad_entry_leaves_the_replayed_level_unnamed() {
+        let header = recorded_header("levels/one.yaml");
+        let read = |entry: Option<&str>| {
+            let mut header = header.clone();
+            header.save_docs.remove("scene-path");
+            if let Some(entry) = entry {
+                header.save_docs.insert("scene-path".into(), entry.into());
+            }
+            let mut engine = engine();
+            load_header_scene(&mut engine, &header).unwrap();
+            engine.current_scene_path().map(str::to_string)
+        };
+        assert_eq!(
+            read(Some("levels/one.yaml")).as_deref(),
+            Some("levels/one.yaml")
+        );
+        for bad in [
+            None,
+            Some("/x.yaml"),
+            Some("C:/x.yaml"),
+            Some("../x.yaml"),
+            Some("a\\b.yaml"),
+            Some(""),
+        ] {
+            assert_eq!(read(bad), None, "{bad:?}");
+        }
     }
 }
