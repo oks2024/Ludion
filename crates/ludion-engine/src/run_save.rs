@@ -85,6 +85,7 @@ fn register_optional_components(registry: &mut Registry) -> Result<(), Diagnosti
     registry.register::<SequenceBinding>("SequenceBinding")?;
     registry.register::<SequenceBound>("SequenceBound")?;
     crate::trail::register(registry)?;
+    crate::surface_ribbon::register(registry)?;
     crate::ai_levels::register(registry)?;
     crate::formation::register(registry)?;
     crate::target_assist::register(registry)?;
@@ -1250,6 +1251,7 @@ mod tests {
         let mut registry = ludion_components::builtin_registry();
         registry.register::<Plain>("Gear").unwrap();
         crate::trail::register(&mut registry).unwrap();
+        crate::surface_ribbon::register(&mut registry).unwrap();
         registry
             .register::<crate::dialogue::DialogueLine>("DialogueLine")
             .unwrap();
@@ -1260,6 +1262,7 @@ mod tests {
         assert_eq!(game, ["Gear", "SequencePlayer"]);
         assert!(split.engine.contains_key("Transform"));
         assert!(split.engine.contains_key("DialogueLine"));
+        assert!(split.engine.contains_key("SurfaceRibbon"));
         assert_eq!(
             split.engine.len() + split.game.len(),
             registry.iter().count()

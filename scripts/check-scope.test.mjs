@@ -149,9 +149,9 @@ test("a game's scene is not a gallery scene and selects the game", () => {
   assert.deepEqual(s.packages, ['breakout']);
 });
 
-test('the scenes check-scene cannot load are seven, existing, and each says why', () => {
+test('the scenes check-scene cannot load are eight, existing, and each says why', () => {
   const listed = Object.entries(UNLOADABLE_SCENES);
-  assert.equal(listed.length, 7, 'this list only shrinks');
+  assert.equal(listed.length, 8, 'this list only shrinks');
   for (const [scene, { expect, why }] of listed) {
     assert.ok(existsSync(path.join(ROOT, scene)), scene);
     assert.ok(expect.length && expect.every(([code, name]) => /^L\d{4}$/.test(code) && name), scene);

@@ -2374,6 +2374,7 @@ impl Engine {
         let now = self.driver.time();
         crate::trail::sample_trails(self.driver.world_mut(), now);
         crate::emitter_history::sample_emitters(self.driver.world_mut(), now);
+        crate::surface_ribbon::sample_surface_ribbons(self.driver.world_mut(), now);
         self.sync_attached_voices(frame);
         self.sync_ducks(frame);
         self.drain_profile(frame);

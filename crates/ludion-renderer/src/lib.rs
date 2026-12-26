@@ -98,6 +98,7 @@ mod ssr_pyramid;
 mod ssr_trace;
 mod star_field;
 mod sun_cascade;
+mod surface_ribbon;
 mod terrain;
 mod trail;
 mod ui_anchor;
@@ -108,6 +109,9 @@ mod voxel_bake;
 // Edit the WGSL and regenerate (`cargo run -p ludion-shader-bindgen`); never edit `shader_gen.rs`.
 mod shader_gen;
 mod smaa_lut;
+pub use surface_ribbon::{
+    RIBBON_CHUNK_SEGMENTS, RIBBON_HALF_HEIGHT, RibbonChunk, RibbonSample, SurfaceRibbonInstance,
+};
 
 pub use blend::{
     BlendData, CameraBlend, InstanceKey, ProjectileItem, UiAnchorBlend, blend, latch_camera,

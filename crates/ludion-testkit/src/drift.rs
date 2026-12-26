@@ -313,6 +313,7 @@ mod tests {
         ("ai_levels", ludion_engine::ai_levels::register),
         ("attack_places", ludion_engine::attack_places::register),
         ("formation", ludion_engine::formation::register),
+        ("surface_ribbon", ludion_engine::surface_ribbon::register),
         ("target_assist", ludion_engine::target_assist::register),
         ("trail", ludion_engine::trail::register),
     ];

@@ -2517,6 +2517,10 @@ pub mod code {
     /// then draws nothing.
     pub const PARTICLE_WORLD_SPACE_PLAYHEAD: DiagnosticCode = DiagnosticCode::new("L2119");
 
+    /// `L2120` — a `SurfaceRibbon` field is out of range. Raised by `ludion-components`'
+    /// validator; the scene is refused.
+    pub const SURFACE_RIBBON_INVALID: DiagnosticCode = DiagnosticCode::new("L2120");
+
     /// `L2340` — a `GroundMarker` ring is not drawable as authored: `thickness` above `radius`, or
     /// `fill` outside `[0, 1]`; or a `DropShadow` authors `type: ring`. Raised by `ludion-components`'
     /// `GroundMarker` and `DropShadow` semantic validators.
@@ -12744,6 +12748,21 @@ Fix: use `clock: game` or `clock: real`, or keep the playhead with `space: local
       clock: real",
     },
     CodeEntry {
+        code: code::SURFACE_RIBBON_INVALID,
+        severity: Severity::Error,
+        title: "a SurfaceRibbon field is out of range",
+        explanation: "\
+`SurfaceRibbon` needs a finite `width`, `min_distance` and `max_length` above 0, a `roughness` and
+`strength` in `[0, 1]`, and a `color` of finite channels of 0 or more with alpha at most 1. The JSON
+Pointer names the field. The scene is refused.
+
+Fix: give the field a value in range, or omit it for its default.
+
+    SurfaceRibbon:
+      width: 0.3
+      strength: 1.0",
+    },
+    CodeEntry {
         code: code::GROUND_MARKER_RING_INVALID,
         severity: Severity::Error,
         title: "GroundMarker ring is not drawable",
@@ -17160,6 +17179,7 @@ mod tests {
         code::PARTICLE_SOFT_INVALID,
         code::PARTICLE_FLIPBOOK_NEEDS_TEXTURE,
         code::PARTICLE_WORLD_SPACE_PLAYHEAD,
+        code::SURFACE_RIBBON_INVALID,
         code::GROUND_MARKER_RING_INVALID,
         code::GROUND_MARKER_STYLE_INVALID,
         code::GROUND_MARKER_CLIP_INVALID,

@@ -1003,6 +1003,7 @@ indices:
             textures: now.textures - before.textures,
             mesh_maps: now.mesh_maps - before.mesh_maps,
             mesh_assets: now.mesh_assets - before.mesh_assets,
+            ribbon_chunks: now.ribbon_chunks - before.ribbon_chunks,
         })
     }
 
@@ -1011,6 +1012,7 @@ indices:
         textures: 1,
         mesh_maps: 1,
         mesh_assets: 1,
+        ribbon_chunks: 0,
     };
 
     #[test]
@@ -1119,6 +1121,7 @@ indices:
             textures: 0,
             mesh_maps: 1,
             mesh_assets: 1,
+            ribbon_chunks: 0,
         }
     }
 

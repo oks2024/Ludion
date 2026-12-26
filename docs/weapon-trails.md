@@ -142,3 +142,4 @@ to 0 at exactly `life`; the tail slides off without a pop. Defaults are omitted 
 - `ludion docs particles` — sparks and dust at the impact; `ParticleBlend`.
 - `ludion docs game-clock` — `scale` and `hold`, which stretch and freeze a trail.
 - `ludion docs post-processing` — the bloom an HDR trail colour feeds.
+- `ludion docs surface-ribbons` — marks that stay on the ground.

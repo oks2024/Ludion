@@ -140,6 +140,7 @@ pub(crate) fn world_key(
         blended: _,
         drop_shadows: _,
         decals: _,
+        surface_ribbons: _,
         debug_lines: _,
         debug_view: _,
         particles: _,

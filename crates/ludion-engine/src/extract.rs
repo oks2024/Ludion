@@ -2286,6 +2286,7 @@ fn extract_inner(
         collect.then_some(&mut particle_keys),
     );
     let (trails, trail_ids) = crate::trail::extract_trails(world, &ids, &visibility, now, origin);
+    let surface_ribbons = crate::surface_ribbon::extract_surface_ribbons(world, &ids, &visibility);
     assets.extract_end(ExtractPhase::Particles);
     assets.extract_begin(ExtractPhase::Lights);
     let mut gi_lights = match world_poses.as_mut() {
@@ -2363,6 +2364,7 @@ fn extract_inner(
         silhouettes,
         drop_shadows,
         decals,
+        surface_ribbons,
         debug_lines: Vec::new(),
         debug_view: None,
         particles,

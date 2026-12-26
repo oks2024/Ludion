@@ -1260,7 +1260,8 @@ impl PostChain {
             lit_decals: scene
                 .decals
                 .iter()
-                .any(|d| matches!(d.blend, DecalBlend::Alpha | DecalBlend::Coat)),
+                .any(|d| matches!(d.blend, DecalBlend::Alpha | DecalBlend::Coat))
+                || !scene.surface_ribbons.is_empty(),
             decal_receivers: !crate::projector::receiver_union(scene).is_empty(),
             transparent_cover: !scene.sprites.is_empty()
                 || !scene.particles.is_empty()

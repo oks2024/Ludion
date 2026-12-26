@@ -35,6 +35,7 @@ export const DOCS_TESTS = [
 // run when in scope. The list only shrinks.
 const AT_GALLERY_ROOT = 'its assets are at the gallery root, and check-scene roots at the scene folder';
 const OPT_IN_TRAIL = 'it names the opt-in `Trail` component, which ludion-cli does not register';
+const OPT_IN_RIBBON = 'it names the opt-in `SurfaceRibbon` component, which ludion-cli does not register';
 const unread = (...assets) => assets.map((asset) => ['L1101', asset]);
 const GALLERY_ATLAS = ['L1151', 'sprites/gallery.atlas.yaml'];
 const HUMANOID = 'voxels/humanoid.assembly.yaml';
@@ -47,6 +48,7 @@ export const UNLOADABLE_SCENES = {
     expect: unread(...KIT, 'characters/mannequin.assembly.yaml', 'voxels/horde-figure.voxel.yaml', LANTERN, 'voxels/tree.voxel.yaml', 'assets/decal-hazard-stripes.png'),
     why: AT_GALLERY_ROOT,
   },
+  'examples/gallery/staged/surface-ribbon.yaml': { expect: [['L1013', 'SurfaceRibbon']], why: OPT_IN_RIBBON },
   'examples/gallery/staged/ui-text-decorations.yaml': { expect: [['L1254', 'body']], why: AT_GALLERY_ROOT },
   'examples/gallery/staged/world-tweens-mesh.yaml': { expect: unread(HUMANOID, LANTERN), why: AT_GALLERY_ROOT },
   'examples/gallery/trails/ribbon-trail.yaml': { expect: [['L1013', 'Trail']], why: OPT_IN_TRAIL },

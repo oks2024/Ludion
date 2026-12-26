@@ -33,6 +33,7 @@ mod refused_mesh;
 pub use refused_mesh::RefusedMesh;
 mod silhouette;
 mod static_batch;
+mod surface_ribbon;
 mod terrain_draw;
 use terrain_draw::CameraTerrain;
 mod ui_polygon;
@@ -616,6 +617,8 @@ pub struct GpuUploads {
     pub mesh_maps: u64,
     /// Asset meshes.
     pub mesh_assets: u64,
+    /// Finished surface ribbon chunks.
+    pub ribbon_chunks: u64,
 }
 
 /// The renderer: a reusable GPU context with all pipelines, mesh buffers, and the font atlas.
@@ -695,6 +698,8 @@ pub struct Renderer {
     /// upload-on-miss / reference-retain-evict policy as [`Renderer::texture_cache`], for the second
     /// asset kind. One cache policy, textures and meshes both honoring `scene.rs`'s documented hash key.
     mesh_asset_cache: RefCell<HashMap<u64, MeshAssetGpu>>,
+    /// Finished ribbon chunks' sample buffers and segment counts, by chunk id.
+    ribbon_cache: RefCell<HashMap<u64, (wgpu::Buffer, u32)>>,
     /// The GPU cull's object-space box table ([`crate::cull::bounds_table`]), keyed by the content
     /// hashes of `scene.mesh_assets` in order: rebuilt only when the asset list changes.
     cull_bounds_table: RefCell<Option<(Vec<u64>, wgpu::Buffer)>>,
@@ -1084,6 +1089,7 @@ impl Renderer {
             atlas,
             texture_cache: RefCell::new(HashMap::new()),
             mesh_asset_cache: RefCell::new(HashMap::new()),
+            ribbon_cache: RefCell::new(HashMap::new()),
             cull_bounds_table: RefCell::new(None),
             static_gpu: RefCell::new(None),
             frame_palette: ReusedBuffer::new("bone palette", wgpu::BufferUsages::STORAGE),
@@ -1587,11 +1593,15 @@ impl Renderer {
 
     /// The lit decal pipeline of draw `draw`.
     fn lit_pipeline(&self, draw: LitDraw) -> &wgpu::RenderPipeline {
-        let set = self.pipelines[ShaderId::DecalLit as usize]
+        &self.pipelines_of_lit(ShaderId::DecalLit)[draw as usize]
+    }
+
+    /// The pipelines of a shader that draws in the lit decal pass.
+    fn pipelines_of_lit(&self, id: ShaderId) -> &[wgpu::RenderPipeline] {
+        self.pipelines[id as usize]
             .lit
-            .as_ref()
-            .expect("the lit decal shader has its lit pipelines");
-        &set[draw as usize]
+            .as_deref()
+            .expect("the shader has its lit pipelines")
     }
 
     /// The reflections shader's two-target pipeline, which also writes the fill to `refl_fill`.
@@ -3205,6 +3215,7 @@ impl Renderer {
             drop_shadows,
             occlusion_atlas,
             decals,
+            ribbons: self.build_ribbon_draws(scene, device, eviction),
             motion,
             local_shadow,
             sun_cascades,
@@ -5594,6 +5605,8 @@ struct FrameRecorder<'a> {
     occlusion_atlas: Option<OcclusionAtlas>,
     /// The scene's drawable decals, packed; empty when the graph schedules no decal work.
     decals: DecalFrame,
+    /// The frame's surface ribbons, drawn by the lit decal pass.
+    ribbons: surface_ribbon::RibbonDraws,
     /// The `velocity` and `motion_blur` passes' upload; `Some` exactly when the graph declares them.
     motion: Option<motion_blur::MotionFrame>,
     /// This frame's local-light shadow grants, or `None` when the graph schedules no `local_shadow`
@@ -7380,7 +7393,7 @@ impl FrameRecorder<'_> {
         let mut optional_inputs = pass.inputs[2..].iter().copied();
         // With lit decals the pass reads the painted `lit_normal` at slot 1 and the unpainted
         // `scene_normal` next; otherwise the one normal target serves both bindings.
-        let scene_normal = if self.decals.lit_instances.is_empty() {
+        let scene_normal = if !self.lit_painted() {
             pass.inputs[1]
         } else {
             optional_inputs
@@ -7419,12 +7432,7 @@ impl FrameRecorder<'_> {
         let uniform = shader_gen::ProjectorParams {
             view_proj: self.view_proj.to_cols_array_2d(),
             inv_view_proj: self.inv_view_proj.to_cols_array_2d(),
-            flags: [
-                f32::from(!self.decals.lit_instances.is_empty()),
-                0.0,
-                0.0,
-                0.0,
-            ],
+            flags: [f32::from(self.lit_painted()), 0.0, 0.0, 0.0],
         };
         let uniform_buf = init_buffer(
             pass.device,
@@ -7517,6 +7525,11 @@ impl FrameRecorder<'_> {
             rp.set_bind_group(1, &white_bg, &[]);
             rp.draw(0..36, 0..drop_instances.len() as u32);
         }
+    }
+
+    /// Whether the lit decal pass paints this frame, so later readers take `lit_normal`.
+    fn lit_painted(&self) -> bool {
+        !self.decals.lit_instances.is_empty() || !self.ribbons.is_empty()
     }
 
     /// The lit decal pass (present with an `alpha` or `coat` decal): one box volume per decal, shaded
@@ -7655,6 +7668,14 @@ impl FrameRecorder<'_> {
                 })
             })
             .collect();
+        let ribbon_bgs = surface_ribbon::ribbon_bind_groups(
+            self.r.layouts.get(LayoutId::SurfaceRibbon),
+            pass.device,
+            &self.ribbons,
+            pass.inputs[0],
+            pass.inputs[1],
+            self.inv_view_proj,
+        );
         // The draws paint into the lit scene and its F0, so those two load; `lit_normal` is filled
         // whole by the copy below.
         let load = |view| wgpu::RenderPassColorAttachment {
@@ -7684,7 +7705,13 @@ impl FrameRecorder<'_> {
         rp.set_bind_group(SUN_GROUP, &sun_bg, &[]);
         rp.set_bind_group(ENV_GROUP, &env_bg, &[]);
         // Every batch binds the same frame inputs, so the first one serves the copy.
-        if let Some(first) = batch_bgs.first() {
+        surface_ribbon::draw_ribbons(
+            &mut rp,
+            self.r.pipelines_of_lit(ShaderId::SurfaceRibbon),
+            &self.ribbons,
+            &ribbon_bgs,
+        );
+        if let Some(first) = batch_bgs.first().filter(|_| ribbon_bgs.is_empty()) {
             rp.set_bind_group(shader_gen::LIT_DEPTH_GROUP, first, &[]);
             rp.set_pipeline(self.r.lit_pipeline(LitDraw::Copy));
             rp.draw(0..3, 0..1);
@@ -10025,6 +10052,7 @@ pub(crate) enum ShaderId {
     ExposureMeterDebug,
     DecalReceiver,
     DecalLit,
+    SurfaceRibbon,
     SmaaEdges,
     SmaaWeights,
     SmaaBlend,
@@ -10067,7 +10095,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 65;
+const SHADER_COUNT: usize = 66;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -10657,6 +10685,36 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Some(LayoutId::Sun),
             Some(LayoutId::Env),
             Some(LayoutId::DecalLit),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::SurfaceRibbon,
+        file_name: "surface_ribbon.wgsl",
+        body: include_str!("shaders/surface_ribbon.wgsl"),
+        // `decal_lit`'s composition, with its own group 4.
+        snippets: &[
+            Snippet::FullscreenVs,
+            Snippet::Camera,
+            Snippet::ClusterGrid,
+            Snippet::Lights,
+            Snippet::Hdr,
+            Snippet::Dfg,
+            Snippet::GiProbe,
+            Snippet::ViewRay,
+            Snippet::Math,
+            Snippet::RainOcclusion,
+            Snippet::RainRipple,
+            Snippet::Clouds,
+            Snippet::ShadowBindings,
+            Snippet::MeshShading,
+            Snippet::Decal,
+        ],
+        layouts: &[
+            Some(LayoutId::Camera),
+            Some(LayoutId::Lights),
+            Some(LayoutId::Sun),
+            Some(LayoutId::Env),
+            Some(LayoutId::SurfaceRibbon),
         ],
     },
     ShaderDesc {
@@ -11306,6 +11364,7 @@ enum LayoutId {
     /// The lit decal pass's group 4: the depth, the receiver surface and ids, the decals, and a
     /// batch's three maps with their samplers.
     DecalLit,
+    SurfaceRibbon,
     /// The SMAA edge pass: the composite, its sampler and the render-extent metrics.
     SmaaEdges,
     /// The SMAA weight pass: the edges and the two lookup tables.
@@ -11354,7 +11413,7 @@ enum LayoutId {
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 67;
+const LAYOUT_COUNT: usize = 68;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -11549,6 +11608,10 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         create: shader_gen::create_lit_depth_lit_surface_lit_receivers_lit_params_lit_decals_lit_receiver_ids_lit_base_map_lit_base_samp_lit_normal_map_lit_normal_samp_lit_mr_map_lit_mr_samp_lit_wet_map_bgl,
     },
     LayoutDesc {
+        id: LayoutId::SurfaceRibbon,
+        create: shader_gen::create_ribbon_depth_ribbon_surface_ribbon_params_ribbon_frames_ribbon_samples_bgl,
+    },
+    LayoutDesc {
         id: LayoutId::SmaaEdges,
         create: shader_gen::create_smaa_edges_src_smaa_edges_samp_smaa_edges_params_bgl,
     },
@@ -11681,7 +11744,7 @@ struct ShaderPipelines {
     /// The projector shader's decal twins `[multiply, add]` (entry `vs_decal`/`fs_decal`).
     decal: Option<[wgpu::RenderPipeline; 2]>,
     /// The lit decal shader's pipelines, in the order of [`LitDraw`].
-    lit: Option<[wgpu::RenderPipeline; 5]>,
+    lit: Option<Vec<wgpu::RenderPipeline>>,
     /// The composite's `Rgba16Float` twin, which writes the SMAA input in place of the LDR output
     /// (see [`ShaderPipelines::for_target`]).
     hdr: Option<wgpu::RenderPipeline>,
@@ -11952,7 +12015,27 @@ fn build_pipeline(
                 capture: None,
                 medium: None,
                 decal: None,
-                lit: Some(lit),
+                lit: Some(lit.to_vec()),
+                hdr: None,
+                transparent_depth: None,
+                transparent_medium: None,
+                terrain_far: None,
+                particle: None,
+            };
+        }
+        ShaderId::SurfaceRibbon => {
+            let lit = build_ribbon_pipelines(device, label, src, &layout);
+            return ShaderPipelines {
+                main: lit[0].clone(),
+                variants: None,
+                viewmodel: None,
+                cascade_view: None,
+                soft_shadow: None,
+                split: None,
+                capture: None,
+                medium: None,
+                decal: None,
+                lit: Some(lit.to_vec()),
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
@@ -13238,6 +13321,86 @@ fn lit_target(
     })
 }
 
+/// One pipeline of the lit decal pass, over its three targets.
+fn build_lit_draw(
+    device: &wgpu::Device,
+    label: &str,
+    src: &str,
+    layout: &wgpu::PipelineLayout,
+    (vs, fs): (&str, &str),
+    cull: Option<wgpu::Face>,
+    targets: [Option<wgpu::ColorTargetState>; 3],
+) -> wgpu::RenderPipeline {
+    let shader = module(device, label, src);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some(vs),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fs),
+            targets: &targets,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: cull,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The surface ribbons' base, finish and copy, with the lit decals' targets and blends.
+fn build_ribbon_pipelines(
+    device: &wgpu::Device,
+    label: &str,
+    src: &str,
+    layout: &wgpu::PipelineLayout,
+) -> [wgpu::RenderPipeline; 3] {
+    use wgpu::ColorWrites as W;
+    let build =
+        |entries, cull, targets| build_lit_draw(device, label, src, layout, entries, cull, targets);
+    let boxed = Some(wgpu::Face::Front);
+    let untouched = |format| lit_target(format, None, W::empty());
+    [
+        build(
+            ("vs_ribbon", "fs_ribbon_base"),
+            boxed,
+            [
+                lit_target(HDR_FORMAT, Some(LIT_ALPHA), W::ALL),
+                lit_target(HDR_FORMAT, Some(LIT_SURFACE_BASE), W::ALL),
+                lit_target(OUTPUT_FORMAT, Some(LIT_ALPHA), W::RED | W::GREEN | W::BLUE),
+            ],
+        ),
+        build(
+            ("vs_ribbon", "fs_ribbon_finish"),
+            boxed,
+            [
+                lit_target(HDR_FORMAT, Some(PROJECTOR_ADD), W::ALL),
+                lit_target(HDR_FORMAT, Some(LIT_SURFACE_FINISH), W::ALPHA),
+                untouched(OUTPUT_FORMAT),
+            ],
+        ),
+        build(
+            ("vs_main", "fs_ribbon_copy"),
+            None,
+            [
+                untouched(HDR_FORMAT),
+                lit_target(HDR_FORMAT, None, W::ALL),
+                untouched(OUTPUT_FORMAT),
+            ],
+        ),
+    ]
+}
+
 /// The lit decal pass's pipelines in [`LitDraw`] order. Every one has the pass's three targets:
 /// `scene`, `lit_normal` and `scene_specular`; the write masks pick the ones a draw touches.
 fn build_lit_pipelines(
@@ -13248,33 +13411,8 @@ fn build_lit_pipelines(
 ) -> [wgpu::RenderPipeline; 5] {
     use wgpu::ColorWrites as W;
     let rgb = W::RED | W::GREEN | W::BLUE;
-    let build = |(vs, fs): (&str, &str), cull, targets: [Option<wgpu::ColorTargetState>; 3]| {
-        let shader = module(device, label, src);
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some(vs),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fs),
-                targets: &targets,
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                cull_mode: cull,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
+    let build =
+        |entries, cull, targets| build_lit_draw(device, label, src, layout, entries, cull, targets);
     let boxed = Some(wgpu::Face::Front);
     let scene = |blend, mask| lit_target(HDR_FORMAT, Some(blend), mask);
     let base_surface = lit_target(HDR_FORMAT, Some(LIT_SURFACE_BASE), W::ALL);

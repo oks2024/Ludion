@@ -14,11 +14,14 @@ fn example(path: &str) -> PathBuf {
 
 #[test]
 fn gallery_scenes_respell_nothing_on_save() {
-    // `trails/weapon-trail.yaml` names the opt-in `Trail`.
+    // `trails/` names the opt-in `Trail`, `staged/surface-ribbon.yaml` the opt-in `SurfaceRibbon`.
     assert_saves_respell_nothing(
         &example("gallery"),
         &["."],
-        Engine::builder().components(ludion_engine::trail::register),
+        Engine::builder().components(|registry| {
+            ludion_engine::trail::register(registry)?;
+            ludion_engine::surface_ribbon::register(registry)
+        }),
     );
 }
 

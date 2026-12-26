@@ -626,6 +626,7 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         silhouettes: _,         // indices into `meshes`
         drop_shadows,
         decals,
+        surface_ribbons: _, // the extract lists none
         debug_lines,
         debug_view: _,
         particles,
@@ -1112,6 +1113,7 @@ pub(crate) fn differing(a: &RenderScene, b: &RenderScene) -> Vec<&'static str> {
         silhouettes,
         drop_shadows,
         decals,
+        surface_ribbons,
         debug_lines,
         debug_view,
         particles,

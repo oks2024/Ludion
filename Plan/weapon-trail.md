@@ -109,6 +109,8 @@ where it was emitted. A band needs two sockets, and a particle cannot do it for 
 19. **A one-point sample stores `base = tip`**, so a cut and present interpolation need no second
     code path.
 
+A mark that stays on the ground is a different feature: `Plan/surface-ribbons.md`.
+
 ## Phasing
 
 - **S1 — Component, history, geometry:** `Trail`, `L2114`/`L2115`, the posed socket point, the

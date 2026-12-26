@@ -240,6 +240,7 @@ mod sprite_w3;
 mod static_kit;
 mod static_scene;
 mod surface_gallery;
+mod surface_ribbon;
 mod sweep;
 mod system_panic;
 mod target_assist;

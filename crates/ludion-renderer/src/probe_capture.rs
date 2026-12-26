@@ -72,6 +72,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.blended.clear();
     out.drop_shadows.clear();
     out.decals.clear();
+    out.surface_ribbons.clear();
     // Probes are lit by local lights unshadowed, like the GI bake. A face has no composite, so
     // in-scatter into the medium must not re-key it.
     for light in &mut out.lights {

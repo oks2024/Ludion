@@ -2364,6 +2364,87 @@ fn needs_gpu_ribbon_trail_matches_its_golden_once_blessed() {
     ribbon_trail_test().check(&scratch_dir("ribbon_trail_out"));
 }
 
+/// The built-in registry plus the opt-in `SurfaceRibbon`.
+fn surface_ribbon_registry() -> ludion_ecs::Registry {
+    let mut registry = ludion_engine::builtin_registry();
+    ludion_engine::surface_ribbon::register(&mut registry).expect("SurfaceRibbon registers");
+    registry
+}
+
+/// Writes how hard each contact marks at this tick's gameplay instant, and the normal of the 4°
+/// slope under both.
+fn mark_contacts(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
+    let t = ctx.game_time.seconds() as f32;
+    let contacts: Vec<_> = world
+        .entities()
+        .filter_map(|id| {
+            let name = world.get::<ludion_engine::Name>(id).ok().flatten()?;
+            match name.0.as_str() {
+                "contact-left" => Some((id, 0.0)),
+                "contact-right" => Some((id, 2.0)),
+                _ => None,
+            }
+        })
+        .collect();
+    for (id, lag) in contacts {
+        if let Some(ribbon) = world.component_mut::<ludion_engine::components::SurfaceRibbon>(id) {
+            ribbon.strength = (0.55 + 0.65 * ludion_core::math::sin(1.7 * t + lag)).clamp(0.0, 1.0);
+            ribbon.normal = [-0.069_756_47, 0.997_564, 0.0];
+        }
+    }
+}
+
+/// The surface-ribbon scene's engine: `SurfaceRibbon` registered, so its frame-boundary sampler
+/// runs, and its strengths written by [`mark_contacts`].
+fn surface_ribbon_builder() -> ludion_engine::EngineBuilder {
+    ludion_engine::Engine::builder()
+        .components(ludion_engine::surface_ribbon::register)
+        .system("mark_contacts", mark_contacts)
+        .query::<(&ludion_engine::Name,)>()
+        .query::<(&mut ludion_engine::components::SurfaceRibbon,)>()
+}
+
+/// `staged/surface-ribbon.yaml` at tick 300, almost one lap, through [`surface_ribbon_builder`]: a
+/// loud skip until the first bless.
+fn surface_ribbon_test() -> GoldenTest {
+    let staged = gallery_dir().join("staged");
+    let mut test = GoldenTest::in_set(
+        staged.join("surface-ribbon.yaml"),
+        staged.join("goldens"),
+        "surface-ribbon",
+    )
+    .with_registry(surface_ribbon_registry)
+    .with_builder(surface_ribbon_builder)
+    .with_frames(300);
+    test.ssim_threshold = 1.0;
+    test
+}
+
+/// The surface-ribbon scene validates against the ribbon registry and is refused by the built-in
+/// one (`L1013`).
+#[test]
+fn surface_ribbon_scene_needs_the_opt_in_registry() {
+    let source =
+        std::fs::read_to_string(gallery_dir().join("staged").join("surface-ribbon.yaml")).unwrap();
+    ludion_scene::check(&source, &surface_ribbon_registry())
+        .expect("validates with SurfaceRibbon registered");
+    let refused = ludion_scene::check(&source, &ludion_engine::builtin_registry())
+        .expect_err("the built-in registry has no SurfaceRibbon");
+    assert!(
+        refused
+            .iter()
+            .any(|d| d.code == ludion_core::codes::code::SCENE_UNKNOWN_COMPONENT),
+        "{refused:?}"
+    );
+}
+
+/// The surface-ribbon golden: compared at exactly SSIM 1.0 on the pinned tier once blessed
+/// (`LUDION_BLESS`); a loud skip while its golden set is empty.
+#[test]
+fn needs_gpu_surface_ribbon_matches_its_golden_once_blessed() {
+    surface_ribbon_test().check(&scratch_dir("surface_ribbon_out"));
+}
+
 /// `particles-textured/particles-textured.yaml` at frame 30. The scene lives outside top-level
 /// discovery with its own goldens root, the weapon-trail precedent: until the first bless that set
 /// is empty, so [`GoldenTest::check`] skips loudly instead of failing `L2201` on a pinned box.

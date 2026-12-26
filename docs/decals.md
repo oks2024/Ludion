@@ -121,3 +121,4 @@ ludion profile --scene examples/gallery/decals.yaml
 - `ludion docs drop-shadow` — the projected contact shadow that draws after every decal.
 - `ludion docs materials` — the map block and sRGB/linear roles.
 - `ludion docs ground-telegraphs` — the flat marker that draws on top of a decal.
+- `ludion docs surface-ribbons` — a mark laid along a moving entity's path.

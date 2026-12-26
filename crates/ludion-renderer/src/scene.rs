@@ -2349,6 +2349,8 @@ pub struct RenderScene {
     /// lowest id draws last and wins. Empty for a scene that authors none, which leaves the frame
     /// byte-identical.
     pub decals: Vec<DecalInstance>,
+    /// The ribbon chunks painted on the surfaces, in list order, under the lit decals.
+    pub surface_ribbons: Vec<crate::SurfaceRibbonInstance>,
     /// World-space debug lines from the categories the host enabled; empty by default.
     pub debug_lines: Vec<DebugSegment>,
     /// A full-screen debug view that replaces the finished picture, when the host asked for one and
@@ -2513,6 +2515,7 @@ impl RenderScene {
             silhouettes: Silhouettes::default(),
             drop_shadows: Vec::new(),
             decals: Vec::new(),
+            surface_ribbons: Vec::new(),
             debug_lines: Vec::new(),
             debug_view: None,
             particles: Vec::new(),

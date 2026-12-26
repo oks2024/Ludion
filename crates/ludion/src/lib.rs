@@ -107,6 +107,7 @@ pub mod math;
 pub mod prelude;
 #[cfg(feature = "window")]
 mod present;
+pub mod surface_ribbon;
 pub mod target_assist;
 pub mod touch;
 pub mod trail;

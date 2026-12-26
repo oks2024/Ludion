@@ -1,0 +1,183 @@
+# Feature: surface ribbons - two long-lived marks laid along the ground behind a body circling a
+# sloped, speckled, wet slab (`ludion docs surface-ribbons`). The body rides
+# `paths/surface-ribbon.path.yaml`; `contact-left` and `contact-right` are its children and carry one
+# `SurfaceRibbon` each, whose `strength` and `normal` the golden test's builder writes every tick.
+# A low sun throws the box's shadow across the path, and the lamp beyond it glints on the marks.
+# `SurfaceRibbon` is opt-in: this scene validates only against a registry that ran
+# `ludion::surface_ribbon::register`.
+format: 1
+name: surface-ribbon - two marks laid behind a circling body
+seed: 1
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 11.0
+          - 19.0
+        rotation:
+          - -30.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 50.0
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.08
+          - 0.12
+          - 0.22
+        sky_horizon:
+          - 0.3
+          - 0.24
+          - 0.22
+        sky_ground:
+          - 0.05
+          - 0.05
+          - 0.05
+        ibl_intensity: 0.6
+      PostProcess:
+        tonemap: aces
+  - name: sun
+    components:
+      Transform: {}
+      DirectionalLight:
+        direction:
+          - -0.8
+          - -0.45
+          - -0.35
+        color:
+          - 1.0
+          - 0.82
+          - 0.62
+        intensity: 1.0
+  - name: lamp
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 2.4
+          - -13.0
+      PointLight:
+        color:
+          - 1.0
+          - 0.72
+          - 0.4
+        intensity: 9.0
+        range: 24.0
+  - name: ground
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - -0.5
+          - 0.0
+        rotation:
+          - 0.0
+          - 0.0
+          - 4.0
+        scale:
+          - 0.5
+          - 0.5
+          - 0.5
+      Mesh:
+        shape:
+          voxel: voxels/ribbon-ground.voxel.yaml
+  - name: box
+    components:
+      Transform:
+        translation:
+          - 12.5
+          - 2.37
+          - -1.0
+        rotation:
+          - 0.0
+          - 0.0
+          - 4.0
+        scale:
+          - 1.5
+          - 3.0
+          - 2.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.18
+          - 0.12
+          - 1.0
+        roughness: 0.8
+  - name: body
+    components:
+      Transform: {}
+      PathFollower:
+        path: paths/surface-ribbon.path.yaml
+        speed: 12.0
+        orient: yaw
+  - name: hull
+    components:
+      Parent:
+        index: 6
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.55
+          - 0.0
+        scale:
+          - 1.4
+          - 0.4
+          - 2.2
+      Mesh:
+        shape: cube
+        color:
+          - 0.1
+          - 0.35
+          - 0.7
+          - 1.0
+        roughness: 0.35
+  - name: contact-left
+    components:
+      Parent:
+        index: 6
+        generation: 0
+      Transform:
+        translation:
+          - -0.6
+          - 0.0
+          - 0.8
+      SurfaceRibbon:
+        color:
+          - 0.012
+          - 0.012
+          - 0.014
+          - 0.9
+        roughness: 0.18
+  - name: contact-right
+    components:
+      Parent:
+        index: 6
+        generation: 0
+      Transform:
+        translation:
+          - 0.6
+          - 0.0
+          - 0.8
+      SurfaceRibbon:
+        color:
+          - 0.012
+          - 0.012
+          - 0.014
+          - 0.9
+        roughness: 0.18
+  - name: weather
+    presentation: true
+    components:
+      Rain:
+        density: 0.001
+        splashes: 0.0
+        ripples: 0.0
+        wetness: 0.55

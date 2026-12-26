@@ -197,6 +197,7 @@ mod snapshot;
 mod sprite_sheet;
 mod static_check;
 mod static_scene;
+pub mod surface_ribbon;
 pub mod sweep;
 pub mod target_assist;
 mod terrain;

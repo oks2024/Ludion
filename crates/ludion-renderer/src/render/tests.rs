@@ -43,6 +43,7 @@ mod sky_bodies;
 mod ssr_origin;
 mod stars;
 mod static_batch;
+mod surface_ribbon;
 mod terrain;
 mod textured_particles;
 mod transparent_dof;
@@ -1422,6 +1423,7 @@ fn needs_gpu_a_frame_uploads_only_what_the_last_frame_lacked() {
             textures: now.textures - last.textures,
             mesh_maps: now.mesh_maps - last.mesh_maps,
             mesh_assets: now.mesh_assets - last.mesh_assets,
+            ribbon_chunks: now.ribbon_chunks - last.ribbon_chunks,
         };
         last = now;
         moved
@@ -1432,6 +1434,7 @@ fn needs_gpu_a_frame_uploads_only_what_the_last_frame_lacked() {
         textures,
         mesh_maps,
         mesh_assets,
+        ribbon_chunks: 0,
     };
     assert_eq!(delta(&a), expect(2, 1, 2), "first frame uploads everything");
     assert_eq!(

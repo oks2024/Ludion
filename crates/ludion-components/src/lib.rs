@@ -74,6 +74,7 @@ pub mod render_view;
 pub mod screen_effect;
 pub mod sky_body;
 pub mod subtitle;
+pub mod surface_ribbon;
 pub mod target_assist;
 pub mod trail;
 pub mod tween;
@@ -148,6 +149,7 @@ pub use screen_effect::{
 };
 pub use sky_body::{SkyBody, SkyBodyRim, SkyBodyShading};
 pub use subtitle::{Channel, SubtitleView};
+pub use surface_ribbon::{SurfaceRibbon, register_surface_ribbon_components};
 pub use target_assist::{
     TargetAssist, TargetAssistInput, TargetAssistState, TargetSwitch,
     register_target_assist_components,

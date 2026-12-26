@@ -14458,6 +14458,70 @@
       }
     }
   },
+  "SurfaceRibbon": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "SurfaceRibbon",
+    "description": "A long-lived mark laid on the ground along its entity's path: a tyre track, a scorch line. Put\nit on the moving entity itself, usually a child at the contact.\n\n```yaml\n# Every field is optional; these are the defaults (`roughness` has none).\nSurfaceRibbon:\n  width: 0.25       # metres\n  color:            # linear RGBA; alpha is the most the mark covers\n    - 0.02\n    - 0.02\n    - 0.02\n    - 0.8\n  roughness: 0.3    # absent keeps the receiver's\n  strength: 1.0     # [0, 1], stored with each point; 0 lifts the pen\n  normal:           # world space, stored with each point\n    - 0.0\n    - 1.0\n    - 0.0\n  min_distance: 0.3 # metres between kept points\n  max_length: 5000.0\n```\n\n`width`, `color` and `roughness` style the whole ribbon and are read when it is drawn: writing\none restyles all its marks, so two looks need two ribbons. `strength` and `normal` are stored\npoint by point as the game writes them; the engine casts no ray, and a zero or non-finite\n`normal` falls back to the last good one. Past `max_length` the oldest stretch of the mark is\ndropped without a fade.\n\nDrawn only: the history is no `WorldHash` term and is never snapshotted, so the marks are gone\nafter a scene load or `engine.restore`.",
+    "type": "object",
+    "properties": {
+      "width": {
+        "description": "The mark's width in metres, above 0 (default `0.25`).",
+        "type": "number",
+        "format": "float",
+        "exclusiveMinimum": 0.0
+      },
+      "color": {
+        "description": "Linear RGBA (default `[0.02, 0.02, 0.02, 0.8]`); alpha, at most 1, is the most the mark\ncovers.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4
+      },
+      "roughness": {
+        "description": "The painted roughness in `[0, 1]`: lower is glossier, higher duller (default none, the\nreceiver's).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "strength": {
+        "description": "The opacity of the point being laid, `[0, 1]` (default `1`); `0` ends the stretch.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "normal": {
+        "description": "The surface's world-space normal under the point being laid (default `+Y`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
+      },
+      "min_distance": {
+        "description": "The least distance in metres between kept points, above 0 (default `0.3`).",
+        "type": "number",
+        "format": "float",
+        "exclusiveMinimum": 0.0
+      },
+      "max_length": {
+        "description": "The mark's length in metres of path, above 0 (default `5000`): at least `max_length` is\nkept, and up to 64 points more.",
+        "type": "number",
+        "format": "float",
+        "exclusiveMinimum": 0.0
+      }
+    },
+    "additionalProperties": false
+  },
   "SurfaceTag": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "SurfaceTag",
