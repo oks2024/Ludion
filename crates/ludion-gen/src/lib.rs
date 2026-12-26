@@ -38,7 +38,7 @@
 //! | `L1169` | [`run`](mod@run) | a job failed on the server, is lost, or finished and wrote no file |
 //! | `L1170` | [`client`], [`run`](mod@run) | the follow outlived its budget, or a fetch found a job still queued; `gen status` / `gen fetch` recover |
 //! | `L1171` | [`workflow`], [`sheet`] | no output node (or only a preview), both kinds in one graph, or a sheet of a mesh run or a run with no candidate |
-//! | `L1172` | [`accept`](mod@accept) | an accept was refused: a failed or unfinished run, an index outside it, a destination that exists, a `run.json` or candidate that leads out of its folder, or an old report that cannot be re-read faithfully |
+//! | `L1172` | [`accept`](mod@accept) | an accept was refused: a failed or unfinished run, an index outside it, a destination that exists, a `run.json` or candidate that leads out of its folder, or a `run.json` without a readable prompt snapshot |
 //! | `L1217` | [`workflow`] | an `images:` entry no `inputs:` override binds |
 //! | `L1266` | [`run`](mod@run) | a warning: `count` above 1 and no seed input takes the run's seed, so the candidates are identical |
 //!

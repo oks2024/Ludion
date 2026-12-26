@@ -65,11 +65,8 @@ origin:
 Provenance is built from `run.json` alone: the recipe is **not** read at accept time, so editing,
 renaming or deleting it afterwards changes nothing an accept of that run records. `date` is the run's
 date (`started`), not the day of the accept. `recipe_hash` is the recipe file's content hash as the
-run read it; it is omitted from blocks accepted before it existed. A `run.json` written before the
-`prompt`/`inputs` snapshot re-reads its recipe, but only while the recipe's and workflow's hashes
-still equal the report's; otherwise the accept is `L1172` naming both hashes — restore the file, or
-run the recipe again and accept from the new run. A run older than the `images` record has it
-rebuilt from the copies in the run folder's `inputs/`.
+run read it; it is omitted from blocks accepted before it existed. A `run.json` without the
+`prompt`/`inputs` snapshot is `L1172`: run the recipe again and accept from the new run.
 
 `prompt` is the text of the encoders whose output reaches a `positive` input, following links
 upstream (through `FluxGuidance`, `ConditioningCombine`, `ControlNetApplyAdvanced`; never through an

@@ -30,7 +30,6 @@
 //! travel into the block, which is the only field of an image-to-mesh asset's origin that names its
 //! source image.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ludion_core::atomic::{create_new_atomic, temp_sibling};
@@ -39,9 +38,8 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_ecs::Registry;
 use ludion_scene::{Origin, OriginImage};
 
-use crate::recipe::{self, normalize};
 use crate::run::{self, RunOutput, RunReport, STATUS_FAILED, STATUS_OK, STATUS_PARTIAL};
-use crate::workflow::{self, OutputKind};
+use crate::workflow::OutputKind;
 
 /// The suffix an accepted image's provenance sidecar takes, appended to the whole filename so the
 /// two sort together and neither can be mistaken for the other's stem.
@@ -103,9 +101,9 @@ pub struct AcceptedMeshDocument {
 /// # Errors
 /// [`code::GENERATION_ACCEPT_REFUSED`] for every refusal: no readable `run.json`, a run that is not
 /// finalized, an index outside the run, a missing candidate file, a destination that already
-/// exists, or a run predating the prompt snapshot whose recipe no longer resolves or whose recipe or
-/// workflow hash has changed since. `L1102` for a candidate that is not a decodable
-/// PNG, and the importer's own `L1201`/`L1202`/`L1203`/`L1111` for a `.glb` it will not read.
+/// exists, or a `run.json` with no prompt snapshot or an unreadable one. `L1102` for a candidate
+/// that is not a decodable PNG, and the importer's own `L1201`/`L1202`/`L1203`/`L1111` for a `.glb`
+/// it will not read.
 pub fn accept(
     run_dir: &Path,
     index: u32,
@@ -417,31 +415,28 @@ fn candidate(report: &RunReport, index: u32) -> Result<&RunOutput, Vec<Diagnosti
 
 /// The provenance block an accepted candidate carries, read from `run.json` alone.
 ///
-/// A report written by this version holds the prompt and the `inputs:` snapshot as the run read
-/// them, so editing, renaming or deleting the recipe afterwards changes nothing recorded here. A
-/// report written before the snapshot existed re-resolves the recipe, which is only the prompt that
-/// ran when the recipe's and workflow's hashes still match the report's; a drift is refused.
+/// The report holds the prompt and the `inputs:` snapshot as the run read them, so editing,
+/// renaming or deleting the recipe afterwards changes nothing recorded here. A report lacking either
+/// is refused.
 fn provenance(report: &RunReport, output: &RunOutput) -> Result<Origin, Vec<Diagnostic>> {
-    let (prompt, inputs, checkpoints, images) = match (&report.prompt, &report.inputs) {
-        (Some(prompt), Some(inputs)) => {
-            let inputs = run::inputs_from_json(inputs).map_err(|cause| {
-                vec![
-                    refused(format!(
-                        "run `{}`'s `run.json` has an unreadable inputs snapshot: {cause}",
-                        report.run_id
-                    ))
-                    .with_help("run the recipe again; the new run records a fresh snapshot"),
-                ]
-            })?;
-            (
-                prompt.clone(),
-                inputs,
-                report.checkpoints.clone(),
-                recorded_images(report),
-            )
-        }
-        _ => reread_recipe(report)?,
+    let (Some(prompt), Some(inputs)) = (&report.prompt, &report.inputs) else {
+        return Err(vec![
+            refused(format!(
+                "run `{}`'s `run.json` holds no snapshot of its prompt and inputs",
+                report.run_id
+            ))
+            .with_help("run the recipe again; the new run records its own prompt"),
+        ]);
     };
+    let inputs = run::inputs_from_json(inputs).map_err(|cause| {
+        vec![
+            refused(format!(
+                "run `{}`'s `run.json` has an unreadable inputs snapshot: {cause}",
+                report.run_id
+            ))
+            .with_help("run the recipe again; the new run records a fresh snapshot"),
+        ]
+    })?;
 
     Ok(Origin {
         tool: "comfyui".to_string(),
@@ -458,15 +453,12 @@ fn provenance(report: &RunReport, output: &RunOutput) -> Result<Origin, Vec<Diag
         seed: output.seed,
         workflow: report.workflow.clone(),
         workflow_hash: report.workflow_hash.clone(),
-        checkpoints,
-        images,
-        prompt,
+        checkpoints: report.checkpoints.clone(),
+        images: recorded_images(report),
+        prompt: prompt.clone(),
         inputs,
     })
 }
-
-/// What `reread_recipe` returns: the prompt, inputs, checkpoints and images.
-type Rereads = (String, run::InputTable, Vec<String>, Vec<OriginImage>);
 
 /// The images a report recorded, as provenance spells them.
 fn recorded_images(report: &RunReport) -> Vec<OriginImage> {
@@ -477,151 +469,6 @@ fn recorded_images(report: &RunReport) -> Vec<OriginImage> {
             name: image.name.clone(),
             path: image.path.clone(),
             hash: image.hash.clone(),
-        })
-        .collect()
-}
-
-/// The prompt, inputs, checkpoints and images of a report that predates the snapshot, re-read from
-/// the recipe — but only when the recipe and workflow are the bytes the run recorded.
-fn reread_recipe(report: &RunReport) -> Result<Rereads, Vec<Diagnostic>> {
-    let root = recipe::project_root(&report.dir);
-    let recipe_path = normalize(&root.join(&report.recipe));
-    // A missing recipe is left to `resolve`, which says so.
-    if recipe::relative_to(&root, &recipe_path).is_none()
-        || matches!(recipe::real_path_within(&root, &recipe_path), Ok(None))
-    {
-        return Err(vec![
-            refused(format!(
-                "run `{}`'s `run.json` names the recipe `{}`, which is outside the project",
-                report.run_id, report.recipe
-            ))
-            .with_help("run the recipe again and accept from the new run"),
-        ]);
-    }
-    let resolved = recipe::resolve(&recipe_path).map_err(|causes| {
-        vec![
-            refused(format!(
-                "run `{}` predates the prompt snapshot, so its prompt must be re-read from the \
-                 recipe `{}`, which no longer resolves: {}",
-                report.run_id,
-                report.recipe,
-                causes
-                    .iter()
-                    .map(|cause| cause.message.clone())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ))
-            .with_help(
-                "restore the recipe and its workflow, or run the recipe again and accept from the \
-                 new run, which records its own prompt",
-            ),
-        ]
-    })?;
-
-    if resolved.recipe_hash != report.recipe_hash || resolved.workflow_hash != report.workflow_hash
-    {
-        return Err(vec![
-            refused(format!(
-                "run `{}` predates the prompt snapshot, and `{}` or `{}` has changed since it ran \
-                 (recipe hash {} then, {} now; workflow hash {} then, {} now), so the prompt it \
-                 would record is not the one that ran",
-                report.run_id,
-                report.recipe,
-                report.workflow,
-                report.recipe_hash,
-                resolved.recipe_hash,
-                report.workflow_hash,
-                resolved.workflow_hash,
-            ))
-            .with_help(
-                "restore the file to the hash the run recorded, or run the recipe again and \
-                 accept from the new run, which records its own prompt",
-            ),
-        ]);
-    }
-
-    // An image override feeds only a `LoadImage`, which neither the prompt nor the checkpoints read.
-    let placeholders: BTreeMap<String, String> = resolved
-        .doc
-        .images
-        .iter()
-        .map(|(name, _)| (name.clone(), name.clone()))
-        .collect();
-    let graph =
-        workflow::apply(&resolved.graph, &resolved.doc, &placeholders).map_err(|causes| {
-            vec![refused(format!(
-            "run `{}` predates the prompt snapshot, and its recipe's overrides no longer apply: {}",
-            report.run_id,
-            causes
-                .iter()
-                .map(|cause| cause.message.clone())
-                .collect::<Vec<_>>()
-                .join("; ")
-        ))
-        .with_help(
-            "restore the recipe and its workflow, or run the recipe again and accept from the \
-             new run, which records its own prompt",
-        )]
-        })?;
-    let images = if report.images.is_empty() {
-        legacy_images(report, &root, &resolved)?
-    } else {
-        recorded_images(report)
-    };
-    Ok((
-        run::prompt_text(&graph),
-        resolved.doc.inputs.clone(),
-        run::checkpoints(&graph),
-        images,
-    ))
-}
-
-/// The images of a report that predates the `images` record, rebuilt from the run folder's
-/// `inputs/` copies. This reads the legacy layout, where a run copied each upload into `inputs/`
-/// under its bare file name; a report written since records its images itself and never gets here.
-fn legacy_images(
-    report: &RunReport,
-    root: &Path,
-    resolved: &recipe::Resolved,
-) -> Result<Vec<OriginImage>, Vec<Diagnostic>> {
-    resolved
-        .images
-        .iter()
-        .zip(&resolved.image_real_paths)
-        .map(|((name, path), image)| {
-            let file = path
-                .file_name()
-                .map(|file| file.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let help = "run the recipe again and accept from the new run, which records its images";
-            let bytes = std::fs::read(report.dir.join("inputs").join(&file)).map_err(|error| {
-                vec![
-                    refused(format!(
-                        "run `{}` predates the image record, and its copy of the image `{name}` \
-                         (`inputs/{file}`) cannot be read: {error}",
-                        report.run_id
-                    ))
-                    .with_help(help),
-                ]
-            })?;
-            // The run may have fed a `--image` scratch of the same file name instead.
-            if std::fs::read(image).ok().as_deref() != Some(bytes.as_slice()) {
-                return Err(vec![
-                    refused(format!(
-                        "run `{}` predates the image record, and its copy of the image `{name}` \
-                         (`inputs/{file}`) is not the file the recipe declares (`{}`), which is \
-                         missing or differs",
-                        report.run_id,
-                        run::project_relative(root, path)
-                    ))
-                    .with_help(help),
-                ]);
-            }
-            Ok(OriginImage {
-                name: name.clone(),
-                path: run::project_relative(root, path),
-                hash: recipe::content_hash(&bytes),
-            })
         })
         .collect()
 }
@@ -650,6 +497,7 @@ fn write_failed(path: &Path, error: std::io::Error) -> Diagnostic {
 mod tests {
     use super::*;
 
+    use crate::recipe;
     use crate::run::RunOutput;
 
     const WORKFLOW: &str = r#"{
@@ -906,116 +754,6 @@ inputs:
         );
     }
 
-    const IMAGE_WORKFLOW: &str = r#"{
-  "1": {"class_type": "LoadImage", "inputs": {"image": "idol-reference.png"}, "_meta": {"title": "Load Subject"}},
-  "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}, "_meta": {"title": "Save"}}
-}"#;
-
-    const IMAGE_RECIPE: &str = "format: 1
-kind: generation
-name: idol
-workflow: \"../workflows/txt2img.json\"
-seed: 7
-count: 1
-images:
-  subject: ../references/idol-reference.png
-inputs:
-  Load Subject:
-    image:
-      image: subject
-";
-
-    /// The declared reference: a PNG's opening bytes are all `resolve` reads of it.
-    const REFERENCE: &[u8] = b"\x89PNG\r\n\x1a\nreference";
-
-    /// A run from before the `images` record: the recipe declares an image and the run folder holds
-    /// its byte copy under `inputs/`, but `run.json` has no snapshot of the prompt, inputs or images.
-    fn legacy_image_run(name: &str) -> Fixture {
-        let fixture = fixture(name, "ok", "image", 1);
-        let root = &fixture.root;
-        std::fs::write(
-            root.join("generation/workflows/txt2img.json"),
-            IMAGE_WORKFLOW,
-        )
-        .expect("the workflow");
-        std::fs::write(root.join("generation/recipes/idol.gen.yaml"), IMAGE_RECIPE)
-            .expect("the recipe");
-        std::fs::create_dir_all(root.join("generation/references")).expect("the references folder");
-        std::fs::write(
-            root.join("generation/references/idol-reference.png"),
-            REFERENCE,
-        )
-        .expect("the reference");
-        std::fs::create_dir_all(fixture.run_dir.join("inputs")).expect("the inputs folder");
-        std::fs::write(fixture.run_dir.join("inputs/idol-reference.png"), REFERENCE)
-            .expect("the copy");
-
-        let resolved = recipe::resolve(&root.join("generation/recipes/idol.gen.yaml"))
-            .expect("the recipe resolves");
-        let mut report = run::read_report(&fixture.run_dir).expect("the fixture's report reads");
-        report.recipe_hash = resolved.recipe_hash;
-        report.workflow_hash = resolved.workflow_hash;
-        report.prompt = None;
-        report.inputs = None;
-        let mut json = serde_json::to_string_pretty(&report).expect("the report serializes");
-        json.push('\n');
-        std::fs::write(fixture.run_dir.join("run.json"), json).expect("run.json");
-        fixture
-    }
-
-    #[test]
-    fn a_report_without_an_images_record_rebuilds_it_from_the_run_folders_copies() {
-        let fixture = legacy_image_run("legacy-images");
-        let out = fixture.root.join("assets/idol.png");
-
-        let accepted = accept(&fixture.run_dir, 0, &out, &registry(), false)
-            .unwrap_or_else(|d| panic!("the accept succeeds: {:?}", codes(&d)));
-
-        assert_eq!(accepted.origin.images.len(), 1);
-        let image = &accepted.origin.images[0];
-        assert_eq!(image.name, "subject");
-        assert_eq!(image.path, "generation/references/idol-reference.png");
-        assert_eq!(image.hash, recipe::content_hash(REFERENCE));
-    }
-
-    #[test]
-    fn a_report_without_an_images_record_refuses_when_the_copy_is_gone() {
-        let fixture = legacy_image_run("legacy-images-gone");
-        std::fs::remove_file(fixture.run_dir.join("inputs/idol-reference.png")).expect("the copy");
-        let out = fixture.root.join("assets/idol.png");
-
-        let refusal = accept(&fixture.run_dir, 0, &out, &registry(), false)
-            .expect_err("the accept is refused");
-
-        assert_eq!(codes(&refusal), ["L1172"]);
-        assert!(
-            refusal[0].message.contains("`subject`"),
-            "{}",
-            refusal[0].message
-        );
-    }
-
-    #[test]
-    fn a_report_without_an_images_record_refuses_when_the_copy_differs_from_the_declared_file() {
-        let fixture = legacy_image_run("legacy-images-differs");
-        std::fs::write(
-            fixture.run_dir.join("inputs/idol-reference.png"),
-            b"scratch",
-        )
-        .expect("the copy");
-        let out = fixture.root.join("assets/idol.png");
-
-        let refusal = accept(&fixture.run_dir, 0, &out, &registry(), false)
-            .expect_err("the accept is refused");
-
-        assert_eq!(codes(&refusal), ["L1172"]);
-        assert!(
-            refusal[0].message.contains("`subject`"),
-            "{}",
-            refusal[0].message
-        );
-    }
-
     #[test]
     fn a_mesh_accepts_provenance_naming_the_image_it_was_made_from() {
         let fixture = fixture("mesh-images", "ok", "mesh", 1);
@@ -1114,57 +852,43 @@ inputs:
     }
 
     #[test]
-    fn an_old_report_with_matching_hashes_re_reads_the_recipe_and_the_graphs_checkpoints() {
-        let fixture = fixture("old-match", "ok", "image", 1);
-        edit_report(&fixture, |report| {
-            report.prompt = None;
-            report.inputs = None;
-            report.checkpoints = vec!["written-by-the-old-rule".to_string()];
-            report.recipe_hash = recipe::content_hash(RECIPE.as_bytes());
-            report.workflow_hash = recipe::content_hash(WORKFLOW.as_bytes());
-        });
-        let accepted = accept(
-            &fixture.run_dir,
-            0,
-            &fixture.root.join("assets/idol.png"),
-            &registry(),
-            false,
-        )
-        .unwrap_or_else(|d| panic!("the accept succeeds: {:?}", codes(&d)));
-        assert_eq!(
-            accepted.origin.prompt,
-            "a weathered stone idol on a low plinth"
-        );
-        assert_eq!(
-            accepted.origin.checkpoints,
-            vec!["flux2-klein-4b.safetensors"]
-        );
-    }
+    fn a_report_without_a_snapshot_is_l1172_and_writes_nothing() {
+        for (name, drop_prompt, drop_inputs) in [
+            ("no-prompt", true, false),
+            ("no-inputs", false, true),
+            ("no-snapshot", true, true),
+        ] {
+            let fixture = fixture(name, "ok", "image", 1);
+            edit_report(&fixture, |report| {
+                if drop_prompt {
+                    report.prompt = None;
+                }
+                if drop_inputs {
+                    report.inputs = None;
+                }
+                // The recipe and workflow on disk are still the ones the report names.
+                report.recipe_hash = recipe::content_hash(RECIPE.as_bytes());
+                report.workflow_hash = recipe::content_hash(WORKFLOW.as_bytes());
+            });
+            let out = fixture.root.join("assets/idol.png");
 
-    #[test]
-    fn an_old_report_whose_recipe_hash_drifted_is_l1172_naming_both_hashes() {
-        let fixture = fixture("old-drift", "ok", "image", 1);
-        edit_report(&fixture, |report| {
-            report.prompt = None;
-            report.inputs = None;
-            report.recipe_hash = "0000000012345678".to_string();
-            report.workflow_hash = recipe::content_hash(WORKFLOW.as_bytes());
-        });
-        let diagnostics = accept(
-            &fixture.run_dir,
-            0,
-            &fixture.root.join("assets/idol.png"),
-            &registry(),
-            false,
-        )
-        .expect_err("a drifted recipe is refused");
-        assert_eq!(codes(&diagnostics), vec!["L1172"]);
-        let message = &diagnostics[0].message;
-        assert!(message.contains("0000000012345678"), "{message}");
-        assert!(
-            message.contains(&recipe::content_hash(RECIPE.as_bytes())),
-            "{message}"
-        );
+            let diagnostics = accept(&fixture.run_dir, 0, &out, &registry(), false)
+                .expect_err("a report without a snapshot is refused");
+
+            assert_eq!(codes(&diagnostics), vec!["L1172"], "{name}");
+            let message = &diagnostics[0].message;
+            assert!(message.contains("20260918T101112Z-1a2b3c4d"), "{message}");
+            assert!(
+                message.contains("no snapshot of its prompt and inputs"),
+                "{message}"
+            );
+            assert_eq!(
+                diagnostics[0].help.as_deref(),
+                Some("run the recipe again; the new run records its own prompt")
+            );
+            assert!(!out.exists(), "a refused accept writes nothing");
+            assert!(!with_suffix(&out, ORIGIN_SUFFIX).exists());
+        }
     }
 
     #[test]

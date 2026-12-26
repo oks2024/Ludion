@@ -274,11 +274,11 @@ pub struct RunReport {
     #[serde(default)]
     pub images: Vec<RunImage>,
     /// The prompt text the submitted graph carried ([`prompt_text`]); what `gen accept` records.
-    /// `None` only in a report written before the snapshot existed.
+    /// A report without it still parses, and `gen accept` refuses it.
     #[serde(default)]
     pub prompt: Option<String>,
     /// The recipe's `inputs:` as the run read them ([`inputs_to_json`]); what `gen accept` records.
-    /// `None` only in a report written before the snapshot existed.
+    /// A report without it still parses, and `gen accept` refuses it.
     #[serde(default)]
     pub inputs: Option<serde_json::Value>,
     /// The job ids, in submit order.

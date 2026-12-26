@@ -107,7 +107,7 @@ the `origin` block and its fields: `ludion docs generation-accept`.
 | `L1169` | A job failed on the server, is lost, or finished and wrote no file (`empty`); one per job, naming the node, its class and the server's message. |
 | `L1170` | The follow outlived `--timeout`, or a fetch found a job queued; names the job ids and the `gen status`/`gen fetch` recovery. |
 | `L1171` | No output node (or only a preview), both kinds in one graph, or a contact sheet asked of a mesh run or a run with no candidate. |
-| `L1172` | Accept refused: a failed or unfinalized run, an index outside it, a missing candidate, a destination that already exists — a file for an image, a directory already holding anything for a mesh — or an older run that cannot be re-read faithfully: recipe or workflow changed (both hashes named), or its image copy is missing or not the declared file. |
+| `L1172` | Accept refused: a failed or unfinalized run, an index outside it, a missing candidate, a destination that already exists — a file for an image, a directory already holding anything for a mesh — or a `run.json` without the prompt snapshot (run the recipe again). |
 | `L1391` | `gen fetch` / `gen status` found a `submitted` run whose jobs the server does not know at all (every one lost, usually a wrong `--url`), or whose submit was interrupted before any job was accepted. The run stays `submitted`. |
 | `L1266` | A warning: `count` is above 1 but no seed input takes the run's seed (every seed input is pinned by the recipe, or fed by a link), so every job submits the same graph. Drop the pin, expose a literal `seed`, or use `--count 1`. |
 

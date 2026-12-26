@@ -2039,31 +2039,6 @@ fn a_candidate_linking_out_of_the_run_folder_is_refused() {
     );
 }
 
-#[test]
-fn a_report_naming_a_recipe_outside_the_project_is_not_reread() {
-    let dir_outside = outside("report-recipe");
-    let climb = format!(
-        "../{}/secret.txt",
-        dir_outside.file_name().unwrap().to_string_lossy()
-    );
-    let (_mock, project, dir) = edited_run("report-recipe", |json| {
-        json["recipe"] = climb.into();
-        json["prompt"] = Value::Null;
-    });
-    let diagnostics = accept_first(&project, &dir);
-    assert_eq!(
-        codes(&diagnostics),
-        vec!["L1172"],
-        "{}",
-        joined(&diagnostics)
-    );
-    assert!(
-        joined(&diagnostics).contains("outside the project"),
-        "{}",
-        joined(&diagnostics)
-    );
-}
-
 // --- The manual lane ------------------------------------------------------------------------
 
 /// The live smoke: run it by hand against a real ComfyUI, never in CI (no GPU there, and a

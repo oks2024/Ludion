@@ -33,9 +33,8 @@ reads, and `path` is project-relative or — for a scratch override outside the 
 name, never an absolute one. `accept` copies the three fields straight into `Origin::images`, which
 is the only thing an image-to-mesh asset's provenance has to say what it was made *from*. After
 `images` the report carries `prompt` and `inputs` (`Option`s, `#[serde(default)]`): the snapshot
-`provenance` builds the `Origin` from, so accept reads no recipe for a new run. A report without the
-snapshot re-resolves the recipe only when `recipe_hash` and `workflow_hash` still match, else `L1172`;
-an empty `images` there is rebuilt from the run folder's `inputs/` copies (`legacy_images`).
+`provenance` builds the `Origin` from, so accept reads no recipe. A report without the snapshot is
+`L1172`: the recipe has to be run again.
 `inputs_to_json`/`inputs_from_json` are the one converter between the recipe's input table and JSON
 (the CLI's `--json` output uses them too).
 

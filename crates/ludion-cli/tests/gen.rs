@@ -1474,55 +1474,6 @@ fn run_records_project_relative_paths_for_a_dot_slash_recipe() {
 }
 
 #[test]
-fn accept_of_a_legacy_report_through_dot_slash_records_the_declared_image_path() {
-    let mock = Mock::start(MockConfig::default());
-    let root = mock_image_project("spell-legacy");
-    let output = ludion_in(
-        &root,
-        &[
-            "gen",
-            "run",
-            "./generation/recipes/idol.gen.yaml",
-            "--url",
-            &mock.url,
-            "--json",
-        ],
-    );
-    let run = one_object(&output);
-    // A printed `dir` is relative to the cwd the verb ran in.
-    let dir = root.join(dir_of(&run));
-    let report_path = dir.join("run.json");
-    let mut report: Value =
-        serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
-    report["prompt"] = Value::Null;
-    report["inputs"] = Value::Null;
-    report["images"] = serde_json::json!([]);
-    std::fs::write(&report_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
-    std::fs::create_dir_all(dir.join("inputs")).unwrap();
-    std::fs::copy(fixture("subject.png"), dir.join("inputs/subject.png")).unwrap();
-
-    let run_dir = format!("./{}", dir_of(&run).trim_start_matches("./"));
-    let output = ludion_in(
-        &root,
-        &[
-            "gen",
-            "accept",
-            &run_dir,
-            "0",
-            "--out",
-            "assets/idol.png",
-            "--json",
-        ],
-    );
-    let value = one_object(&output);
-    assert!(output.status.success(), "{value:#}");
-    assert_eq!(
-        value["origin"]["images"][0]["path"],
-        "generation/references/subject.png"
-    );
-}
-
-#[test]
 fn status_of_a_finalized_run_asks_the_server_nothing() {
     let fixture = build_run("status-finalized", 1);
     let dir = fixture.run_dir.to_str().unwrap().to_string();

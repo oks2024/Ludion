@@ -1221,10 +1221,8 @@ pub mod code {
 
     /// `L1172` — an accept was refused: a candidate index out of range, a destination that already
     /// exists (a file for an image, a directory holding anything for a mesh import), a missing or
-    /// incomplete run folder, a run that failed or is not finalized, an older report that cannot
-    /// be re-read faithfully (recipe or workflow drifted, recipe unresolvable, overrides no longer
-    /// apply, unreadable inputs snapshot, a missing or mismatched `inputs/` image copy). Raised by
-    /// the generation client.
+    /// incomplete run folder, a run that failed or is not finalized, a `run.json` without the
+    /// `prompt`/`inputs` snapshot or with an unreadable one. Raised by the generation client.
     pub const GENERATION_ACCEPT_REFUSED: DiagnosticCode = DiagnosticCode::new("L1172");
 
     /// `L1173` — a `kind: mesh-edit` document's structure is wrong: a missing or wrong-typed key, a
@@ -7648,10 +7646,8 @@ This code covers:
     half-fetched one is a normal state, not corruption;
   - a run that has no candidate: it failed (every job failed or was lost) or is not finalized yet
     (`gen fetch` it first);
-  - a report from before the prompt snapshot or the image record whose prompt must be re-read from
-    the recipe, when the recipe or workflow hash has drifted, the recipe no longer resolves, its
-    overrides no longer apply, or the run folder's `inputs/` copy of an image is missing or is not
-    the file the recipe declares; and a report whose inputs snapshot cannot be read.
+  - a `run.json` without the `prompt`/`inputs` snapshot, or with an unreadable one; run the recipe
+    again.
 
 The message names the index and the run, or the exact destination path.
 
