@@ -35,17 +35,20 @@ allowed to change is the protocol-evolution policy: `ludion devdocs protocol-evo
 
 A browser page served from another origin is refused at the upgrade with HTTP 403 and `L3039`; native
 clients (CLI, MCP, Node, your own probe) send no `Origin` header and connect as above. `scene.load`,
-`scene.save` and `scene.check` take a path relative to the content root; an absolute, drive-prefixed
-or `..` path is `L3040`. `scene.save` refuses a world or destination bearing `generated_from:` (`L1267`; edit the
-map and regenerate) and a destination that is a `kind:` document (`L3059`). It also refuses a
+`scene.save` and `scene.check` take a path relative to the content root; an absolute, drive-prefixed or
+`..` path is `L3040`. `scene.save` refuses a world or destination bearing `generated_from:` (`L1267`;
+edit the map and regenerate) and a destination that is a `kind:` document (`L3059`). It also refuses a
 destination whose text differs from what this session loaded or last saved there (`L3058`: `scene.load`
-it, or pass `force: true`, which skips that check). Once the record of a `base:` is lost (a restore,
-a checkpoint of another scene, a restart), an unforced save that would flatten a derived scene or
-replace a base is `L3060`, and one that cannot read a file of the chain is `L1015`; `force` skips
-both, never the refusal to write onto the current scene's base (`L1852`). It returns the checker's
-findings over what it wrote in `diagnostics`; they never block the write. `engine.restore` forgets the current scene path,
-so a later restart's `scene.changed` names none. `scene.check` runs everything `ludion check-scene`
-does, and returns warnings beside `valid: true`.
+it, or pass `force: true`, which skips that check). When the record of a `base:` cannot be rebuilt (a
+restored world whose base changed since, or that names no scene), an unforced save that would flatten a
+derived scene or replace a base is `L3060`, and one that cannot read a file of the chain is `L1015`;
+`force` skips both, never the refusal to write onto the current scene's base (`L1852`). It returns the
+checker's findings over what it wrote in `diagnostics`; they never block the write. `engine.restore`
+forgets the current scene path, so a later restart's `scene.changed` names none, except for a recording's
+keyframe, which names it. An `engine.snapshot` of a based scene also remembers that scene's name and
+whether it held unsaved own edits (`base_scene`, `base_unedited`); an older build reports these fields as
+unknown and restores. `scene.check` runs everything `ludion check-scene` does, and returns warnings
+beside `valid: true`.
 
 **2. Request / response envelope.** After the handshake, every call is a `Request` and every reply a
 `Response`, correlated by a client-chosen `id`:

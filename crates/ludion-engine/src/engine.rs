@@ -319,6 +319,9 @@ pub struct Engine {
     /// `scene.save`'s conflict base. Outside the world, the snapshot and `WorldHash`; a dev restart
     /// carries it in the scene-session sidecar.
     scene_bases: BTreeMap<PathBuf, String>,
+    /// Every scene text as at its last load, which a save leaves alone: a restored world can still
+    /// be the one that load made.
+    scene_loads: BTreeMap<PathBuf, String>,
     /// The [`base_key`]s this process wrote a world without a base record to by a forced save: full
     /// copies, which it may save over again. Neither the sidecar nor a snapshot carries them.
     full_copies: BTreeSet<PathBuf>,
@@ -326,6 +329,15 @@ pub struct Engine {
     /// [`Engine::base_provenance`] only while it still matches the session's scene text. Outside
     /// the world, the snapshot and every recording.
     base_provenance: Option<crate::base_provenance::BaseProvenance>,
+    /// A restore no command asked for left [`rebuild_base_record`](Engine::rebuild_base_record) to
+    /// run before the next command, so a game that runs none pays nothing.
+    base_record_due: bool,
+    /// The own-edits mark ([`base_unedited_mark`](Engine::base_unedited_mark)) of the restored
+    /// world, kept for a record rebuilt after the restore. `None` means edits are assumed.
+    restored_base_mark: Option<String>,
+    /// The scene a restored snapshot or checkpoint slot named as its record's, as it holds it.
+    /// It names a scene and says nothing about edits.
+    restored_base_scene: Option<serde_json::Value>,
     /// The project-root-relative path the current world was loaded or switched from; `None` before
     /// the first load or switch, and after `engine.restore` or `load_inline_scene` (the world no
     /// longer comes from a file). What a restart's `scene.changed` names.
@@ -1053,8 +1065,12 @@ impl Engine {
             scene_name: None,
             project_root,
             scene_bases: BTreeMap::new(),
+            scene_loads: BTreeMap::new(),
             full_copies: BTreeSet::new(),
             base_provenance: None,
+            base_record_due: false,
+            restored_base_mark: None,
+            restored_base_scene: None,
             current_scene_path: None,
             scene_from_save: false,
             scene_session_file: None,
@@ -3902,6 +3918,8 @@ impl Engine {
                 .filter(|path| ludion_core::paths::content_refusal(path).is_none()),
         );
         self.scene_from_save = true;
+        self.restore_base_mark(None, None);
+        self.defer_base_record();
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::Restore,
             path: None,
@@ -4435,6 +4453,8 @@ impl Engine {
                 }
                 loaded
             });
+        // The text the session holds loads the same world again, so it keeps its record.
+        let record = self.record_state();
         if !fresh && let Err(errors) = self.load_scene_carrying_profile(text, "") {
             let detail = errors
                 .first()
@@ -4444,6 +4464,9 @@ impl Engine {
                 "the run was not restarted",
             );
             return;
+        }
+        if !fresh {
+            self.put_record_state(record);
         }
         self.current_scene_path.clone_from(&host_state.0);
         self.scene_from_save = from_save && !fresh;
@@ -4795,6 +4818,7 @@ impl Engine {
             fallback_path: self.current_scene_path.clone(),
             fallback_text: self.current_scene_text(),
             fallback_from_save: self.scene_from_save,
+            fallback_record: self.record_state(),
         };
         // The live input goes on following this machine's devices while the world replays.
         let mut live_input = InputState::default();
@@ -4934,6 +4958,7 @@ impl Engine {
             fallback_path,
             fallback_text,
             fallback_from_save,
+            fallback_record,
         } = playback.saved;
         self.doc_texts = doc_texts;
         self.profile_off_disk = profile_off_disk;
@@ -4987,6 +5012,7 @@ impl Engine {
                 {
                     self.set_current_scene_path(fallback_path);
                     self.scene_from_save = fallback_from_save;
+                    self.put_record_state(fallback_record);
                 } else {
                     // The replayed world is still up: it must not be named after any scene.
                     self.set_current_scene_path(None);
@@ -7486,11 +7512,12 @@ impl Engine {
             frame: stamp.frame,
             scene_hash: stamp.scene_hash.clone(),
             path: stamp.path.clone(),
-            bases: self
-                .scene_bases
-                .iter()
-                .filter_map(|(key, text)| Some((key.to_str()?.to_string(), text.clone())))
-                .collect(),
+            bases: sidecar_texts(self.scene_bases.iter()),
+            loaded: sidecar_texts(
+                self.scene_loads
+                    .iter()
+                    .filter(|(key, text)| self.scene_bases.get(*key) != Some(text)),
+            ),
         };
         // A failed write leaves the old file, which may still match by frame and scene (then it
         // describes the same world) or not (the next boot falls back to unset and says so); failing
@@ -7538,11 +7565,15 @@ impl Engine {
             )));
         }
         self.current_scene_path = doc.path;
-        self.scene_bases = doc
-            .bases
-            .into_iter()
-            .map(|(key, text)| (PathBuf::from(key), text))
-            .collect();
+        let texts = |held: BTreeMap<String, String>| {
+            held.into_iter()
+                .map(|(key, text)| (PathBuf::from(key), text))
+        };
+        // Only the texts a save changed since are listed apart.
+        self.scene_loads = texts(doc.bases.clone()).collect();
+        self.scene_loads.extend(texts(doc.loaded));
+        self.scene_bases = texts(doc.bases).collect();
+        self.rebuild_base_record();
         Ok(())
     }
 
@@ -7580,6 +7611,132 @@ impl Engine {
             return None;
         };
         (ludion_assets::content_hash(document.as_bytes()) == held.document_hash).then_some(held)
+    }
+
+    pub(crate) fn base_record_due(&self) -> bool {
+        self.base_record_due
+    }
+
+    /// Has the next command run [`rebuild_base_record`](Engine::rebuild_base_record).
+    pub(crate) fn defer_base_record(&mut self) {
+        self.base_record_due = true;
+    }
+
+    /// Recovers the record of a restored world, which names its scene or has none: by the session's
+    /// scene path, else by the name a snapshot or a checkpoint slot carried. No other scene is ever
+    /// asked, since one text can be several scenes' (one that adds nothing to its base flattens to
+    /// the base's). A record of another scene is dropped, or a later save would find it.
+    pub(crate) fn rebuild_base_record(&mut self) {
+        self.base_record_due = false;
+        let mut saved_since = false;
+        if self.replaying_scenes() {
+            return;
+        }
+        let Some(SceneRef::Inline { document }) = &self.scene else {
+            return;
+        };
+        let wanted = ludion_assets::content_hash(document.as_bytes());
+        let held = self
+            .base_provenance()
+            .map(|held| base_key(&self.project_root.join(&held.key)));
+        let path = self.current_scene_path.as_deref();
+        let file = path
+            .map(str::to_string)
+            .or_else(|| {
+                let name = self.restored_base_scene.as_ref()?.as_str()?;
+                crate::snapshot::project_path(name)
+            })
+            .map(|scene| base_key(&self.project_root.join(scene)));
+        if file.is_some() && held == file {
+            return;
+        }
+        let found = file.and_then(|file| {
+            if self.scene_bases.contains_key(&file) || self.scene_loads.contains_key(&file) {
+                let (record, by_load) = self.record_of_known(&file, wanted)?;
+                saved_since = by_load;
+                Some(record)
+            } else if path.is_some() {
+                // After a resume the session holds no text for the level it is in.
+                self.record_on_disk(&file, wanted)
+            } else {
+                None
+            }
+        });
+        self.base_provenance = found;
+        self.apply_base_mark();
+        // The file holds what was saved since, which this world does not.
+        if saved_since && let Some(held) = self.base_provenance.as_mut() {
+            held.own_edited = true;
+        }
+    }
+
+    /// The record of the scene at `file` when a text the session knows for it flattens to
+    /// `wanted`: the last saved one, else the one as at its load, which the flag says.
+    fn record_of_known(
+        &self,
+        file: &Path,
+        wanted: u64,
+    ) -> Option<(crate::base_provenance::BaseProvenance, bool)> {
+        let of = |texts: &BTreeMap<PathBuf, String>| self.record_of(file, texts.get(file)?, wanted);
+        of(&self.scene_bases)
+            .map(|record| (record, false))
+            .or_else(|| of(&self.scene_loads).map(|record| (record, true)))
+    }
+
+    /// What the session knows of its world's `base:` record, to carry across a reload of the same
+    /// world.
+    fn record_state(&self) -> RecordState {
+        RecordState {
+            held: self.base_provenance.clone(),
+            due: self.base_record_due,
+            mark: self.restored_base_mark.clone(),
+            scene: self.restored_base_scene.clone(),
+        }
+    }
+
+    fn put_record_state(&mut self, state: RecordState) {
+        self.base_provenance = state.held;
+        self.base_record_due = state.due;
+        self.restored_base_mark = state.mark;
+        self.restored_base_scene = state.scene;
+    }
+
+    /// The record of the scene `text` at `file`, when it flattens to `wanted`. An error means it
+    /// does not; nothing is reported or filed.
+    fn record_of(
+        &self,
+        file: &Path,
+        text: &str,
+        wanted: u64,
+    ) -> Option<crate::base_provenance::BaseProvenance> {
+        if !names_a_base(text) {
+            return None;
+        }
+        let root = &self.project_root;
+        let key = crate::docs::doc_key(root, file)?;
+        let mut reads = self.load_reads();
+        let built = instantiate_named_world(
+            text,
+            &key,
+            &self.registry,
+            root,
+            &mut |path| base_text(false, root, path),
+            &mut |path| reads.resolve(path),
+        )
+        .ok()?;
+        built
+            .provenance
+            .filter(|record| record.document_hash == wanted)
+    }
+
+    /// [`Engine::record_of`] the file as it is on disk, only inside the project.
+    fn record_on_disk(
+        &self,
+        file: &Path,
+        wanted: u64,
+    ) -> Option<crate::base_provenance::BaseProvenance> {
+        crate::docs::doc_key(&self.project_root, file)?;
+        self.record_of(file, &std::fs::read_to_string(file).ok()?, wanted)
     }
 
     /// The scene a reload of `path` must reload: the loaded scene's path when `path` is one of its
@@ -7627,6 +7784,22 @@ impl Engine {
     /// or part) edits an own entity or spawns one.
     fn note_base_edit(&mut self, command: &ludion_protocol::Command) {
         use ludion_protocol::Command;
+        // Which entity is an own one takes the record, so any edit drops a waiting mark.
+        if matches!(
+            command,
+            Command::ComponentSet(_)
+                | Command::ComponentRemove(_)
+                | Command::EntityDestroy(_)
+                | Command::EntityReparent(_)
+                | Command::PrefabRevert(_)
+                | Command::PrefabUnpack(_)
+                | Command::PrefabDespawn(_)
+                | Command::EntitySpawn(_)
+                | Command::PrefabSpawn(_)
+                | Command::MapSpawn(_)
+        ) {
+            self.restored_base_mark = None;
+        }
         let Some(held) = self.base_provenance() else {
             return;
         };
@@ -7654,14 +7827,51 @@ impl Engine {
         }
     }
 
-    /// Assumes unsaved own edits: a restored world differs from the files unless proven otherwise.
-    pub(crate) fn assume_base_edits(&mut self) {
+    /// The hash of the saved text of `key`'s scene, as hex: valid in any process.
+    fn saved_scene_hash(&self, key: &str) -> Option<String> {
+        let text = self.scene_base(&self.project_root.join(key))?;
+        let hash = ludion_assets::content_hash(text.as_bytes());
+        Some(format!("{hash:016x}"))
+    }
+
+    /// The mark that the world holds no own edit of a based scene: the hash of its saved text.
+    /// `None` without a record or with an edit.
+    pub(crate) fn base_unedited_mark(&self) -> Option<String> {
+        let held = self.base_provenance().filter(|held| !held.own_edited)?;
+        self.saved_scene_hash(&held.key)
+    }
+
+    /// Takes the mark of a restored world. It differs from the files unless the mark is the hash
+    /// of the record's scene as saved now; any doubt means it holds edits.
+    pub(crate) fn restore_base_mark(
+        &mut self,
+        mark: Option<String>,
+        scene: Option<serde_json::Value>,
+    ) {
+        self.restored_base_mark = mark;
+        self.restored_base_scene = scene;
+        self.apply_base_mark();
+    }
+
+    fn apply_base_mark(&mut self) {
+        let Some(held) = self.base_provenance.as_ref() else {
+            return;
+        };
+        let mark = &self.restored_base_mark;
+        let edited = mark.is_none() || *mark != self.saved_scene_hash(&held.key);
         if let Some(held) = self.base_provenance.as_mut() {
-            held.own_edited = true;
+            held.own_edited = edited;
         }
     }
 
+    /// The text a load of `resolved` read.
     pub(crate) fn set_scene_base(&mut self, resolved: PathBuf, text: String) {
+        self.scene_loads.insert(base_key(&resolved), text.clone());
+        self.set_scene_saved(resolved, text);
+    }
+
+    /// The text a save wrote to `resolved`.
+    pub(crate) fn set_scene_saved(&mut self, resolved: PathBuf, text: String) {
         self.scene_bases.insert(base_key(&resolved), text);
     }
 
@@ -7803,6 +8013,9 @@ impl Engine {
             && let Some(answer) = self.gate_live_command(&command)
         {
             return answer;
+        }
+        if self.base_record_due {
+            self.rebuild_base_record();
         }
         // The frame at which the command is drained and applied (before it runs); a `sim.step`
         // advances the frame, so this is captured up front for the record stamp.
@@ -10261,6 +10474,28 @@ fn reference_fault(
     Diagnostic::new(ludion_core::codes::code::SCENE_SAVE_DANGLING_REF, message).with_help(help)
 }
 
+/// [`Engine::record_state`].
+#[derive(Clone)]
+pub(crate) struct RecordState {
+    held: Option<crate::base_provenance::BaseProvenance>,
+    due: bool,
+    mark: Option<String>,
+    scene: Option<serde_json::Value>,
+}
+
+/// The scene texts as the session sidecar lists them.
+fn sidecar_texts<'a>(
+    texts: impl Iterator<Item = (&'a PathBuf, &'a String)>,
+) -> BTreeMap<String, String> {
+    texts
+        .filter_map(|(key, text)| Some((key.to_str()?.to_string(), text.clone())))
+        .collect()
+}
+
+fn names_a_base(text: &str) -> bool {
+    text.lines().any(|line| line.starts_with("base:"))
+}
+
 /// The key `scene_bases` files a scene path under: the canonical path, so two spellings of one
 /// file (case, `..`, symlinks) share a base. A file that is gone is keyed through its folder, so
 /// what the session knows of it is still found; without a folder the path keeps its own spelling.
@@ -10927,7 +11162,19 @@ impl Engine {
         ) {
             self.scene_from_save = false;
         }
-        if base_provenance.is_some() {
+        // A restart is the same scene again, so its world keeps the record and the name; any other
+        // load or switch has only the record its own files give.
+        let restart = matches!(kind, Rebuild::Switch { restart: true, .. });
+        let other_world = matches!(kind, Rebuild::Load { .. } | Rebuild::Switch { .. }) && !restart;
+        if restart || other_world {
+            // A restart can come before the rebuild a restore left waiting.
+            self.base_record_due &= restart;
+            self.restored_base_mark = None;
+        }
+        if other_world {
+            self.restored_base_scene = None;
+        }
+        if other_world || base_provenance.is_some() {
             self.base_provenance = base_provenance;
         }
         self.authored = match &mut kind {
@@ -11587,6 +11834,52 @@ mod tests {
             }),
         )
         .expect("step");
+    }
+
+    #[test]
+    fn a_checkpoint_a_game_restored_gets_its_record_at_the_next_command() {
+        let root = ludion_testkit::ScratchDir::new("deferred-base-record");
+        let base =
+            "format: 1\nentities:\n  - name: sun\n    components:\n      DirectionalLight: {}\n";
+        for (file, text) in [
+            ("base.yaml", base),
+            ("based.yaml", "format: 1\nbase: base.yaml\nentities: []\n"),
+            (
+                "other.yaml",
+                "format: 1\nbase: base.yaml\nentities:\n  - name: gate\n    components:\n      Transform: {}\n",
+            ),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let mut engine = Engine::builder()
+            .project_root(&*root)
+            .checkpoints(crate::CheckpointConfig::default())
+            .build()
+            .unwrap();
+        let slot = || ludion_protocol::command::CheckpointNameParams { name: "a".into() };
+        for command in [
+            Command::SceneLoad(ludion_protocol::command::SceneLoadParams {
+                path: "based.yaml".into(),
+            }),
+            Command::CheckpointCapture(slot()),
+        ] {
+            engine.execute(command).unwrap();
+        }
+        engine
+            .world_mut()
+            .resource_mut::<crate::SceneSwitch>()
+            .unwrap()
+            .request("other.yaml", "gate", Vec::new());
+        step_one(&mut engine);
+        engine
+            .world_mut()
+            .resource_mut::<crate::Checkpoints>()
+            .unwrap()
+            .restore("a");
+        step_one(&mut engine);
+        assert!(engine.base_provenance().is_none());
+        engine.execute(Command::EngineDescribe).unwrap();
+        assert!(engine.base_provenance().is_some());
     }
 
     #[test]

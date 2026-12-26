@@ -214,6 +214,11 @@ pub(crate) struct Slot {
     pub(crate) authored_names: StableSet<String>,
     /// The engine's `scene_from_save` when the slot was made. In memory only.
     pub(crate) from_save: bool,
+    /// [`Engine::base_unedited_mark`] when the slot was captured. In memory only.
+    pub(crate) base_unedited: Option<String>,
+    /// The key of the `base:` record held when the slot was captured, `None` without one. In
+    /// memory only.
+    pub(crate) base_scene: Option<String>,
 }
 
 /// How filing a disk file's slot went.
@@ -1015,6 +1020,8 @@ fn slot_from_parts(parts: SlotParts) -> Result<Slot, String> {
         scene_path: parts.scene_path,
         authored_names: parts.authored_names.into_iter().collect(),
         from_save: parts.from_save,
+        base_unedited: None,
+        base_scene: None,
     })
 }
 
@@ -2094,6 +2101,10 @@ impl Engine {
     fn build_slot(&mut self, name: &str, physics_buffer: Vec<u8>) -> Result<Slot, Diagnostic> {
         self.report_unsnapshotted_settings();
         let snapshot = crate::snapshot::capture_structured(self, physics_buffer)?;
+        // A restore a game asked for leaves the record to rebuild: the slot names the rebuilt one.
+        if self.base_record_due() {
+            self.rebuild_base_record();
+        }
         Ok(Slot {
             info: self.live_info(name),
             body: SlotBody::Structured(Arc::new(snapshot)),
@@ -2101,6 +2112,8 @@ impl Engine {
             scene_path: self.current_scene_path().map(str::to_string),
             authored_names: self.authored_names().into_owned(),
             from_save: self.scene_from_save(),
+            base_unedited: self.base_unedited_mark(),
+            base_scene: self.base_provenance().map(|held| held.key.clone()),
         })
     }
 
@@ -2256,7 +2269,11 @@ impl Engine {
         };
         self.set_current_scene_path(slot.scene_path.clone());
         self.set_scene_from_save(slot.from_save);
-        self.assume_base_edits();
+        self.restore_base_mark(
+            slot.base_unedited.clone(),
+            slot.base_scene.clone().map(Value::String),
+        );
+        self.defer_base_record();
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::CheckpointRestore,
             path: slot.scene_path.clone(),
@@ -2920,6 +2937,8 @@ mod tests {
             scene_path: Some("scenes/hub.yaml".to_string()),
             authored_names: ["b".to_string(), "a".to_string()].into_iter().collect(),
             from_save: false,
+            base_unedited: None,
+            base_scene: None,
         }
     }
 

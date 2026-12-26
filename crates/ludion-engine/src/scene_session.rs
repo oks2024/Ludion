@@ -18,6 +18,9 @@ pub(crate) struct SceneSessionDoc {
     pub(crate) path: Option<String>,
     /// Absolute key path → the text the session last loaded or saved there.
     pub(crate) bases: BTreeMap<String, String>,
+    /// The same keys → the text as at its load, where it is not the one in `bases`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) loaded: BTreeMap<String, String>,
 }
 
 impl SceneSessionDoc {

@@ -652,6 +652,14 @@ fn a_checkpoint_restore_counts_as_unsaved_own_edits() {
     engine.execute(Command::CheckpointCapture(slot())).unwrap();
     engine.execute(Command::CheckpointRestore(slot())).unwrap();
     step(&mut engine, 1);
+    // The restored world is the saved file, so the reload has nothing to discard.
+    reload(&mut engine, "sbase.yaml").unwrap();
+
+    let own = id_of(&mut engine, "crate");
+    set_component(&mut engine, own, "Transform", moved());
+    engine.execute(Command::CheckpointCapture(slot())).unwrap();
+    engine.execute(Command::CheckpointRestore(slot())).unwrap();
+    step(&mut engine, 1);
     let refused = reload(&mut engine, "sbase.yaml").unwrap_err();
     assert_eq!(refused.code.to_string(), "L1859");
 }
@@ -968,9 +976,10 @@ fn restored_after(root: &Path, drive: impl FnOnce(&mut Engine)) -> Engine {
 fn a_restarted_session_does_not_flatten_a_based_scene() {
     let root = save_root("lost-restart");
     let mut engine = restarted(&root, &["svariant.yaml"]);
-    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
-    forced_flat(&mut engine, &root, "svariant.yaml");
     save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+    save_force(&mut engine, "svariant.yaml", true).unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
 }
 
 #[test]
@@ -989,16 +998,18 @@ fn a_restarted_session_does_not_replace_the_base() {
 fn a_restore_over_another_based_scene_does_not_flatten() {
     let root = save_root("lost-restore");
     let mut engine = restored_over_another(&root, &[]);
-    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
-    forced_flat(&mut engine, &root, "svariant.yaml");
+    save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+    save_force(&mut engine, "svariant.yaml", true).unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
 }
 
 #[test]
 fn a_restore_with_no_scene_path_does_not_replace_a_known_base() {
     let root = save_root("lost-restore-base");
     let mut engine = restored_over_another(&root, &["sbase.yaml"]);
-    refused(&mut engine, &root, "sbase.yaml", false, BASE_LOST);
-    forced_flat(&mut engine, &root, "sbase.yaml");
+    refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
+    refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
 }
 
 #[test]
@@ -1023,7 +1034,8 @@ fn a_checkpoint_from_another_scene_does_not_flatten_or_replace_the_base() {
     assert!(names(&mut engine).contains(&"gate".to_owned()));
     engine.execute(Command::CheckpointRestore(slot())).unwrap();
     step(&mut engine, 1);
-    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
     refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
     refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
 }
@@ -1095,7 +1107,8 @@ fn a_deleted_scene_is_still_known_after_a_restart() {
     let root = save_root("lost-deleted-restart");
     let mut engine = restarted(&root, &["svariant.yaml"]);
     std::fs::remove_file(root.join("svariant.yaml")).unwrap();
-    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
     refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
     refused(&mut engine, &root, "sbase.yaml", true, CYCLE);
 }
@@ -1105,8 +1118,9 @@ fn a_deleted_scene_is_still_known_after_a_restore() {
     let root = save_root("lost-deleted-restore");
     let mut engine = restored_over_another(&root, &[]);
     std::fs::remove_file(root.join("svariant.yaml")).unwrap();
-    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
-    refused(&mut engine, &root, "sbase.yaml", false, BASE_LOST);
+    save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+    refused(&mut engine, &root, "sbase.yaml", false, CYCLE);
 }
 
 #[test]
@@ -1121,13 +1135,13 @@ fn a_base_named_only_on_disk_is_walked_with_the_scene_path_kept() {
 fn a_base_named_only_on_disk_is_walked_with_no_scene_path() {
     let root = save_root("lost-disk-walk-pathless");
     let mut engine = restored_after(&root, |engine| rebase_behind_the_session(&root, engine));
-    refused(&mut engine, &root, "t.yaml", false, BASE_LOST);
+    refused(&mut engine, &root, "t.yaml", false, CYCLE);
 }
 
 #[test]
 fn a_full_copy_the_session_wrote_saves_again() {
     let root = save_root("copy-again");
-    let mut engine = restarted(&root, &["svariant.yaml"]);
+    let mut engine = restarted_between(&root, &["svariant.yaml"], change_base);
     save_force(&mut engine, "new.yaml", true).unwrap();
     let eye = id_of(&mut engine, "eye");
     set_component(&mut engine, eye, "Transform", moved());
@@ -1142,7 +1156,7 @@ fn a_full_copy_the_session_wrote_saves_again() {
 #[test]
 fn a_plain_scene_the_session_only_loaded_is_not_a_full_copy() {
     let root = save_root("copy-loaded");
-    let mut engine = restarted(&root, &["main.yaml", "svariant.yaml"]);
+    let mut engine = restarted_between(&root, &["main.yaml", "svariant.yaml"], change_base);
     refused(&mut engine, &root, "main.yaml", false, BASE_LOST);
 }
 
@@ -1155,7 +1169,7 @@ fn a_full_copy_another_scene_names_as_its_base_is_refused() {
         "format: 1\nbase: new.yaml\nentities: []\n",
     )
     .unwrap();
-    let mut engine = restarted(&root, &["b.yaml", "svariant.yaml"]);
+    let mut engine = restarted_between(&root, &["b.yaml", "svariant.yaml"], change_base);
     save_force(&mut engine, "new.yaml", true).unwrap();
     refused(&mut engine, &root, "new.yaml", false, BASE_LOST);
 }
@@ -1169,9 +1183,7 @@ fn an_unreadable_chain_file_refuses_an_unforced_save() {
     }
     let mid = root.join("mid.yaml");
     let text = read(&root, "mid.yaml");
-    let mut engine = restored_after(&root, |engine| {
-        load(engine, "chain.yaml").unwrap();
-    });
+    let mut engine = restored_between(&root, "chain.yaml", change_base);
     let block = || {
         std::fs::remove_file(&mid).unwrap();
         std::fs::create_dir(&mid).unwrap();
@@ -1201,4 +1213,1180 @@ fn a_plain_scene_does_not_replace_a_derived_one_unforced() {
     );
     save_force(&mut engine, "svariant.yaml", true).unwrap();
     assert!(!read(&root, "svariant.yaml").contains("base:"));
+}
+
+// ───────────────────────────── the record rebuilt after a restore ──────────────────────────────
+
+/// Changes an entity of the base on disk.
+fn change_base(root: &Path) {
+    let edited = SBASE.replace("  - name: hud\n", "  - name: hud2\n");
+    assert_ne!(edited, SBASE);
+    std::fs::write(root.join("sbase.yaml"), edited).unwrap();
+}
+
+/// The base changes on disk, so no text the session knows flattens to its scene any more.
+fn rebase_on_disk(root: &Path) {
+    let edited = SBASE.replace(
+        "  - name: hud\n",
+        "  - name: extra\n    components:\n      Transform: {}\n  - name: hud\n",
+    );
+    assert_ne!(edited, SBASE);
+    std::fs::write(root.join("sbase.yaml"), edited).unwrap();
+}
+
+/// [`restarted`], with `between` run on the content root and the sidecar after the snapshot.
+fn restarted_between(root: &Path, scenes: &[&str], between: impl FnOnce(&Path)) -> Engine {
+    let sidecar = root.join("session.json");
+    let mut first = plain(root).build().unwrap();
+    first.set_scene_session_file(Some(sidecar.clone()));
+    for scene in scenes {
+        load(&mut first, scene).unwrap();
+    }
+    let taken = snapshot(&mut first);
+    let mut second = plain(root).build().unwrap();
+    between(root);
+    restore(&mut second, taken);
+    second.adopt_scene_session(&sidecar).unwrap();
+    second
+}
+
+/// [`restored_after`], with `between` run on the content root before the restore.
+fn restored_between(root: &Path, scene: &str, between: impl FnOnce(&Path)) -> Engine {
+    let mut engine = plain(root).build().unwrap();
+    load(&mut engine, scene).unwrap();
+    let taken = snapshot(&mut engine);
+    load(&mut engine, "variant.yaml").unwrap();
+    between(root);
+    restore(&mut engine, taken);
+    engine
+}
+
+/// The record of a fresh load of `svariant.yaml`.
+fn fresh_record(root: &Path) -> serde_json::Value {
+    let mut engine = plain(root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    describe(&mut engine)["scene_base"].clone()
+}
+
+#[track_caller]
+fn saves_derived(engine: &mut Engine, root: &Path) {
+    let expected = fresh_record(root);
+    save(engine, "svariant.yaml").unwrap();
+    assert_eq!(read(root, "svariant.yaml"), SVARIANT);
+    assert_eq!(describe(engine)["scene_base"], expected);
+}
+
+#[test]
+fn a_restart_rebuilds_the_record() {
+    let root = save_root("rebuild-restart");
+    let mut engine = restarted(&root, &["svariant.yaml"]);
+    saves_derived(&mut engine, &root);
+}
+
+#[test]
+fn a_restore_over_another_based_scene_rebuilds_the_record() {
+    let root = save_root("rebuild-restore");
+    let mut engine = restored_over_another(&root, &[]);
+    saves_derived(&mut engine, &root);
+}
+
+/// A session with a slot of `svariant.yaml`, switched to another based scene.
+fn switched_away(root: &Path, engine: &mut Engine) {
+    load(engine, "svariant.yaml").unwrap();
+    engine
+        .execute(Command::CheckpointCapture(slot_a()))
+        .unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("sub/target.yaml".to_owned(), "gate".to_owned(), Vec::new());
+    step(engine, 1);
+    assert!(names(engine).contains(&"gate".to_owned()));
+    assert!(root.join("sbase.yaml").exists());
+}
+
+fn slot_a() -> CheckpointNameParams {
+    CheckpointNameParams {
+        name: "a".to_owned(),
+    }
+}
+
+fn slotted(root: &Path) -> Engine {
+    plain(root)
+        .checkpoints(ludion_engine::CheckpointConfig::default())
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_checkpoint_of_another_scene_rebuilds_the_record() {
+    let root = save_root("rebuild-checkpoint");
+    let mut engine = slotted(&root);
+    switched_away(&root, &mut engine);
+    engine
+        .execute(Command::CheckpointRestore(slot_a()))
+        .unwrap();
+    step(&mut engine, 1);
+    saves_derived(&mut engine, &root);
+}
+
+#[test]
+fn a_checkpoint_a_game_restored_rebuilds_the_record_before_the_next_command() {
+    let root = save_root("rebuild-checkpoint-game");
+    let mut engine = slotted(&root);
+    switched_away(&root, &mut engine);
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::Checkpoints>()
+        .unwrap()
+        .restore("a");
+    step(&mut engine, 1);
+    assert!(names(&mut engine).contains(&"crate".to_owned()));
+    saves_derived(&mut engine, &root);
+}
+
+#[test]
+fn a_scene_path_that_names_another_scene_gets_no_record() {
+    let root = save_root("rebuild-other-path");
+    let mut engine = restarted_between(&root, &["variant.yaml", "svariant.yaml"], |root| {
+        let file = root.join("session.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(doc["path"], "svariant.yaml");
+        doc["path"] = "variant.yaml".into();
+        std::fs::write(&file, doc.to_string()).unwrap();
+    });
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+}
+
+#[test]
+fn a_base_changed_on_disk_refuses_a_restarted_save() {
+    let root = save_root("rebased-restart");
+    let mut engine = restarted_between(&root, &["svariant.yaml"], rebase_on_disk);
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    forced_flat(&mut engine, &root, "svariant.yaml");
+}
+
+#[test]
+fn a_base_changed_on_disk_refuses_a_restored_save() {
+    let root = save_root("rebased-restore");
+    let mut engine = restored_between(&root, "svariant.yaml", rebase_on_disk);
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    forced_flat(&mut engine, &root, "svariant.yaml");
+}
+
+#[test]
+fn a_recording_that_restores_replays_with_the_base_deleted() {
+    let root = save_root("rebuild-replay");
+    let sink = SharedSink::default();
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    let mut live = vec![(engine.frame(), engine.world_hash().unwrap())];
+    engine.set_recording(sink.clone()).unwrap();
+    let taken = snapshot(&mut engine);
+    run_to(&mut engine, 3, &mut live);
+    restore(&mut engine, taken);
+    run_to(&mut engine, 3, &mut live);
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+
+    std::fs::remove_file(root.join("sbase.yaml")).unwrap();
+    let mut replayed = Trace::new();
+    ludion_engine::replay_with(plain(&root), &bytes, &root, |engine, frame| {
+        replayed.push((frame, engine.world_hash()?));
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(replayed.last(), live.last());
+}
+
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+struct Save {}
+
+fn suspending(root: &Path) -> Engine {
+    plain(root)
+        .profile::<Save>()
+        .persist_profile()
+        .run_save()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_resumed_based_run_rebuilds_the_record() {
+    let root = save_root("rebuild-resume");
+    let mut first = suspending(&root);
+    load(&mut first, "svariant.yaml").unwrap();
+    first
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .suspend();
+    step(&mut first, 1);
+    drop(first);
+
+    let mut engine = suspending(&root);
+    load(&mut engine, "main.yaml").unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .resume();
+    step(&mut engine, 1);
+    assert!(engine.run_save_error().is_none());
+    saves_derived(&mut engine, &root);
+}
+
+#[test]
+fn a_playback_whose_return_scene_fails_leaves_a_record() {
+    let root = save_root("rebuild-playback");
+    let game = || {
+        plain(&root)
+            .profile::<Save>()
+            .persist_profile()
+            .run_recordings(ludion_engine::RunRecordingConfig::default())
+            .replay_playback(ludion_engine::ReplayPlaybackConfig::default())
+            .build()
+            .unwrap()
+    };
+    let mut recorder = game();
+    load(&mut recorder, "main.yaml").unwrap();
+    recorder
+        .world_mut()
+        .resource_mut::<ludion_engine::RunRecording>()
+        .unwrap()
+        .start("p");
+    for _ in 0..3 {
+        recorder.advance_live();
+    }
+    recorder
+        .world_mut()
+        .resource_mut::<ludion_engine::RunRecording>()
+        .unwrap()
+        .stop();
+    recorder.advance_live();
+    drop(recorder);
+    std::fs::write(root.join("back.yaml"), "not a scene\n").unwrap();
+
+    let mut engine = game();
+    load(&mut engine, "svariant.yaml").unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::ReplayPlayback>()
+        .unwrap()
+        .play("p", "back.yaml");
+    engine.advance_live();
+    let playback = engine
+        .world()
+        .resource::<ludion_engine::ReplayPlayback>()
+        .unwrap();
+    assert_eq!(engine.playing(), Some("p"), "{:?}", playback.last_outcome());
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+    assert_eq!(engine.playing(), None);
+    saves_derived(&mut engine, &root);
+}
+
+// ───────────────────────────── the own-edits mark across a restore ─────────────────────────────
+
+/// The base changes on disk and is reloaded: applied over an unedited world, refused over edits.
+#[track_caller]
+fn base_reloads(engine: &mut Engine, root: &Path) {
+    rebase_on_disk(root);
+    reload(engine, "sbase.yaml").unwrap();
+    assert!(names(engine).contains(&"extra".to_owned()));
+}
+
+#[track_caller]
+fn base_reload_refused(engine: &mut Engine, root: &Path) {
+    rebase_on_disk(root);
+    let refused = reload(engine, "sbase.yaml").unwrap_err();
+    assert_eq!(refused.code.to_string(), "L1859");
+}
+
+fn edit_crate(engine: &mut Engine) {
+    let own = id_of(engine, "crate");
+    set_component(engine, own, "Transform", moved());
+}
+
+fn crate_is_moved(engine: &mut Engine) -> bool {
+    let own = id_of(engine, "crate");
+    let transform = engine
+        .world()
+        .get::<ludion_engine::Transform>(own)
+        .unwrap()
+        .unwrap();
+    transform.translation == [9.0, 9.0, 9.0]
+}
+
+#[test]
+fn an_unedited_snapshot_restores_unedited() {
+    let root = save_root("mark-snapshot");
+    let mut engine = restored_between(&root, "svariant.yaml", |_| {});
+    base_reloads(&mut engine, &root);
+}
+
+#[test]
+fn an_unedited_checkpoint_restores_unedited() {
+    let root = save_root("mark-checkpoint");
+    let mut engine = slotted(&root);
+    switched_away(&root, &mut engine);
+    engine
+        .execute(Command::CheckpointRestore(slot_a()))
+        .unwrap();
+    step(&mut engine, 1);
+    base_reloads(&mut engine, &root);
+}
+
+#[test]
+fn an_unedited_session_stays_unedited_across_a_restart() {
+    let root = save_root("mark-restart");
+    let mut engine = restarted(&root, &["svariant.yaml"]);
+    base_reloads(&mut engine, &root);
+}
+
+#[test]
+fn a_restored_edit_is_still_an_edit() {
+    let root = save_root("mark-edited");
+    let mut engine = restored_after(&root, |engine| {
+        load(engine, "svariant.yaml").unwrap();
+        edit_crate(engine);
+    });
+    base_reload_refused(&mut engine, &root);
+    assert!(crate_is_moved(&mut engine));
+}
+
+#[test]
+fn a_slot_older_than_a_save_is_an_edit() {
+    let root = save_root("mark-older-slot");
+    let mut engine = slotted(&root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    engine
+        .execute(Command::CheckpointCapture(slot_a()))
+        .unwrap();
+    edit_crate(&mut engine);
+    save(&mut engine, "svariant.yaml").unwrap();
+    engine
+        .execute(Command::CheckpointRestore(slot_a()))
+        .unwrap();
+    step(&mut engine, 1);
+    base_reload_refused(&mut engine, &root);
+}
+
+#[test]
+fn a_missing_or_unreadable_mark_means_edits() {
+    for (case, mark) in [None, Some(serde_json::json!(5)), Some("xyz".into())]
+        .into_iter()
+        .enumerate()
+    {
+        let root = save_root(&format!("mark-doubt-{case}"));
+        let mut engine = plain(&root).build().unwrap();
+        load(&mut engine, "svariant.yaml").unwrap();
+        let mut taken = snapshot(&mut engine);
+        let fields = taken.as_object_mut().unwrap();
+        match mark {
+            Some(mark) => drop(fields.insert("base_unedited".to_owned(), mark)),
+            None => drop(fields.remove("base_unedited")),
+        }
+        load(&mut engine, "variant.yaml").unwrap();
+        restore(&mut engine, taken);
+        base_reload_refused(&mut engine, &root);
+    }
+}
+
+#[test]
+fn only_a_snapshot_of_a_based_scene_carries_the_mark() {
+    let root = save_root("mark-where");
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    assert!(snapshot(&mut engine)["base_unedited"].is_string());
+    let sink = SharedSink::default();
+    engine.set_recording(sink.clone()).unwrap();
+    step(&mut engine, 1);
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+    let reader = ludion_protocol::replay::ReplayReader::new(&bytes).unwrap();
+    let keyframe = reader.seek(FrameIndex::new(0)).unwrap().keyframe.unwrap().1;
+    assert!(keyframe.get("entities").is_some() && keyframe.get("base_unedited").is_none());
+    assert!(keyframe.get("base_scene").is_none());
+    assert!(keyframe.get("loaded").is_none());
+    load(&mut engine, "main.yaml").unwrap();
+    assert!(snapshot(&mut engine).get("base_unedited").is_none());
+}
+
+fn filing(root: &Path, drift: ludion_engine::DiskDrift) -> Engine {
+    plain(root)
+        .profile::<Save>()
+        .persist_profile()
+        .run_save()
+        .checkpoints(ludion_engine::CheckpointConfig { max_slots: 2 })
+        .checkpoint_disk_drift(drift)
+        .build()
+        .unwrap()
+}
+
+/// Every player file the engine writes from `engine`, as text.
+fn player_files(engine: &mut Engine, root: &Path) -> Vec<String> {
+    let checkpoints = |engine: &mut Engine, ask: fn(&mut ludion_engine::Checkpoints)| {
+        ask(engine
+            .world_mut()
+            .resource_mut::<ludion_engine::Checkpoints>()
+            .unwrap());
+        step(engine, 1);
+    };
+    checkpoints(engine, |c| c.capture("a"));
+    checkpoints(engine, |c| c.persist("a"));
+    checkpoints(engine, |c| c.persist_file("one", "one"));
+    checkpoints(engine, |c| c.persist_slot_file("two", "a", "two"));
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .suspend();
+    step(engine, 1);
+    [
+        "save/checkpoint.json",
+        "save/checkpoints/one.json",
+        "save/checkpoints/two.json",
+        "save/suspend.json",
+    ]
+    .map(|file| read(root, file))
+    .to_vec()
+}
+
+#[test]
+fn the_mark_reaches_no_player_file() {
+    use ludion_engine::{DiskDrift, RestoreOutcome};
+    for (tag, restored) in [("mark-files", false), ("mark-files-restored", true)] {
+        for drift in [DiskDrift::Refuse, DiskDrift::Migrate] {
+            let root = save_root(&format!("{tag}-{drift:?}"));
+            let mut engine = filing(&root, drift);
+            load(&mut engine, "svariant.yaml").unwrap();
+            if restored {
+                let taken = snapshot(&mut engine);
+                assert!(taken["base_unedited"].is_string());
+                restore(&mut engine, taken);
+            }
+            for text in player_files(&mut engine, &root) {
+                assert!(!text.contains("base_unedited"), "{text}");
+                assert!(!text.contains("base_scene"), "{text}");
+                assert!(!text.contains("\"loaded\""), "{text}");
+            }
+            drop(engine);
+            for file in [None, Some("one"), Some("two")] {
+                let mut engine = filing(&root, drift);
+                let checkpoints = engine
+                    .world_mut()
+                    .resource_mut::<ludion_engine::Checkpoints>()
+                    .unwrap();
+                match file {
+                    Some(file) => checkpoints.load_file(file),
+                    None => checkpoints.load_disk(),
+                }
+                engine.advance_live();
+                let checkpoints = engine
+                    .world()
+                    .resource::<ludion_engine::Checkpoints>()
+                    .unwrap();
+                let outcome = checkpoints.last_restore();
+                assert!(
+                    !matches!(outcome, Some(RestoreOutcome::Refused { .. })),
+                    "{file:?} {outcome:?}"
+                );
+                assert!(names(&mut engine).contains(&"crate".to_owned()), "{file:?}");
+            }
+            let mut engine = filing(&root, drift);
+            engine
+                .world_mut()
+                .resource_mut::<ludion_engine::RunSave>()
+                .unwrap()
+                .resume();
+            engine.advance_live();
+            assert!(engine.run_save_error().is_none());
+            assert!(names(&mut engine).contains(&"crate".to_owned()));
+        }
+    }
+}
+
+// ───────────────────────────── one text, several scenes ────────────────────────────────────────
+// The world names its record's scene, or there is none: no other scene of the same text is asked.
+
+/// A scene that adds nothing to its base, so both flatten to one text.
+const TOP: &str = "format: 1\nbase: svariant.yaml\nentities: []\n";
+
+fn top_root(tag: &str) -> ScratchDir {
+    let dir = save_root(tag);
+    std::fs::write(dir.join("top.yaml"), TOP).unwrap();
+    dir
+}
+
+/// A snapshot as a build that names no scene in it would have taken.
+fn unnamed(mut snapshot: serde_json::Value) -> serde_json::Value {
+    snapshot.as_object_mut().unwrap().remove("base_scene");
+    snapshot
+}
+
+fn loaded(root: &Path, scenes: &[&str]) -> Engine {
+    let mut engine = plain(root).build().unwrap();
+    for scene in scenes {
+        load(&mut engine, scene).unwrap();
+    }
+    engine
+}
+
+/// An unforced save is refused, whichever way, and the files stay.
+#[track_caller]
+fn save_refused(engine: &mut Engine, root: &Path, path: &str) {
+    let files = || ["top.yaml", "svariant.yaml", "sbase.yaml"].map(|file| read(root, file));
+    let before = files();
+    let code = save(engine, path).map_err(|d| d.code.to_string());
+    assert!(
+        matches!(&code, Err(code) if code == BASE_LOST || code == CYCLE),
+        "{path}: {code:?}"
+    );
+    assert_eq!(files(), before, "{path}");
+}
+
+fn add_entity(engine: &mut Engine) {
+    engine
+        .execute(Command::EntitySpawn(EntitySpawnParams {
+            name: Some("added".to_owned()),
+            components: [("Transform".to_owned(), moved())].into_iter().collect(),
+            presentation: false,
+        }))
+        .unwrap();
+}
+
+#[test]
+fn a_snapshot_that_names_no_scene_restores_without_a_record() {
+    let root = top_root("one-text-none");
+    let mut engine = loaded(&root, &["svariant.yaml", "top.yaml"]);
+    let taken = unnamed(snapshot(&mut engine));
+    load(&mut engine, "variant.yaml").unwrap();
+    restore(&mut engine, taken);
+    save_refused(&mut engine, &root, "top.yaml");
+    save_refused(&mut engine, &root, "svariant.yaml");
+}
+
+#[test]
+fn a_snapshot_that_names_no_scene_drops_the_held_record() {
+    let root = top_root("one-text-held");
+    let mut engine = loaded(&root, &["top.yaml"]);
+    let taken = unnamed(snapshot(&mut engine));
+    load(&mut engine, "svariant.yaml").unwrap();
+    restore(&mut engine, taken);
+    save_refused(&mut engine, &root, "top.yaml");
+    save_refused(&mut engine, &root, "svariant.yaml");
+}
+
+#[test]
+fn a_slot_of_a_scene_saved_since_takes_that_scenes_record() {
+    let root = top_root("one-text-slot");
+    let mut engine = slotted(&root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    load(&mut engine, "top.yaml").unwrap();
+    capture_slot(&mut engine);
+    add_entity(&mut engine);
+    save(&mut engine, "top.yaml").unwrap();
+    switch_away(&mut engine);
+    restore_slot(&mut engine);
+    save(&mut engine, "top.yaml").unwrap();
+    assert_eq!(read(&root, "top.yaml"), TOP);
+}
+
+#[test]
+fn a_resumed_run_takes_the_record_of_the_scene_it_names() {
+    let root = top_root("one-text-resume");
+    let mut first = suspending(&root);
+    load(&mut first, "top.yaml").unwrap();
+    first
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .suspend();
+    step(&mut first, 1);
+    drop(first);
+
+    let mut engine = suspending(&root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .resume();
+    step(&mut engine, 1);
+    assert!(engine.run_save_error().is_none());
+    save(&mut engine, "top.yaml").unwrap();
+    assert_eq!(read(&root, "top.yaml"), TOP);
+    save_refused(&mut engine, &root, "svariant.yaml");
+}
+
+#[test]
+fn a_held_record_of_another_scene_gives_way_to_the_path() {
+    // A named scene in the document does not outweigh the path.
+    for named in [None, Some("svariant.yaml")] {
+        let root = top_root(&format!("one-text-adopt-{}", named.is_some()));
+        let sidecar = root.join("session.json");
+        let mut first = plain(&root).build().unwrap();
+        first.set_scene_session_file(Some(sidecar.clone()));
+        load(&mut first, "top.yaml").unwrap();
+        let mut taken = unnamed(snapshot(&mut first));
+        if let Some(named) = named {
+            taken["base_scene"] = named.into();
+        }
+        let mut engine = loaded(&root, &["svariant.yaml"]);
+        restore(&mut engine, taken);
+        engine.adopt_scene_session(&sidecar).unwrap();
+        save(&mut engine, "top.yaml").unwrap();
+        assert_eq!(read(&root, "top.yaml"), TOP);
+        save_refused(&mut engine, &root, "svariant.yaml");
+    }
+}
+
+#[test]
+fn a_snapshot_names_the_scene_its_record_is_of() {
+    let root = top_root("named-scene");
+    let mut engine = loaded(&root, &["svariant.yaml", "top.yaml"]);
+    let taken = snapshot(&mut engine);
+    assert_eq!(taken["base_scene"], "top.yaml");
+    load(&mut engine, "variant.yaml").unwrap();
+    restore(&mut engine, taken);
+    save(&mut engine, "top.yaml").unwrap();
+    assert_eq!(read(&root, "top.yaml"), TOP);
+    refused(&mut engine, &root, "svariant.yaml", false, CYCLE);
+}
+
+#[test]
+fn a_copy_saved_beside_a_scene_does_not_cost_it_the_record() {
+    for elsewhere in [false, true] {
+        let root = save_root(&format!("named-copy-{elsewhere}"));
+        let mut engine = loaded(&root, &["svariant.yaml"]);
+        save(&mut engine, "copy.yaml").unwrap();
+        let taken = snapshot(&mut engine);
+        edit_crate(&mut engine);
+        if elsewhere {
+            load(&mut engine, "variant.yaml").unwrap();
+        }
+        restore(&mut engine, taken);
+        saves_derived(&mut engine, &root);
+    }
+}
+
+#[test]
+fn a_named_scene_saved_since_keeps_its_own_record() {
+    let root = save_root("named-changed");
+    let mut engine = loaded(&root, &["svariant.yaml"]);
+    save(&mut engine, "copy.yaml").unwrap();
+    let copy = read(&root, "copy.yaml");
+    let taken = snapshot(&mut engine);
+    add_entity(&mut engine);
+    save(&mut engine, "svariant.yaml").unwrap();
+    load(&mut engine, "variant.yaml").unwrap();
+    restore(&mut engine, taken);
+    saves_derived(&mut engine, &root);
+    assert_eq!(read(&root, "copy.yaml"), copy);
+}
+
+#[test]
+fn a_named_scene_that_cannot_be_used_gives_no_record() {
+    use serde_json::json;
+    let names = [json!("nope.yaml"), json!("../svariant.yaml"), json!(5)];
+    for (case, name) in names.into_iter().enumerate() {
+        let root = save_root(&format!("named-unusable-{case}"));
+        let mut engine = loaded(&root, &["svariant.yaml"]);
+        let mut taken = snapshot(&mut engine);
+        taken["base_scene"] = name.clone();
+        load(&mut engine, "variant.yaml").unwrap();
+        restore(&mut engine, taken);
+        refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    }
+}
+
+#[test]
+fn a_restart_of_a_based_scene_with_its_base_loaded_still_saves() {
+    let root = save_root("ordinary-restart");
+    let mut engine = restarted(&root, &["sbase.yaml", "svariant.yaml"]);
+    saves_derived(&mut engine, &root);
+    base_reloads(&mut engine, &root);
+
+    let root = top_root("ordinary-restart-top");
+    let mut engine = restarted(&root, &["svariant.yaml", "top.yaml"]);
+    save(&mut engine, "top.yaml").unwrap();
+    assert_eq!(read(&root, "top.yaml"), TOP);
+    base_reloads(&mut engine, &root);
+}
+
+#[test]
+fn each_refusal_of_a_lost_record_says_how_to_get_it_back() {
+    let root = top_root("refusal-help");
+    let help = |engine: &mut Engine, path: &str| {
+        let refused = save(engine, path).unwrap_err();
+        let help = refused.help.clone().unwrap_or_default();
+        assert!(help.contains("`scene.load`"), "{path}: {help}");
+        assert!(help.contains("by its path"), "{path}: {help}");
+        assert!(help.contains("another name"), "{path}: {help}");
+        refused.code.to_string()
+    };
+    // A layer of the scene the session holds a record of.
+    let mut engine = loaded(&root, &["svariant.yaml"]);
+    assert_eq!(help(&mut engine, "sbase.yaml"), CYCLE);
+    // A derived scene, from a plain one.
+    load(&mut engine, "main.yaml").unwrap();
+    assert_eq!(help(&mut engine, "svariant.yaml"), BASE_LOST);
+    // A base, from a world that names no scene.
+    load(&mut engine, "top.yaml").unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    let taken = unnamed(snapshot(&mut engine));
+    restore(&mut engine, taken);
+    assert_eq!(help(&mut engine, "sbase.yaml"), BASE_LOST);
+}
+
+#[test]
+fn a_restart_right_after_a_slot_restore_keeps_the_record() {
+    let root = save_root("restart-after-slot");
+    let mut engine = slotted(&root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    engine
+        .execute(Command::CheckpointCapture(slot_a()))
+        .unwrap();
+    // Ticks without a command: one would rebuild the record before the restart.
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("sub/target.yaml".to_owned(), "gate".to_owned(), Vec::new());
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::Checkpoints>()
+        .unwrap()
+        .restore("a");
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .restart(Vec::new());
+    engine.advance_live();
+    assert!(names(&mut engine).contains(&"crate".to_owned()));
+    saves_derived(&mut engine, &root);
+}
+
+#[test]
+fn an_edit_before_the_session_is_adopted_stays_an_edit() {
+    let root = save_root("mark-adopt-edit");
+    let sidecar = root.join("session.json");
+    let mut first = plain(&root).build().unwrap();
+    first.set_scene_session_file(Some(sidecar.clone()));
+    load(&mut first, "svariant.yaml").unwrap();
+    let taken = snapshot(&mut first);
+    let mut engine = plain(&root).build().unwrap();
+    restore(&mut engine, taken);
+    edit_crate(&mut engine);
+    engine.adopt_scene_session(&sidecar).unwrap();
+    base_reload_refused(&mut engine, &root);
+}
+
+/// `svariant.yaml` known, and `top.yaml` saved with an entity since `taken` was made of it, then
+/// loaded again: the session no longer holds the text that world came from.
+fn saved_and_loaded_since(root: &Path) -> (Engine, serde_json::Value) {
+    let mut engine = slotted(root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    load(&mut engine, "top.yaml").unwrap();
+    let taken = snapshot(&mut engine);
+    add_entity(&mut engine);
+    save(&mut engine, "top.yaml").unwrap();
+    load(&mut engine, "top.yaml").unwrap();
+    (engine, taken)
+}
+
+/// The world holds no record of `top.yaml`, so no record at all: the file keeps what it has.
+#[track_caller]
+fn top_is_kept(engine: &mut Engine, root: &Path) {
+    let saved = read(root, "top.yaml");
+    refused(engine, root, "top.yaml", false, BASE_LOST);
+    assert_eq!(read(root, "top.yaml"), saved);
+}
+
+fn switch_away(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("sub/target.yaml".to_owned(), "gate".to_owned(), Vec::new());
+    step(engine, 1);
+}
+
+fn capture_slot(engine: &mut Engine) {
+    engine
+        .execute(Command::CheckpointCapture(slot_a()))
+        .unwrap();
+}
+
+fn restore_slot(engine: &mut Engine) {
+    engine
+        .execute(Command::CheckpointRestore(slot_a()))
+        .unwrap();
+    step(engine, 1);
+}
+
+#[test]
+fn a_record_that_was_lost_stays_lost_through_another_snapshot() {
+    let root = top_root("lost-snapshot");
+    let (mut engine, taken) = saved_and_loaded_since(&root);
+    load(&mut engine, "variant.yaml").unwrap();
+    restore(&mut engine, taken);
+    top_is_kept(&mut engine, &root);
+    let again = snapshot(&mut engine);
+    assert_eq!(again.get("base_scene"), None);
+    restore(&mut engine, again);
+    top_is_kept(&mut engine, &root);
+}
+
+#[test]
+fn a_record_lost_by_a_slot_restore_stays_lost_through_a_snapshot() {
+    let root = top_root("lost-slot");
+    let mut engine = slotted(&root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    load(&mut engine, "top.yaml").unwrap();
+    capture_slot(&mut engine);
+    add_entity(&mut engine);
+    save(&mut engine, "top.yaml").unwrap();
+    switch_to(&mut engine, "top.yaml", "eye");
+    switch_away(&mut engine);
+    restore_slot(&mut engine);
+    let again = snapshot(&mut engine);
+    restore(&mut engine, again);
+    top_is_kept(&mut engine, &root);
+}
+
+#[test]
+fn a_slot_captured_after_a_restore_names_the_restored_scene() {
+    for saved in [false, true] {
+        let root = top_root(&format!("slot-after-restore-{saved}"));
+        let mut engine = slotted(&root);
+        load(&mut engine, "svariant.yaml").unwrap();
+        load(&mut engine, "top.yaml").unwrap();
+        let taken = snapshot(&mut engine);
+        restore(&mut engine, taken);
+        capture_slot(&mut engine);
+        if saved {
+            load(&mut engine, "top.yaml").unwrap();
+            let taken = snapshot(&mut engine);
+            restore(&mut engine, taken);
+            capture_slot(&mut engine);
+            add_entity(&mut engine);
+            save_force(&mut engine, "top.yaml", true).unwrap();
+            switch_to(&mut engine, "top.yaml", "eye");
+        }
+        switch_away(&mut engine);
+        restore_slot(&mut engine);
+        if saved {
+            top_is_kept(&mut engine, &root);
+        } else {
+            save(&mut engine, "top.yaml").unwrap();
+            assert_eq!(read(&root, "top.yaml"), TOP);
+        }
+    }
+}
+
+#[test]
+fn a_run_suspended_without_a_scene_path_resumes_without_a_record() {
+    let root = top_root("lost-resume");
+    let mut first = suspending(&root);
+    load(&mut first, "svariant.yaml").unwrap();
+    load(&mut first, "top.yaml").unwrap();
+    let taken = snapshot(&mut first);
+    restore(&mut first, taken);
+    first
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .suspend();
+    step(&mut first, 1);
+    drop(first);
+
+    let mut engine = suspending(&root);
+    load(&mut engine, "top.yaml").unwrap();
+    add_entity(&mut engine);
+    save(&mut engine, "top.yaml").unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::RunSave>()
+        .unwrap()
+        .resume();
+    step(&mut engine, 1);
+    assert!(engine.run_save_error().is_none());
+    top_is_kept(&mut engine, &root);
+}
+
+#[test]
+fn a_slot_captured_before_the_record_was_rebuilt_names_the_right_scene() {
+    let root = top_root("slot-before-rebuild");
+    let mut engine = plain(&root)
+        .checkpoints(ludion_engine::CheckpointConfig { max_slots: 2 })
+        .build()
+        .unwrap();
+    load(&mut engine, "top.yaml").unwrap();
+    let taken = snapshot(&mut engine);
+    restore(&mut engine, taken);
+    capture_slot(&mut engine);
+    switch_to(&mut engine, "svariant.yaml", "eye");
+    // Ticks without a command, so the record is still to rebuild when `b` is captured.
+    let ask = |engine: &mut Engine, ask: fn(&mut ludion_engine::Checkpoints)| {
+        ask(engine
+            .world_mut()
+            .resource_mut::<ludion_engine::Checkpoints>()
+            .unwrap());
+        engine.advance_live();
+    };
+    ask(&mut engine, |c| c.restore("a"));
+    ask(&mut engine, |c| c.capture("b"));
+    switch_to(&mut engine, "sub/target.yaml", "gate");
+    engine
+        .execute(Command::CheckpointRestore(CheckpointNameParams {
+            name: "b".to_owned(),
+        }))
+        .unwrap();
+    step(&mut engine, 1);
+    save(&mut engine, "top.yaml").unwrap();
+    assert_eq!(read(&root, "top.yaml"), TOP);
+}
+
+fn switch_to(engine: &mut Engine, path: &str, anchor: &str) {
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request(path.to_owned(), anchor.to_owned(), Vec::new());
+    engine.advance_live();
+    assert!(engine.last_transition_error().is_none(), "{path}");
+}
+
+#[test]
+fn a_plain_scene_loaded_over_a_based_one_of_its_text_holds_no_record() {
+    let root = save_root("plain-over-based");
+    let flat = loaded(&root, &["svariant.yaml"]).scene_text().unwrap();
+    std::fs::write(root.join("flat.yaml"), &flat).unwrap();
+    std::fs::write(
+        root.join("over.yaml"),
+        "format: 1\nbase: flat.yaml\nentities: []\n",
+    )
+    .unwrap();
+    let mut engine = loaded(&root, &["over.yaml", "flat.yaml"]);
+    save(&mut engine, "flat.yaml").unwrap();
+}
+
+#[test]
+fn a_restart_before_the_rebuild_keeps_the_name() {
+    let root = save_root("name-over-restart");
+    let mut engine = slotted(&root);
+    load(&mut engine, "svariant.yaml").unwrap();
+    let taken = snapshot(&mut engine);
+    restore(&mut engine, taken);
+    capture_slot(&mut engine);
+    switch_to(&mut engine, "sub/target.yaml", "gate");
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::Checkpoints>()
+        .unwrap()
+        .restore("a");
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .restart(Vec::new());
+    engine.advance_live();
+    saves_derived(&mut engine, &root);
+}
+
+/// Records a run of `main.yaml` as `p`, then leaves a return scene that does not load.
+fn recorded_run(root: &Path) -> impl Fn() -> Engine {
+    let owned = root.to_path_buf();
+    let game = move || {
+        plain(&owned)
+            .profile::<Save>()
+            .persist_profile()
+            .run_recordings(ludion_engine::RunRecordingConfig::default())
+            .replay_playback(ludion_engine::ReplayPlaybackConfig::default())
+            .build()
+            .unwrap()
+    };
+    let mut recorder = game();
+    load(&mut recorder, "main.yaml").unwrap();
+    record_run(&mut recorder);
+    std::fs::write(root.join("back.yaml"), "not a scene\n").unwrap();
+    game
+}
+
+fn record_run(engine: &mut Engine) {
+    let recording = |engine: &mut Engine, ask: fn(&mut ludion_engine::RunRecording)| {
+        ask(engine
+            .world_mut()
+            .resource_mut::<ludion_engine::RunRecording>()
+            .unwrap());
+        engine.advance_live();
+    };
+    recording(engine, |r| r.start("p"));
+    engine.advance_live();
+    recording(engine, |r| r.stop());
+    assert_eq!(engine.run_recording_error(), None);
+}
+
+#[test]
+fn a_run_recording_started_on_a_based_scene_keeps_the_record() {
+    let root = save_root("record-start");
+    let game = recorded_run(&root);
+    let mut engine = game();
+    load(&mut engine, "svariant.yaml").unwrap();
+    record_run(&mut engine);
+    saves_derived(&mut engine, &root);
+}
+
+#[test]
+fn a_playback_that_falls_back_to_a_world_without_a_path_keeps_its_record() {
+    let root = save_root("fallback-no-path");
+    let game = recorded_run(&root);
+    let mut engine = game();
+    load(&mut engine, "svariant.yaml").unwrap();
+    let taken = snapshot(&mut engine);
+    restore(&mut engine, taken);
+    engine
+        .world_mut()
+        .resource_mut::<ludion_engine::ReplayPlayback>()
+        .unwrap()
+        .play("p", "back.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("p"));
+    while engine.advance_live() {}
+    assert_eq!(engine.playing(), None);
+    saves_derived(&mut engine, &root);
+}
+
+// ───────────────────────────── the text as at its load ─────────────────────────────────────────
+
+#[test]
+fn a_save_and_a_visit_to_a_plain_scene_keep_the_way_back() {
+    for slot in [false, true] {
+        let root = save_root(&format!("load-text-{slot}"));
+        let mut engine = slotted(&root);
+        load(&mut engine, "svariant.yaml").unwrap();
+        let taken = snapshot(&mut engine);
+        capture_slot(&mut engine);
+        add_entity(&mut engine);
+        save(&mut engine, "svariant.yaml").unwrap();
+        if slot {
+            switch_to(&mut engine, "main.yaml", "eye");
+            restore_slot(&mut engine);
+        } else {
+            load(&mut engine, "main.yaml").unwrap();
+            restore(&mut engine, taken);
+        }
+        // The file holds an entity this world does not, so a base reload would drop it unasked.
+        base_reload_refused(&mut engine, &root);
+        std::fs::write(root.join("sbase.yaml"), SBASE).unwrap();
+        save(&mut engine, "svariant.yaml").unwrap();
+        assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+    }
+}
+
+// Taken after the save, the own-edits mark is the saved file's, which is not the text the record
+// comes from.
+#[test]
+fn a_record_found_by_the_load_text_beside_a_newer_save_reads_as_edited() {
+    let root = save_root("load-text-marked");
+    let mut engine = loaded(&root, &["svariant.yaml"]);
+    add_entity(&mut engine);
+    save(&mut engine, "svariant.yaml").unwrap();
+    let taken = snapshot(&mut engine);
+    load(&mut engine, "main.yaml").unwrap();
+    restore(&mut engine, taken);
+    base_reload_refused(&mut engine, &root);
+}
+
+/// A session that saved an entity into `svariant.yaml`, then restarted by `ludion dev`.
+fn restarted_after_a_save(root: &Path, between: impl FnOnce(&Path)) -> Engine {
+    let sidecar = root.join("session.json");
+    let mut first = plain(root).build().unwrap();
+    first.set_scene_session_file(Some(sidecar.clone()));
+    load(&mut first, "svariant.yaml").unwrap();
+    add_entity(&mut first);
+    save(&mut first, "svariant.yaml").unwrap();
+    let taken = snapshot(&mut first);
+    assert!(!taken.to_string().contains("\"loaded\""));
+    between(root);
+    let mut second = plain(root).build().unwrap();
+    load(&mut second, "svariant.yaml").unwrap();
+    restore(&mut second, taken);
+    second.adopt_scene_session(&sidecar).unwrap();
+    second
+}
+
+#[test]
+fn an_edited_and_saved_scene_saves_after_a_restart() {
+    let root = save_root("load-text-restart");
+    let mut engine = restarted_after_a_save(&root, |_| {});
+    let saved = read(&root, "svariant.yaml");
+    save(&mut engine, "svariant.yaml").unwrap();
+    assert_eq!(read(&root, "svariant.yaml"), saved);
+}
+
+#[test]
+fn a_session_file_without_the_load_texts_works_as_before() {
+    let root = save_root("load-text-older");
+    let mut engine = restarted_after_a_save(&root, |root| {
+        let file = root.join("session.json");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(doc.as_object_mut().unwrap().remove("loaded").is_some());
+        std::fs::write(&file, doc.to_string()).unwrap();
+    });
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+}
+
+#[test]
+fn a_base_changed_since_the_load_is_still_a_lost_record() {
+    let root = save_root("load-text-rebased");
+    let mut engine = loaded(&root, &["svariant.yaml"]);
+    let taken = snapshot(&mut engine);
+    add_entity(&mut engine);
+    save(&mut engine, "svariant.yaml").unwrap();
+    load(&mut engine, "main.yaml").unwrap();
+    rebase_on_disk(&root);
+    restore(&mut engine, taken);
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+}
+
+/// The refusal's help says to load the scene by its path; doing so lets the save through.
+#[track_caller]
+fn help_followed(engine: &mut Engine, root: &Path) {
+    let refused = save(engine, "svariant.yaml").unwrap_err();
+    assert_eq!(refused.code.to_string(), BASE_LOST);
+    let help = refused.help.clone().unwrap_or_default();
+    assert!(help.contains("`scene.load`"), "{help}");
+    load(engine, "svariant.yaml").unwrap();
+    saves_derived(engine, root);
+}
+
+#[test]
+fn a_based_scene_loaded_again_inline_saves_after_a_load_by_path() {
+    let root = save_root("inline-flat");
+    let mut engine = loaded(&root, &["svariant.yaml"]);
+    let flat = engine.scene_text().unwrap();
+    engine.load_inline_scene(&flat).unwrap();
+    help_followed(&mut engine, &root);
+}
+
+#[test]
+fn a_based_scene_loaded_inline_saves_after_a_load_by_path() {
+    let root = save_root("inline-based");
+    let mut engine = plain(&root).build().unwrap();
+    engine.load_inline_scene(SVARIANT).unwrap();
+    let taken = snapshot(&mut engine);
+    restore(&mut engine, taken);
+    help_followed(&mut engine, &root);
 }

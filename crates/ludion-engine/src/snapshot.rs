@@ -273,6 +273,17 @@ struct SnapshotDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     scene_path: Option<String>,
+    /// That the world holds no own edit of its based scene ([`Engine::base_unedited_mark`]),
+    /// present only in an `engine.snapshot` ([`capture_for_client`]). Any value is accepted, so an
+    /// unreadable one never refuses a restore. Left out of the wire schema: opaque to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    base_unedited: Option<Value>,
+    /// The scene the session holds its `base:` record of, under the same terms as
+    /// `base_unedited`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    base_scene: Option<Value>,
     /// The nav settings, present only when they differ from the builder's: a setting the game
     /// changed at run time. Absent restores the builder's. Left out of the wire schema: opaque to
     /// clients.
@@ -561,6 +572,27 @@ pub(crate) fn capture(engine: &Engine) -> Result<Value, Diagnostic> {
     snapshot_value(&engine_doc(engine)?)
 }
 
+/// [`capture`] for `engine.snapshot`, which also carries the own-edits mark and names the scene
+/// of the `base:` record.
+pub(crate) fn capture_for_client(engine: &Engine) -> Result<Value, Diagnostic> {
+    let mut doc = engine_doc(engine)?;
+    doc.base_unedited = engine.base_unedited_mark().map(Value::String);
+    doc.base_scene = engine
+        .base_provenance()
+        .map(|held| Value::String(held.key.clone()));
+    snapshot_value(&doc)
+}
+
+/// The own-edits mark a snapshot carries, if it reads as one.
+pub(crate) fn base_unedited(snapshot: &Value) -> Option<String> {
+    Some(snapshot.get("base_unedited")?.as_str()?.to_string())
+}
+
+/// The scene a snapshot names as its record's, whatever the document holds there.
+pub(crate) fn base_scene(snapshot: &Value) -> Option<Value> {
+    snapshot.get("base_scene").cloned()
+}
+
 /// A level path as a file that may leave this machine carries it: `None` for one that leaves the
 /// project.
 pub(crate) fn project_path(path: &str) -> Option<String> {
@@ -701,6 +733,8 @@ fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnos
         settings: None,
         input_capture: None,
         scene_path: None,
+        base_unedited: None,
+        base_scene: None,
         nav_config: engine.world().resource::<crate::Nav>().and_then(|nav| {
             let builder = engine.nav_config.as_ref().map(comparable_nav);
             changed_setting(&comparable_nav(nav.config()), builder.as_ref(), |c| {

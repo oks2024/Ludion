@@ -19,7 +19,7 @@ pub(crate) fn describe(engine: &mut Engine) -> Result<ResponseBody, Diagnostic> 
 /// can reconstruct exactly.
 pub(crate) fn snapshot(engine: &mut Engine) -> Result<ResponseBody, Diagnostic> {
     engine.report_unsnapshotted_settings();
-    let snapshot = crate::snapshot::capture(engine)?;
+    let snapshot = crate::snapshot::capture_for_client(engine)?;
     engine.write_scene_session();
     Ok(ResponseBody::Snapshot { snapshot })
 }
@@ -37,7 +37,11 @@ pub(crate) fn restore(
     // later restart names no path.
     let level = crate::snapshot::level_path(&params.snapshot).map(str::to_string);
     engine.set_current_scene_path(level);
-    engine.assume_base_edits();
+    engine.restore_base_mark(
+        crate::snapshot::base_unedited(&params.snapshot),
+        crate::snapshot::base_scene(&params.snapshot),
+    );
+    engine.rebuild_base_record();
     // The world was replaced — notify `scene.changed` subscribers (dropped if none are open).
     engine.push_event(Event::SceneChanged(SceneChangedData {
         kind: SceneChangeKind::Restore,

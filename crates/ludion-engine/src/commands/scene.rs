@@ -180,7 +180,7 @@ pub(crate) fn save(
     } else if params.force {
         engine.set_full_copy(&resolved, true);
     }
-    engine.set_scene_base(resolved, yaml);
+    engine.set_scene_saved(resolved, yaml);
     engine.clear_base_edits();
     engine.refresh_scene_session();
     engine.asset_cache_prune_requested();
@@ -236,7 +236,10 @@ fn derive_for_save(
             format!("`{path}` is a base of this scene; saving there would make it its own base"),
         )
         .with_path("/params/path")
-        .with_help("save the scene under another name, or edit the base file directly"));
+        .with_help(format!(
+            "save the scene under another name, or edit the base file directly; if `{path}` is \
+             the scene meant, `scene.load` it by its path (unsaved edits are lost)"
+        )));
     }
     let changed = held.changed(engine.world(), engine.registry());
     if !changed.is_empty() {
@@ -424,7 +427,8 @@ fn refuse_lost_base(
                  its `base:`"
             ),
             "save under another name, or pass `force: true` to replace it (also skips the \
-             changed-on-disk check)",
+             changed-on-disk check); to edit that scene, `scene.load` it by its path (unsaved \
+             edits are lost)",
         ),
         _ if based => (
             format!(
@@ -452,9 +456,9 @@ fn refuse_lost_base(
                  the world came from; saving would replace that base with the whole world"
             ),
             "to keep the edits, save under another name with `force: true` (a full copy without \
-             `base:`); `scene.load` drops every unsaved edit, including those made before a \
-             restart; `force: true` here overwrites the base (also skips the changed-on-disk \
-             check)",
+             `base:`); `scene.load` the derived scene by its path drops every unsaved edit, \
+             including those made before a restart; `force: true` here overwrites the base (also \
+             skips the changed-on-disk check)",
         ),
         _ => {
             return match chain.unread {

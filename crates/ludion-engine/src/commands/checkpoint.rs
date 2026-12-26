@@ -31,6 +31,7 @@ pub(crate) fn restore(
     params: CheckpointNameParams,
 ) -> Result<ResponseBody, Diagnostic> {
     engine.wire_restore(&params.name)?;
+    engine.rebuild_base_record();
     store(engine)
 }
 

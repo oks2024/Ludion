@@ -13,6 +13,7 @@ use ludion_scene::{BasedScene, ExpandedScene, Scene, SceneEntity};
 use serde_json::Value;
 
 /// One entity a base file wrote, as it was at load.
+#[derive(Clone)]
 pub(crate) struct Inherited {
     pub(crate) id: EntityId,
     /// Index into [`BaseProvenance::layers`].
@@ -23,6 +24,7 @@ pub(crate) struct Inherited {
     components: Vec<(String, Value)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct BaseProvenance {
     /// The derived scene's content-root path.
     pub(crate) key: String,

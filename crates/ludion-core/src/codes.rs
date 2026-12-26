@@ -16080,15 +16080,20 @@ Fix: pick another destination. To change a prefab from the world, use `prefab.ap
         title: "scene save would lose a base",
         explanation: "\
 A scene with a `base:` saves as a small derived file only while the session holds the record of the
-inherited entities. `engine.restore`, a checkpoint of another scene and a `ludion dev` restart lose
-it. Saving then would write every inherited entity into the file and drop its `base:`, or replace a
-base with the whole world, so nothing was written. A plain scene saved onto a derived scene's file
-is refused too: it would replace it and drop its `base:`.
+inherited entities. After `engine.restore`, a checkpoint of another scene, a run-save resume or a
+`ludion dev` restart the record is rebuilt only for one scene: the one the session's scene path
+names, else the one the `engine.snapshot` or the memory checkpoint slot named, and only if its text,
+as this session last saved it or as at its load, still flattens to the restored scene. No other
+scene is asked, so with neither name there is no record. A base changed since, or a scene saved and
+then loaded again since, leaves it lost. Saving then would write every inherited entity into the
+file and drop its `base:`, or replace a base with the whole world, so nothing was written. A plain
+scene saved onto a derived scene's file is refused too: it would replace it and drop its `base:`.
 
 Fix: to keep the edits, save under another name with `force: true`, a full copy without `base:`.
-`scene.load` the derived scene again drops every unsaved edit, including those made before a
-restart. `force: true` onto the file itself writes the flattened scene over it, and also skips the
-changed-on-disk check. For a plain scene, use another name, or `force: true` to replace the file.",
+`scene.load` the derived scene by its path brings the record back and drops every unsaved edit,
+including those made before a restart. `force: true` onto the file itself writes the flattened scene
+over it, and also skips the changed-on-disk check. For a plain scene, use another name, or
+`force: true` to replace the file.",
     },
     CodeEntry {
         code: code::MELEE_SWING_INVALID,
