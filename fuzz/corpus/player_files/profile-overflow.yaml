@@ -1,0 +1,13 @@
+profile
+format: 1
+kind: profile
+runs: 7
+name: diver
+scale: 1.0e39
+unlocked:
+  - lamp
+best:
+  reef: 420
+nested:
+  depth: 3
+  label: deep

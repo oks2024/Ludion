@@ -769,7 +769,9 @@ pub mod code {
     /// `save/profile.yaml`, so a whole save stays on disk — this diagnostic means that staged write,
     /// rename or directory sync failed (a missing/unwritable save directory, a permissions error, a
     /// full disk). A **warning**, never a hard failure — the sim keeps running and the next `profile.save()`
-    /// retries. Raised by the engine's frame-boundary profile save drain.
+    /// retries. Also
+    /// a value that the type does not read back from its own save: a save is not written, and a
+    /// recording or suspend that cannot keep it warns. Raised by the engine.
     pub const PROFILE_SAVE_FAILED: DiagnosticCode = DiagnosticCode::new("L1122");
 
     /// `L1123` — a `DirectionalLight` cannot form a shadow frustum: its `direction` is zero-length
@@ -1096,6 +1098,12 @@ pub mod code {
     /// engine refuses it when built; rename the field. Raised by `ludion-scene`'s
     /// `check_doc_type`.
     pub const DOC_TYPE_RESERVED_FIELD: DiagnosticCode = DiagnosticCode::new("L1257");
+
+    /// `L1326` — the type registered as the player profile has a `Default` that holds an infinite
+    /// float or a NaN, also inside a list or a map, that the type does not read back from its own
+    /// save. Such a profile would never be written; the engine refuses to build. Use a finite
+    /// number, or an `Option` with `None` for "no record yet". Raised by the engine.
+    pub const PROFILE_DEFAULT_NOT_FINITE: DiagnosticCode = DiagnosticCode::new("L1326");
 
     /// `L1258` — `ludion voxel apply` or `upscale` dropped a source comment that had no place in
     /// the re-emitted model. A warning. Raised by `ludion-cli`.
@@ -6263,6 +6271,23 @@ Fix: rename the field, for example `#[serde(rename = \"weapon_kind\")]`, and upd
 documents to match.",
     },
     CodeEntry {
+        code: code::PROFILE_DEFAULT_NOT_FINITE,
+        severity: Severity::Error,
+        title: "profile default holds a number no save can hold",
+        explanation: "\
+The type registered as the player profile has a `Default` with an infinite float or a NaN in it,
+also inside a list or a map, that the type does not read back from its own save: the save writes it
+as `null`. A profile that starts from this default would never be written. The engine refuses to
+build, naming each field.
+
+Fix: give the field a finite default, or make it an `Option` and let `None` mean \"no record yet\":
+
+    #[derive(Default)]
+    struct Save {
+        best_time: Option<f32>,
+    }",
+    },
+    CodeEntry {
         code: code::VOXEL_COMMENT_DROPPED,
         severity: Severity::Warning,
         title: "voxel edit dropped a comment",
@@ -7126,6 +7151,12 @@ fail:
 A save that was refused at load and could not be backed up raises this too: the backup is retried
 first, and nothing is written until it succeeds. So does a profile that loaded with fields dropped,
 when the file cannot be copied aside before the write.
+
+A profile that holds an infinite float or a NaN that its type does not read back from its own save
+(the save writes it as `null`) is not written either: the message names each field, once, and the
+file stays as it was. Give the field a finite value, or make it an `Option` with `None` for
+\"no value\". Starting a recording or suspending a run with such a profile raises this too: neither
+keeps the value.
 
 This is a **warning**, never a hard failure — the simulation keeps running, a whole save stays on
 disk (the failure lands on the temp, never on the real file; a directory sync can fail after the
@@ -16807,6 +16838,7 @@ mod tests {
         code::FONT_LOAD,
         code::FONT_GLYPH_MISSING,
         code::DOC_TYPE_RESERVED_FIELD,
+        code::PROFILE_DEFAULT_NOT_FINITE,
         code::VOXEL_COMMENT_DROPPED,
         code::COMFY_REPLY_MALFORMED,
         code::SPRITE_EFFECT_INVALID,

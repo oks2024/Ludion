@@ -91,7 +91,7 @@ pattern — two runs on one save directory, the second booting on what the first
 
 Loading a profile always succeeds and changes nothing on disk that is not first kept: a persisting
 host backs a file up before a `save()` replaces bytes it could not load or fields it dropped. A value
-serde accepts but changes (a narrowed number, a catch-all enum variant) is not detected. The
+serde accepts but changes (a rounded number, a catch-all enum variant) is not detected. The
 migration report (`Engine::profile_migration()`, printed to stderr by `ludion::run` at boot) tells
 you what the load did:
 
@@ -147,6 +147,30 @@ as filled, so the file is copied before the first save.
 `world.resource::<ProfileLoad>()` holds the report of the last load from disk, as
 `migration().entries`. A restore or a scene switch keeps it. A replay sees an empty report, so read
 it before a recording starts.
+
+## Infinite floats and NaN
+
+A save writes one as `null`. A field whose type reads that `null` back as the same value (its own
+`deserialize_with` turns `null` into `+inf`, say) holds it like any other value. The rest is about a
+value that the type does not read back from its own save:
+
+- **A save waits.** While any field holds one, `save()` writes nothing and the file stays as it was.
+  `L1122` names each field once, and `Engine::profile_save_error()` stays set until a save succeeds.
+- **The game keeps it.** The value rides scene switches, restarts, checkpoint restores and playbacks.
+- **A recording, snapshot or suspended run cannot.** It loses the value, so a replay can part from
+  the run, and a resume holds the default (`None` for an `Option`) that the next save writes.
+  Starting a recording warns, naming the fields; so does `suspend()`, once per field.
+- **A default may not hold one:** the engine refuses to build (`L1326`). For "no record yet", use
+  `Option<f32>` and `None`.
+- **A load gives up that value alone.** A number too large for its field (`1e39` in an `f32`), or a
+  `null` where the type wants a float, takes the default's value, listed as filled; the file is
+  copied to `.bak.<hash>` before it is next written. A value inside a list or map that the default
+  lacks has nothing to take, so the whole file is backed up and reset (`L1121`).
+- A `null` in an `Option<f32>` stays `None`: a file written by an older build may have lost an
+  infinity that way.
+
+A `#[serde(skip)]` field is in no save, recording or snapshot, so what the simulation reads must not
+depend on it.
 
 ## Location and the save envelope
 

@@ -37,7 +37,7 @@ pub enum RestorePhase {
     /// `build_schedule`, `SimDriver::restore` and the reload-log/residue conversion up to the
     /// restored world.
     Schedule,
-    /// `install_checkpoint`'s `prepare_docs_for` and `emit_profile_text`.
+    /// `install_checkpoint`'s `prepare_docs_for`.
     Docs,
     /// `commit_world` up to the swap: carrier, input and nav removal.
     Carry,

@@ -816,6 +816,10 @@ struct SessionState {
     /// succeeded or none was attempted. A save write is atomic and non-fatal; this is how a host prints
     /// the warning and a test asserts it. Cleared on a successful write.
     profile_save_error: Option<Diagnostic>,
+    /// The non-finite profile fields a refused save has told of.
+    profile_told: std::collections::BTreeSet<String>,
+    /// The same for a suspend, told apart so that neither hides the other.
+    suspend_told: std::collections::BTreeSet<String>,
     /// The frame-stamped run-save requests drained so far this session — the
     /// [`profile_save_log`](SessionState::profile_save_log) mold. Bounded to
     /// [`RUN_SAVE_LOG_CAPACITY`], oldest dropped first.
@@ -881,6 +885,8 @@ impl SessionState {
         self.audio_log.clear();
         self.profile_save_log.clear();
         self.profile_save_error = None;
+        self.profile_told.clear();
+        self.suspend_told.clear();
         self.run_save_log.clear();
         self.run_save_error = None;
         self.last_transition_error = None;
@@ -3476,6 +3482,12 @@ impl Engine {
         if !self.persisting() {
             return;
         }
+        let unfit = kind.unfit(self.driver.world());
+        if !unfit.is_empty() {
+            self.refuse_profile_save(&unfit);
+            return;
+        }
+        self.session.profile_told.clear();
         let Some(text) = kind.emit(self.driver.world()) else {
             return;
         };
@@ -3507,6 +3519,61 @@ impl Engine {
         // per-frame flood to latch against (the `drain_diagnostics` pair).
         self.announce(diagnostic.clone());
         self.session.profile_save_error = Some(diagnostic);
+    }
+
+    /// A profile holding a number no save can hold is not written, so the good file stays. Each
+    /// field is told once, until a save finds it finite.
+    fn refuse_profile_save(&mut self, unfit: &[(String, f64)]) {
+        let diagnostic = Diagnostic::new(
+            ludion_core::codes::code::PROFILE_SAVE_FAILED,
+            format!(
+                "the player profile was not written to `{}`: no save can hold {}",
+                self.save_root().join(&self.profile_rel_path).display(),
+                crate::non_finite::listed(unfit)
+            ),
+        )
+        .with_help(
+            "give the field a finite value before `profile.save()`; the save on disk is left as \
+             it was. Make it an `Option` with `None` for \"no value\"",
+        );
+        let told = &mut self.session.profile_told;
+        told.retain(|at| unfit.iter().any(|(pointer, _)| pointer == at));
+        let new = unfit
+            .iter()
+            .filter(|(pointer, _)| told.insert(pointer.clone()))
+            .count();
+        if new > 0 {
+            self.announce(diagnostic.clone());
+        }
+        self.session.profile_save_error = Some(diagnostic);
+    }
+
+    /// A suspended run holds the profile as text, which loses an unfit float. Each field is told
+    /// once, until a suspend finds it finite.
+    fn warn_suspend_of_unfit_profile(&mut self) {
+        let Some(kind) = self.profile_kind.as_ref() else {
+            return;
+        };
+        let unfit = kind.unfit(self.driver.world());
+        let told = &mut self.session.suspend_told;
+        told.retain(|at| unfit.iter().any(|(pointer, _)| pointer == at));
+        let new: Vec<(String, f64)> = unfit
+            .into_iter()
+            .filter(|(pointer, _)| told.insert(pointer.clone()))
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let diagnostic = Diagnostic::new(
+            ludion_core::codes::code::PROFILE_SAVE_FAILED,
+            format!(
+                "the suspended run does not keep the profile's {}: a resume holds the default, or \
+                 no value for an `Option`, and the next save writes that",
+                crate::non_finite::listed(&new)
+            ),
+        )
+        .with_help("give the field a finite value before `suspend()`");
+        self.announce(diagnostic);
     }
 
     /// Drains the run-save requests at the frame boundary, straight after
@@ -3586,6 +3653,9 @@ impl Engine {
             if done && persisting {
                 self.session.run_save_error = None;
                 suspended = suspended || request == RunSaveRequest::Suspend;
+                if request == RunSaveRequest::Suspend {
+                    self.warn_suspend_of_unfit_profile();
+                }
             }
             suspend_failed |= !done && request == RunSaveRequest::Suspend;
         }
@@ -4801,7 +4871,10 @@ impl Engine {
         let saved = SavedHost {
             doc_texts: std::mem::replace(&mut self.doc_texts, doc_texts),
             profile_off_disk: self.profile_off_disk,
-            profile_text: self.emit_profile_text(),
+            profile: self
+                .profile_kind
+                .as_ref()
+                .and_then(|kind| kind.take(self.driver.world_mut())),
             input_bindings: self.input_bindings_at_start.clone(),
             input_overrides: self.live_input_overrides(),
             input_overrides_refused: std::mem::take(&mut self.input_overrides_refused),
@@ -4941,7 +5014,7 @@ impl Engine {
         let SavedHost {
             doc_texts,
             profile_off_disk,
-            profile_text,
+            profile,
             input_bindings,
             input_overrides,
             input_overrides_refused,
@@ -4993,8 +5066,12 @@ impl Engine {
         self.driver
             .world_mut()
             .remove_resource::<ludion_sim::actions::Actions>();
+        // Back into the world the return load carries it from.
+        if let (Some(kind), Some(profile)) = (self.profile_kind.as_ref(), profile) {
+            kind.put(self.driver.world_mut(), profile);
+        }
         let mut return_failure = None;
-        match self.load_scene_with_profile(return_text.clone(), &return_to, profile_text.clone()) {
+        match self.load_scene_carrying_profile(return_text.clone(), &return_to) {
             Ok(_) => {
                 self.set_scene_base(resolved, return_text);
                 self.set_current_scene_path(Some(return_to));
@@ -5008,7 +5085,7 @@ impl Engine {
                     "the scene from before the replay was reloaded instead",
                 ));
                 if let Some(text) = fallback_text
-                    && self.load_scene_with_profile(text, "", profile_text).is_ok()
+                    && self.load_scene_carrying_profile(text, "").is_ok()
                 {
                     self.set_current_scene_path(fallback_path);
                     self.scene_from_save = fallback_from_save;
@@ -6844,8 +6921,39 @@ impl Engine {
         let Some(kind) = self.profile_kind.as_ref() else {
             return;
         };
-        let report = kind.load_text(text, self.driver.world_mut());
+        let (report, gave_up) = kind.load_text(text, self.driver.world_mut());
         self.profile_migration = report;
+        // The next save would write a default over what the file holds.
+        if gave_up && self.persisting() {
+            self.profile_backup.get_or_insert(BackupMode::Copy);
+        }
+    }
+
+    /// Takes the live profile out of the world a rebuild is about to drop: as text, which a seek
+    /// and a replay also go through, unless it holds a number no text keeps.
+    fn depart_profile(&mut self) -> Option<DepartedProfile> {
+        let kind = self.profile_kind.as_ref()?;
+        if kind.unfit(self.driver.world()).is_empty() {
+            kind.emit(self.driver.world()).map(DepartedProfile::Text)
+        } else {
+            kind.take(self.driver.world_mut())
+                .map(DepartedProfile::Value)
+        }
+    }
+
+    /// Installs what [`depart_profile`](Engine::depart_profile) took. Whether there was any.
+    fn arrive_profile(&mut self, departed: Option<DepartedProfile>) -> bool {
+        match departed {
+            Some(DepartedProfile::Text(text)) => self.install_profile_from_text(&text),
+            Some(DepartedProfile::Value(value)) => {
+                if let Some(kind) = self.profile_kind.as_ref() {
+                    kind.put(self.driver.world_mut(), value);
+                    self.profile_migration = ProfileMigration::default();
+                }
+            }
+            None => return false,
+        }
+        true
     }
 
     /// The last profile load's lenient-migration report (the `install_docs` diagnostics analog): the
@@ -8268,15 +8376,7 @@ impl Engine {
         document: String,
         key: &str,
     ) -> Result<u32, Vec<Diagnostic>> {
-        self.load_begin(LoadPhase::Scene);
-        let profile_text = if self.boot_profile_pending {
-            self.emit_profile_text()
-        } else {
-            None
-        };
-        let loaded = self.instantiate_and_commit(document, key, profile_text);
-        self.load_end(LoadPhase::Scene);
-        loaded
+        self.load_scene_with_profile(document, key, self.boot_profile_pending)
     }
 
     /// [`load_scene_document`](Engine::load_scene_document) that installs the live profile, unsaved
@@ -8286,20 +8386,17 @@ impl Engine {
         document: String,
         key: &str,
     ) -> Result<u32, Vec<Diagnostic>> {
-        let profile_text = self.emit_profile_text();
-        self.load_scene_with_profile(document, key, profile_text)
+        self.load_scene_with_profile(document, key, true)
     }
 
-    /// [`load_scene_carrying_profile`](Engine::load_scene_carrying_profile) with the profile text
-    /// given: the live profile of a moment ago, such as the one a playback saved before it began.
     fn load_scene_with_profile(
         &mut self,
         document: String,
         key: &str,
-        profile_text: Option<String>,
+        carry_profile: bool,
     ) -> Result<u32, Vec<Diagnostic>> {
         self.load_begin(LoadPhase::Scene);
-        let loaded = self.instantiate_and_commit(document, key, profile_text);
+        let loaded = self.instantiate_and_commit(document, key, carry_profile);
         self.load_end(LoadPhase::Scene);
         loaded
     }
@@ -8324,7 +8421,7 @@ impl Engine {
         &mut self,
         document: String,
         key: &str,
-        profile_text: Option<String>,
+        carry_profile: bool,
     ) -> Result<u32, Vec<Diagnostic>> {
         let mut reads = self.load_reads();
         let replaying = self.replaying_scenes();
@@ -8379,7 +8476,7 @@ impl Engine {
             kind: Rebuild::Load {
                 authored: authored_names(&scene),
                 source: Box::new(source),
-                profile_text,
+                carry_profile,
             },
         });
         Ok(count)
@@ -9938,6 +10035,7 @@ impl Engine {
         }
         let mut header = self.replay_header();
         header.game = game;
+        self.warn_recording_of_non_finite_profile();
         let writer = ReplayWriter::new(sink, &header).map_err(io_to_diagnostic)?;
         let mut recorder = Recorder::new(writer, keyframe_interval, self.frame());
         crate::recording::write_inline_docs(&mut recorder, self.frame(), &self.doc_texts)
@@ -9957,6 +10055,27 @@ impl Engine {
         }
         self.drain_prefab_texts();
         Ok(())
+    }
+
+    /// A recording's header holds the profile as text, which keeps no infinite float and no NaN.
+    fn warn_recording_of_non_finite_profile(&mut self) {
+        let Some(kind) = self.profile_kind.as_ref() else {
+            return;
+        };
+        let unfit = kind.unfit(self.driver.world());
+        if unfit.is_empty() {
+            return;
+        }
+        let diagnostic = Diagnostic::new(
+            ludion_core::codes::code::PROFILE_SAVE_FAILED,
+            format!(
+                "the recording starts with the default in place of the profile's {}, so its \
+                 replay can part from this run",
+                crate::non_finite::listed(&unfit)
+            ),
+        )
+        .with_help("give the field a finite value before starting the recording");
+        self.announce(diagnostic);
     }
 
     /// Whether a recording session is currently active.
@@ -10891,16 +11010,26 @@ pub(crate) struct PreparedWorld {
     pub(crate) kind: Rebuild,
 }
 
+/// The live profile on its way from one world to the next.
+enum DepartedProfile {
+    Text(String),
+    Value(crate::player_profile::CarriedProfile),
+}
+
 /// Which rebuild a [`PreparedWorld`] is, with the pieces only that rebuild carries.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one is built and moved once per rebuild"
+)]
 pub(crate) enum Rebuild {
-    /// `scene.load`: a fresh session. `profile_text` is the build's profile, carried by the boot
-    /// load only.
+    /// `scene.load`: a fresh session. `carry_profile` keeps the live profile instead of reading
+    /// the save: the build's, at the boot load, and a run's, at a reset.
     Load {
         authored: StableSet<String>,
         /// The checked source document; seeds `Engine.authored` so the first save or overrides
         /// read skips the parse.
         source: Box<Scene>,
-        profile_text: Option<String>,
+        carry_profile: bool,
     },
     /// `engine.restore`: an exact continuation of a snapshotted session.
     Restore {
@@ -10923,18 +11052,16 @@ pub(crate) enum Rebuild {
     /// stays in its prefab epoch.
     Switch {
         authored: StableSet<String>,
-        profile_text: Option<String>,
         restart: bool,
     },
     /// A checkpoint restore: the slot's world inside the live session. The frame, held input, logs,
-    /// doc reloads, carried resources and the live profile (`profile_text`, taken before the swap)
-    /// continue; the residue and authored names are the slot's and the clock is already rebased.
+    /// doc reloads, carried resources and the live profile continue; the residue and authored
+    /// names are the slot's and the clock is already rebased.
     Checkpoint {
         residue: StableMap<String, crate::transition::SceneResidue>,
         authored_names: StableSet<String>,
         game_clock: GameClock,
         arrived_by_restart: bool,
-        profile_text: Option<String>,
         configs: Box<SimConfigs>,
     },
 }
@@ -11069,6 +11196,15 @@ impl Engine {
         // Out on every kind: two worlds' solids can share a `revision` with different shapes, so
         // a carrier must find nothing to move.
         let departed_cover = self.driver.world_mut().remove_resource::<crate::Cover>();
+        let departed_profile = match &kind {
+            Rebuild::Load {
+                carry_profile: true,
+                ..
+            }
+            | Rebuild::Switch { .. }
+            | Rebuild::Checkpoint { .. } => self.depart_profile(),
+            Rebuild::Load { .. } | Rebuild::Restore { .. } => None,
+        };
         let departed_fonts = match kind {
             Rebuild::Checkpoint { .. } => self
                 .driver
@@ -11394,38 +11530,24 @@ impl Engine {
         // an unlock earned this run; a profile-free game installs nothing.
         self.boot_profile_pending = false;
         match &kind {
-            Rebuild::Load {
-                profile_text: Some(text),
-                ..
-            } => {
-                // Re-reading disk would find a save the build backed up and replace its L1121 report
-                // with a clean one.
+            Rebuild::Load { .. } => {
+                // Re-reading disk would find a save the build backed up and replace its L1121
+                // report with a clean one.
                 let boot_report = std::mem::take(&mut self.profile_migration);
-                self.install_profile_from_text(text);
-                self.profile_migration = boot_report;
+                if self.arrive_profile(departed_profile) {
+                    self.profile_migration = boot_report;
+                } else {
+                    self.install_profile();
+                }
             }
-            Rebuild::Load {
-                profile_text: None, ..
-            } => self.install_profile(),
             Rebuild::Restore {
                 profile: Some(text),
                 ..
             } => self.install_profile_from_text(text),
             Rebuild::Restore { profile: None, .. } => self.install_profile(),
-            Rebuild::Switch {
-                profile_text: Some(text),
-                ..
+            Rebuild::Switch { .. } | Rebuild::Checkpoint { .. } => {
+                self.arrive_profile(departed_profile);
             }
-            | Rebuild::Checkpoint {
-                profile_text: Some(text),
-                ..
-            } => self.install_profile_from_text(text),
-            Rebuild::Switch {
-                profile_text: None, ..
-            }
-            | Rebuild::Checkpoint {
-                profile_text: None, ..
-            } => {}
         }
         self.install_profile_load();
         self.restore_end(RestorePhase::Session);

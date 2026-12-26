@@ -104,18 +104,16 @@ fn checkpointing(root: &Path) -> Engine {
     boot(with_checkpoints(root).persist_profile())
 }
 
-fn with_player_files(root: &Path) -> EngineBuilder {
-    game(root)
-        .profile::<Save>()
-        .input_actions()
-        .doc_text("input/actions.yaml", ACTIONS)
-        .persist_profile()
-        .persist_settings()
-        .persist_input_bindings()
-}
-
 fn playing(root: &Path) -> Engine {
-    boot(with_player_files(root))
+    boot(
+        game(root)
+            .profile::<Save>()
+            .input_actions()
+            .doc_text("input/actions.yaml", ACTIONS)
+            .persist_profile()
+            .persist_settings()
+            .persist_input_bindings(),
+    )
 }
 
 /// One frame of the live loop, where the engine drains a game's requests.
@@ -804,20 +802,7 @@ fn player_file_on(data: &[u8], plan: Plan) -> bool {
 
     let scratch = Scratch::new("player_files");
     scratch.plant(doc.rel(), file);
-    let mut engine = with_player_files(&scratch.root)
-        .build()
-        .expect("the game boots");
-    // A finding, left out of the key comparison until it is mended. A scene load carries the live
-    // profile as text (`emit_profile`, `player_profile.rs`), where an infinite float or a NaN
-    // becomes `null`; the text does not load into an `f32` and the profile is reset to its default,
-    // with no warning and no backup, so the next save writes the default over the player's file.
-    // `saves::tests` states the right behaviour.
-    let lost_on_scene_load = doc == Doc::Profile
-        && !resource::<Profile<Save>>(&mut engine)
-            .get()
-            .scale
-            .is_finite();
-    engine.load_inline_scene(SCENE).expect("the scene loads");
+    let mut engine = playing(&scratch.root);
     let good = !lost_something(&engine, doc) && wrong_checksum(file) != Some(true);
     let ignored = ignored_values(&engine);
     let change = change_and_save(&mut engine, doc);
@@ -834,7 +819,7 @@ fn player_file_on(data: &[u8], plan: Plan) -> bool {
         .saves()
         .keys()
         .any(|path| path.to_string_lossy().contains(".bak."));
-    if good && !backed_up && !lost_on_scene_load {
+    if good && !backed_up {
         let mut planted = doc.fields(file);
         // The binding the game replaced.
         if let Some(first) = planted.pointer_mut("/actions/scan/0") {

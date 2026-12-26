@@ -2851,7 +2851,6 @@ impl Engine {
         {
             physics.skip_frames(elapsed);
         }
-        let profile_text = self.emit_profile_text();
         // The replaced library's unrecorded reads must reach the recording: its successor holds
         // those texts and never logs them again.
         self.drain_prefab_texts();
@@ -2873,7 +2872,6 @@ impl Engine {
                 authored_names: slot.authored_names.clone(),
                 game_clock,
                 arrived_by_restart: restored.arrived_by_restart,
-                profile_text,
                 configs: Box::new(restored.configs),
             },
         });

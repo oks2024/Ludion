@@ -111,6 +111,7 @@ mod nav;
 mod nav_blockers;
 mod nav_flyer;
 mod nav_group;
+mod non_finite;
 #[cfg(test)]
 mod origin_acceptance_tests;
 #[cfg(test)]

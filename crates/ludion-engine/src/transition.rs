@@ -406,7 +406,6 @@ fn rebuild(
     let run_state = engine.run_state();
     let speed = engine.speed();
     let tick_rate = engine.tick_rate();
-    let profile_text = engine.emit_profile_text();
 
     // (b) Capture each carried entity's component bag from the live world, in registration order (the
     //     `snapshot::capture` mold). A carry id not alive at drain time carries nothing and is skipped
@@ -694,9 +693,9 @@ fn rebuild(
     );
 
     // Swap the new district in and reinstall the engine-owned resources, carrying the in-memory
-    // profile off `profile_text`. The session logs are left intact — a switch is mid-session, the
-    // opposite of `scene.load`. This is the point of no return, and the commit cannot fail: every
-    // fallible check is above it.
+    // profile. The session logs are left intact — a switch is mid-session, the opposite of
+    // `scene.load`. This is the point of no return, and the commit cannot fail: every fallible
+    // check is above it.
     let scene_ref = SceneRef::Inline { document };
     let seed = engine.seed();
     engine.commit_world(PreparedWorld {
@@ -711,7 +710,6 @@ fn rebuild(
         base_provenance,
         kind: Rebuild::Switch {
             authored: crate::engine::authored_names(&scene),
-            profile_text,
             restart,
         },
     });

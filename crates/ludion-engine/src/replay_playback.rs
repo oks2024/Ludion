@@ -191,7 +191,8 @@ pub(crate) struct ReplayPlaybackState {
 pub(crate) struct SavedHost {
     pub(crate) doc_texts: BTreeMap<String, InlineDoc>,
     pub(crate) profile_off_disk: bool,
-    pub(crate) profile_text: Option<String>,
+    /// The live profile, out of any world until the return.
+    pub(crate) profile: Option<crate::player_profile::CarriedProfile>,
     pub(crate) input_bindings: ludion_sim::actions::InputBindingsDoc,
     /// The overrides in force when the playback started, saved or not.
     pub(crate) input_overrides: Option<ludion_sim::actions::InputBindingsDoc>,

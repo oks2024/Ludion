@@ -20,6 +20,7 @@
 //!
 //! [`EngineBuilder::profile`]: crate::EngineBuilder::profile
 
+use std::any::Any;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -247,7 +248,7 @@ type ProfileInstaller =
 /// A profile kind's monomorphized install-from-text path: parse engine-emitted canonical profile
 /// `text` and build a `Profile<P>` from it (or `P::default()` on any failure), never touching disk —
 /// the replay-header / snapshot-keyframe continuation seam ([`install_profile_from_text_resource`]).
-type ProfileTextInstaller = fn(&mut World, &str) -> ProfileMigration;
+type ProfileTextInstaller = fn(&mut World, &str) -> (ProfileMigration, bool);
 
 /// A profile kind's monomorphized emitter: read the live `Profile<P>` and render it to canonical text
 /// via [`ludion_scene::emit_doc`] with `kind: profile`. The frame-boundary save drain's renderer.
@@ -257,6 +258,9 @@ type ProfileEmitter = fn(&World, &Value) -> Option<String>;
 /// and report whether a save was requested since the last drain (false if the resource is absent).
 /// The seam the engine's [`drain_profile`](crate::Engine) reads without naming `P`.
 type ProfileDirtyTaker = fn(&mut World) -> bool;
+
+/// A `Profile<P>` out of its world, on the way to another.
+pub(crate) type CarriedProfile = Box<dyn Any + Send + Sync>;
 
 /// The one registered profile type, held persistently on the [`Engine`](crate::Engine): its captured
 /// schema and monomorphized `fn` pointers. The singleton analog of [`DocKind`](crate::docs::DocKind)
@@ -273,6 +277,10 @@ pub(crate) struct ProfileKind {
     install_text: ProfileTextInstaller,
     emit: ProfileEmitter,
     take_dirty: ProfileDirtyTaker,
+    unfit: fn(&World) -> Vec<(String, f64)>,
+    default_unfit: fn() -> Vec<(String, f64)>,
+    take: fn(&mut World) -> Option<CarriedProfile>,
+    put: fn(&mut World, CarriedProfile),
 }
 
 impl ProfileKind {
@@ -294,6 +302,10 @@ impl ProfileKind {
             install_text: install_profile_from_text_resource::<P>,
             emit: emit_profile::<P>,
             take_dirty: take_profile_dirty::<P>,
+            unfit: profile_unfit::<P>,
+            default_unfit: default_unfit::<P>,
+            take: take_profile::<P>,
+            put: put_profile::<P>,
         }
     }
 
@@ -331,7 +343,10 @@ impl ProfileKind {
     /// text still migrates leniently (filled/dropped fields reported), and unparseable text falls back
     /// to `P::default()` with an `L1121` [`Reset`](ProfileMigrationEntry::Reset) carrying an empty
     /// `backup` (there is no on-disk file to preserve). Never panics on the text's contents.
-    pub(crate) fn load_text(&self, text: &str, world: &mut World) -> ProfileMigration {
+    ///
+    /// The `bool` is whether a value of the text was given up for a default, so that the file is
+    /// to be copied before it is next written.
+    pub(crate) fn load_text(&self, text: &str, world: &mut World) -> (ProfileMigration, bool) {
         (self.install_text)(world, text)
     }
 
@@ -339,6 +354,27 @@ impl ProfileKind {
     /// profile resource is installed. The frame-boundary save drain's renderer.
     pub(crate) fn emit(&self, world: &World) -> Option<String> {
         (self.emit)(world, &self.schema)
+    }
+
+    /// The live profile's infinite floats and NaNs that its text does not keep.
+    pub(crate) fn unfit(&self, world: &World) -> Vec<(String, f64)> {
+        (self.unfit)(world)
+    }
+
+    /// [`unfit`](ProfileKind::unfit) of `P::default()`, which the build refuses.
+    pub(crate) fn default_unfit(&self) -> Vec<(String, f64)> {
+        (self.default_unfit)()
+    }
+
+    /// Takes the profile out of `world`, as the value it is.
+    pub(crate) fn take(&self, world: &mut World) -> Option<CarriedProfile> {
+        (self.take)(world)
+    }
+
+    /// Puts a [`take`](ProfileKind::take)n profile into `world`, with no save pending, as a load
+    /// leaves it.
+    pub(crate) fn put(&self, world: &mut World, profile: CarriedProfile) {
+        (self.put)(world, profile);
     }
 
     /// Clears the live `Profile<P>`'s save-request flag, returning whether a save was requested since
@@ -1110,25 +1146,28 @@ where
             (reset_report(backup, reason), pending)
         }
         ProfileSource::Fields { fields, damaged } => {
-            match serde_json::from_value::<P>(fields.clone()) {
-                Ok(value) => {
+            match crate::non_finite::read::<P>(&fields) {
+                Ok((value, filled)) => {
                     // Diff the file's keys against the reserialized value's: keys only in the reserialized
                     // form were filled from defaults (the type grew); keys only in the file were dropped
                     // (the type shrank). `field_diff::diff_fields`.
                     let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
                     let mut report = field_drift_report(&fields, &reserialized);
+                    let gave_up = !filled.is_empty();
+                    report_defaulted(&mut report, filled);
                     if damaged {
                         report.entries.push(ProfileMigrationEntry::ChecksumMismatch);
                     }
                     world.insert_resource(Profile::new(value));
                     // A save would lose what these report.
-                    let loses = report.entries.iter().any(|entry| {
-                        matches!(
-                            entry,
-                            ProfileMigrationEntry::FieldsDropped { .. }
-                                | ProfileMigrationEntry::ChecksumMismatch
-                        )
-                    });
+                    let loses = gave_up
+                        || report.entries.iter().any(|entry| {
+                            matches!(
+                                entry,
+                                ProfileMigrationEntry::FieldsDropped { .. }
+                                    | ProfileMigrationEntry::ChecksumMismatch
+                            )
+                        });
                     (report, (backup && loses).then_some(BackupMode::Copy))
                 }
                 // A retyped field: serde is all-or-nothing on a struct, so the whole value is unloadable.
@@ -1159,18 +1198,20 @@ where
 /// failure to honor the text at all — a bad envelope, a value that no longer deserializes, or a
 /// newer-than-engine `format` — backs off to `P::default()` with an `L1121` reset whose `backup` is
 /// empty (there is no file to back up; the reason names the embedded-text failure).
-fn install_profile_from_text_resource<P>(world: &mut World, text: &str) -> ProfileMigration
+fn install_profile_from_text_resource<P>(world: &mut World, text: &str) -> (ProfileMigration, bool)
 where
     P: Serialize + DeserializeOwned + Default + Send + Sync + 'static,
 {
     match ludion_scene::open_profile(text) {
         Ok(envelope) if envelope.format <= PROFILE_FORMAT => {
-            match serde_json::from_value::<P>(envelope.fields.clone()) {
-                Ok(value) => {
+            match crate::non_finite::read::<P>(&envelope.fields) {
+                Ok((value, filled)) => {
                     let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
-                    let report = field_drift_report(&envelope.fields, &reserialized);
+                    let mut report = field_drift_report(&envelope.fields, &reserialized);
+                    let gave_up = !filled.is_empty();
+                    report_defaulted(&mut report, filled);
                     world.insert_resource(Profile::new(value));
-                    report
+                    (report, gave_up)
                 }
                 Err(error) => reset_to_default::<P>(
                     world,
@@ -1196,12 +1237,12 @@ where
 /// [`Reset`](ProfileMigrationEntry::Reset) with an **empty** backup — the failure shape for the
 /// off-disk install path, where there is no file to preserve (unlike the disk load, which backs the
 /// file up first).
-fn reset_to_default<P>(world: &mut World, reason: String) -> ProfileMigration
+fn reset_to_default<P>(world: &mut World, reason: String) -> (ProfileMigration, bool)
 where
     P: Default + Send + Sync + 'static,
 {
     world.insert_resource(Profile::new(P::default()));
-    reset_report(String::new(), reason)
+    (reset_report(String::new(), reason), true)
 }
 
 /// The monomorphized body of every [`ProfileKind::emit`]: read the live `Profile<P>` and render it to
@@ -1225,6 +1266,51 @@ where
     match world.resource_mut::<Profile<P>>() {
         Some(profile) => std::mem::take(&mut profile.dirty),
         None => false,
+    }
+}
+
+fn profile_unfit<P>(world: &World) -> Vec<(String, f64)>
+where
+    P: Serialize + DeserializeOwned + Send + Sync + 'static,
+{
+    let profile = world.resource::<Profile<P>>();
+    profile.map_or_else(Vec::new, |profile| crate::non_finite::unfit(profile.get()))
+}
+
+fn default_unfit<P: Serialize + DeserializeOwned + Default>() -> Vec<(String, f64)> {
+    crate::non_finite::unfit(&P::default())
+}
+
+fn take_profile<P: Send + Sync + 'static>(world: &mut World) -> Option<CarriedProfile> {
+    let profile = world.remove_resource::<Profile<P>>()?;
+    Some(Box::new(profile))
+}
+
+fn put_profile<P: Send + Sync + 'static>(world: &mut World, profile: CarriedProfile) {
+    if let Ok(mut profile) = profile.downcast::<Profile<P>>() {
+        profile.dirty = false;
+        world.insert_resource(*profile);
+    }
+}
+
+/// Adds `names` to the fields `report` says were filled from the default.
+fn report_defaulted(report: &mut ProfileMigration, names: Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    let filled = report.entries.iter_mut().find_map(|entry| match entry {
+        ProfileMigrationEntry::FieldsDefaulted { fields } => Some(fields),
+        _ => None,
+    });
+    match filled {
+        Some(fields) => {
+            fields.extend(names);
+            fields.sort();
+            fields.dedup();
+        }
+        None => report
+            .entries
+            .insert(0, ProfileMigrationEntry::FieldsDefaulted { fields: names }),
     }
 }
 

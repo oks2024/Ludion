@@ -1,8 +1,6 @@
 //! The committed seeds of the save targets: how they are written, that each is taken, and how the
 //! usual damage is refused.
 
-use ludion_engine::SceneSwitch;
-
 use super::*;
 
 fn corpus(target: &str) -> PathBuf {
@@ -35,7 +33,13 @@ fn each_save_seed_is_taken() {
         (
             "player_files",
             player_file_on,
-            &["bindings.yaml", "profile.yaml", "settings.yaml"],
+            &[
+                "bindings.yaml",
+                // Written by hand: a number its field cannot hold, which no engine writes.
+                "profile-overflow.yaml",
+                "profile.yaml",
+                "settings.yaml",
+            ],
         ),
     ];
     for (target, taken, names) in targets {
@@ -313,39 +317,6 @@ fn a_second_damaged_player_file_leaves_the_first_backup() {
             change_and_save(&mut playing(root), doc);
         });
     }
-}
-
-/// The profile still holds the progress of [`seed_profile`].
-fn assert_progress(engine: &mut Engine) {
-    let save = resource::<Profile<Save>>(engine);
-    assert_eq!((save.get().runs, save.get().name.as_str()), (7, "diver"));
-}
-
-#[test]
-#[ignore = "a scene load resets a profile that holds a non-finite float"]
-fn a_profile_with_a_number_above_f32_survives_the_first_scene_load() {
-    let scratch = Scratch::new("finite");
-    let file = "format: 1\nkind: profile\nruns: 7\nname: diver\nscale: 1.0e39\nunlocked: []\n\
-                best: {}\nnested:\n  depth: 0\n";
-    scratch.plant("save/profile.yaml", file.as_bytes());
-    let mut engine = playing(&scratch.root);
-    assert_progress(&mut engine);
-    scratch.finish();
-}
-
-#[test]
-#[ignore = "a scene load resets a profile that holds a non-finite float"]
-fn a_profile_the_game_made_infinite_survives_a_restart() {
-    let scratch = Scratch::new("finite");
-    let mut engine = playing(&scratch.root);
-    *resource::<Profile<Save>>(&mut engine).get_mut() = seed_profile();
-    resource::<Profile<Save>>(&mut engine).save();
-    frame(&mut engine);
-    resource::<Profile<Save>>(&mut engine).get_mut().scale = f32::INFINITY;
-    resource::<SceneSwitch>(&mut engine).restart(Vec::new());
-    frame(&mut engine);
-    assert_progress(&mut engine);
-    scratch.finish();
 }
 
 fn write_seed(target: &str, name: &str, first_line: &str, file: &Path) {

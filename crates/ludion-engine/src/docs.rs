@@ -406,8 +406,28 @@ pub(crate) fn validate_registered_types(
     }
     if let Some(profile) = profile {
         ludion_scene::check_doc_type("profile", profile.schema())?;
+        check_profile_default(profile)?;
     }
     Ok(())
+}
+
+/// Refuses a profile type whose default no save can hold (`L1326`): it would never be written.
+fn check_profile_default(profile: &crate::player_profile::ProfileKind) -> Result<(), Diagnostic> {
+    let unfit = profile.default_unfit();
+    if unfit.is_empty() {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        ludion_core::codes::code::PROFILE_DEFAULT_NOT_FINITE,
+        format!(
+            "the profile type's default holds {}, which no save can hold",
+            crate::non_finite::listed(&unfit)
+        ),
+    )
+    .with_help(
+        "default to a finite number, or make the field an `Option` with `None` for \"no record \
+         yet\"",
+    ))
 }
 
 /// A kind's monomorphized loader: deserialize the walk's collected field maps into a `DocStore<T>`

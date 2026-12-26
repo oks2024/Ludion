@@ -182,6 +182,7 @@ mod present_blend;
 mod presentation;
 mod presenter;
 mod profile_capture;
+mod profile_non_finite;
 mod projectiles;
 mod projectiles_extract_bench;
 mod quality;
