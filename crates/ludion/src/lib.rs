@@ -125,6 +125,10 @@ pub use ludion_core::collections;
 pub mod cover {
     pub use ludion_cover::{Moves, Opening, Place, PlaceEnd, Vault, VaultPoint};
 }
+/// The channel `Engine::set_audio_sender` takes.
+pub use crossbeam_channel;
+/// Sound without a device: messages in, samples out ([`OfflineSink`], [`VoiceCaps`]).
+pub use ludion_audio::{OfflineSink, VoiceCaps};
 /// The dialogue line queue and subtitles (`ludion docs dialogue`).
 pub use ludion_engine::dialogue;
 /// String tables, locales and keyed text (`ludion docs localization`).

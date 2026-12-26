@@ -17,6 +17,9 @@ decoding (`ludion-assets` owns `load_wav`) or how a host wires the channel up (t
   reopen) and `serve` (its loop), `Router` (sink thread: `route`/`step`), `Mixer`
   (callback: `render`), the `cpal` stream builder (`build_stream`), the WAV→device-format converter
   (`to_device_buffer`), `check_message` (shared with the testkit's `SoundTap`), tests.
+- `crates/ludion-audio/src/offline.rs` — `OfflineSink`: `Router` and `Mixer` on the caller's thread,
+  commands applied as they are pushed, the music ring emptied of stale chunks and refilled before
+  each mixed block. `Router` and `MusicFeed` collect their diagnostics; `serve` prints them.
 - `crates/ludion-audio/src/music.rs` — streamed Ogg Vorbis music (`lewton`): `MusicFeed` (sink thread:
   decoder, linear resampler, loop reopen, the failure table) filling a bounded ring of `MusicChunk`s,
   and `MusicPlayer` (callback: generation check, gain ramp, sum). The feed and the mixer have two

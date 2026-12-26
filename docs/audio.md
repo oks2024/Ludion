@@ -270,6 +270,34 @@ fn game() -> EngineBuilder {
   `[audio]` table (`voices_per_sound`, `voices_total`, integers from 1 to 256, per-sound no larger
   than total; a bad value is `L5004` and the game refuses to boot).
 
+## Sound without a device
+
+`OfflineSink` turns audio messages into samples on your own thread: no device, no clock. It is the
+live mixer, so what it renders is what a player would hear, and the same messages give the same
+bytes. Use it for a trailer, a film tool or a test that listens.
+
+```rust,ignore
+use ludion::{OfflineSink, VoiceCaps};
+
+let mut sink = OfflineSink::new(content_root, engine.category_gains(), VoiceCaps::default(),
+                                engine.seconds_per_tick(), 48_000);
+sink.push(message);                 // takes effect at the next rendered sample
+let samples = sink.render(800);     // interleaved stereo f32; 800 frames is one 60 Hz tick
+for diagnostic in sink.take_diagnostics() { /* a sound that could not be played */ }
+```
+
+- **Feed it from `Engine::set_audio_sender`**, not from `audio_log`: after each `advance_live`,
+  push all that arrived, then render that tick's samples. It sounds from the picture that shows the
+  tick's result. The sender also carries the player's saved volumes, which the log does not, and
+  loses nothing, while the log is bounded and stamps a scene switch or restart one frame later.
+- **Place tick boundaries by cumulative time:** `round(picture × seconds_per_tick × sample_rate)`.
+  Adding up rounded tick lengths drifts.
+- **Splitting a render changes nothing**, except while a reverb room is changing size or around a bus
+  pause, which the mixer decides once per block of at most 1024 frames.
+- `VoiceCaps::default()` is not your manifest's `[audio]` table; set the fields to match it.
+
+Run `cargo run -p ludion --example sound_file` for the whole loop.
+
 ## Next
 
 - `ludion docs audio-mix` — runtime bus gain, settings sliders, pause menus.

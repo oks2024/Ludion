@@ -48,11 +48,16 @@
 
 mod dsp;
 mod music;
+mod offline;
 mod ogg_guard;
 mod ogg_stream;
 mod reverb;
 
+pub use offline::OfflineSink;
+
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
+use std::hash::BuildHasherDefault;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -1033,6 +1038,8 @@ struct Router {
     buses: [RouterBus; BUS_COUNT],
     /// The reverb last asked for, replayed into a reopened stream while it is not dry.
     reverb: ReverbParams,
+    /// The sounds that did not load, once per file version, until the owner takes them.
+    diagnostics: Vec<Diagnostic>,
 }
 
 /// The runtime mix the router remembers for one bus.
@@ -1161,7 +1168,15 @@ impl Router {
             playing: 0,
             buses: [RouterBus::DEFAULT; BUS_COUNT],
             reverb: ReverbParams::DRY,
+            diagnostics: Vec::new(),
         }
+    }
+
+    /// What could not be played since the last call, sounds then music.
+    fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
+        let mut out = std::mem::take(&mut self.diagnostics);
+        out.append(&mut self.feed.diagnostics);
+        out
     }
 
     /// Sends `command` behind any backlog, or queues it there when the queue is full. False only
@@ -1204,6 +1219,7 @@ impl Router {
         let samples = resolve(
             &mut self.cache,
             &mut self.superseded,
+            &mut self.diagnostics,
             &self.content_root,
             &declared.sound,
             self.out_rate,
@@ -1286,6 +1302,7 @@ impl Router {
                 let samples = resolve(
                     &mut self.cache,
                     &mut self.superseded,
+                    &mut self.diagnostics,
                     &self.content_root,
                     &event.sound,
                     self.out_rate,
@@ -1365,6 +1382,7 @@ impl Router {
                 let samples = resolve(
                     &mut self.cache,
                     &mut self.superseded,
+                    &mut self.diagnostics,
                     &self.content_root,
                     &sound,
                     self.out_rate,
@@ -1688,6 +1706,9 @@ impl Router {
 /// feeds, a stall is to be judged), and hand each to `playback`, until the channel disconnects.
 fn serve<O: Output>(events: &Receiver<AudioMessage>, playback: &mut Playback<O>) {
     loop {
+        for diagnostic in playback.router.take_diagnostics() {
+            console::error_line(&diagnostic);
+        }
         for report in playback.reports.drain(..) {
             console::error_line(&report);
         }
@@ -1757,9 +1778,11 @@ struct Decoded {
 /// sound (a regenerated WAV under `ludion serve`) changes its stamp, so the first message after
 /// `recheck` picks the new bytes up — a fixed file starts playing without a restart. A buffer the
 /// new decode replaces goes to `superseded`, since a voice may still hold it.
+#[allow(clippy::too_many_arguments)]
 fn resolve(
     cache: &mut HashMap<String, Decoded>,
     superseded: &mut Vec<Arc<Vec<f32>>>,
+    diagnostics: &mut Vec<Diagnostic>,
     content_root: &Path,
     sound: &str,
     out_rate: u32,
@@ -1775,7 +1798,7 @@ fn resolve(
     let buffer = match load_wav(ludion_assets::AssetRoot::content(content_root), sound) {
         Ok(pcm) => Some(Arc::new(to_device_buffer(&pcm, out_rate, out_channels))),
         Err(diagnostic) => {
-            console::error_line(skipped(diagnostic, sound));
+            diagnostics.push(skipped(diagnostic, sound));
             None
         }
     };
@@ -1894,6 +1917,10 @@ impl BusState {
     }
 }
 
+/// The callback's loop table. Its hasher is fixed, so its order, and the last bits of the sum, are
+/// the same in every process.
+type Loops = HashMap<LoopKey, Voice, BuildHasherDefault<DefaultHasher>>;
+
 /// The real-time callback's state: the voices, the loop table and the music player. It holds no
 /// device, so it runs under test.
 ///
@@ -1918,7 +1945,7 @@ struct Mixer {
     /// first live voice.
     voices: Vec<Voice>,
     arriving: Vec<Voice>,
-    loops: HashMap<LoopKey, Voice>,
+    loops: Loops,
     scratch: Vec<f32>,
     /// The mono reverb input for the block being mixed.
     send: Vec<f32>,
@@ -1956,7 +1983,7 @@ impl Mixer {
             arriving: Vec::with_capacity(limits.total),
             // Twice the live bound: removals leave tombstones, and a table at that capacity
             // rehashes in place instead of reallocating.
-            loops: HashMap::with_capacity(2 * limits.total),
+            loops: Loops::with_capacity_and_hasher(2 * limits.total, BuildHasherDefault::default()),
             scratch: Vec::with_capacity(MIX_BLOCK_FRAMES * channels),
             send: Vec::with_capacity(MIX_BLOCK_FRAMES),
             reverb: Reverb::new(rate),
@@ -2023,8 +2050,6 @@ impl Mixer {
                 // A voice held on a paused bus is silent anyway: it drops rather than waiting for a
                 // resume that the rebuilt world never sends.
                 self.voices.retain(|voice| !is_held(&held, voice));
-                // The table drains in per-process order, so which fading voice survives a full
-                // `voices` varies between runs.
                 let room = 2 * self.limits.total;
                 for (_, voice) in self.loops.drain() {
                     if !is_held(&held, &voice) {
@@ -2244,50 +2269,70 @@ impl Mixer {
     /// It allocates nothing.
     fn render<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T]) {
         self.health.renders.fetch_add(1, Ordering::Relaxed);
+        self.apply_commands();
+        self.admit_arriving();
+        for block in out.chunks_mut(MIX_BLOCK_FRAMES * self.channels) {
+            self.mix_block(block);
+        }
+    }
+
+    fn apply_commands(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
             self.apply(command);
         }
+    }
+
+    /// Admits the one-shots the applied commands collected.
+    fn admit_arriving(&mut self) {
         // `take` keeps the reserved capacity: an empty `Vec` owns no allocation to lose.
         let mut arriving = std::mem::take(&mut self.arriving);
         for voice in arriving.drain(..) {
             self.admit(voice);
         }
         self.arriving = arriving;
-        for block in out.chunks_mut(MIX_BLOCK_FRAMES * self.channels) {
-            let frames = block.len().div_ceil(self.channels);
-            let held = self.held_buses();
-            self.step_buses(frames);
-            let reverberating = self.reverb.is_active() && !held[Bus::Master as usize];
-            if reverberating {
-                self.send.clear();
-                self.send.resize(frames, 0.0);
+    }
+
+    fn discard_stale_music(&mut self) {
+        for player in &mut self.music {
+            player.discard_stale();
+        }
+    }
+
+    /// Mixes one block of at most [`MIX_BLOCK_FRAMES`] frames.
+    fn mix_block<T: SizedSample + FromSample<f32>>(&mut self, block: &mut [T]) {
+        let frames = block.len().div_ceil(self.channels);
+        let held = self.held_buses();
+        self.step_buses(frames);
+        let reverberating = self.reverb.is_active() && !held[Bus::Master as usize];
+        if reverberating {
+            self.send.clear();
+            self.send.resize(frames, 0.0);
+        }
+        mix_into(
+            &mut self.voices,
+            &mut self.loops,
+            &mut self.scratch,
+            block.len(),
+            self.channels,
+            &self.bus_levels,
+            &held,
+            reverberating.then_some(&mut self.send[..]),
+        );
+        if reverberating {
+            self.reverb
+                .process(&self.send, &mut self.scratch, self.channels);
+        }
+        // A held music bus skips the player entirely: its stale-chunk drain would discard the
+        // position the pause is holding.
+        let music = Bus::Music as usize;
+        if !held[music] {
+            let start = music * MIX_BLOCK_FRAMES;
+            for player in &mut self.music {
+                player.mix_into(&mut self.scratch, &self.bus_levels[start..start + frames]);
             }
-            mix_into(
-                &mut self.voices,
-                &mut self.loops,
-                &mut self.scratch,
-                block.len(),
-                self.channels,
-                &self.bus_levels,
-                &held,
-                reverberating.then_some(&mut self.send[..]),
-            );
-            if reverberating {
-                self.reverb
-                    .process(&self.send, &mut self.scratch, self.channels);
-            }
-            // A held music bus skips the player entirely: its stale-chunk drain would discard the
-            // position the pause is holding.
-            let music = Bus::Music as usize;
-            if !held[music] {
-                let start = music * MIX_BLOCK_FRAMES;
-                for player in &mut self.music {
-                    player.mix_into(&mut self.scratch, &self.bus_levels[start..start + frames]);
-                }
-            }
-            for (slot, &mixed) in block.iter_mut().zip(self.scratch.iter()) {
-                *slot = T::from_sample(device_sample(mixed));
-            }
+        }
+        for (slot, &mixed) in block.iter_mut().zip(self.scratch.iter()) {
+            *slot = T::from_sample(device_sample(mixed));
         }
     }
 }
@@ -2405,14 +2450,12 @@ fn collapse_simultaneous(arriving: &mut Vec<Voice>, voice: Voice, limit: usize) 
 /// dropped here — only a stop removes one; a keyed attached voice (not looping) leaves the table
 /// when it ends.
 ///
-/// The loop table's iteration order varies per process, so with three or more loops the sum can
-/// differ in its last bits between runs; audio is outside every gate. The table is a `HashMap`
-/// because the callback may neither allocate nor free, which a `BTreeMap` would. A sample-exact test
-/// uses at most two loops.
+/// The loop table is a `HashMap` ([`Loops`]) because the callback may neither allocate nor free,
+/// which a `BTreeMap` would.
 #[allow(clippy::too_many_arguments)]
 fn mix_into(
     voices: &mut Vec<Voice>,
-    loops: &mut HashMap<LoopKey, Voice>,
+    loops: &mut Loops,
     scratch: &mut Vec<f32>,
     samples: usize,
     channels: usize,
@@ -2517,7 +2560,7 @@ mod tests {
     /// held.
     fn mix_with_gains(
         voices: &mut Vec<Voice>,
-        loops: &mut HashMap<LoopKey, Voice>,
+        loops: &mut Loops,
         scratch: &mut Vec<f32>,
         samples: usize,
         channels: usize,
@@ -2714,7 +2757,7 @@ mod tests {
         let mut scratch = Vec::new();
         mix_with_gains(
             &mut voices,
-            &mut HashMap::new(),
+            &mut Loops::default(),
             &mut scratch,
             frames,
             1,
@@ -2839,7 +2882,7 @@ mod tests {
     fn mixing_advances_cursors_and_retires_finished_voices() {
         let buffer = Arc::new(vec![1.0, 1.0, 1.0]);
         let mut voices = simultaneous(&buffer, 1.0, 1);
-        let mut loops = HashMap::new();
+        let mut loops = Loops::default();
         let mut scratch = Vec::new();
         mix_with_gains(
             &mut voices,
@@ -2869,7 +2912,7 @@ mod tests {
     #[test]
     fn a_looping_voice_wraps_at_the_end_of_its_buffer() {
         let buffer = Arc::new(vec![0.5, 0.25]);
-        let mut loops = HashMap::new();
+        let mut loops = Loops::default();
         loops.insert(LoopKey::Sound(0), looping(&buffer, 1.0, AudioCategory::Sfx));
         let mut scratch = Vec::new();
         mix_with_gains(
@@ -2981,24 +3024,24 @@ mod tests {
         let samples = Arc::new(vec![0.0, 0.1, 0.2, 0.3, 0.2, 0.1, 0.0]);
         let (loud, quiet) = (LoopKey::Sound(0), LoopKey::Sound(1));
         let mut mixer = test_mixer(1, CategoryGains::default(), default_limits());
-        for id in [loud, quiet] {
-            mixer.apply(loop_command(id, &samples, 0.5));
-            mixer.apply(VoiceCommand::LoopRate { id, rate: 3.0 });
-        }
+        mixer.apply(loop_command(loud, &samples, 0.5));
         mixer.apply(loop_command(quiet, &samples, 0.0));
-        mixer.apply(VoiceCommand::LoopRate {
-            id: quiet,
-            rate: 3.0,
-        });
-        render(&mut mixer, 101);
-        mixer.apply(loop_command(quiet, &samples, 0.5));
-        mixer.apply(VoiceCommand::LoopRate {
-            id: quiet,
-            rate: 3.0,
-        });
-        render(&mut mixer, 9);
-        let phase = |id| (mixer.loops[&id].pos, mixer.loops[&id].frac);
-        assert_eq!(phase(loud), phase(quiet));
+        // The same advance, with each loop passing through 1.0 at another moment.
+        let rate = |mixer: &mut Mixer, id, rate| mixer.apply(VoiceCommand::LoopRate { id, rate });
+        rate(&mut mixer, loud, 0.7);
+        rate(&mut mixer, quiet, 1.0);
+        render(&mut mixer, 25);
+        rate(&mut mixer, loud, 1.0);
+        // loud: 25 at 0.7 then 25 at 1.0; quiet: 25 at 1.0 then 25 at 0.7.
+        rate(&mut mixer, quiet, 0.7);
+        render(&mut mixer, 25);
+        let phase = |id| mixer.loops[&id].pos as f32 + mixer.loops[&id].frac;
+        assert!(
+            (phase(loud) - phase(quiet)).abs() < 1e-3,
+            "{} {}",
+            phase(loud),
+            phase(quiet)
+        );
     }
 
     #[test]
@@ -4049,7 +4092,7 @@ mod tests {
                 send: Envelope::at(send),
                 ..one_shot(&constant(0.5, 16), 1.0, category)
             }];
-            let (mut loops, mut scratch, mut feed) = (HashMap::new(), Vec::new(), vec![0.0; 8]);
+            let (mut loops, mut scratch, mut feed) = (Loops::default(), Vec::new(), vec![0.0; 8]);
             mix_into(
                 &mut voices,
                 &mut loops,
@@ -4369,7 +4412,7 @@ mod tests {
         let buffer = Arc::new(vec![0.5, 0.5, 0.5, 0.5]);
         let gains = CategoryGains::default().with(Bus::Ambient, 0.5);
         let mut voices = vec![one_shot(&buffer, 0.5, AudioCategory::Sfx)];
-        let mut loops = HashMap::new();
+        let mut loops = Loops::default();
         loops.insert(
             LoopKey::Sound(0),
             looping(&buffer, 0.5, AudioCategory::Ambient),
@@ -4386,7 +4429,7 @@ mod tests {
     fn the_default_category_gains_leave_the_mixdown_untouched() {
         let buffer = Arc::new(vec![0.5, 0.5, 0.5, 0.5]);
         let mut voices = vec![one_shot(&buffer, 0.5, AudioCategory::Sfx)];
-        let mut loops = HashMap::new();
+        let mut loops = Loops::default();
         loops.insert(
             LoopKey::Sound(0),
             looping(&buffer, 0.5, AudioCategory::Ambient),
@@ -4453,7 +4496,7 @@ mod tests {
         let mut scratch = Vec::new();
         mix_with_gains(
             &mut voices,
-            &mut HashMap::new(),
+            &mut Loops::default(),
             &mut scratch,
             3,
             1,
@@ -5514,6 +5557,7 @@ mod tests {
             resolve(
                 &mut cache,
                 &mut Vec::new(),
+                &mut Vec::new(),
                 &root,
                 "broken.wav",
                 44100,
@@ -5525,6 +5569,7 @@ mod tests {
         assert!(
             resolve(
                 &mut cache,
+                &mut Vec::new(),
                 &mut Vec::new(),
                 &root,
                 "missing.wav",
@@ -5546,6 +5591,7 @@ mod tests {
         assert!(
             resolve(
                 &mut cache,
+                &mut Vec::new(),
                 &mut Vec::new(),
                 &root,
                 "broken.wav",
@@ -5571,6 +5617,7 @@ mod tests {
             resolve(
                 &mut cache,
                 &mut Vec::new(),
+                &mut Vec::new(),
                 &root,
                 "hit.wav",
                 44100,
@@ -5584,6 +5631,7 @@ mod tests {
         let fixed = resolve(
             &mut cache,
             &mut Vec::new(),
+            &mut Vec::new(),
             &root,
             "hit.wav",
             44100,
@@ -5596,6 +5644,7 @@ mod tests {
         std::fs::write(&path, wav_bytes(&[0, i16::MAX, 0, i16::MIN])).unwrap();
         let regenerated = resolve(
             &mut cache,
+            &mut Vec::new(),
             &mut Vec::new(),
             &root,
             "hit.wav",
@@ -5620,6 +5669,7 @@ mod tests {
         let first = resolve(
             &mut cache,
             &mut Vec::new(),
+            &mut Vec::new(),
             &root,
             "hit.wav",
             44100,
@@ -5632,6 +5682,7 @@ mod tests {
         let again = resolve(
             &mut cache,
             &mut Vec::new(),
+            &mut Vec::new(),
             &root,
             "hit.wav",
             44100,
@@ -5643,6 +5694,7 @@ mod tests {
 
         let due = resolve(
             &mut cache,
+            &mut Vec::new(),
             &mut Vec::new(),
             &root,
             "hit.wav",

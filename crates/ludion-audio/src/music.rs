@@ -22,7 +22,6 @@ use crossbeam_channel::{Receiver, Sender};
 use lewton::samples::InterleavedSamples;
 use ludion_core::audio::MUSIC_STEMS_MAX;
 use ludion_core::codes::code;
-use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
 
 use super::ogg_stream::{StreamError, VorbisStream};
@@ -487,6 +486,8 @@ pub(crate) struct MusicFeed {
     mismatch_shown: HashMap<String, Vec<String>>,
     /// How long a failure's stamp is trusted before it is read again.
     recheck: Duration,
+    /// The tracks that could not be played, until the router takes them.
+    pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 impl MusicFeed {
@@ -508,12 +509,18 @@ impl MusicFeed {
             cut: HashMap::new(),
             mismatch_shown: HashMap::new(),
             recheck: STAMP_RECHECK,
+            diagnostics: Vec::new(),
         }
     }
 
     /// Sim ticks → device frames.
     pub(crate) fn device_frames(&self, ticks: u32) -> usize {
         (f64::from(ticks) * self.seconds_per_tick * f64::from(self.out_rate)).round() as usize
+    }
+
+    /// Trusts every file stamp from here on, so no clock is consulted.
+    pub(crate) fn never_recheck(&mut self) {
+        self.recheck = Duration::MAX;
     }
 
     pub(crate) fn is_feeding(&self) -> bool {
@@ -588,7 +595,7 @@ impl MusicFeed {
         {
             return false;
         }
-        console::error_line(diagnostic);
+        self.diagnostics.push(diagnostic.clone());
         self.failed.insert(
             name.to_string(),
             Stamped::read(&self.content_root.join(name)),
@@ -612,7 +619,7 @@ impl MusicFeed {
             {
                 continue;
             }
-            console::error_line(cut_warning(&stem.track.path, &why));
+            self.diagnostics.push(cut_warning(&stem.track.path, &why));
             let stamped = Stamped::read(&stem.track.path);
             self.cut.insert(stem.name.clone(), stamped);
             warned = true;
@@ -682,7 +689,7 @@ impl MusicFeed {
         for diagnostic in &opened.mismatched {
             let text = diagnostic.to_string();
             if !shown.contains(&text) {
-                console::error_line(&text);
+                self.diagnostics.push(diagnostic.clone());
                 shown.push(text);
             }
         }
@@ -1128,6 +1135,15 @@ impl MusicPlayer {
                 }
             }
             self.pos += self.channels;
+        }
+    }
+
+    /// Drops queued chunks older than the play in force, so the ring has room for it.
+    pub(crate) fn discard_stale(&mut self) {
+        if self.active {
+            let _ = self.next_chunk();
+        } else {
+            self.drain_stale();
         }
     }
 

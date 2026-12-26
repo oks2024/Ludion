@@ -163,6 +163,35 @@ fn a_world_rebuild_emits_the_blanket_loop_stop() {
     );
 }
 
+/// A restart lands after the tick moved the counter, so its blanket stop is stamped one frame past
+/// that tick's sounds. A wired sender has both once the tick returns.
+#[test]
+fn a_restarts_blanket_stop_reaches_the_sender_with_its_ticks_sounds() {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut engine = engine();
+    engine.set_audio_sender(tx);
+    let world = engine.world_mut();
+    world
+        .resource_mut::<AudioQueue>()
+        .unwrap()
+        .play("shot.wav", 1.0);
+    world
+        .resource_mut::<ludion_engine::SceneSwitch>()
+        .expect("SceneSwitch installed")
+        .restart(Vec::new());
+    engine.advance_live();
+
+    let sent: Vec<AudioMessage> = rx.try_iter().collect();
+    assert!(matches!(sent[0], AudioMessage::OneShot(_)), "{sent:?}");
+    assert_eq!(sent.last(), Some(&AudioMessage::StopAllLoops), "{sent:?}");
+    let stamps: Vec<u64> = engine
+        .audio_log()
+        .iter()
+        .map(|entry| entry.frame.as_u64())
+        .collect();
+    assert_eq!(stamps.last(), Some(&1), "{stamps:?}");
+}
+
 /// Audio is a pure function of the sim, loops included: re-driving one script — the shape a replay
 /// takes — regenerates the identical frame-stamped log, entry for entry.
 #[test]
