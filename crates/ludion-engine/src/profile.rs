@@ -2278,11 +2278,11 @@ pub fn load_budget(path: &Path) -> Result<Budget, Diagnostic> {
 /// only for a decal that lists receiver meshes, `transparent_depth` only for a scene with a
 /// sprite, particle or world text under fog or depth of field, `cull` only for a scene with a world
 /// mesh and culling on, `rain_occlusion` only for a scene with a `Rain`, `lens_down_1..5` and `lens_up_0..4` only for a scene with anamorphic streaks, `cloud_march` only for slab clouds,
-/// `velocity` and `motion_blur` only for a scene that blurs movement).
+/// `velocity`, `velocity_tiles`, `velocity_neighbours` and `motion_blur` only for a scene that blurs movement).
 /// Static and scene-independent, unlike
 /// [`SimProfile::systems`]: a report's own `gpu.passes` list is *not* the producible set, because a
 /// missing adapter or a UI-free scene leaves it incomplete without that being a budget-key mistake.
-const KNOWN_PASS_NAMES: [&str; 74] = [
+const KNOWN_PASS_NAMES: [&str; 76] = [
     ludion_renderer::graph::pass::CULL,
     ludion_renderer::graph::pass::SHADOW,
     ludion_renderer::graph::pass::LOCAL_SHADOW,
@@ -2296,6 +2296,8 @@ const KNOWN_PASS_NAMES: [&str; 74] = [
     ludion_renderer::graph::pass::TRANSPARENTS,
     ludion_renderer::graph::pass::TRANSPARENT_DEPTH,
     ludion_renderer::graph::pass::VELOCITY,
+    ludion_renderer::graph::pass::VELOCITY_TILES,
+    ludion_renderer::graph::pass::VELOCITY_NEIGHBOURS,
     ludion_renderer::graph::pass::MOTION_BLUR,
     ludion_renderer::graph::pass::HIZ_SEED,
     ludion_renderer::graph::pass::HIZ_REDUCE,

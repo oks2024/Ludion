@@ -89,6 +89,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "medium_scatter_blur.wgsl",
     "mesh.wgsl",
     "motion_blur.wgsl",
+    "motion_max.wgsl",
     "paint_blend.wgsl",
     "paint_down.wgsl",
     "paint_filter.wgsl",
@@ -667,7 +668,11 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
         "velocity_camera.wgsl",
         &["fullscreen_vs.wgsl", "depth.wgsl"],
     ),
-    ("motion_blur.wgsl", &["fullscreen_vs.wgsl", "hdr.wgsl"]),
+    (
+        "motion_blur.wgsl",
+        &["fullscreen_vs.wgsl", "bayer.wgsl", "hdr.wgsl"],
+    ),
+    ("motion_max.wgsl", &["fullscreen_vs.wgsl"]),
 ];
 
 /// The ordered snippet file names composed ahead of shader `file_name`, or an empty slice if it

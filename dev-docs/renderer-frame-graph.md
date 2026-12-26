@@ -28,7 +28,7 @@ The three content-conditional chains hang off that spine, each one ordered purel
 prepass ─► ssao ─► ssao_blur ─► scene ─► …          [ssao]    the scene pass consumes it, so it runs in front
 scene ─► shafts ─► shafts_blur ─► composite         [shafts]  the composite consumes it, so it runs behind
 scene ─► dof_coc ─► dof ─► composite                [dof]     likewise
-transparents ─► velocity ─► motion_blur ─► bloom…   [motion]  bloom, dof_coc and composite read it for scene
+transparents ─► velocity ─► velocity_tiles ─► velocity_neighbours ─► motion_blur ─► bloom…   [motion]  bloom, dof_coc and composite read it for scene
 ```
 
 and the tail is at most three passes, each writing the output directly when it is the last:
@@ -40,7 +40,7 @@ composite ─► ldr ─► resample ─► final                             [s
 composite ─► ldr ─► resample ─► ldr_resolved ─► overlay ─► final  [scaled, UI]
 ```
 
-**Which extent sizes which target** is normative: only the scene pass's colour and depth targets, the AO prepass's two targets, `velocity`/`motion_blur`, and `ldr` take the **render** extent; every other target takes the **output** extent. That is what makes a render scale a pure quality change, in both directions — below native the half-extent post targets are *larger* than the scene the chain drew, which is the same statement read the other way round. A filter whose footprint is in *target*-texel units — the bloom pyramid, `box_blur`, the DoF disc — is screen-relative only while its target stays a fixed fraction of the *frame*; sizing those off the render buffer would keep the tap offsets identical while halving the fraction of the image they cover, so the glow would narrow and the beams sharpen every time quality went up. The prepass is the exception that proves the rule: it is *geometry*, not post, so it matches the scene pass it substitutes for. One known consequence: the bright pass takes a single bilinear tap, so above scale 1 it reduces the scene by more than 2:1 in that tap.
+**Which extent sizes which target** is normative: only the scene pass's colour and depth targets, the AO prepass's two targets, `velocity`/`motion_blur`, and `ldr` take the **render** extent; every other target takes the **output** extent, except `velocity_tiles` and `velocity_neighbours`, one texel per tile of the render extent. That is what makes a render scale a pure quality change, in both directions — below native the half-extent post targets are *larger* than the scene the chain drew, which is the same statement read the other way round. A filter whose footprint is in *target*-texel units — the bloom pyramid, `box_blur`, the DoF disc — is screen-relative only while its target stays a fixed fraction of the *frame*; sizing those off the render buffer would keep the tap offsets identical while halving the fraction of the image they cover, so the glow would narrow and the beams sharpen every time quality went up. The prepass is the exception that proves the rule: it is *geometry*, not post, so it matches the scene pass it substitutes for. One known consequence: the bright pass takes a single bilinear tap, so above scale 1 it reduces the scene by more than 2:1 in that tap.
 
 `resample` above is one pass, either `resolve` (an area-weighted box down, above native) or `upscale` (bilinear up, below it). The box filter degenerates to nearest-neighbour under magnification, which is why the second direction needs its own shader rather than a wider ratio through the first.
 

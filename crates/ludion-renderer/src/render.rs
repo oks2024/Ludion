@@ -5607,7 +5607,7 @@ struct FrameRecorder<'a> {
     decals: DecalFrame,
     /// The frame's surface ribbons, drawn by the lit decal pass.
     ribbons: surface_ribbon::RibbonDraws,
-    /// The `velocity` and `motion_blur` passes' upload; `Some` exactly when the graph declares them.
+    /// The four motion passes' upload; `Some` exactly when the graph declares them.
     motion: Option<motion_blur::MotionFrame>,
     /// This frame's local-light shadow grants, or `None` when the graph schedules no `local_shadow`
     /// pass, and the world bounds of every `scene.meshes` instance the per-view cull tests (empty
@@ -5688,6 +5688,8 @@ impl PassRecorder for FrameRecorder<'_> {
             pass::DECAL_RECEIVERS => self.record_decal_receivers(pass),
             pass::DECALS_LIT => self.record_decals_lit(pass),
             pass::VELOCITY => self.record_velocity(pass),
+            pass::VELOCITY_TILES => self.record_velocity_tiles(pass),
+            pass::VELOCITY_NEIGHBOURS => self.record_velocity_neighbours(pass),
             pass::MOTION_BLUR => self.record_motion_blur(pass),
             pass::PROJECTOR => self.record_projector(pass),
             pass::HIZ_SEED | pass::HIZ_REDUCE => self.record_hiz(pass),
@@ -10070,6 +10072,7 @@ pub(crate) enum ShaderId {
     Velocity,
     VelocityCamera,
     MotionBlur,
+    MotionMax,
 }
 
 /// Everything about one shader that is a constant: its file name, its compiled-in body, the shared
@@ -10095,7 +10098,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 66;
+const SHADER_COUNT: usize = 67;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -10938,8 +10941,15 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         id: ShaderId::MotionBlur,
         file_name: "motion_blur.wgsl",
         body: include_str!("shaders/motion_blur.wgsl"),
-        snippets: &[Snippet::FullscreenVs, Snippet::Hdr],
+        snippets: &[Snippet::FullscreenVs, Snippet::Bayer, Snippet::Hdr],
         layouts: &[Some(LayoutId::MotionBlur)],
+    },
+    ShaderDesc {
+        id: ShaderId::MotionMax,
+        file_name: "motion_max.wgsl",
+        body: include_str!("shaders/motion_max.wgsl"),
+        snippets: &[Snippet::FullscreenVs],
+        layouts: &[Some(LayoutId::MotionMax)],
     },
 ];
 
@@ -11402,6 +11412,7 @@ enum LayoutId {
     VelocityCamera,
     /// The motion-blur gather.
     MotionBlur,
+    MotionMax,
     /// The physical sky's group 1: the atmosphere's two tables and their sampler.
     AtmosphereLuts,
     /// The slab march's group 2: its parameters, noise textures, ambient table and sampler.
@@ -11413,7 +11424,7 @@ enum LayoutId {
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 68;
+const LAYOUT_COUNT: usize = 69;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -11681,7 +11692,11 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::MotionBlur,
-        create: shader_gen::create_motion_scene_motion_velocity_motion_depth_motion_samp_motion_params_bgl,
+        create: shader_gen::create_motion_scene_motion_velocity_motion_depth_motion_neighbourhood_motion_samp_motion_params_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::MotionMax,
+        create: shader_gen::create_max_source_max_samp_max_params_bgl,
     },
     LayoutDesc {
         id: LayoutId::AtmosphereLuts,
@@ -11911,6 +11926,14 @@ fn build_pipeline(
         | ShaderId::MotionBlur => {
             build_fullscreen_pipeline(device, label, src, &layout, HDR_FORMAT, None)
         }
+        ShaderId::MotionMax => build_fullscreen_pipeline(
+            device,
+            label,
+            src,
+            &layout,
+            wgpu::TextureFormat::Rg16Float,
+            None,
+        ),
         // The SMAA edge and weight passes write half-float linear transients (the blend writes the
         // LDR output, below).
         ShaderId::SmaaEdges

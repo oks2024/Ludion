@@ -40,6 +40,7 @@ Out of range is `L1014`.
   inherits from a parent).
 - The sky and every static surface, through the camera.
 - A surface that moves with the camera stays sharp.
+- A fast object's blur reaches past its outline, up to half a streak.
 
 ## Cuts
 
@@ -73,9 +74,11 @@ inserts `NoInterpolate` (`ludion docs presentation`).
 - Editing a mesh while paused stops its blur; editing the camera stops all of it. Flying the free
   camera (`render.view`) adds none.
 - Main frame only: a `PostProfile` view ignores it. The viewmodel stays sharp.
-- Over a still background the blur stays inside a moving object's silhouette.
-- A strip of background beside a followed object is blurred less.
-- Long streaks can band at 16 samples.
+- Where several motions meet, blur past an outline follows the longest one nearby, so a slower
+  object's stops at its outline there.
+- An object less than about 1 % nearer to the camera than what is behind it does not blur past its
+  outline; the effect fades in up to 5 %.
+- Colour hidden behind a sharp object is guessed from the background beside it.
 - A spin blurs along the chord of the tick's arc.
 - A shadow or reflection takes the motion of the surface it falls on: the shadow of a followed
   object smears with the ground.
@@ -86,6 +89,8 @@ inserts `NoInterpolate` (`ludion docs presentation`).
 
 With blur on, every mesh entity that is not `Static` has its pose compared each tick, moving or
 not. Mark what never moves `Static` (`ludion docs culling`), which skips that.
+
+A pixel near several motions costs up to about three times a plain one.
 
 ## Next
 

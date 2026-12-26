@@ -37,9 +37,10 @@
 //!   see the painted colour. The projector then paints the `multiply`/`add` decals.
 //! - **transparents** — the sky, ground markers, sprites/billboards (alpha, depth-tested), particles
 //!   and text, over the same target.
-//! - **velocity / motion_blur** — present only with motion blur ([`PostChain::motion_blur`]) and no debug
-//!   view: each pixel's screen motion over one tick, then a gather of `scene` along it, after
-//!   `transparents`. Bloom, depth of field and `composite` read the blurred target in place of `scene`;
+//! - **velocity / velocity_tiles / velocity_neighbours / motion_blur** — present only with motion blur
+//!   ([`PostChain::motion_blur`]) and no debug view: each pixel's screen motion over one tick, the
+//!   longest motion in each fixed tile and then among the tiles around it, and a gather of `scene`
+//!   along them, after `transparents`. Bloom, depth of field and `composite` read the blurred target in place of `scene`;
 //!   the exposure meter keeps reading `scene`.
 //! - **bloom_threshold / bloom_down_1..5 / bloom_up_4..0** — a six-level bloom pyramid: a bright-pass
 //!   writing level 0, five progressive 13-tap downsamples (Karis-averaged on the first, so a lone
@@ -301,6 +302,12 @@ pub mod pass {
     /// target: the camera's from `scene_depth`, then the moving meshes' redrawn over it. Present only
     /// when [`PostChain::motion_blur_scheduled`](super::PostChain::motion_blur_scheduled).
     pub const VELOCITY: &str = "velocity";
+    /// The longest [`VELOCITY`] motion in each tile of the render extent, one texel per tile
+    /// ([`motion_tiles`](super::motion_tiles)); present with it.
+    pub const VELOCITY_TILES: &str = "velocity_tiles";
+    /// The longest [`VELOCITY_TILES`] motion among the tiles a streak can reach from, one texel per
+    /// tile; present with it.
+    pub const VELOCITY_NEIGHBOURS: &str = "velocity_neighbours";
     /// The gather of `scene` along [`VELOCITY`], in linear HDR; present with it.
     pub const MOTION_BLUR: &str = "motion_blur";
     /// Bright-pass threshold into the half-res bloom chain: it writes the pyramid's level 0.
@@ -1111,7 +1118,7 @@ pub struct PostChain {
     /// [`TextureUsage::CopySrc`], because each such group draws against a scratch copy of it. Content, so
     /// `masked` keeps it. `false` leaves the descriptor, and so the graph's dump, as it was.
     pub blend_nearest: bool,
-    /// The scene blurs movement: [`pass::VELOCITY`] and [`pass::MOTION_BLUR`]. It does not depend on
+    /// The scene blurs movement: [`pass::VELOCITY`] to [`pass::MOTION_BLUR`]. It does not depend on
     /// what moved, so a camera cut leaves the graph unchanged. Content, so `masked` keeps it.
     pub motion_blur: bool,
 }
@@ -1337,7 +1344,7 @@ impl PostChain {
             && !self.exposure_meter_view
     }
 
-    /// Whether this frame runs the `velocity` and `motion_blur` passes: the scene blurs movement and
+    /// Whether this frame runs the four motion passes: the scene blurs movement and
     /// no debug view stands in for the finished picture. The one predicate the graph and the recorder
     /// share.
     pub fn motion_blur_scheduled(self) -> bool {
@@ -1496,6 +1503,13 @@ fn paint_extent(size: FrameSize, scale: f32) -> (u32, u32) {
 /// rounding the graph and the recorder share.
 pub(crate) fn cloud_march_extent(size: FrameSize, scale: f32) -> (u32, u32) {
     scaled_render_extent(size, scale)
+}
+
+/// The motion tiles of a render extent: their edge in pixels and the grid's size. The grid depends
+/// on the extent alone, so no streak length changes the graph.
+pub(crate) fn motion_tiles(render: (u32, u32)) -> (u32, (u32, u32)) {
+    let edge = render.1.div_ceil(40).max(1);
+    (edge, (render.0.div_ceil(edge), render.1.div_ceil(edge)))
 }
 
 fn scaled_render_extent(size: FrameSize, scale: f32) -> (u32, u32) {
@@ -1913,8 +1927,12 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     });
     // The motion vectors and the blurred scene, on the same append-before-`final` terms.
     let motion = chain.motion_blur_scheduled().then(|| {
+        let (_, (columns, rows)) = motion_tiles(size.render);
+        let tiles = TextureDesc::layer_color(columns, rows);
         (
             graph.transient(pass::VELOCITY, TextureDesc::layer_color(render_w, render_h)),
+            graph.transient(pass::VELOCITY_TILES, tiles.clone()),
+            graph.transient(pass::VELOCITY_NEIGHBOURS, tiles),
             graph.transient(
                 pass::MOTION_BLUR,
                 TextureDesc::hdr_color(render_w, render_h),
@@ -2253,7 +2271,7 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     }
     // The blurred scene replaces `scene` for bloom, depth of field and `composite`, so streaked
     // highlights bloom; the exposure meter keeps the unblurred one.
-    let blurred = motion.map(|(velocity, blurred)| {
+    let blurred = motion.map(|(velocity, tiles, neighbours, blurred)| {
         let pass = graph.add_external_pass(
             pass::VELOCITY,
             pass::VELOCITY,
@@ -2265,9 +2283,21 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
             graph.read_buffers(pass, &[instances, args]);
         }
         graph.add_external_pass(
+            pass::VELOCITY_TILES,
+            pass::VELOCITY_TILES,
+            vec![velocity],
+            vec![tiles],
+        );
+        graph.add_external_pass(
+            pass::VELOCITY_NEIGHBOURS,
+            pass::VELOCITY_NEIGHBOURS,
+            vec![tiles],
+            vec![neighbours],
+        );
+        graph.add_external_pass(
             pass::MOTION_BLUR,
             pass::MOTION_BLUR,
-            vec![scene, velocity, scene_depth],
+            vec![scene, velocity, scene_depth, neighbours],
             vec![blurred],
         );
         blurred
@@ -5939,6 +5969,11 @@ mod tests {
         r.desc.format.as_str().to_owned()
     }
 
+    fn extent_of(graph: &RenderGraph, name: &str) -> (u32, u32) {
+        let r = graph.resources().iter().find(|r| r.name == name).unwrap();
+        (r.desc.extent.width, r.desc.extent.height)
+    }
+
     /// The live pass-timing ring holds `MAX_PASSES`: the fullest graph at the largest extent (every
     /// non-debug-view feature on) must fit, or the profiler would name its passes and time none.
     #[test]
@@ -5975,8 +6010,8 @@ mod tests {
     }
 
     #[test]
-    fn motion_blur_adds_two_passes_and_nothing_when_off() {
-        let size = FrameSize::native(960, 540);
+    fn motion_blur_adds_four_passes_and_nothing_when_off() {
+        let size = FrameSize::native(1920, 1080);
         let chain = PostChain {
             dof: true,
             exposure_meter: true,
@@ -5992,19 +6027,42 @@ mod tests {
         );
         let mut expected = pass_names(&off);
         let after = expected.iter().position(|&p| p == "transparents").unwrap() + 1;
-        expected.splice(after..after, [pass::VELOCITY, pass::MOTION_BLUR]);
+        expected.splice(
+            after..after,
+            [
+                pass::VELOCITY,
+                pass::VELOCITY_TILES,
+                pass::VELOCITY_NEIGHBOURS,
+                pass::MOTION_BLUR,
+            ],
+        );
         assert_eq!(pass_names(&on), expected);
         let mut resources = resource_names(&off);
         let before = resources.len() - 1;
-        resources.splice(before..before, ["velocity", "motion_blur"]);
+        resources.splice(
+            before..before,
+            [
+                "velocity",
+                "velocity_tiles",
+                "velocity_neighbours",
+                "motion_blur",
+            ],
+        );
         assert_eq!(resource_names(&on), resources);
         assert_eq!(format_of(&on, "velocity"), "rg16float");
         assert_eq!(reads_of(&on, pass::VELOCITY), ["scene_depth"]);
         assert_eq!(writes_of(&on, pass::VELOCITY), ["velocity"]);
         assert_eq!(
             reads_of(&on, pass::MOTION_BLUR),
-            ["scene", "velocity", "scene_depth"]
+            ["scene", "velocity", "scene_depth", "velocity_neighbours"]
         );
+        assert_eq!(reads_of(&on, pass::VELOCITY_TILES), ["velocity"]);
+        assert_eq!(reads_of(&on, pass::VELOCITY_NEIGHBOURS), ["velocity_tiles"]);
+        assert_eq!(motion_tiles(size.render), (27, (72, 40)));
+        for tiles in ["velocity_tiles", "velocity_neighbours"] {
+            assert_eq!(format_of(&on, tiles), "rg16float");
+            assert_eq!(extent_of(&on, tiles), (72, 40));
+        }
         for reader in ["bloom_threshold", "dof_coc", "composite"] {
             assert_eq!(reads_of(&on, reader)[0], "motion_blur", "{reader}");
         }

@@ -182,17 +182,26 @@ fn fullscreen_layouts_follow_the_binding_convention() {
         ],
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     );
-    // Three input textures: the motion gather loads scene, velocity and depth, and never samples
-    // its sampler.
+    // Four input textures: the motion gather loads scene, velocity, depth and the longest motion
+    // nearby, and never samples its sampler. One input: each of its tile passes.
     assert_eq!(
         [
             shader_gen::MOTION_SCENE_BINDING,
             shader_gen::MOTION_VELOCITY_BINDING,
             shader_gen::MOTION_DEPTH_BINDING,
+            shader_gen::MOTION_NEIGHBOURHOOD_BINDING,
             shader_gen::MOTION_SAMP_BINDING,
             shader_gen::MOTION_PARAMS_BINDING,
         ],
-        [0, 1, 2, 3, 4],
+        [0, 1, 2, 3, 4, 5],
+    );
+    assert_eq!(
+        [
+            shader_gen::MAX_SOURCE_BINDING,
+            shader_gen::MAX_SAMP_BINDING,
+            shader_gen::MAX_PARAMS_BINDING,
+        ],
+        [0, 1, 2],
     );
     // Three input textures: the depth-of-field prefilter samples the scene, loads its depth, in
     // the graph pass's declared read order, and loads the transparent layer in the *optional* slot

@@ -1,19 +1,29 @@
 //! The motion-blur recorders: the velocity target (the camera's motion rebuilt from `scene_depth`,
-//! then the moving meshes redrawn over it) and the gather along it.
+//! then the moving meshes redrawn over it), its longest motion per tile and around each tile, and
+//! the gather along them.
 
 use ludion_core::math::glam::{Mat4, Vec3};
 
 use super::{FrameRecorder, LayoutId, RecordedPass, ShaderId, init_buffer, storage_bytes};
-use crate::graph::FrameSize;
+use crate::graph::{FrameSize, motion_tiles};
 use crate::motion::CameraMotion;
 use crate::scene::RenderScene;
 use crate::shader_gen;
 
-/// The frame's motion, resolved to what the two passes upload.
+/// The frame's motion, resolved to what the four passes upload.
 pub(super) struct MotionFrame {
     /// `None` on a cut: the velocity target stays cleared, so nothing blurs.
     moved: Option<Moved>,
+    tiles: shader_gen::MotionMaxParams,
+    neighbours: shader_gen::MotionMaxParams,
     blur: shader_gen::MotionBlurParams,
+}
+
+/// How many tiles around its own a pixel's blur can come from: half the longest streak. The clamp
+/// keeps a bad `max_streak` from making the neighbourhood loop huge.
+fn motion_ring(max_streak: f32, height: u32, tile: u32) -> i32 {
+    let half = 0.5 * max_streak.clamp(0.0, 0.25) * height as f32;
+    ((half / tile as f32).ceil() as i32).max(1)
 }
 
 struct Moved {
@@ -32,6 +42,7 @@ impl MotionFrame {
             .as_ref()
             .expect("motion blur is only scheduled for a scene that moves");
         let view_proj = scene.depth_view_proj();
+        let viewmodel_slice = scene.viewmodel.as_ref().map_or(0.0, |v| v.depth_slice);
         let moved = motion.camera.map(|step| {
             let previous = step.previous_view_proj(&scene.camera);
             let inverse = view_proj.inverse();
@@ -59,6 +70,10 @@ impl MotionFrame {
                 camera: shader_gen::VelocityCamera {
                     reproject: (previous * inverse).to_cols_array_2d(),
                     reproject_far: far.to_cols_array_2d(),
+                    viewmodel_slice,
+                    pad0: 0.0,
+                    pad1: 0.0,
+                    pad2: 0.0,
                 },
                 listed,
                 motions,
@@ -67,15 +82,25 @@ impl MotionFrame {
         // Depth to view distance: the inverse projection as `scene_depth` was written with it.
         let unproject = (view_proj * scene.camera.view.inverse()).inverse();
         let (width, height) = size.render;
+        let (tile, _) = motion_tiles(size.render);
+        let ring = motion_ring(motion.max_streak, height, tile);
+        let longest = |stride: i32, start: i32, count: i32| shader_gen::MotionMaxParams {
+            aspect: width as f32 / height as f32,
+            stride,
+            start,
+            count,
+        };
+        let tiles = longest(tile as i32, 0, tile as i32);
+        let neighbours = longest(1, -ring, 2 * ring + 1);
         let blur = shader_gen::MotionBlurParams {
             aspect: width as f32 / height as f32,
             shutter: motion.shutter,
             max_streak: motion.max_streak,
             samples: motion.samples.clamp(2, 64),
             texel: 1.0 / height as f32,
-            viewmodel_slice: scene.viewmodel.as_ref().map_or(0.0, |v| v.depth_slice),
+            viewmodel_slice,
+            tile: tile as f32,
             pad0: 0.0,
-            pad1: 0.0,
             view_z: [
                 unproject.z_axis.z,
                 unproject.w_axis.z,
@@ -83,7 +108,12 @@ impl MotionFrame {
                 unproject.w_axis.w,
             ],
         };
-        Self { moved, blur }
+        Self {
+            moved,
+            tiles,
+            neighbours,
+            blur,
+        }
     }
 }
 
@@ -147,18 +177,53 @@ impl FrameRecorder<'_> {
         );
     }
 
-    /// The gather of the scene along the velocity target (read order `[scene, velocity,
-    /// scene_depth]`, the shader's binding order).
-    pub(super) fn record_motion_blur(&self, pass: &mut RecordedPass<'_>) {
-        let motion = self
-            .motion
+    fn motion_frame(&self) -> &MotionFrame {
+        self.motion
             .as_ref()
-            .expect("the motion_blur pass is only scheduled with motion");
-        self.fullscreen_effect(
-            pass,
-            ShaderId::MotionBlur,
-            &[],
-            bytemuck::bytes_of(&motion.blur),
-        );
+            .expect("the motion passes are only scheduled with motion")
+    }
+
+    /// Each tile's longest motion (its one read the velocity target).
+    pub(super) fn record_velocity_tiles(&self, pass: &mut RecordedPass<'_>) {
+        let params = bytemuck::bytes_of(&self.motion_frame().tiles);
+        self.fullscreen_effect(pass, ShaderId::MotionMax, &[], params);
+    }
+
+    /// The longest motion among the tiles around each tile (its one read the tiles).
+    pub(super) fn record_velocity_neighbours(&self, pass: &mut RecordedPass<'_>) {
+        let params = bytemuck::bytes_of(&self.motion_frame().neighbours);
+        self.fullscreen_effect(pass, ShaderId::MotionMax, &[], params);
+    }
+
+    /// The gather of the scene along the velocity target (read order `[scene, velocity,
+    /// scene_depth, velocity_neighbours]`, the shader's binding order).
+    pub(super) fn record_motion_blur(&self, pass: &mut RecordedPass<'_>) {
+        let params = bytemuck::bytes_of(&self.motion_frame().blur);
+        self.fullscreen_effect(pass, ShaderId::MotionBlur, &[], params);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_motion_neighbourhood_reaches_half_the_longest_streak() {
+        for height in [1, 128, 720, 1080, 2160] {
+            let (tile, grid) = motion_tiles((height, height));
+            assert!((1..=40).contains(&grid.1) && grid.1 * tile >= height);
+            for step in 1..=25 {
+                let streak = step as f32 / 100.0;
+                let reach = motion_ring(streak, height, tile) as u32 * tile;
+                assert!(
+                    reach as f32 >= 0.5 * streak * height as f32,
+                    "{height} {streak}"
+                );
+            }
+        }
+        assert_eq!(motion_tiles((1920, 1080)), (27, (72, 40)));
+        assert_eq!(motion_ring(0.05, 1080, 27), 1);
+        assert_eq!(motion_ring(0.25, 1080, 27), 5);
+        assert_eq!(motion_ring(40.0, 1080, 27), 5);
     }
 }

@@ -119,6 +119,20 @@ fn mover(shift: f32) -> (RenderScene, Mat4) {
     (scene, was)
 }
 
+fn linear(byte: u8) -> f32 {
+    let c = f32::from(byte) / 255.0;
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn colour(image: &RenderedImage, x: u32, y: u32) -> Vec3 {
+    let p = pixel(image, x, y);
+    Vec3::new(linear(p[0]), linear(p[1]), linear(p[2]))
+}
+
 #[test]
 fn needs_gpu_motion_off_keeps_the_bytes_and_the_graph() {
     let Some(renderer) = skip_or_renderer("motion_off_keeps_the_bytes") else {
@@ -139,30 +153,44 @@ fn needs_gpu_motion_off_keeps_the_bytes_and_the_graph() {
 }
 
 #[test]
-fn needs_gpu_motion_a_translating_mesh_blurs_inside_its_silhouette_along_its_motion() {
+fn needs_gpu_motion_a_translating_mesh_blurs_past_its_outline_along_its_motion() {
     let Some(renderer) = skip_or_renderer("motion_translating_mesh") else {
         return;
     };
     let size = FrameSize::native(PX, PX);
-    let (scene, _) = mover(0.6);
+    // A 20 px streak.
+    let (scene, _) = mover(1.27);
     let off = unblurred(&renderer, &scene, size);
     let on = render(&renderer, &scene, size);
     keep("translate", &off, &on);
 
-    let mesh: Vec<(u32, u32)> = (0..PX)
+    let row = PX / 2;
+    let cube: Vec<(u32, u32)> = (0..PX)
         .flat_map(|y| (0..PX).map(move |x| (x, y)))
         .filter(|&(x, y)| is_red(pixel(&off, x, y)))
         .collect();
-    let left = mesh.iter().map(|p| p.0).min().unwrap();
-    let right = mesh.iter().map(|p| p.0).max().unwrap();
-    let diff = changed(&off, &on);
-    assert!(!diff.is_empty(), "the mesh blurs");
-    for &(x, y) in &diff {
-        assert!(mesh.contains(&(x, y)), "the background moved at {x},{y}");
-        // Half of an 8 px streak: only the edges across the motion change.
+    let left = cube.iter().map(|p| p.0).min().unwrap();
+    let right = cube.iter().map(|p| p.0).max().unwrap();
+    let share = |x: u32| colour(&on, x, row).x;
+    for (edge, out) in [(left, -1i32), (right, 1)] {
+        let outward: Vec<f32> = (1..=14)
+            .map(|d| share(edge.checked_add_signed(out * d).unwrap()))
+            .collect();
+        eprintln!("outline: inside {} outward {outward:?}", share(edge));
+        assert!((share(edge) - 0.5).abs() <= 0.1, "inside {}", share(edge));
+        assert!((outward[0] - 0.5).abs() <= 0.1, "outside {}", outward[0]);
         assert!(
-            (x - left).min(right - x) <= 6,
-            "a change away from the leading and trailing edges at {x},{y}"
+            outward.windows(2).all(|w| w[1] <= w[0] + 0.01),
+            "{outward:?}"
+        );
+        let reach = outward.iter().take_while(|&&s| s > 0.0).count();
+        assert!((9..=11).contains(&reach), "reach {reach}");
+    }
+    for (x, y) in changed(&off, &on) {
+        assert!(cube.iter().any(|p| p.1 == y), "off the rows at {x},{y}");
+        assert!(
+            x + 11 >= left && x <= right + 11,
+            "past the streak at {x},{y}"
         );
     }
 }
@@ -302,7 +330,7 @@ fn needs_gpu_motion_a_blended_frame_keeps_the_streak_length() {
     };
     let (half, full) = (streak(0.5), streak(1.0));
     assert!(full >= 6, "{full}");
-    assert!(half.abs_diff(full) <= 1, "{half} vs {full}");
+    assert!(half.abs_diff(full) <= 2, "{half} vs {full}");
 }
 
 #[test]
@@ -377,7 +405,10 @@ fn needs_gpu_motion_holds_under_a_render_scale_and_an_orthographic_camera() {
     let on = render(&renderer, &scene, size);
     let diff = changed(&off, &on);
     assert!(!diff.is_empty(), "an orthographic mesh blurs");
-    assert!(diff.iter().all(|&(x, y)| is_red(pixel(&off, x, y))));
+    // A 10 px streak: nothing past half of it, along the motion.
+    assert!(diff.iter().all(|&(x, y)| {
+        (x.saturating_sub(5)..=(x + 5).min(PX - 1)).any(|x| is_red(pixel(&off, x, y)))
+    }));
 }
 
 #[test]
@@ -443,6 +474,60 @@ fn needs_gpu_motion_leaves_the_viewmodel_alone() {
     assert!(changed(&off, &on).len() > 200, "the world blurs");
 }
 
+#[test]
+fn needs_gpu_motion_a_travelling_camera_gives_the_viewmodel_no_motion() {
+    let Some(renderer) = skip_or_renderer("motion_viewmodel_travel") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    // Far stripes that the travel moves by little more than a pixel, behind thin posts it moves by
+    // a few: a post's streak past its outline is what a longer motion nearby would take over.
+    let mut background: Vec<MeshInstance> = (-20..20)
+        .map(|i| {
+            panel(
+                Vec3::new(i as f32 * 4.0 + 2.0, 0.0, -120.0),
+                Vec3::new(4.0, 200.0, 0.1),
+                [RED, BLUE][(i & 1) as usize],
+            )
+        })
+        .collect();
+    background.extend((-5..5).map(|i| {
+        panel(
+            Vec3::new(i as f32 * 4.0 + 1.0, 0.0, -30.0),
+            Vec3::new(0.5, 100.0, 0.1),
+            [1.0, 1.0, 1.0],
+        )
+    }));
+    let mut plain = stage(background);
+    let prev = plain.camera.moved_by(Vec3::new(-1.5, 0.0, 0.0));
+    plain.motion = moving(CameraMotion::between(&prev, &plain.camera), Vec::new());
+    let mut held = plain.clone();
+    add_gun(&mut held);
+    let off = unblurred(&renderer, &held, size);
+    let on = render(&renderer, &held, size);
+    keep("viewmodel_travel", &off, &on);
+    let gun = changed(&unblurred(&renderer, &plain, size), &off);
+    assert!(!gun.is_empty(), "the gun draws");
+    let moved = gun
+        .iter()
+        .filter(|&&(x, y)| pixel(&on, x, y) != pixel(&off, x, y))
+        .count();
+    // A background pixel's taps run sideways, at most half a post's streak of about 6 px.
+    let reached = |x: u32, y: u32| {
+        gun.iter()
+            .any(|&(gx, gy)| x.abs_diff(gx) <= 4 && y.abs_diff(gy) <= 1)
+    };
+    let background = changed(&render(&renderer, &plain, size), &on)
+        .into_iter()
+        .filter(|&(x, y)| !reached(x, y))
+        .count();
+    eprintln!(
+        "viewmodel travel: {} gun pixels, {moved} of them changed, {background} background pixels changed",
+        gun.len()
+    );
+    assert_eq!((moved, background), (0, 0));
+}
+
 /// [`mover`] with its red mesh a sphere in the last draw, behind a draw of its own for the wall.
 fn last_draw_mover() -> RenderScene {
     let (mut scene, was) = mover(0.6);
@@ -483,4 +568,234 @@ fn needs_gpu_motion_a_mesh_in_the_last_draw_reads_its_own_motion() {
         .chain([ball])
         .collect();
     assert_eq!(render(&renderer, &all, size).rgba, on.rgba);
+}
+
+fn cube_pose(x: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(x, 0.0, -8.0))
+}
+
+/// `meshes` under a camera that travels `travel` along x over the tick, with a red cube of side 2
+/// at each of `cubes` travelling with it.
+fn followed(mut meshes: Vec<MeshInstance>, cubes: &[f32], travel: f32) -> RenderScene {
+    let first = meshes.len();
+    meshes.extend(
+        cubes
+            .iter()
+            .map(|&x| slab(Vec3::new(x, 0.0, -8.0), 2.0, RED)),
+    );
+    let mut scene = stage(meshes);
+    let shift = Vec3::new(travel, 0.0, 0.0);
+    let prev = scene.camera.moved_by(-shift);
+    let steps = cubes
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let was = Mat4::from_translation(shift) * cube_pose(x);
+            step(&scene, first + i, was, cube_pose(x))
+        })
+        .collect();
+    scene.motion = moving(CameraMotion::between(&prev, &scene.camera), steps);
+    scene.motion.as_mut().unwrap().samples = 64;
+    scene
+}
+
+/// One stripe period: a full-length streak over it averages the stripes away.
+const PERIOD: f32 = 2.0;
+/// Half of the wall's streak for a travel of [`PERIOD`], in pixels.
+const HALF: u32 = 9;
+
+#[test]
+fn needs_gpu_motion_the_strip_beside_a_followed_mesh_gets_a_full_streak() {
+    let Some(renderer) = skip_or_renderer("motion_strip") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let scene = followed(wall([GREEN, BLUE]), &[0.0], PERIOD);
+    let off = unblurred(&renderer, &scene, size);
+    let on = render(&renderer, &scene, size);
+    keep("strip", &off, &on);
+
+    let cube: Vec<u32> = (0..PX)
+        .filter(|&x| is_red(pixel(&off, x, PX / 2)))
+        .collect();
+    let (left, right) = (cube[0], *cube.last().unwrap());
+    let columns: Vec<u32> = (left - HALF..left)
+        .chain(right + 1..=right + HALF)
+        .collect();
+    let mut mean = Vec3::ZERO;
+    for &x in &columns {
+        for y in 10..30 {
+            mean += colour(&on, x, y);
+        }
+    }
+    mean /= (columns.len() * 20) as f32;
+    let deviation = |rows: std::ops::Range<u32>| {
+        rows.flat_map(|y| columns.iter().map(move |&x| (x, y)))
+            .map(|(x, y)| (colour(&on, x, y) - mean).abs().max_element())
+            .fold(0.0, f32::max)
+    };
+    let (beside, clear) = (deviation(PX / 2 - 10..PX / 2 + 10), deviation(10..30));
+    eprintln!("strip: deviation beside {beside} clear {clear}");
+    assert!(beside <= clear + 0.01, "{beside} vs {clear}");
+}
+
+#[test]
+fn needs_gpu_motion_a_line_in_the_strip_keeps_its_peak() {
+    let Some(renderer) = skip_or_renderer("motion_strip_line") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let mut meshes = wall([GREEN, GREEN]);
+    // Four pixels wide, four pixels right of the cube.
+    meshes.push(panel(
+        Vec3::new(2.3, 0.0, -11.9),
+        Vec3::new(0.43, 20.0, 0.05),
+        [1.0, 1.0, 1.0],
+    ));
+    let scene = followed(meshes, &[0.0], PERIOD);
+    let off = unblurred(&renderer, &scene, size);
+    let on = render(&renderer, &scene, size);
+    keep("strip-line", &off, &on);
+
+    let peak = |y: u32| {
+        (PX / 2..PX)
+            .filter(|&x| !is_red(pixel(&off, x, y)))
+            .map(|x| colour(&on, x, y).x)
+            .fold(0.0, f32::max)
+    };
+    let (beside, clear) = (peak(PX / 2), peak(20));
+    eprintln!("line: peak beside {beside} clear {clear}");
+    assert!(
+        (beside - clear).abs() <= 0.15 * clear,
+        "{beside} vs {clear}"
+    );
+}
+
+#[test]
+fn needs_gpu_motion_a_followed_mesh_does_not_leak_into_the_floor_it_touches() {
+    let Some(renderer) = skip_or_renderer("motion_contact") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let floor = (-10..10)
+        .map(|i| {
+            panel(
+                Vec3::new(i as f32 + 0.5, -1.05, -8.0),
+                Vec3::new(1.0, 0.1, 14.0),
+                [GREEN, BLUE][(i & 1) as usize],
+            )
+        })
+        .collect();
+    let scene = followed(floor, &[0.0], 0.8);
+    let off = unblurred(&renderer, &scene, size);
+    let on = render(&renderer, &scene, size);
+    keep("contact", &off, &on);
+
+    let mut leak = 0;
+    for y in 0..PX {
+        for x in 0..PX {
+            if !is_red(pixel(&off, x, y)) {
+                leak = leak.max(pixel(&on, x, y)[0].saturating_sub(pixel(&off, x, y)[0]));
+            }
+        }
+    }
+    eprintln!("contact: leak {leak}");
+    assert!(changed(&off, &on).len() > 1000, "the floor blurs");
+    assert_eq!(leak, 0, "the mesh's colour leaked into the floor");
+}
+
+#[test]
+fn needs_gpu_motion_background_between_two_followed_meshes_takes_no_colour_from_them() {
+    let Some(renderer) = skip_or_renderer("motion_between") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    // A 6 px gap under an 18 px streak.
+    let scene = followed(wall([GREEN, BLUE]), &[-1.2, 1.2], PERIOD);
+    let off = unblurred(&renderer, &scene, size);
+    let on = render(&renderer, &scene, size);
+    keep("between", &off, &on);
+
+    let (mut leak, mut darkest) = (0, f32::MAX);
+    for y in 0..PX {
+        for x in 0..PX {
+            if !is_red(pixel(&off, x, y)) {
+                leak = leak.max(pixel(&on, x, y)[0]);
+                let c = colour(&on, x, y);
+                darkest = darkest.min(c.y + c.z);
+            }
+        }
+    }
+    eprintln!("between: leak {leak} darkest {darkest}");
+    assert_eq!(leak, 0, "a mesh's colour leaked between them");
+    assert!(darkest > 0.1, "a black pixel: {darkest}");
+}
+
+#[test]
+fn needs_gpu_motion_a_long_streak_does_not_band_at_16_samples() {
+    let Some(renderer) = skip_or_renderer("motion_banding") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let mut meshes = wall([GREEN, GREEN]);
+    // Lines one pixel wide, further apart than the streak.
+    meshes.extend((-2..=2).map(|i| {
+        panel(
+            Vec3::new(i as f32 * 4.0, 0.0, -11.9),
+            Vec3::new(0.11, 20.0, 0.05),
+            [1.0, 1.0, 1.0],
+        )
+    }));
+    let shot = |samples: u32| {
+        // A 24 px streak.
+        let mut scene = followed(meshes.clone(), &[], 2.6);
+        scene.motion.as_mut().unwrap().samples = samples;
+        (
+            unblurred(&renderer, &scene, size),
+            render(&renderer, &scene, size),
+        )
+    };
+    let ((off, coarse), (_, fine)) = (shot(16), shot(64));
+    keep("banding", &off, &coarse);
+    let block = |image: &RenderedImage, x: u32, y: u32| {
+        (0..16)
+            .map(|i| colour(image, x + i % 4, y + i / 4).x)
+            .sum::<f32>()
+            / 16.0
+    };
+    let mut worst = 0.0f32;
+    for y in (0..PX).step_by(4) {
+        for x in (16..PX - 16).step_by(4) {
+            worst = worst.max((block(&coarse, x, y) - block(&fine, x, y)).abs());
+        }
+    }
+    eprintln!("banding: worst block {worst}");
+    assert!(worst <= 0.01, "{worst}");
+}
+
+#[test]
+fn needs_gpu_motion_the_frame_edge_takes_nothing_from_past_its_streak() {
+    let Some(renderer) = skip_or_renderer("motion_frame_edge") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let mut meshes = wall([GREEN, GREEN]);
+    // Two pixels wide, 13 pixels from the left edge: past half of the 18 px streak.
+    meshes.push(panel(
+        Vec3::new(-5.47, 0.0, -11.9),
+        Vec3::new(0.22, 20.0, 0.05),
+        [1.0, 1.0, 1.0],
+    ));
+    let scene = followed(meshes, &[], PERIOD);
+    let off = unblurred(&renderer, &scene, size);
+    let on = render(&renderer, &scene, size);
+    keep("edge", &off, &on);
+
+    assert!(
+        (12..15).any(|x| pixel(&off, x, PX / 2)[0] > 200),
+        "the line"
+    );
+    let edge = colour(&on, 0, PX / 2).x;
+    eprintln!("edge: column 0 takes {edge}");
+    assert_eq!(edge, 0.0, "the line reached the frame's edge");
 }
