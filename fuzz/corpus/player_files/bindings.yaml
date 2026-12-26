@@ -1,0 +1,10 @@
+bindings
+# checksum: a4b7c1e4f661539a
+format: 1
+kind: input-bindings
+actions:
+  jump:
+    - key: J
+  scan:
+    - key: N
+    - pad: right_shoulder

@@ -1,0 +1,13 @@
+settings
+# checksum: 6f16300a7cd91e77
+format: 1
+kind: settings
+audio:
+  master: 0.8
+display:
+  brightness: 0.25
+input:
+  rumble: 0.5
+text:
+  subtitles: true
+  language: fr

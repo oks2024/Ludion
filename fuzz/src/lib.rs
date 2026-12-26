@@ -11,6 +11,7 @@
 
 mod mutate;
 mod readers;
+mod saves;
 #[cfg(test)]
 mod short_run;
 
@@ -26,6 +27,7 @@ mod ogg_stream;
 
 pub use mutate::Inputs;
 pub use readers::{commands, cube_lut, ktx2_read, left_out, ogg_stream, viewer_frame};
+pub use saves::{checkpoint_file, player_files, run_save};
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -70,6 +72,9 @@ pub const TARGETS: &[Harness] = &[
     ("cube_lut", cube_lut),
     ("viewer_frame", viewer_frame),
     ("commands", commands),
+    ("run_save", run_save),
+    ("checkpoint_file", checkpoint_file),
+    ("player_files", player_files),
 ];
 
 /// Target 1 — the strict-subset YAML scene parser never panics on arbitrary input.
@@ -796,6 +801,39 @@ mod tests {
         packages
     }
 
+    /// The version of `shipped` that `version` can be updated to: one of the same major number, below
+    /// 1.0 of the same minor number too, and below 0.1 the same patch.
+    fn same_series<'a>(version: &str, shipped: &'a [String]) -> Option<&'a String> {
+        /// The numbers up to the first that is not zero.
+        fn series(version: &str) -> Vec<&str> {
+            let mut series = Vec::new();
+            for number in version.split('.') {
+                series.push(number);
+                if number != "0" {
+                    break;
+                }
+            }
+            series
+        }
+        shipped.iter().find(|to| series(to) == series(version))
+    }
+
+    #[test]
+    fn an_update_stays_in_its_series() {
+        let update = |version: &str, shipped: &[&str]| {
+            let shipped: Vec<String> = shipped.iter().map(ToString::to_string).collect();
+            same_series(version, &shipped).cloned()
+        };
+        assert_eq!(update("0.17.0", &["0.16.1"]), None);
+        assert_eq!(
+            update("0.17.0", &["0.16.1", "0.17.2"]).as_deref(),
+            Some("0.17.2")
+        );
+        assert_eq!(update("1.12.2", &["1.12.0"]).as_deref(), Some("1.12.0"));
+        assert_eq!(update("0.0.3", &["0.0.4"]), None);
+        assert_eq!(update("0.0.3", &["0.0.3"]).as_deref(), Some("0.0.3"));
+    }
+
     /// The readers fuzzed here have to be the ones the engine ships.
     #[test]
     fn a_shared_package_has_a_version_the_root_lock_has() {
@@ -806,13 +844,17 @@ mod tests {
                 continue;
             };
             for version in versions.iter().filter(|version| !shipped.contains(version)) {
-                // The shipped version of the same series, when there are several.
-                let series = version.split('.').next();
-                let to = shipped.iter().find(|to| to.split('.').next() == series);
-                drifted.push(format!(
-                    "cargo update --manifest-path fuzz/Cargo.toml -p {name}@{version} --precise {}",
-                    to.unwrap_or(&shipped[0])
-                ));
+                drifted.push(match same_series(version, shipped) {
+                    Some(to) => format!(
+                        "cargo update --manifest-path fuzz/Cargo.toml -p {name}@{version} --precise {to}"
+                    ),
+                    None => format!(
+                        "{name} {version}: Cargo.lock has only {}, another series, which `cargo \
+                         update` cannot reach; change the requirement in fuzz/Cargo.toml or in the \
+                         manifest that asks for it",
+                        shipped.join(" and ")
+                    ),
+                });
             }
         }
         assert!(

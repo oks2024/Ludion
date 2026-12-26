@@ -235,7 +235,7 @@ const SCENE: &str = "format: 1\nentities:\n  - name: floor\n    components:\n   
 const PREFAB: &str = "format: 1\nkind: prefab\nentities:\n  - name: root\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - 1.0\n          - 0.0\n";
 
 /// Every file under `dir`, with its contents.
-fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();

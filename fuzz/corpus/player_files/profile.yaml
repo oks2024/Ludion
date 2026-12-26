@@ -1,0 +1,15 @@
+profile
+# checksum: 106878adaf17b2b6
+format: 1
+kind: profile
+runs: 7
+name: diver
+scale: 1.5
+unlocked:
+  - lamp
+  - rope
+best:
+  reef: 420
+nested:
+  depth: 3
+  label: deep

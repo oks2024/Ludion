@@ -29,6 +29,8 @@ use ludion_renderer::{PresentBackend, PresentOutcome, PresentPacket, ProbeResolv
 const CASE: &str = "LUDION_FAULT_STDERR_CASE";
 const DIR: &str = "LUDION_FAULT_STDERR_DIR";
 const BOUND: Duration = Duration::from_secs(60);
+/// `MAX_COMMANDS_PER_DRAIN` of `src/live.rs`: with fewer, `fatal_taken` would test nothing.
+const MOST_A_DRAIN_TAKES: usize = 1024;
 
 const REPORTED: &str = "reported before the panic";
 /// How many times the bad sprite comes into view before a case is judged.
@@ -265,7 +267,7 @@ fn child() {
             "shutdown" => queue(Command::EngineShutdown),
             // One past the most a drain takes, so a whole pass runs before the way out.
             "taken" => {
-                (0..1024).for_each(|_| queue(Command::SimHash));
+                (0..MOST_A_DRAIN_TAKES).for_each(|_| queue(Command::SimHash));
                 queue(Command::EngineShutdown);
             }
             _ => unreachable!("no such way out"),

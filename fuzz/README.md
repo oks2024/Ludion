@@ -30,12 +30,15 @@ so the coverage-guided path and the fallback driver run identical code.
 | `cube_lut`              | `ludion_assets::cube::parse_cube`                    | never panics; a table it takes is complete |
 | `viewer_frame`          | the frame decoder of `ludion-window` (compiled by path): an LFR1 header and a QOI, LZ4 or raw payload | never panics; a decoded frame is `width × height` RGBA8 |
 | `commands`              | `Engine::execute` on up to 20 `Command`s, one JSON object a line, in a scratch project; GPU, file-writing and engine-ending commands are left out by name | never panics, no system panics; writes no file |
+| `run_save`              | a damaged `save/suspend.json`, met by an engine on a scratch project: boot, resume or discard, ten ticks, suspend | never panics, no system panics; a refusal has a kind and a reason; an accepted world holds the file's entities, components and values, and captures and restores with the same hash; a file that was asked for and not loaded is still in the save folder after the next write; the write leaves a new file under the same name, which a second boot offers (a quarter of the inputs); nothing outside that folder changes |
+| `checkpoint_file`       | the same of `save/checkpoint.json` or a named checkpoint file: boot, load or discard, ten ticks, write | the same as `run_save` |
+| `player_files`          | a damaged profile, settings or key bindings file, named by the input's first line: boot, change a value, save | never panics; a file that did not load whole, or does not match its checksum, is still in the save folder after the save; one that did, and left no backup, keeps its keys; the save writes a new file, which loads with the changed value at a second boot (a quarter of the inputs); nothing outside that folder changes |
 
 Seed corpora are under `corpus/<target>/` (real scene files, valid envelope JSON, hand-built valid
 LFR1 headers, the committed `games/breakout/run.lrp` and a recording that restores checkpoints, one
 document per checked kind, a scene with every top-level key, small PNG/WAV/glTF files (among them
 animated, skinned and refused ones), the committed Silkscreen face and its truncations, two real engine
-snapshots, small Ogg, KTX2, `.cube` and frame files, and command lists). Minimized crash reproducers, when found, are
+snapshots, small Ogg, KTX2, `.cube` and frame files, command lists, and the files an engine writes for a player). Minimized crash reproducers, when found, are
 committed under `findings/<target>/`.
 
 ## Running (coverage-guided — libFuzzer)
@@ -49,7 +52,7 @@ cd fuzz && cargo fuzz run scene_parse -- -max_total_time=300
 
 The scheduled CI job (`ci/scripts/fuzz.{ps1,sh}`, run nightly by the private TeamCity configs) runs every target `cargo fuzz list` prints with a time budget.
 
-`scripts/check.mjs` (run by CI on demand) lints this crate and runs its unit tests, among them a short run of every target (2,000 inputs of fixed seeds, fewer for the three slow ones; a failing input stays at `fuzz/target/debug/fuzz-inputs/<target>.bin`) on the stable pin: `cargo clippy` and `cargo test --lib` with `--manifest-path fuzz/Cargo.toml --locked`, run from the repository root so the root's toolchain applies (`scripts/check.mjs` `fuzz-fmt`, `fuzz-clippy` and `fuzz-test`, the `fuzz` steps in `ci.yml`); never `cd fuzz` for it.
+`scripts/check.mjs` (run by CI on demand) lints this crate and runs its unit tests, among them a short run of every target (2,000 inputs of fixed seeds, fewer for the slow ones; a failing input stays at `fuzz/target/debug/fuzz-inputs/<target>.bin`, or `<target>-<n>.bin` for a target run on several threads) on the stable pin: `cargo clippy` and `cargo test --lib` with `--manifest-path fuzz/Cargo.toml --locked`, run from the repository root so the root's toolchain applies (`scripts/check.mjs` `fuzz-fmt`, `fuzz-clippy` and `fuzz-test`, the `fuzz` steps in `ci.yml`); never `cd fuzz` for it.
 
 ### Windows note (why the fallback driver exists)
 
@@ -81,7 +84,16 @@ cargo build --release --bin mutation_driver
 The driver and the short run draw the same inputs from `src/mutate.rs`: byte mutations of the seeds,
 taken in name order. For the targets with JSON seeds (`restore_snapshot`, `gltf_import`, `commands`)
 every second round changes values inside the parsed document instead, so that more inputs get past the
-first parse. The short run leaves `physics.json` out of `restore_snapshot`: a damaged physics block can
+first parse. For `player_files`, whose seeds are read line by line, every second round changes lines
+instead.
+
+The save targets repair seven inputs in eight before they plant them, since a committed seed goes stale
+with the next component change and a damaged file would otherwise stop at its checksum: the running
+build's stamp goes in and the checksums are dropped. After such a change the seeds can be written again
+with `cargo test --manifest-path fuzz/Cargo.toml --lib --locked write_the_save_seeds -- --ignored`.
+They leave physics out of their game, for the reason below.
+
+The short run leaves `physics.json` out of `restore_snapshot`: a damaged physics block can
 ask for terabytes and abort the process.
 
 ## When a finding appears

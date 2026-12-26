@@ -7,7 +7,33 @@ use serde_json::{Value, json};
 
 /// Targets whose seeds are JSON: every second input is changed inside the parsed document, since a
 /// byte mutation seldom leaves one that parses.
-const JSON_TARGETS: &[&str] = &["restore_snapshot", "gltf_import", "commands"];
+const JSON_TARGETS: &[&str] = &[
+    "restore_snapshot",
+    "gltf_import",
+    "commands",
+    "run_save",
+    "checkpoint_file",
+];
+
+/// Targets whose seeds are read line by line: every second input has lines changed, under the first.
+const LINE_TARGETS: &[&str] = &["player_files"];
+
+/// What a changed line may state.
+const LINE_VALUES: &[&str] = &[
+    "0",
+    "-1",
+    "-0.0",
+    "1e39",
+    "4294967296",
+    ".nan",
+    ".inf",
+    "null",
+    "true",
+    "\"\"",
+    "[]",
+    "{}",
+    "zz",
+];
 
 /// Seeds their reader refuses, on purpose or for want of a feature. A change elsewhere in one leaves
 /// it refused, so structured changes go to the other seeds; byte mutations still take all.
@@ -55,6 +81,7 @@ pub struct Inputs {
     seeds: Vec<(String, Vec<u8>)>,
     rng: Rng,
     structured: bool,
+    lines: bool,
     index: usize,
 }
 
@@ -83,6 +110,7 @@ impl Inputs {
             seeds,
             rng: Rng(0x9E3779B97F4A7C15 ^ target.len() as u64),
             structured: JSON_TARGETS.contains(&target),
+            lines: LINE_TARGETS.contains(&target),
             index: 0,
         }
     }
@@ -108,8 +136,47 @@ impl Inputs {
                 return;
             }
         }
+        if self.lines && round % 2 == 1 {
+            change_lines(seed, &mut self.rng, out);
+            return;
+        }
         mutate(seed, &mut self.rng, out);
     }
+}
+
+/// Drops, doubles or swaps one to three lines under the first, or gives one another value.
+fn change_lines(seed: &[u8], rng: &mut Rng, out: &mut Vec<u8>) {
+    let mut lines: Vec<Vec<u8>> = seed
+        .split_inclusive(|&byte| byte == b'\n')
+        .map(<[u8]>::to_vec)
+        .collect();
+    for _ in 0..1 + rng.below(3) {
+        if lines.len() < 2 {
+            break;
+        }
+        let at = 1 + rng.below(lines.len() - 1);
+        match rng.below(6) {
+            0 => {
+                lines.remove(at);
+            }
+            1 => lines.insert(at, lines[at].clone()),
+            2 => {
+                let other = 1 + rng.below(lines.len() - 1);
+                lines.swap(at, other);
+            }
+            _ => {
+                let end = lines[at].windows(2).position(|pair| pair == b": ");
+                if let Some(end) = end {
+                    lines[at].truncate(end + 2);
+                    let value = LINE_VALUES[rng.below(LINE_VALUES.len())];
+                    lines[at].extend_from_slice(value.as_bytes());
+                    lines[at].push(b'\n');
+                }
+            }
+        }
+    }
+    out.clear();
+    out.extend(lines.concat());
 }
 
 /// Mutates `seed` into `out` with a handful of byte-level operations (flip, insert, delete,

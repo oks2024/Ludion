@@ -367,6 +367,7 @@ pub fn run_live(
 /// The most commands one boundary applies. A client pipelining faster than `reply` executes would
 /// otherwise keep the channel non-empty forever and starve the tick, the egress and the capture
 /// flush; the remainder keeps its order and is drained at the next boundary.
+// `tests/fault_stderr.rs` states this number too.
 const MAX_COMMANDS_PER_DRAIN: usize = 1024;
 
 /// Folds one input arrival into the pending one, keeping the older.

@@ -29,6 +29,7 @@ ludion-core = { path = "../crates/ludion-core" }
 ludion-components = { path = "../crates/ludion-components" }
 ludion-assets = { path = "../crates/ludion-assets" }
 ludion-engine = { path = "../crates/ludion-engine" }
+ludion-sim = { path = "../crates/ludion-sim" }
 ludion-import = { path = "../crates/ludion-import" }
 ludion-font = { path = "../crates/ludion-font", features = ["bake"] }
 ludion-client = { path = "../crates/ludion-client" }
@@ -38,7 +39,7 @@ ogg = "0.8"
 qoi = "0.4"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 schemars = "1"
 
 [[bin]]
@@ -156,6 +157,27 @@ bench = false
 [[bin]]
 name = "commands"
 path = "fuzz_targets/commands.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "run_save"
+path = "fuzz_targets/run_save.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "checkpoint_file"
+path = "fuzz_targets/checkpoint_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "player_files"
+path = "fuzz_targets/player_files.rs"
 test = false
 doc = false
 bench = false

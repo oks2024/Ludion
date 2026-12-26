@@ -992,6 +992,7 @@ dependencies = [
  "ludion-import",
  "ludion-protocol",
  "ludion-scene",
+ "ludion-sim",
  "lz4_flex",
  "ogg",
  "qoi",
