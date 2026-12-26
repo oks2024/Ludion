@@ -78,18 +78,20 @@ by their sound path, so one path is one bed however many systems ask for it.
 let queue = world.resource_mut::<AudioQueue>().expect("installed on every world");
 queue.loop_start("sounds/wind.wav", 0.4);     // start it, or update it if it is already playing
 queue.loop_set_gain("sounds/wind.wav", 0.7);  // the same message, spelled for an update site
-queue.loop_set_rate("sounds/wind.wav", 1.25); // play faster and higher; 0.5–2.0
+queue.loop_set_rate("sounds/wind.wav", 1.25); // play faster and higher; 0.1–8.0
 queue.loop_stop("sounds/wind.wav");           // fades out over 10 ms
 ```
 
 - **`loop_start` is idempotent**, so "recompute a gain and resend it every tick" is the intended
   calling convention: the running voice slews to the new gain over ~10 ms in place, without
   restarting.
-- **`loop_set_rate` multiplies the playback speed** (loops only), clamped to `0.5..=2.0`; NaN
+- **`loop_set_rate` multiplies the playback speed** (loops only), clamped to `0.1..=8.0`; NaN
   plays at `1.0` (`L5005`). A running loop keeps it across gain updates; stopping resets it. Samples
-  are linearly interpolated, and a loop at `1.0` is untouched (`cargo run -p ludion --example
-  loop_rate`). It reaches only loops started with `loop_start`: positional loops (`AudioEmitter`,
-  zone beds) have no rate yet; the future shape is a `rate` field on `AudioEmitter`.
+  are linearly interpolated with no low-pass, so a rate above 2 can alias; a loop never re-rated is
+  untouched (`cargo run -p ludion --example loop_rate`). It reaches loops started with `loop_start`;
+  a positional loop has `AudioEmitter.rate`, and zone beds have no rate.
+- **A bank of loops stays in phase.** A `loop_start` loop keeps advancing at gain 0, and a change of
+  rate keeps its position.
 - **A loop plays until you stop it.** There is no liveness diff — a forgotten `loop_stop` sounds for
   the rest of the scene.
 - **A world rebuild stops every loop.** A `scene.load`, a district switch, and a restore each emit a
@@ -118,6 +120,7 @@ nearer it is. It is the sound analog of `PointLight` — the position is the ent
       gain: 0.8      # gain standing on top of it, before falloff (default 1.0)
       range: 40.0    # falls silent at this distance (default 10.0; must be > 0 — L1136)
       category: ambient
+      rate: 1.0      # playback speed and pitch, 0.1–8.0 (default 1.0)
 ```
 
 - **Falloff** is `gain × clamp(1 − distance/range, 0, 1)`, with distance measured on the **ground
@@ -129,10 +132,15 @@ nearer it is. It is the sound analog of `PointLight` — the position is the ent
   syncs nothing that tick.
 - **Going inaudible is a stop.** Despawn the entity, remove the component, mute it, or walk out of
   `range`, and the loop stops on that tick. This liveness diff is what the manual `loop_start` path
-  does not have, so an emitter needs no cleanup discipline at all.
+  does not have, so an emitter needs no cleanup discipline at all. It restarts from the top, so a
+  bank of emitters that must stay in phase keeps its silent ones just above the `0.001` gain
+  audibility floor, or uses `loop_start` instead.
 - **Syncs are sent on change.** A `LoopSync` goes out when the emitter becomes audible, then again only
   when its gain moves past 1% of the last one sent, its pan moves past `0.02`, or its sound or bus
   changes; the sink holds the loop between.
+- **`rate` is written live like `gain`**, for any motor hum or rolling noise: clamped to `0.1..=8.0`,
+  NaN or infinite plays at `1.0` (`L5005`), and above 2 it can alias. It travels as its own
+  `LoopRate`, sent when it changes and again when a stopped loop restarts.
 - **Pan is opt-in.** By default every positional sound is centred (`pan == 0.0`) and one gain scales
   every channel. `EngineBuilder::audio_pan(AudioPan::Stereo)` gives each `LoopSync` and positional
   `OneShot` a `pan` from `-1.0` (left) to `1.0` (right): the offset to the listener (the camera by default), projected onto its

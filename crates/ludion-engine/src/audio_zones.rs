@@ -239,6 +239,7 @@ pub(crate) fn resolve(
                     pan: 0.0,
                     category: AudioCategory::Ambient,
                     low_pass_hz: LOW_PASS_OPEN_HZ,
+                    rate: 1.0,
                 },
             );
             syncs.push(AudioMessage::LoopSync {

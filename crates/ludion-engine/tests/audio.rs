@@ -214,7 +214,7 @@ fn a_loop_rate_is_logged_clamped_and_replays_identically() {
         .filter(|entry| matches!(entry.message, AudioMessage::LoopRate { .. }))
         .map(|entry| (entry.frame.as_u64(), &entry.message))
         .collect();
-    assert_eq!(stamped, [(2, &rate(1.5)), (3, &rate(2.0))]);
+    assert_eq!(stamped, [(2, &rate(1.5)), (3, &rate(3.0))]);
     assert_eq!(live.len(), 4, "start, two rates, one gain");
     assert_eq!(live, run());
 }
@@ -285,9 +285,9 @@ fn loop_messages(engine: &Engine, id: EntityId) -> Vec<AudioMessage> {
         .iter()
         .map(|entry| entry.message.clone())
         .filter(|message| match message {
-            AudioMessage::LoopSync { id: loop_id, .. } | AudioMessage::LoopStop { id: loop_id } => {
-                *loop_id == LoopId::Entity(id)
-            }
+            AudioMessage::LoopSync { id: loop_id, .. }
+            | AudioMessage::LoopRate { id: loop_id, .. }
+            | AudioMessage::LoopStop { id: loop_id } => *loop_id == LoopId::Entity(id),
             _ => false,
         })
         .collect()
@@ -514,6 +514,81 @@ fn a_world_without_a_camera_syncs_nothing() {
         loop_messages(&engine, BELL).is_empty(),
         "no listener, no sync: {:?}",
         engine.audio_log()
+    );
+}
+
+fn write_bell_rate(engine: &mut Engine, rate: f32) {
+    engine
+        .world_mut()
+        .get_mut::<ludion_engine::AudioEmitter>(BELL)
+        .unwrap()
+        .unwrap()
+        .rate = rate;
+    engine.advance_live();
+}
+
+fn bell_rates(engine: &Engine) -> Vec<f32> {
+    loop_messages(engine, BELL)
+        .into_iter()
+        .filter_map(|message| match message {
+            AudioMessage::LoopRate { rate, .. } => Some(rate),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_emitters_rate_follows_the_field_and_an_unchanged_one_sends_nothing() {
+    let mut engine = bell_engine();
+    engine.advance_live();
+    assert_eq!(loop_messages(&engine, BELL).len(), 1, "no rate at 1");
+    for rate in [1.5, 1.5, 20.0, 9.0, 0.0, 1.0] {
+        write_bell_rate(&mut engine, rate);
+    }
+    assert_eq!(bell_rates(&engine), [1.5, 8.0, 0.1, 1.0]);
+    let messages = loop_messages(&engine, BELL);
+    assert_eq!(messages.len(), 5, "a rate change alone sends no sync");
+}
+
+#[test]
+fn an_emitter_that_starts_again_sends_its_rate_after_its_sync() {
+    let mut engine = bell_engine();
+    write_bell_rate(&mut engine, 2.5);
+    for x in [1000.0, 5.0] {
+        move_bell_to(&mut engine, x);
+        engine.advance_live();
+    }
+    let kinds: Vec<&str> = loop_messages(&engine, BELL)
+        .iter()
+        .map(|message| match message {
+            AudioMessage::LoopSync { .. } => "sync",
+            AudioMessage::LoopRate { .. } => "rate",
+            AudioMessage::LoopStop { .. } => "stop",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["sync", "rate", "stop", "sync", "rate"]);
+    assert_eq!(bell_rates(&engine), [2.5, 2.5]);
+}
+
+#[test]
+fn a_non_finite_emitter_rate_plays_at_one_and_is_reported_once() {
+    let mut engine = bell_engine();
+    engine.advance_live();
+    write_bell_rate(&mut engine, 2.0);
+    for _ in 0..3 {
+        write_bell_rate(&mut engine, f32::NAN);
+    }
+    assert_eq!(bell_rates(&engine), [2.0, 1.0]);
+    let diagnostics = engine
+        .world()
+        .resource::<ludion_engine::Diagnostics>()
+        .expect("Diagnostics installed");
+    assert_eq!(
+        diagnostics
+            .reported(ludion_core::codes::code::AUDIO_GAIN_NON_FINITE)
+            .count(),
+        1
     );
 }
 

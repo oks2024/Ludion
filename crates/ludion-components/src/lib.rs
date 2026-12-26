@@ -6851,6 +6851,12 @@ pub struct AudioEmitter {
     #[serde(default = "ambient_category")]
     #[schemars(schema_with = "audio_category_schema")]
     pub category: AudioCategory,
+    /// Playback speed multiplier, which moves the pitch with it (default `1.0`, the sound as
+    /// recorded), in `[0.1, 8.0]`. Write it live like `gain`, for any motor hum or rolling noise; a
+    /// rate above 2 can alias.
+    #[serde(default = "one", skip_serializing_if = "is_one_f32")]
+    #[schemars(range(min = 0.1, max = 8.0))]
+    pub rate: f32,
 }
 
 /// `AudioCategory`'s schema, hand-written because it lives in `ludion-core`, which has no `schemars`
@@ -6876,6 +6882,7 @@ impl Default for AudioEmitter {
             gain: 1.0,
             range: 10.0,
             category: AudioCategory::Ambient,
+            rate: 1.0,
         }
     }
 }

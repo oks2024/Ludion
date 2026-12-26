@@ -474,11 +474,11 @@ impl Voice {
     }
 
     /// The sample of `channel` in the frame being mixed; the caller reads every channel in order.
-    /// At rate `1.0` this is [`next_sample`](Self::next_sample). Otherwise it interpolates linearly
-    /// between the frame at `pos` and the next (a loop's last frame toward its first), and the last
+    /// At rate `1.0` on a frame boundary this is [`next_sample`](Self::next_sample). Otherwise it
+    /// interpolates linearly between the frame at `pos` and the next (a loop's last frame toward its first), and the last
     /// channel moves the read position on by `rate` frames.
     fn frame_sample(&mut self, channel: usize, channels: usize) -> Option<f32> {
-        if self.rate == 1.0 {
+        if self.rate == 1.0 && self.frac == 0.0 {
             return self.next_sample();
         }
         let len = self.samples.len();
@@ -510,13 +510,10 @@ impl Voice {
         Some(out)
     }
 
-    /// Changes the playback speed. Back at `1.0` the fraction is dropped, so the cursor resumes on
-    /// a frame boundary.
+    /// Changes the playback speed. The fraction is kept, also at `1.0`, so loops that are re-rated
+    /// together never lose phase against each other.
     fn set_rate(&mut self, rate: f32) {
         self.rate = rate;
-        if rate == 1.0 {
-            self.frac = 0.0;
-        }
     }
 }
 
@@ -2942,13 +2939,66 @@ mod tests {
         }
     }
 
+    fn assert_near(out: &[f32], want: &[f32]) {
+        assert_eq!(out.len(), want.len());
+        for (got, want) in out.iter().zip(want) {
+            assert!((got - want).abs() < 1e-5, "{out:?}");
+        }
+    }
+
     #[test]
-    fn a_rate_back_at_one_resumes_on_a_frame_boundary() {
+    fn a_rate_back_at_one_keeps_the_phase() {
         let mut mixer = mono_loop(&[0.0, 0.1, 0.2, 0.3]);
         mixer.apply(rate_command(0.5));
         render(&mut mixer, 1);
         mixer.apply(rate_command(1.0));
-        assert_eq!(render(&mut mixer, 3), [0.0, 0.1, 0.2]);
+        assert_near(&render(&mut mixer, 4), &[0.05, 0.15, 0.25, 0.15]);
+    }
+
+    #[test]
+    fn a_loop_at_the_slowest_rate_interpolates_every_step() {
+        let mut mixer = mono_loop(&[0.0, 0.1, 0.2, 0.3]);
+        mixer.apply(rate_command(PLAYBACK_RATE_MIN));
+        let want: Vec<f32> = (0..12).map(|n| n as f32 * 0.01).collect();
+        assert_near(&render(&mut mixer, 12), &want);
+    }
+
+    #[test]
+    fn a_loop_shorter_than_a_step_wraps_at_the_fastest_rate() {
+        let mut mixer = mono_loop(&[0.0, 0.1, 0.2]);
+        mixer.apply(rate_command(PLAYBACK_RATE_MAX));
+        assert_near(&render(&mut mixer, 4), &[0.0, 0.2, 0.1, 0.0]);
+
+        let stereo = Arc::new(vec![0.0, 0.4, 0.1, 0.5, 0.2, 0.6]);
+        let mut mixer = test_mixer(2, CategoryGains::default(), default_limits());
+        mixer.apply(loop_command(bed(), &stereo, 1.0));
+        mixer.apply(rate_command(PLAYBACK_RATE_MAX));
+        assert_near(&render(&mut mixer, 6), &[0.0, 0.4, 0.2, 0.6, 0.1, 0.5]);
+    }
+
+    #[test]
+    fn a_silent_loop_stays_in_phase_with_an_audible_one() {
+        let samples = Arc::new(vec![0.0, 0.1, 0.2, 0.3, 0.2, 0.1, 0.0]);
+        let (loud, quiet) = (LoopKey::Sound(0), LoopKey::Sound(1));
+        let mut mixer = test_mixer(1, CategoryGains::default(), default_limits());
+        for id in [loud, quiet] {
+            mixer.apply(loop_command(id, &samples, 0.5));
+            mixer.apply(VoiceCommand::LoopRate { id, rate: 3.0 });
+        }
+        mixer.apply(loop_command(quiet, &samples, 0.0));
+        mixer.apply(VoiceCommand::LoopRate {
+            id: quiet,
+            rate: 3.0,
+        });
+        render(&mut mixer, 101);
+        mixer.apply(loop_command(quiet, &samples, 0.5));
+        mixer.apply(VoiceCommand::LoopRate {
+            id: quiet,
+            rate: 3.0,
+        });
+        render(&mut mixer, 9);
+        let phase = |id| (mixer.loops[&id].pos, mixer.loops[&id].frac);
+        assert_eq!(phase(loud), phase(quiet));
     }
 
     #[test]
@@ -2956,8 +3006,8 @@ mod tests {
         assert_eq!(sane_rate(f32::NAN), 1.0);
         assert_eq!(sane_rate(f32::INFINITY), 1.0);
         assert_eq!(sane_rate(f32::NEG_INFINITY), 1.0);
-        assert_eq!(sane_rate(9.0), 2.0);
-        assert_eq!(sane_rate(-1.0), 0.5);
+        assert_eq!(sane_rate(9.0), 8.0);
+        assert_eq!(sane_rate(-1.0), 0.1);
         assert_eq!(sane_rate(1.25), 1.25);
     }
 

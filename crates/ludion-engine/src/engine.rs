@@ -67,8 +67,8 @@ use crate::asset_cache::AssetCache;
 use crate::audio::{
     AttachedVoice, AudioCategory, AudioDistance, AudioLogEntry, AudioMessage, AudioPan, AudioQueue,
     Bus, CategoryGains, DUCK_FLOOR_DB, DuckRule, ListenerPose, LoopId, ManualDuck, MixLayer,
-    Queued, SentLoop, VoiceId, VoiceSpatial, audible_gain, audible_voice, db_to_gain,
-    resync_is_current,
+    PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN, Queued, SentLoop, VoiceId, VoiceSpatial, audible_gain,
+    audible_voice, db_to_gain, resync_is_current,
 };
 use crate::audio_occlusion::{AudioOcclusion, Measure, OccluderKey, OcclusionState};
 use crate::audio_zones::ZoneState;
@@ -2733,20 +2733,7 @@ impl Engine {
                 ),
                 _ => return,
             };
-        if !non_finite_rate.is_empty()
-            && let Some(sink) = self.driver.world_mut().resource_mut::<crate::Diagnostics>()
-        {
-            for sound in non_finite_rate {
-                let message = format!(
-                    "`{sound}` was queued with a loop rate that is NaN or infinite; it plays at rate 1"
-                );
-                sink.report(
-                    code::AUDIO_GAIN_NON_FINITE,
-                    format!("rate {sound}"),
-                    message,
-                );
-            }
-        }
+        self.report_non_finite_rates(non_finite_rate);
         if !non_finite.is_empty()
             && let Some(sink) = self.driver.world_mut().resource_mut::<crate::Diagnostics>()
         {
@@ -3287,6 +3274,26 @@ impl Engine {
         }
     }
 
+    /// Reports each sound whose loop rate was NaN or infinite (`L5005`), once per sound.
+    fn report_non_finite_rates(&mut self, sounds: Vec<String>) {
+        if sounds.is_empty() {
+            return;
+        }
+        let Some(sink) = self.driver.world_mut().resource_mut::<crate::Diagnostics>() else {
+            return;
+        };
+        for sound in sounds {
+            let message = format!(
+                "`{sound}` was given a loop rate that is NaN or infinite; it plays at rate 1"
+            );
+            sink.report(
+                code::AUDIO_GAIN_NON_FINITE,
+                format!("rate {sound}"),
+                message,
+            );
+        }
+    }
+
     /// Keeps every [`AudioEmitter`](crate::AudioEmitter) in the world synced to its distance from the
     /// listener, sending a sync only when it says something new, and stops the ones that stopped
     /// being audible — the declarative half of the audio seam, run at the frame boundary beside
@@ -3303,6 +3310,9 @@ impl Engine {
     /// holds the loop in between. Under [`AudioPan::Centred`] the pan is always `0.0`, so it never
     /// triggers a sync.
     ///
+    /// The emitter's `rate`, clamped, travels in its own `LoopRate`: after the sync that starts the
+    /// loop when it is not `1.0`, then only when it changes. A NaN or infinite one plays at `1.0`.
+    ///
     /// The liveness diff is what makes despawning an emitter enough: an id that was audible last tick
     /// and is not now — despawned, muted below the audibility epsilon, moved out of range, or with its
     /// component removed — gets a `LoopStop`. Stops precede syncs so a recycled `EntityId` cannot have
@@ -3313,6 +3323,7 @@ impl Engine {
         };
         let mut audible = StableSet::new();
         let mut syncs = Vec::new();
+        let mut non_finite_rate = Vec::new();
         // A typed join over the `AudioEmitter`/`Transform` storages, not a per-entity probe of every
         // live entity — free in a scene with none, ascending `EntityId` like the walk it replaces.
         let ids: Vec<EntityId> = self
@@ -3348,30 +3359,47 @@ impl Engine {
                 None => (gain, VoiceSpatial::default()),
             };
             let low_pass_hz = spatial.filter.low_pass_hz;
+            let rate = if emitter.rate.is_finite() {
+                emitter.rate.clamp(PLAYBACK_RATE_MIN, PLAYBACK_RATE_MAX)
+            } else {
+                non_finite_rate.push(emitter.sound.clone());
+                1.0
+            };
             let sent = self.audible_emitters.get(&id);
-            if sent.is_some_and(|sent| {
+            // A loop that is not sounding yet plays at 1.
+            let sent_rate = sent.map_or(1.0, |sent| sent.rate);
+            if !sent.is_some_and(|sent| {
                 sent.is_current(&emitter.sound, gain, pan, low_pass_hz, emitter.category)
             }) {
-                continue;
-            }
-            self.audible_emitters.insert(
-                id,
-                SentLoop {
+                self.audible_emitters.insert(
+                    id,
+                    SentLoop {
+                        sound: emitter.sound.clone(),
+                        gain,
+                        pan,
+                        category: emitter.category,
+                        low_pass_hz,
+                        rate: sent_rate,
+                    },
+                );
+                syncs.push(AudioMessage::LoopSync {
+                    id: LoopId::Entity(id),
                     sound: emitter.sound.clone(),
                     gain,
                     pan,
                     category: emitter.category,
-                    low_pass_hz,
-                },
-            );
-            syncs.push(AudioMessage::LoopSync {
-                id: LoopId::Entity(id),
-                sound: emitter.sound.clone(),
-                gain,
-                pan,
-                category: emitter.category,
-                spatial,
-            });
+                    spatial,
+                });
+            }
+            if rate.to_bits() != sent_rate.to_bits()
+                && let Some(sent) = self.audible_emitters.get_mut(&id)
+            {
+                sent.rate = rate;
+                syncs.push(AudioMessage::LoopRate {
+                    id: LoopId::Entity(id),
+                    rate,
+                });
+            }
         }
         let stops: Vec<EntityId> = self
             .audible_emitters
@@ -3393,6 +3421,7 @@ impl Engine {
         for sync in syncs {
             self.emit_audio(frame, sync);
         }
+        self.report_non_finite_rates(non_finite_rate);
     }
 
     /// Drains the profile save request at the frame boundary, beside [`drain_audio`](Engine::drain_audio):

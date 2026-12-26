@@ -791,8 +791,9 @@ pub const MUSIC_STEMS_MAX: usize = 8;
 /// The deepest a bus's combined duck goes, in dB: stacked ducks multiply but never pass it.
 pub const DUCK_FLOOR_DB: f32 = -24.0;
 
-/// The slowest a loop plays: an octave down, at half speed.
-pub const PLAYBACK_RATE_MIN: f32 = 0.5;
+/// The slowest a loop plays: a tenth of its recorded speed.
+pub const PLAYBACK_RATE_MIN: f32 = 0.1;
 
-/// The fastest a loop plays: an octave up, at twice the speed.
-pub const PLAYBACK_RATE_MAX: f32 = 2.0;
+/// The fastest a loop plays: eight times its recorded speed. The sink does not low-pass, so a rate
+/// above 2 can alias.
+pub const PLAYBACK_RATE_MAX: f32 = 8.0;

@@ -326,7 +326,7 @@ impl AudioQueue {
     }
 
     /// Sets the playback rate of the loop playing `sound`: a multiplier, so `2.0` is an octave up
-    /// and twice as fast. It is clamped to `0.5..=2.0`; NaN or infinity plays at `1.0` (`L5005`).
+    /// and twice as fast. It is clamped to `0.1..=8.0` (above 2 it can alias); NaN or infinity plays at `1.0` (`L5005`).
     ///
     /// A loop never started ignores it, so start it first (the same tick is fine). The rate holds
     /// across gain updates, resets when the loop stops and takes effect at once, so a sweep is a
@@ -695,6 +695,9 @@ pub(crate) struct SentLoop {
     pub(crate) category: AudioCategory,
     /// The low-pass cutoff sent: open unless occlusion muffles the loop.
     pub(crate) low_pass_hz: f32,
+    /// The playback rate the sink has, sent by its own `LoopRate` and not part of
+    /// [`is_current`](SentLoop::is_current). Zone beds stay at `1.0`.
+    pub(crate) rate: f32,
 }
 
 impl SentLoop {
@@ -1017,7 +1020,7 @@ mod tests {
     #[test]
     fn a_loop_rate_is_clamped_and_a_non_finite_one_is_queued_as_one() {
         let mut queue = AudioQueue::default();
-        for rate in [0.1, 1.25, 9.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for rate in [0.01, 1.25, 9.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             queue.loop_set_rate("a.wav", rate);
         }
         let rates: Vec<f32> = queue
@@ -1028,7 +1031,7 @@ mod tests {
                 other => panic!("no rate: {other:?}"),
             })
             .collect();
-        assert_eq!(rates, [0.5, 1.25, 2.0, 1.0, 1.0, 1.0]);
+        assert_eq!(rates, [0.1, 1.25, 8.0, 1.0, 1.0, 1.0]);
         assert_eq!(queue.take_non_finite_rate(), ["a.wav"; 3]);
         assert!(queue.take_non_finite().is_empty());
     }
@@ -1247,6 +1250,7 @@ mod tests {
             pan: 0.0,
             category: AudioCategory::Ambient,
             low_pass_hz: LOW_PASS_OPEN_HZ,
+            rate: 1.0,
         };
         let open = LOW_PASS_OPEN_HZ;
         assert!(sent.is_current("bell.wav", 0.605, 0.0, open, AudioCategory::Ambient));
@@ -1263,6 +1267,7 @@ mod tests {
             pan: 0.3,
             category: AudioCategory::Ambient,
             low_pass_hz: LOW_PASS_OPEN_HZ,
+            rate: 1.0,
         };
         let open = LOW_PASS_OPEN_HZ;
         assert!(sent.is_current(
@@ -1291,6 +1296,7 @@ mod tests {
             pan: 0.0,
             category: AudioCategory::Ambient,
             low_pass_hz: 1200.0,
+            rate: 1.0,
         };
         let at = |hz: f32| sent.is_current("bell.wav", 0.6, 0.0, hz, AudioCategory::Ambient);
         assert!(at(1200.0 * 1.04));

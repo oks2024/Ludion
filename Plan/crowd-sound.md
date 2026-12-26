@@ -7,9 +7,10 @@
 >
 > 2026-12-19: loop playback rate shipped as `AudioQueue::loop_set_rate` / `AudioMessage::LoopRate`
 > (`rate`, clamped 0.5–2.0, fractional sink cursor, bit-identical at 1.0), asked for by an external
-> game; §B should adopt the name `rate` when built. Positional loops (`AudioEmitter`, zone beds) have
-> no rate yet (`loop_set_rate` addresses only `loop_start` loops); the future shape is a `rate` field
-> on `AudioEmitter`.
+> game; §B should adopt the name `rate` when built.
+>
+> 2026-12-26: the loop rate range is 0.1–8.0, and positional loops have `AudioEmitter.rate`. Zone beds
+> and one-shots have no rate.
 
 ## Problem
 

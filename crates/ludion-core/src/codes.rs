@@ -15389,8 +15389,8 @@ left alone: it does not poison a mix. This is a warning
 for the same reason as the rest of L5xxx: audio sits outside every determinism gate. It is reported
 once per sound per session.
 
-A NaN or infinite `AudioQueue::loop_set_rate` plays the loop at rate 1. It is reported once per
-sound, keyed apart from that sound's gain report.
+A NaN or infinite loop rate, from `AudioQueue::loop_set_rate` or `AudioEmitter.rate`, plays the loop
+at rate 1. It is reported once per sound, keyed apart from that sound's gain report.
 
 Fix: look for a division by zero in a computed volume, such as `hp / max_hp` with `max_hp` 0, or a
 distance falloff that divides by a zero radius, or in a computed rate, such as a speed divided by a

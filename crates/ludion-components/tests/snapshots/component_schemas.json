@@ -421,6 +421,13 @@
           }
         ],
         "default": "ambient"
+      },
+      "rate": {
+        "description": "Playback speed multiplier, which moves the pitch with it (default `1.0`, the sound as\nrecorded), in `[0.1, 8.0]`. Write it live like `gain`, for any motor hum or rolling noise; a\nrate above 2 can alias.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.1,
+        "maximum": 8.0
       }
     }
   },
