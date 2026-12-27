@@ -139,6 +139,7 @@ mod occluded_silhouette;
 mod paired_doc;
 mod paired_fit;
 mod paired_run;
+mod panic_requests;
 mod parent_joint;
 mod particle_playhead;
 mod particles;

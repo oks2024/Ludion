@@ -70,8 +70,10 @@ The exception is state the engine can build again, which `reset_on_unwind` or th
 drops on the way out: the navigation grids in `nav_update` and the cover places in `cover_update`, both
 built again by the next tick, and above all physics. A panic in a physics system removes the
 `PhysicsWorld`, and the next tick builds one from the components. Meanwhile `engine.snapshot` and
-`checkpoint.capture` omit the solver, silently. Requests a game made on that tick (`Checkpoints`,
-`RunSave`) stay queued and are served after the next tick, from the rebuilt solver.
+`checkpoint.capture` omit the solver, silently. What a game asked to write or delete on that tick is dropped
+(`drop_requests_of_panicked_tick`, `L4211`); restores and switches stay queued and are served after the next
+tick, from the rebuilt solver. A request that writes or deletes belongs there too (`take_write_requests`). What stays queued is marked, and
+`drop_writes_beside_kept_restore` drops the next tick's writes before the drains that serve it.
 
 Only `run_live` prints the panic, and not while a replay plays in place (a recorded panic is no
 failure; an unexpected one ends the playback as `L1405`, which quotes it). Code that drives ticks

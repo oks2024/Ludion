@@ -186,6 +186,17 @@ pub(crate) struct SystemSpec {
     pub(crate) declared_queries: Vec<Vec<QueryElemShape>>,
 }
 
+/// What [`Engine::take_write_requests`] took off the resources.
+#[derive(Default)]
+struct TakenRequests {
+    /// Each request, as the warning names it.
+    named: Vec<String>,
+    /// The queued restore that now reads what a taken request would have changed.
+    stale: Option<String>,
+    /// `Some` when a resume went with the taken requests: whether a suspend was one of them.
+    resume_beside_suspend: Option<bool>,
+}
+
 /// The single owner of the running world and every piece of state a command acts on.
 ///
 /// See the [crate-level docs](crate) for the ownership model.
@@ -875,6 +886,11 @@ struct SessionState {
     /// What the engine reported in the loaded world, and which faults are already on stderr.
     /// Cleared with the other logs when a world is loaded or restored.
     reported: ReportedDiagnostics,
+    /// A system panic left the loaded world half run; set until a rebuild replaces it.
+    world_unsound: bool,
+    /// The player files written or deleted while `world_unsound`. Any other still holds what a
+    /// sound world saved.
+    written_unsound: BTreeSet<PathBuf>,
 }
 
 impl SessionState {
@@ -2405,6 +2421,7 @@ impl Engine {
         self.sync_ducks(frame);
         self.drain_profile(frame);
         self.drain_input_bindings();
+        self.drop_writes_beside_kept_restore(frame);
         self.drain_checkpoints(frame);
         self.drain_run_save(frame);
         self.take_host_requests();
@@ -2582,9 +2599,144 @@ impl Engine {
             .replacen(&format!(" on frame {tick}"), "", 1);
         let stderr = self.live_host && !self.is_playback();
         self.announce_fault(&key, diagnostic.clone(), true, stderr);
+        self.drop_requests_of_panicked_tick(tick);
         self.session.last_system_panic = Some(diagnostic);
         self.driver.pause();
         true
+    }
+
+    /// A panicked tick leaves a half-run world, so what it asked to write or delete is dropped and
+    /// said; a tick that removed `InputState` ends in `L4007` too and lands here. Restores,
+    /// switches, quit and recording stops stay queued.
+    ///
+    /// Slots are hashed and a replay reaches this too, so nothing here depends on the host but the
+    /// refusal's report.
+    fn drop_requests_of_panicked_tick(&mut self, tick: u64) {
+        let mut taken = self.take_write_requests();
+        if !std::mem::replace(&mut self.session.world_unsound, true) {
+            self.session.written_unsound.clear();
+        }
+        let world = self.driver.world_mut();
+        if let Some(run) = world.resource_mut::<RunSave>() {
+            run.keep_resume();
+        }
+        if let Some(checkpoints) = world.resource_mut::<crate::Checkpoints>() {
+            checkpoints.keep_restore();
+        }
+        if let Some(playback) = world.resource_mut::<ReplayPlayback>() {
+            let deletes = playback.take_deletes();
+            taken.named.extend(
+                deletes
+                    .iter()
+                    .map(|name| format!("deletion of replay `{name}`")),
+            );
+        }
+        let why = format!("the tick of frame {tick} ended in L4007");
+        let help = "ask again from a sound world: restore or reload, then resume the sim";
+        self.report_dropped_requests(&why, help, taken);
+    }
+
+    /// A restore or resume kept from a panicked tick is served by the drains that follow, after
+    /// they have written and deleted: those requests would replace the very save about to be read,
+    /// so they are dropped, live and in a replay alike.
+    fn drop_writes_beside_kept_restore(&mut self, frame: FrameIndex) {
+        let world = self.driver.world_mut();
+        let resume_kept = world
+            .resource::<RunSave>()
+            .is_some_and(|run| run.resume_kept);
+        let restore_kept = world
+            .resource::<crate::Checkpoints>()
+            .is_some_and(|checkpoints| checkpoints.restore_kept);
+        if !(resume_kept || restore_kept) {
+            return;
+        }
+        // Taken while the marks stand, so a kept resume is not taken with them.
+        let taken = self.take_write_requests();
+        let world = self.driver.world_mut();
+        if let Some(run) = world.resource_mut::<RunSave>() {
+            run.resume_kept = false;
+        }
+        if let Some(checkpoints) = world.resource_mut::<crate::Checkpoints>() {
+            checkpoints.restore_kept = false;
+        }
+        let why = format!(
+            "the tick of frame {} serves a restore or resume kept from a tick that ended in L4007",
+            frame.as_u64()
+        );
+        let help = "ask again after the kept restore or resume has been served";
+        self.report_dropped_requests(&why, help, taken);
+    }
+
+    /// Takes what `Checkpoints` and `RunSave` were asked to write or delete.
+    fn take_write_requests(&mut self) -> TakenRequests {
+        let world = self.driver.world_mut();
+        let mut taken = TakenRequests::default();
+        if let Some(run) = world.resource_mut::<RunSave>() {
+            let writes = run.take_writes();
+            if writes.discard {
+                taken
+                    .named
+                    .push("deletion of the suspended run".to_string());
+            }
+            if writes.suspend {
+                taken.named.push("suspend of the run".to_string());
+            }
+            taken.resume_beside_suspend = writes.resume.then_some(writes.suspend);
+        }
+        taken.stale = world
+            .resource_mut::<crate::Checkpoints>()
+            .and_then(|checkpoints| checkpoints.take_writes(&mut taken.named));
+        taken
+    }
+
+    fn report_dropped_requests(&mut self, why: &str, help: &str, taken: TakenRequests) {
+        if taken.named.is_empty() {
+            return;
+        }
+        let mut message = format!(
+            "{why}, so what it asked to write or delete was dropped: {}",
+            taken.named.join(", ")
+        );
+        if let Some(stale) = taken.stale {
+            message.push_str(&format!("; {stale} reads what was there before"));
+        }
+        let stderr = self.live_host && !self.is_playback();
+        let diagnostic =
+            Diagnostic::new(code::PANICKED_REQUESTS_DROPPED, message.clone()).with_help(help);
+        self.announce_fault(&message, diagnostic, true, stderr);
+        if let Some(suspend) = taken.resume_beside_suspend
+            && self.persisting()
+        {
+            self.refuse_resume_beside_dropped(suspend);
+        }
+    }
+
+    fn refuse_resume_beside_dropped(&mut self, suspend: bool) {
+        let help = "ask again from a sound world; before a restore or reload, the first write or \
+                    delete keeps the older file as a `.bak`";
+        if suspend {
+            let reason = "the suspend asked with it was dropped, so the run was not replaced by an \
+                          older one";
+            self.refuse_resume_kept(RefusalKind::Other, reason.to_string(), help);
+        } else if let Some((pending, mark)) = self.run_save_kept() {
+            // Unmarked: a delete asked again still deletes.
+            let reason = "the deletion asked with it was dropped, so the run was not resumed";
+            self.report_resume_refusal(RefusalKind::Other, reason.to_string(), help, pending, mark);
+        }
+    }
+
+    /// The first write or delete over a player file after a panic keeps the file as a `.bak`.
+    pub(crate) fn backup_after_panic(&self, path: &Path) -> Option<BackupMode> {
+        let older = self.session.world_unsound
+            && !self.session.written_unsound.contains(path)
+            && path.exists();
+        older.then_some(BackupMode::Move)
+    }
+
+    pub(crate) fn wrote_after_panic(&mut self, path: &Path) {
+        if self.session.world_unsound {
+            self.session.written_unsound.insert(path.to_path_buf());
+        }
     }
 
     /// Records one free-running live tick into the active session by batching it (see
@@ -3735,6 +3887,7 @@ impl Engine {
         self.check_boot_run(path, mark);
         let before = (*mark, *known);
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
+        wanted = wanted.or_else(|| self.backup_after_panic(path));
         let backup = match settle_backup(path, &mut wanted, BackupAt::Write) {
             Ok(backup) => backup,
             Err(error) => {
@@ -3762,6 +3915,7 @@ impl Engine {
             Ok(()) => {
                 *pending = Some(info);
                 *known = Some(hash);
+                self.wrote_after_panic(path);
                 return true;
             }
             Err(failed) => failed,
@@ -3832,6 +3986,7 @@ impl Engine {
     ) -> bool {
         self.check_boot_run(path, mark);
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
+        wanted = wanted.or_else(|| self.backup_after_panic(path));
         let backup = settle_backup(path, &mut wanted, BackupAt::Write);
         if let Err(error) = &backup {
             *mark = wanted;
@@ -3861,6 +4016,7 @@ impl Engine {
         *pending = None;
         *mark = None;
         *known = None;
+        self.wrote_after_panic(path);
         true
     }
 
@@ -11664,6 +11820,7 @@ impl Engine {
         ludion_physics::sync_mesh_surfaces(self.driver.world_mut());
         self.restore_end(RestorePhase::MeshSurfaces);
         self.restore_begin(RestorePhase::Session);
+        self.session.world_unsound = false;
         // Session, after the audio queue: its blanket loop stop is logged there, and a load or restore
         // clears the logs. A load starts a clean stream a replay regenerates from frame 0; a restore
         // adopts the snapshot's reload log and residue so a later switch or replay-seek reproduces

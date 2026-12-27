@@ -436,6 +436,9 @@ pub mod code {
     pub const CHECKPOINT_DISK_LOAD_REFUSED: DiagnosticCode = DiagnosticCode::new("L4209");
     /// `L4210` — a `checkpoint.*` command reached an engine that did not opt in with `.checkpoints()`.
     pub const CHECKPOINTS_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L4210");
+    /// `L4211` — a tick ended in `L4007`, and what it had asked to write or delete was dropped. A
+    /// warning.
+    pub const PANICKED_REQUESTS_DROPPED: DiagnosticCode = DiagnosticCode::new("L4211");
     /// `L4260` — a `GameClock::scale` value was non-finite, `<= 0` or `> 1` and was ignored. A warning.
     pub const GAME_SCALE_INVALID: DiagnosticCode = DiagnosticCode::new("L4260");
     /// `L1403` — the `run_recordings` builder config is invalid (zero keyframe interval, bad dir).
@@ -7066,6 +7069,31 @@ A `checkpoint.list`, `checkpoint.capture`, `checkpoint.restore` or `checkpoint.d
 an engine that did not opt in, so there is no checkpoint store to read or change.
 
 Fix: build the engine with `.checkpoints(CheckpointConfig::default())`.",
+    },
+    CodeEntry {
+        code: code::PANICKED_REQUESTS_DROPPED,
+        severity: Severity::Warning,
+        title: "save requests dropped around an L4007",
+        explanation: "\
+A tick that had asked for a save or a delete ended in L4007: a game system panicked, or removed the
+`InputState` resource. A panicked tick is half run, so writing it would replace a good save with a broken
+one, and a delete belongs to the same unfinished tick: a run-save suspend or discard, a checkpoint capture, discard, write or file deletion,
+and a replay deletion are all dropped. The message names each one. Restores, scene switches, quit,
+profile and settings saves and recording requests are served as usual.
+
+A `RunSave::resume` asked beside a dropped suspend or discard is refused (L1401): the run on disk is
+not the one the game meant. A kept restore whose capture, write or deletion was dropped reads what was
+there before, and the message says so.
+
+A kept restore, `load_disk`, `load_file` or resume is served after the next tick has written and deleted,
+so that tick's checkpoint and run-save writes and deletes are dropped too: its world is about to be
+replaced. A new call of one of the four may change what is restored, not that rule. A kept switch or quit
+drops nothing more.
+
+Until a restore, resume, scene switch or load replaces the world of the panic, the first write or delete
+over each save file (the suspended run, the disk slot, a checkpoint file) keeps the older file as a `.bak`.
+
+Fix: fix what the L4007 names. In the running game, restore or reload, resume the sim and ask again.",
     },
     CodeEntry {
         code: code::GAME_SCALE_INVALID,
@@ -14626,13 +14654,14 @@ a tick has run, physics queries find nothing and `engine.snapshot` and `checkpoi
 solver state, without saying so. Bodies then go on from their components, without sleep, warm starts
 or queued impulses, and contacts start again, so the run need not match the run before the panic. To
 go on from a sound state, restore a snapshot or checkpoint taken before the panic, or load the scene
-again. A save or checkpoint the game asked for on the panicking tick is written after the next tick:
-to keep the previous one, restore or reload before resuming or stepping. Navigation grids and cover
-places, too, are thrown away after a panic while they are being built, and built again by the next
+again. What the panicking tick asked to write or delete is dropped (L4211), so an older save stays; ask
+again from a sound world. Restores, scene switches and quit are served after the next tick. Navigation grids
+and cover places, too, are thrown away after a panic while they are being built, and built again by the next
 tick.
 
 The same code covers a system that removed the `InputState` resource: the engine restores an empty
-one and pauses, so held input is lost. Reset it in place instead of removing it.
+one and pauses, so held input is lost, and what that tick asked to write or delete is dropped (L4211).
+Reset it in place instead of removing it.
 
 Fix: read the panic message and location; it is ordinary Rust, and the usual shapes are an `unwrap`
 on a `get_mut`/`resource` that returned `None` (the entity was despawned, or the component was never
@@ -16902,6 +16931,7 @@ mod tests {
         code::CHECKPOINT_DISK_WRITE_FAILED,
         code::CHECKPOINT_DISK_LOAD_REFUSED,
         code::CHECKPOINTS_NOT_ENABLED,
+        code::PANICKED_REQUESTS_DROPPED,
         code::GAME_SCALE_INVALID,
         code::RUN_RECORDING_CONFIG_INVALID,
         code::REPLAY_GAME_MISMATCH,
@@ -17657,6 +17687,7 @@ mod tests {
             code::CHECKPOINT_RESTORE_FAILED,
             code::CHECKPOINT_SWITCH_DROPPED,
             code::CHECKPOINT_DISK_LOAD_REFUSED,
+            code::PANICKED_REQUESTS_DROPPED,
             code::GAME_SCALE_INVALID,
             code::REPLAY_PLAYBACK_FAILED,
             code::PROFILE_SAVE_FAILED,

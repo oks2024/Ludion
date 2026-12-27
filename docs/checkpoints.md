@@ -69,6 +69,29 @@ At one boundary: every `discard`, then every `capture` in call order, then the *
 - A scene load clears every slot; a scene switch keeps them. An `engine.restore`, a `ludion dev` restart, a replay seek and a `RunSave` resume **install the slots the snapshot carries** (a snapshot taken with none installs none).
 - After a restore from a file, a restart reads the level file as it is now (`ludion docs scene-transitions`).
 
+**A tick that ends in `L4007`** (a system panic, which leaves a half-run world, or a removed `InputState`) has
+what it asked to write or delete dropped, and named once (`L4211`). Requests host code made since the last tick
+are dropped too. The rest is served after the next tick.
+
+| Asked on that tick | Dropped | Kept |
+|---|---|---|
+| `Checkpoints` | `capture`, `discard`, `persist`, `discard_disk`, file writes and discards | `restore`, `load_disk`, `load_file` |
+| `RunSave` | `suspend`, `discard` | `resume` asked alone |
+| `ReplayPlayback` | `delete` | `play`, `refresh` |
+| Everything else | | scene switch, quit, residue clear, profile, settings and input-binding saves, `RunRecording` `start` and `stop` |
+
+A `resume` beside a dropped `suspend` or `discard` is refused (`L1401`). A kept restore whose capture, write or
+deletion was dropped reads what was there before, and the warning says so.
+
+A `restore`, `load_disk`, `load_file` or `resume` kept this way replaces the world after the next tick has written,
+so that tick's `Checkpoints` and `RunSave` writes and deletes are dropped too, and named (`L4211`). A new call may
+change what is restored, not that rule. A kept switch or quit drops nothing more. A host that asks while the sim
+stands paused after the panic is obeyed after the next tick, unless that tick serves such a kept request.
+
+A save or delete asked after the panic is obeyed. Until a restore, resume, scene switch or load replaces the
+world, the first one over each file (suspended run, disk slot, checkpoint file) keeps the older file as a `.bak`
+beside it, once. So ask again from a sound world: restore or reload first.
+
 ## Recording and replay
 
 A restore needs no record kind: replaying regenerates each capture and restore from the same hashed state. `RunRecording` and a session recording continue across a restore.

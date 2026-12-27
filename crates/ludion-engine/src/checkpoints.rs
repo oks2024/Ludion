@@ -414,6 +414,8 @@ pub struct Checkpoints {
     pub(crate) captures: Vec<String>,
     pub(crate) discards: Vec<String>,
     pub(crate) restore: Option<RestoreRequest>,
+    /// `restore` was kept from a tick that ended in `L4007`.
+    pub(crate) restore_kept: bool,
     disk: Option<CheckpointInfo>,
     disk_error: Option<Diagnostic>,
     disk_refusal: Option<RefusalKind>,
@@ -577,6 +579,63 @@ impl Checkpoints {
         self.discards.push(name.into());
     }
 
+    /// Marks a queued restore as kept from a tick that ended in `L4007`.
+    pub(crate) fn keep_restore(&mut self) {
+        self.restore_kept = self.restore.is_some();
+    }
+
+    /// Takes every request that writes or deletes and names each in `dropped`. The restore stays,
+    /// and is named in the return when one of the taken requests would have changed what it reads.
+    pub(crate) fn take_writes(&mut self, dropped: &mut Vec<String>) -> Option<String> {
+        let discards = std::mem::take(&mut self.discards);
+        let captures = std::mem::take(&mut self.captures);
+        let persist = self.persist.take();
+        let discard_disk = std::mem::take(&mut self.discard_disk);
+        let file_discards = std::mem::take(&mut self.file_discards);
+        let file_writes = std::mem::take(&mut self.file_writes);
+        let stale = match &self.restore {
+            Some(RestoreRequest::Slot(name)) => (captures.contains(name)
+                || discards.contains(name))
+            .then(|| format!("slot `{name}`")),
+            Some(RestoreRequest::Disk) => {
+                (persist.is_some() || discard_disk).then(|| "the disk slot".to_string())
+            }
+            Some(RestoreRequest::File(file)) => (file_discards.contains(file)
+                || file_writes.iter().any(|write| write.file == *file))
+            .then(|| format!("checkpoint file `{file}`")),
+            None => None,
+        };
+        let stale = stale.map(|read| match self.restore_kept {
+            true => format!("the pending restore of {read}"),
+            false => format!("the restore of {read} asked on the same tick"),
+        });
+        dropped.extend(
+            discards
+                .iter()
+                .map(|name| format!("discard of slot `{name}`")),
+        );
+        dropped.extend(
+            captures
+                .iter()
+                .map(|name| format!("capture of slot `{name}`")),
+        );
+        if discard_disk {
+            dropped.push("deletion of the disk slot".to_string());
+        }
+        dropped.extend(
+            file_discards
+                .iter()
+                .map(|file| format!("deletion of checkpoint file `{file}`")),
+        );
+        dropped.extend(persist.map(|name| format!("write of the disk slot from `{name}`")));
+        dropped.extend(
+            file_writes
+                .iter()
+                .map(|write| format!("write of checkpoint file `{}`", write.file)),
+        );
+        stale
+    }
+
     /// The held slots, sorted by name.
     pub fn slots(&self) -> &[CheckpointInfo] {
         &self.slots
@@ -602,6 +661,7 @@ impl Checkpoints {
             captures: Vec::new(),
             discards: Vec::new(),
             restore: None,
+            restore_kept: false,
             disk: state.disk.clone().filter(|_| !replayed),
             disk_error: state.disk_error.clone().filter(|_| !replayed),
             disk_refusal: state.disk_refusal.filter(|_| !replayed),
@@ -1733,6 +1793,7 @@ impl Engine {
             let path = DiskTarget::Continue.path(self.save_root());
             self.check_boot_file(&DiskTarget::Continue);
             let mut pending = self.checkpoints.as_ref().and_then(|s| s.disk_backup);
+            pending = pending.or_else(|| self.backup_after_panic(&path));
             let backup = match self.settle_disk_file(&path, &mut pending) {
                 Ok(backup) => backup,
                 Err(error) => {
@@ -1749,6 +1810,7 @@ impl Engine {
                 self.disk_write_failed(&DiskTarget::Continue, message);
                 return;
             }
+            self.wrote_after_panic(&path);
         }
         if !self.is_playback()
             && let Some(state) = self.checkpoints.as_mut()
@@ -1779,6 +1841,7 @@ impl Engine {
                 .is_some_and(|state| state.files.contains_key(file));
             let mut pending = (!listed).then_some(BackupMode::Move);
             let path = target.path(self.save_root());
+            pending = pending.or_else(|| self.backup_after_panic(&path));
             let backup = match self.settle_disk_file(&path, &mut pending) {
                 Ok(backup) => backup,
                 Err(error) => {
@@ -1794,6 +1857,7 @@ impl Engine {
                 self.disk_write_failed(&target, message);
                 return;
             }
+            self.wrote_after_panic(&path);
         }
         self.forget_boot(&target);
         self.remove_file_row(file);
@@ -1880,6 +1944,7 @@ impl Engine {
             }
         };
         let due = pending;
+        pending = pending.or_else(|| self.backup_after_panic(&path));
         let seen_before = self
             .checkpoints
             .as_ref()
@@ -1910,6 +1975,7 @@ impl Engine {
                     state.unproven.remove(name);
                 }
             }
+            self.wrote_after_panic(&path);
             return true;
         };
         let message = write_failed(target, &slot.info.name, &path, &error);

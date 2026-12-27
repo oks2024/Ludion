@@ -136,6 +136,10 @@ impl ReplayPlayback {
         self.delete.push(name.into());
     }
 
+    pub(crate) fn take_deletes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.delete)
+    }
+
     /// The name of the recording playing.
     pub fn playing(&self) -> Option<&str> {
         self.playing.as_deref()

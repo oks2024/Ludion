@@ -367,6 +367,13 @@ pub(crate) fn backup_due(
     })
 }
 
+/// What [`RunSave::take_writes`] took.
+pub(crate) struct TakenWrites {
+    pub(crate) suspend: bool,
+    pub(crate) discard: bool,
+    pub(crate) resume: bool,
+}
+
 /// The suspend/discard/resume handle a game system holds, installed by
 /// [`EngineBuilder::run_save`](crate::EngineBuilder::run_save).
 ///
@@ -399,6 +406,8 @@ pub struct RunSave {
     pub(crate) suspend: bool,
     pub(crate) discard: bool,
     pub(crate) resume: bool,
+    /// `resume` was kept from a tick that ended in `L4007`.
+    pub(crate) resume_kept: bool,
 }
 
 impl RunSave {
@@ -469,6 +478,25 @@ impl RunSave {
             suspend: false,
             discard: false,
             resume: false,
+            resume_kept: false,
+        }
+    }
+
+    /// Marks a queued `resume` as kept from a tick that ended in `L4007`.
+    pub(crate) fn keep_resume(&mut self) {
+        self.resume_kept = self.resume;
+    }
+
+    /// Takes the requests that write or delete. A `resume` asked beside one goes with it, as it
+    /// would restore a run other than the one the game meant; a kept one stays.
+    pub(crate) fn take_writes(&mut self) -> TakenWrites {
+        let suspend = std::mem::take(&mut self.suspend);
+        let discard = std::mem::take(&mut self.discard);
+        let resume = (suspend || discard) && !self.resume_kept && std::mem::take(&mut self.resume);
+        TakenWrites {
+            suspend,
+            discard,
+            resume,
         }
     }
 
