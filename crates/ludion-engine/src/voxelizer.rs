@@ -50,7 +50,7 @@
 //!   document authors a material, the `Mesh` component's otherwise; the emissive map is not
 //!   sampled. A skinned asset mesh and a `Character` are skipped (the grid is a static baseline),
 //!   and so is an `alpha_mode: mask` mesh (a solid shell would block the light its holes pass);
-//!   sculpts, assemblies and assembly parts are skipped too — the shell rasterizer does not take
+//!   assemblies and assembly parts are skipped too — the shell rasterizer does not take
 //!   them. [`voxelize`] returns what it skipped as a [`SkipReport`] (counts by reason, the
 //!   first entity index of each), the same on a cache hit and a miss.
 //!
@@ -146,7 +146,7 @@ pub(crate) struct SkipReport {
     pub skinned: SkipCount,
     /// Instances whose model matrix is not finite.
     pub non_finite: SkipCount,
-    /// Sources the voxelizer does not rasterize: sculpts, assemblies and assembly parts, and an
+    /// Sources the voxelizer does not rasterize: assemblies and assembly parts, and an
     /// asset mesh with no triangles.
     pub unsupported: SkipCount,
     /// Asset meshes whose material is `alpha_mode: mask` or `blend`: light passes through them, which
@@ -580,13 +580,12 @@ fn resolve(
             // `MeshShape::Asset` never reaches `place`; an asset path arrives as `Asset` below.
             // A voxel assembly is skipped because the rasterizer takes one object-space solid per
             // placement, and an assembly is many part grids posed inside one — no single solid
-            // describes it. A sculpt and one assembly part on its own entity (a ragdoll switch's
-            // part, or a hand-authored one) are triangle surfaces the shell rasterizer could take,
-            // but are not wired to it.
+            // describes it. One assembly part on its own entity (a ragdoll switch's part, or a
+            // hand-authored one) is a triangle surface the shell rasterizer could take, but is not
+            // wired to it.
             PlacedMeshSource::Primitive(MeshShape::Asset(_))
             | PlacedMeshSource::Assembly(_)
-            | PlacedMeshSource::AssemblyPart(_, _)
-            | PlacedMeshSource::Sculpt(_) => {
+            | PlacedMeshSource::AssemblyPart(_, _) => {
                 skipped.unsupported.note(mesh.index);
                 continue;
             }

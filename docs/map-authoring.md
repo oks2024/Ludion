@@ -123,7 +123,7 @@ A **primitive** names one mesh source, or none for a collider-only blocker, and 
 
 | key | meaning |
 |---|---|
-| `shape:` / `voxel:` / `mesh:` / `sculpt:` | the mesh source — a built-in `cube`/`plane`/`sphere`, a `.voxel.yaml`, a `.mesh.yaml`, or a `.sculpt.yaml` |
+| `shape:` / `voxel:` / `mesh:` | the mesh source — a built-in `cube`/`plane`/`sphere`, a `.voxel.yaml`, or a `.mesh.yaml` |
 | `variants` | further mesh sources; the primitive's own is candidate 0 |
 | `color` | `[r, g, b, a]` |
 | `roughness` / `metallic` / `emissive` | the `Mesh` fields, same ranges and defaults (`ludion docs components`); absent = not emitted |

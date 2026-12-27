@@ -213,6 +213,7 @@ mod replay_playback;
 mod replay_with;
 mod restore_numbers;
 mod restore_settings;
+mod retired_sculpt;
 mod room_prewarm_bench;
 mod root_motion;
 mod root_motion_models;

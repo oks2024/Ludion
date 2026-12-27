@@ -573,6 +573,7 @@ fn broken_voxel_doc_surfaces_at_the_mesh_component() {
     .unwrap();
 
     let mut world = World::new();
+    world.spawn();
     let e = world.spawn();
     world
         .insert(
@@ -589,7 +590,7 @@ fn broken_voxel_doc_surfaces_at_the_mesh_component() {
     assert_eq!(errors[0].code.as_str(), "L1114");
     assert_eq!(
         errors[0].path.as_deref(),
-        Some("/entities/0/components/Mesh/shape/voxel")
+        Some("/entities/1/components/Mesh/shape/voxel")
     );
     assert!(
         errors[0]
@@ -598,54 +599,6 @@ fn broken_voxel_doc_surfaces_at_the_mesh_component() {
         "message names the voxel document: {}",
         errors[0].message
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A broken sculpt document surfaces its diagnostics re-pathed at the referencing `Mesh` component's
-/// `shape/sculpt` field, with the message prefixed by the sculpt path. Here the part's `material`
-/// names no palette glyph → `L1157`.
-#[test]
-fn broken_sculpt_doc_surfaces_at_the_mesh_component() {
-    let dir = ScratchDir::new("extract-badsculpt");
-    std::fs::create_dir_all(dir.join("sculpts")).unwrap();
-    std::fs::write(
-        dir.join("sculpts/bad.sculpt.yaml"),
-        "format: 1\nkind: sculpt\nresolution: 16\ntriangles: 200\npalette:\n  S:\n    color:\n      \
-         - 0.5\n      - 0.5\n      - 0.5\n      - 1.0\nbones:\n  - name: root\nparts:\n  - name: \
-         ball\n    shape: sphere\n    radius: 0.5\n    material: Z\n",
-    )
-    .unwrap();
-
-    let mut world = World::new();
-    world.spawn();
-    let e = world.spawn();
-    world
-        .insert(
-            e,
-            Mesh {
-                shape: MeshSource::Sculpt("sculpts/bad.sculpt.yaml".to_string()),
-                ..Mesh::default()
-            },
-        )
-        .unwrap();
-
-    let errors = extract(&world, (320, 180), ludion_assets::AssetRoot::content(&dir)).unwrap_err();
-    assert!(!errors.is_empty());
-    for error in &errors {
-        assert_eq!(error.code.as_str(), "L1157");
-        assert_eq!(
-            error.path.as_deref(),
-            Some("/entities/1/components/Mesh/shape/sculpt")
-        );
-        assert!(
-            error
-                .message
-                .contains("sculpt model `sculpts/bad.sculpt.yaml`"),
-            "message names the sculpt document: {}",
-            error.message
-        );
-    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -4438,10 +4391,6 @@ fn a_skinned_instance_carries_its_medium() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-const SCULPT_BALL: &str = "format: 1\nkind: sculpt\nresolution: 16\ntriangles: 200\n@RIM@palette:\n  S:\n    \
-    color:\n      - 0.5\n      - 0.5\n      - 0.5\n      - 1.0\nbones:\n  - name: root\nparts:\n  - name: \
-    ball\n    shape: sphere\n    radius: 0.5\n    material: S\n";
-
 const MESH_TRI: &str = "format: 1\nkind: mesh\npositions:\n  - 0.0\n  - 0.0\n  - 0.0\n  - 1.0\n  - 0.0\n  \
     - 0.0\n  - 0.0\n  - 1.0\n  - 0.0\n@RIM@indices:\n  - 0\n  - 1\n  - 2\n";
 
@@ -4505,11 +4454,11 @@ fn doc_rim_lane_of(
         .rim
 }
 
-/// A document `rim:` reaches the instance for a voxel, a sculpt and a mesh document, beats the
+/// A document `rim:` reaches the instance for a voxel and a mesh document, beats the
 /// entity's own `Mesh.rim` and an inherited ancestor's, and a document without one falls back to
 /// the own rim, then the ancestor's.
 #[test]
-fn doc_rim_beats_own_and_inherited_rim_on_voxel_sculpt_and_mesh() {
+fn doc_rim_beats_own_and_inherited_rim_on_voxel_and_mesh() {
     use ludion_engine::components::Rim;
     let own = Rim {
         strength: 3.0,
@@ -4521,16 +4470,11 @@ fn doc_rim_beats_own_and_inherited_rim_on_voxel_sculpt_and_mesh() {
     };
     let voxel = |rim: &str| VOXEL_ONE_CELL.replace("palette:", &format!("{rim}palette:"));
     type DocFn = Box<dyn Fn(&str) -> String>;
-    let kinds: [(&str, MeshSource, DocFn); 3] = [
+    let kinds: [(&str, MeshSource, DocFn); 2] = [
         (
             "voxels/v.voxel.yaml",
             MeshSource::Voxel("voxels/v.voxel.yaml".to_string()),
             Box::new(voxel),
-        ),
-        (
-            "sculpts/s.sculpt.yaml",
-            MeshSource::Sculpt("sculpts/s.sculpt.yaml".to_string()),
-            Box::new(|rim| SCULPT_BALL.replace("@RIM@", rim)),
         ),
         (
             "meshes/m.mesh.yaml",

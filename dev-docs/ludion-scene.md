@@ -13,7 +13,7 @@ the family topics `scene-kind-documents` lists. Component schemas and erased ser
 
 ## Spokes
 
-- `ludion devdocs scene-kind-documents` — hub for the `kind:`-dispatched sibling families `peek_kind` routes to (`mesh` and the data-doc/profile machinery here); spokes `scene-kind-voxel`, `scene-kind-sculpt-map`, `scene-kind-sprite-font`, `scene-kind-generation` (with `mesh-edit`) hang off it.
+- `ludion devdocs scene-kind-documents` — hub for the `kind:`-dispatched sibling families `peek_kind` routes to (`mesh` and the data-doc/profile machinery here); spokes `scene-kind-voxel`, `scene-kind-map`, `scene-kind-sprite-font`, `scene-kind-generation` (with `mesh-edit`) hang off it.
 - `ludion devdocs assembly-animation` — the three further families `peek_kind` routes to
   (`assembly`/`part`/`animation`), `clip_eval.rs`, and the engine path that consumes them.
 
@@ -27,7 +27,7 @@ the family topics `scene-kind-documents` lists. Component schemas and erased ser
 - `crates/ludion-scene/src/schema.rs` — `SchemaCursor`: the schema walk shared by validator and emitter; resolves local `$ref`s (16 hops) and exposes `property_order()`.
 - `crates/ludion-scene/src/emit.rs` — the canonical writer.
 - `crates/ludion-scene/src/overrides.rs` — render-time overrides (`SceneOverride`, `apply_overrides`, `parse_sweep`) — see Dataflow.
-- `crates/ludion-scene/src/mesh.rs`, `crates/ludion-scene/src/voxel.rs`, `crates/ludion-scene/src/voxel_edit.rs`, `crates/ludion-scene/src/voxel_gen.rs`, `crates/ludion-scene/src/map.rs`, `crates/ludion-scene/src/doc.rs` (and `sculpt.rs`, `font.rs`, `sprite.rs`, `atlas.rs`, `generation.rs`, `mesh_edit.rs`) — the sibling `kind:` families and generic data-doc entry points; `ludion devdocs scene-kind-documents` routes to each.
+- `crates/ludion-scene/src/mesh.rs`, `crates/ludion-scene/src/voxel.rs`, `crates/ludion-scene/src/voxel_edit.rs`, `crates/ludion-scene/src/voxel_gen.rs`, `crates/ludion-scene/src/map.rs`, `crates/ludion-scene/src/doc.rs` (and `font.rs`, `sprite.rs`, `atlas.rs`, `generation.rs`, `mesh_edit.rs`) — the sibling `kind:` families and generic data-doc entry points; `ludion devdocs scene-kind-documents` routes to each.
 - `crates/ludion-scene/src/prefab.rs` — `kind: prefab`: the body is a scene's `entities:` list, so it reuses `parse::parse_entity`, `validate::validate` (through `PrefabDocument::to_scene`, which ranges entity references over the prefab's own parts) and `emit::emit_entity`. Prefab-only rules: the envelope and scene-only keys (`L1226`), part names (`L1227`/`L1228`). The singleton refusal (`L1229`) names concrete components, so it is `ludion_engine::prefab_singleton_diagnostics`; `check-scene`'s prefab arm also runs the hierarchy body rules. The atlas, skin-bone and collider-layer passes need the content root or the spawning scene's `physics:`, so they run at spawn time.
 - `crates/ludion-scene/src/instantiate.rs` — `instantiate_into` (scene entities → an existing `World`, all-or-nothing, ids remapped) and its fresh-world wrapper `instantiate`, via the registry's erased deserialization.
 - `crates/ludion-scene/tests/` — `roundtrip.rs` (value→emit→parse→equal; emit→parse→emit byte-equal), `validation.rs`, `instantiate.rs`, and a `*_roundtrip.rs` per family for byte-idempotence.

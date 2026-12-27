@@ -1,5 +1,6 @@
 //! The one table of engine `kind:` strings, and the sniffers that read a document's `kind:` key.
 
+use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use serde_json::Value;
 
@@ -26,6 +27,20 @@ pub struct KindEntry {
     pub doc_store: bool,
     /// `true` when a model-sheet render (`ludion render`, a golden scene) draws the document.
     pub model_sheet: bool,
+}
+
+/// Why a `kind: sculpt` document is refused.
+///
+/// # Example
+/// ```
+/// assert_eq!(ludion_scene::sculpt_kind_removed()[0].code.as_str(), "L1248");
+/// ```
+pub fn sculpt_kind_removed() -> Vec<Diagnostic> {
+    vec![
+        Diagnostic::new(code::SCULPT_REMOVED, "`kind: sculpt` was removed")
+            .with_path("/kind")
+            .with_help("export or generate a `kind: mesh` document"),
+    ]
 }
 
 /// Every engine `kind:` string, one row each. A new kind is one row here (plus its runner, where
@@ -224,10 +239,10 @@ pub const KINDS: &[KindEntry] = &[
     },
     KindEntry {
         name: "sculpt",
-        noun: "a sculpted model",
-        check: KindCheck::Here(|s| crate::check_sculpt(s).map(drop)),
+        noun: "a retired kind (sculpts were removed)",
+        check: KindCheck::Here(|_| Err(sculpt_kind_removed())),
         doc_store: false,
-        model_sheet: true,
+        model_sheet: false,
     },
     KindEntry {
         name: "generation",

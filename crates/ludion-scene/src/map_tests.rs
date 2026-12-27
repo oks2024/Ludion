@@ -2164,7 +2164,7 @@ kinds:
     );
 }
 
-// --- Material scalars, collider-only primitives, sculpt, per-cell base -------------------------
+// --- Material scalars, collider-only primitives, per-cell base -------------------------
 
 /// A one-tile kit (`T`) whose single primitive is the given block-style YAML lines.
 fn tile_kit(primitive: &str) -> MapKit {
@@ -2264,33 +2264,6 @@ fn a_merge_never_blends_material_scalars() {
 }
 
 #[test]
-fn a_sculpt_source_and_variant_emit_a_sculpt_shape() {
-    let kit = tile_kit(
-        "sculpt: sculpts/rock.sculpt.yaml\n      variants:\n        - sculpt: sculpts/rock2.sculpt.yaml",
-    );
-    let scene = gen_tiles(&kit, &["TTTT"]);
-    let mut seen = Vec::new();
-    for e in &scene.entities {
-        seen.push(
-            component(e, "Mesh")["shape"]["sculpt"]
-                .as_str()
-                .unwrap()
-                .to_string(),
-        );
-    }
-    assert!(seen.iter().all(|p| p.starts_with("sculpts/rock")));
-    assert!(
-        seen.iter().any(|p| p == "sculpts/rock.sculpt.yaml")
-            || seen.iter().any(|p| p == "sculpts/rock2.sculpt.yaml")
-    );
-    let single = gen_tiles(&tile_kit("sculpt: sculpts/rock.sculpt.yaml"), &["T"]);
-    assert_eq!(
-        component(&single.entities[0], "Mesh")["shape"],
-        serde_json::json!({ "sculpt": "sculpts/rock.sculpt.yaml" })
-    );
-}
-
-#[test]
 fn a_collider_only_primitive_is_one_unit_scale_entity_with_its_collider() {
     for (collider, key) in [
         ("aabb:\n          - 1.0\n          - 1.0", "aabb"),
@@ -2367,7 +2340,7 @@ fn a_primitive_with_neither_source_nor_collider_is_l1021() {
         .find(|d| d.code == code::MAP_DOCUMENT_STRUCTURE)
         .expect("a structure diagnostic");
     assert!(
-        d.message.contains("`sculpt`") && d.message.contains("`collider`"),
+        d.message.contains("`mesh`") && d.message.contains("`collider`"),
         "{}",
         d.message
     );
@@ -2826,5 +2799,34 @@ fn a_mirrored_map_keeps_a_parts_local_x_and_z_at_zero() {
             serde_json::json!([0.0, 0.0, 0.0]),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn a_sculpt_source_is_refused_by_name_wherever_a_kit_writes_it() {
+    for (src, pointer) in [
+        (
+            "    - name: rock\n      sculpt: rock.sculpt.yaml\n",
+            "/tiles/R/0/sculpt",
+        ),
+        (
+            "    - name: rock\n      shape: cube\n      variants:\n        - sculpt: \
+             rock.sculpt.yaml\n",
+            "/tiles/R/0/variants/0/sculpt",
+        ),
+    ] {
+        let kit = format!("format: 1\nkind: map-kit\nname: k\ntiles:\n  R:\n{src}");
+        let diagnostics = parse_map_kit(&kit).expect_err("the source is retired");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code.as_str(), "L1248", "{diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].message,
+            "a map kit's `sculpt:` source was removed"
+        );
+        assert_eq!(
+            diagnostics[0].help.as_deref(),
+            Some("name a `kind: mesh` document with `mesh:`")
+        );
+        assert_eq!(diagnostics[0].path.as_deref(), Some(pointer));
     }
 }

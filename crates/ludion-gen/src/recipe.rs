@@ -2,8 +2,8 @@
 //!
 //! [`ludion_scene`] owns the recipe's text and reads no file: `workflow` and every `images` entry
 //! are checked for shape there, never for existence. This module is the caller that resolution is
-//! the job of — every path is taken relative to the recipe document's own directory, the rule a
-//! sculpt's `shape: voxel` part already follows, so a recipe folder moves as a unit. A recipe may
+//! the job of — every path is taken relative to the recipe document's own directory, so a
+//! recipe folder moves as a unit. A recipe may
 //! come from a stranger and its files are sent to a server, so each one must be a file of the
 //! project once links are followed, and an image must open like a picture.
 

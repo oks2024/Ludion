@@ -21,7 +21,6 @@ ludion-ecs = { path = "../ludion-ecs", version = "0.1.0" }
 ludion-scene = { path = "../ludion-scene", version = "0.1.0" }
 ludion-assets = { path = "../ludion-assets", version = "0.1.0" }
 ludion-font = { path = "../ludion-font", version = "0.1.0" }
-ludion-sculpt = { path = "../ludion-sculpt", version = "0.1.0" }
 ludion-sim = { path = "../ludion-sim", version = "0.1.0" }
 ludion-sprite = { path = "../ludion-sprite", version = "0.1.0" }
 ludion-terrain = { path = "../ludion-terrain", version = "0.1.0" }

@@ -3354,7 +3354,6 @@ entities:
         for kind in [
             "voxel",
             "voxel_grid",
-            "sculpt",
             "assembly",
             "character",
             "prefab_clips",

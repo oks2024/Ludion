@@ -14,8 +14,8 @@
 //! Three things the signatures do not say:
 //!
 //! - **This module reads no file.** `workflow` and every `images` path are checked for shape, never
-//!   for existence: resolving them is the caller's job, against the recipe's own directory (the
-//!   sculpt `shape: voxel` rule), so this crate stays filesystem-agnostic.
+//!   for existence: resolving them is the caller's job, against the recipe's own directory, so this
+//!   crate stays filesystem-agnostic.
 //! - **The image reference is block style, like every other mapping here.** The strict YAML subset
 //!   rejects a non-empty flow collection, so the reference is written as a nested `image:` key, not
 //!   as `{image: subject}`.

@@ -148,7 +148,6 @@ mod rig_mask;
 mod rim;
 mod scalar;
 mod schema;
-mod sculpt;
 mod sprite;
 mod validate;
 mod voxel;
@@ -191,7 +190,7 @@ pub use generation::{
 };
 pub use instance::{InstanceEntry, InstanceTransform, normalize_prefab_path};
 pub use instantiate::{InstanceHooks, InstantiateOptions};
-pub use kinds::{KINDS, KindCheck, KindEntry, KindSniff, kind_entry};
+pub use kinds::{KINDS, KindCheck, KindEntry, KindSniff, kind_entry, sculpt_kind_removed};
 pub use map::{
     ColliderSpec, KitPrimitive, MAP_FORMAT_VERSION, MapDoc, MapGrid, MapKit, MapMarker,
     MapOverrides, MapProbe, MarkerCell, MeshSpec, Mirror, box_collider_name, generate,
@@ -231,12 +230,6 @@ pub use rig_ik::{
 };
 pub use rig_mask::RigMask;
 pub use rim::DocRim;
-pub use sculpt::{
-    SCULPT_DEFAULT_RESOLUTION, SCULPT_DEFAULT_TRIANGLES, SCULPT_FORMAT_VERSION, SCULPT_MAX_REPEAT,
-    SCULPT_MAX_RESOLUTION, SCULPT_MIN_RESOLUTION, SCULPT_MIN_TRIANGLES, SculptAxis, SculptBone,
-    SculptDeform, SculptDocument, SculptNoise, SculptOp, SculptPart, SculptRepeat, SculptShape,
-    SculptTaper, SculptTurn, apply_sculpt_overrides,
-};
 pub use sprite::{
     GradientBlend, GradientDirection, GradientMode, LightMode, OutlineSide, SPRITE_EMPTY_GLYPH,
     SPRITE_FORMAT_VERSION, SPRITE_GLYPH_BUDGET, SPRITE_MAX_SIZE, ShadeMode, SpriteDocument,
@@ -1401,87 +1394,6 @@ pub fn upscale_voxel(
 /// ```
 pub fn voxel_from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), Vec<Diagnostic>> {
     voxel_gen::from_json(source)
-}
-
-// --- Sculpt model documents (`sculpts/*.sculpt.yaml`) -------------------------------------------
-//
-// A sculpt is an implicit-surface model: named primitives with real dimensions folded in file order
-// by union/subtract/intersect with a blend radius, each on a bone of the document's tree and colored
-// by a voxel-shaped palette (`Plan/mesh-modeling.md`). This crate owns the text; meshing happens
-// outside it.
-
-/// Parses strict-subset YAML into a [`SculptDocument`], checking structure only.
-///
-/// # Errors
-/// `L1156` for a missing/wrong-typed key, an unrecognized `kind`/`shape`/`op`/`mirror`, or a key no
-/// part has (with a nearest match); `L1157` for a key that belongs to another shape than the part's
-/// own (with that shape's key list). Each diagnostic carries a JSON Pointer into the document.
-pub fn parse_sculpt(source: &str) -> Result<SculptDocument, Vec<Diagnostic>> {
-    sculpt::parse(source)
-}
-
-/// Validates the data invariants of `doc`: finite numbers, `resolution` in
-/// [`SCULPT_MIN_RESOLUTION`]`..=`[`SCULPT_MAX_RESOLUTION`], `triangles >=` [`SCULPT_MIN_TRIANGLES`],
-/// the palette's voxel rules, uniquely named parts with positive dimensions, `blend >= 0`,
-/// `repeat.count >= 2`, a `round` within half the box, and a `material` naming a palette glyph on
-/// every `union` part and on no other; and the bone tree: unique names, the first bone the only root, every
-/// `parent` and part `bone` naming a bone, no cycle.
-///
-/// # Errors (returned, not `Result`)
-/// `L1157` for data, `L1160` for the bone tree; an empty vector means `doc` is consistent.
-pub fn validate_sculpt(doc: &SculptDocument) -> Vec<Diagnostic> {
-    sculpt::validate(doc)
-}
-
-/// Parses and validates a sculpt document in one step.
-///
-/// # Errors
-/// Everything [`parse_sculpt`] and [`validate_sculpt`] can report.
-pub fn check_sculpt(source: &str) -> Result<SculptDocument, Vec<Diagnostic>> {
-    let doc = parse_sculpt(source)?;
-    let diagnostics = validate_sculpt(&doc);
-    if diagnostics.is_empty() {
-        Ok(doc)
-    } else {
-        Err(diagnostics)
-    }
-}
-
-/// Writes `doc` in canonical form: `format`, `kind`, `name`, `resolution`, `triangles`,
-/// `budget_exempt`, `palette` (sorted by glyph), `bones` and `parts` in authored order, block style,
-/// ryu floats, LF endings. A part default (`at` at the origin, `op: union`, `blend: 0`, a box's
-/// `round: 0`, `sharp: false`) is not written. Byte-idempotent:
-/// `emit_sculpt(parse_sculpt(emit_sculpt(d)))` reproduces the same text.
-///
-/// # Example
-/// ```
-/// let source = "\
-/// format: 1
-/// kind: sculpt
-/// resolution: 32
-/// triangles: 4000
-/// palette:
-///   S:
-///     color:
-///       - 1.0
-///       - 1.0
-///       - 1.0
-///       - 1.0
-/// bones:
-///   - name: root
-/// parts:
-///   - name: ball
-///     shape: sphere
-///     radius: 0.5
-///     material: S
-/// ";
-/// let model = ludion_scene::check_sculpt(source).expect("the sculpt is valid");
-/// assert_eq!(model.parts[0].shape, ludion_scene::SculptShape::Sphere { radius: 0.5 });
-/// assert_eq!(model.bone_index(&model.parts[0]), Some(0));
-/// assert_eq!(ludion_scene::emit_sculpt(&model), source); // canonical emit is a fixed point
-/// ```
-pub fn emit_sculpt(doc: &SculptDocument) -> String {
-    sculpt::emit(doc)
 }
 
 // --- Generation recipes (`kind: generation`) and provenance (`kind: origin`) --------------------

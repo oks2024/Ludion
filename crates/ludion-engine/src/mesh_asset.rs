@@ -363,8 +363,8 @@ fn mask_cutoff(doc: &MeshDocument) -> Option<f32> {
 /// the renderer's signal to take the untextured arithmetic exactly. A map-less `mask` mesh still
 /// binds a set (every map `None`), since the cutoff rides it.
 ///
-/// A reference's `path` resolves **relative to the mesh document's own directory** — the rule a
-/// sculpt part's `path` and an assembly's `file:` parts follow — through the same
+/// A reference's `path` resolves **relative to the mesh document's own directory** — the rule an
+/// assembly's `file:` parts follow — through the same
 /// [`ludion_assets`] seam a scene's loose `texture:` PNG takes from its content root. Each distinct
 /// path is asked for once however many slots name it, and the slots that name it share one `Arc`.
 ///

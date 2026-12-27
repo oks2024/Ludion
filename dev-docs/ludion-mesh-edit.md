@@ -80,7 +80,7 @@ algebra, never the sheet's normalized space.
   weight 0.75 and painting twice at weight 0.5 land on the same bytes (`paint.rs` test
   `ops_compose_without_a_round_trip_through_bytes`).
 - **A texel covered by more than one UV triangle resolves to the lower triangle index** — the rule
-  `ludion-sculpt`'s triangle soup and this crate's own ray cast both already follow, so a texel centre
+  this crate's own ray cast follows too, so a texel centre
   sitting exactly on a shared edge, and a ray tie between two coplanar triangles, each have one answer
   rather than two.
 - **Every path a derived document carries is computed lexically, never through the filesystem**

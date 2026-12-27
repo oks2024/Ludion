@@ -195,7 +195,7 @@ pub struct MeshEditKey {
     pub color_feather: Option<f64>,
 }
 
-/// A region primitive — the sculpt part vocabulary, in the source mesh's own coordinates.
+/// A region primitive, in the source mesh's own coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeshEditRegionShape {
     /// Everything within `radius` of `at`.

@@ -251,108 +251,9 @@ fn unknown_kind_is_l1117() {
     assert!(
         errors.iter().any(|d| d.code.as_str() == "L1117"
             && d.message.contains("sprite")
-            && d.message.contains("`sculpt`")),
-        "expected an L1117 naming the unknown kind and the four accepted ones: {errors:?}",
+            && d.message.contains("`prefab`")),
+        "expected an L1117 naming the unknown kind and the accepted ones: {errors:?}",
     );
-}
-
-/// A small sculpt: a body with a blended nose, and a pearl hidden inside the body that meshes to no
-/// surface.
-const BLOB_SCULPT: &str = "\
-format: 1
-kind: sculpt
-resolution: 16
-triangles: 600
-palette:
-  N:
-    color:
-      - 0.9
-      - 0.3
-      - 0.2
-      - 1.0
-  S:
-    color:
-      - 0.5
-      - 0.5
-      - 0.55
-      - 1.0
-bones:
-  - name: root
-parts:
-  - name: body
-    shape: sphere
-    radius: 0.5
-    material: S
-  - name: nose
-    shape: sphere
-    radius: 0.18
-    at:
-      - 0.0
-      - 0.0
-      - -0.5
-    blend: 0.05
-    material: N
-  - name: pearl
-    shape: sphere
-    radius: 0.2
-    material: S
-";
-
-/// A `--part` the sculpt does not name is an `L4008` that suggests the nearest part — before the GPU.
-#[test]
-fn an_unknown_sculpt_part_is_l4008_with_the_nearest_name() {
-    let dir = temp_dir("sculpt_unknown_part");
-    let path = write_fixture(&dir, "blob.sculpt.yaml", BLOB_SCULPT);
-    let models = [path.as_path()];
-    let errors = render_model_sheet(&ModelSheetRequest {
-        part: Some("nsoe"),
-        ..plain(&models, 64, 64)
-    })
-    .unwrap_err();
-    assert_eq!(errors[0].code.as_str(), "L4008", "{errors:?}");
-    assert!(errors[0].message.contains("nsoe"), "{errors:?}");
-    let help = errors[0].help.as_deref().unwrap();
-    assert!(help.contains("nearest match is `nose`"), "{help}");
-}
-
-/// A part that meshes to no surface has no bounds to frame — an `L4008` that says so.
-#[test]
-fn a_surfaceless_sculpt_part_is_l4008() {
-    let dir = temp_dir("sculpt_hidden_part");
-    let path = write_fixture(&dir, "blob.sculpt.yaml", BLOB_SCULPT);
-    let models = [path.as_path()];
-    let errors = render_model_sheet(&ModelSheetRequest {
-        part: Some("pearl"),
-        ..plain(&models, 64, 64)
-    })
-    .unwrap_err();
-    assert_eq!(errors[0].code.as_str(), "L4008", "{errors:?}");
-    assert!(errors[0].message.contains("no surface"), "{errors:?}");
-}
-
-/// `isolate` needs a `part`, and a `part` needs a sculpt: both are `L4008`, before the GPU.
-#[test]
-fn part_flags_need_a_part_and_a_sculpt() {
-    let dir = temp_dir("sculpt_part_flags");
-    let sculpt = write_fixture(&dir, "blob.sculpt.yaml", BLOB_SCULPT);
-    let models = [sculpt.as_path()];
-    let errors = render_model_sheet(&ModelSheetRequest {
-        isolate: true,
-        ..plain(&models, 64, 64)
-    })
-    .unwrap_err();
-    assert_eq!(errors[0].code.as_str(), "L4008");
-    assert!(errors[0].message.contains("--part"), "{errors:?}");
-
-    let voxel = write_fixture(&dir, "l-shape.voxel.yaml", L_SHAPE_VOXEL);
-    let models = [voxel.as_path()];
-    let errors = render_model_sheet(&ModelSheetRequest {
-        part: Some("head"),
-        ..plain(&models, 64, 64)
-    })
-    .unwrap_err();
-    assert_eq!(errors[0].code.as_str(), "L4008");
-    assert!(errors[0].message.contains("kind: voxel"), "{errors:?}");
 }
 
 /// A recognized-but-invalid voxel document surfaces its own `L1113`/`L1114`, never `L1117`.
@@ -477,49 +378,6 @@ fn an_unknown_assembly_glyph_is_l4008() {
 }
 
 // --- GPU tests (skip without an adapter) ------------------------------------------------------
-
-/// A sculpt renders a sheet with a model in it; framing on a part moves the camera, and isolating
-/// it hides the rest of the model.
-#[test]
-fn needs_gpu_a_sculpt_sheet_renders_whole_part_framed_and_isolated() {
-    let dir = temp_dir("sculpt_sheet");
-    let path = write_fixture(&dir, "blob.sculpt.yaml", BLOB_SCULPT);
-    let models = [path.as_path()];
-    let views = [ModelView::Iso];
-    let render = |part: Option<&str>, isolate: bool| {
-        render_model_sheet(&ModelSheetRequest {
-            views: &views,
-            part,
-            isolate,
-            ..plain(&models, 160, 120)
-        })
-    };
-    let whole = match render(None, false) {
-        Ok(outcome) => outcome,
-        Err(errors) if no_adapter(&errors) => {
-            eprintln!("[sculpt_sheet] SKIPPED: no GPU adapter available");
-            return;
-        }
-        Err(errors) => panic!("sculpt sheet failed: {errors:?}"),
-    };
-    assert_eq!((whole.image.width, whole.image.height), (160, 120));
-    let first = &whole.image.rgba[..4];
-    assert!(
-        whole.image.rgba.chunks_exact(4).any(|pixel| pixel != first),
-        "the sheet is one flat color"
-    );
-
-    let framed = render(Some("nose"), false).unwrap_or_else(|e| panic!("{e:?}"));
-    let isolated = render(Some("nose"), true).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_ne!(
-        whole.image.rgba, framed.image.rgba,
-        "the part framing moved nothing"
-    );
-    assert_ne!(
-        framed.image.rgba, isolated.image.rgba,
-        "isolating hid nothing"
-    );
-}
 
 /// Determinism: rendering the same sheet twice yields byte-identical images and PNG bytes.
 #[test]

@@ -1,40 +1,12 @@
 ---
-description: kind: sculpt and kind: map/map-kit in ludion-scene: parse split, generate, drift
+description: kind: map/map-kit in ludion-scene: parse split, generate, drift
 ---
 
-# ludion-scene: sculpt and map documents
+# ludion-scene: map documents
 
-**Scope:** Changing `sculpt.rs` or `map.rs`. Hub and shared rules: `ludion devdocs scene-kind-documents`; map format: `ludion docs map-authoring`.
+**Scope:** Changing `map.rs`. Hub and shared rules: `ludion devdocs scene-kind-documents`; map format: `ludion docs map-authoring`.
 
 ## Rules
-
-### Sculpt documents (`kind: sculpt`)
-
-`sculpt.rs` owns `sculpts/*.sculpt.yaml` documents. Same
-structural family as `mesh.rs`/`voxel.rs` (shared `yaml`/`scalar`/`envelope` layers, no registry), but
-split three ways instead of two: `L1156` is document *structure*, `L1157` is *data consistency*
-(finite floats, ranges, name uniqueness, the `material`-vs-`op` rule), and `L1160` is the *bone tree*
-(unknown bone/parent, a second root, a cycle) — its own code because a bone-tree defect is a graph
-problem, not a scalar one.
-
-Three things about this module are not recoverable from its signatures:
-
-- **A part's `shape` decides its key set, read before any other key.** `SculptShape` carries only its
-  own shape's fields, so a key belonging to another shape (`radii` on a `box`) cannot survive to
-  `validate` — it is caught in `parse_part` as `L1157` listing that shape's keys, while a key no shape
-  has at all is the structure code `L1156` with a nearest match.
-- **Canonical means minimal for part defaults — the sprite rule, not the voxel one.** `at` at the
-  origin, `op: union`, `blend: 0`, `sharp: false`, and a box's `round: 0` are not written;
-  `resolution` and `triangles` always are. `emit(parse(emit(x))) == emit(x)` holds for every document
-  (byte-idempotence); `emit(parse(x)) == x` only for already-canonical `x`.
-- **`apply_sculpt_overrides` is the palette override's wider twin.** Beyond the palette pointers
-  `voxel::apply_palette_one` already covers, it addresses `/resolution`, `/triangles`, and every
-  part's numeric fields by index — a non-numeric pointer (`op`, `material`, `bone`, a whole vector) is
-  `L4008` naming the domain, never coerced.
-
-Meshing a `SculptDocument` into geometry is **not** here — `ludion-sculpt` owns that (`ludion devdocs
-ludion-sculpt`), so this crate stays free of any renderer type, the split `voxel.rs` already holds
-with its engine-side mesher.
 
 ### Map documents (`kind: map` / `kind: map-kit`)
 

@@ -13,7 +13,7 @@ family shares, are `ludion devdocs ludion-scene`.
 ## Spokes
 
 - `ludion devdocs scene-kind-voxel` — `kind: voxel` and its write side (`voxel_edit.rs`, `voxel_gen.rs`).
-- `ludion devdocs scene-kind-sculpt-map` — `kind: sculpt`, `kind: map`/`map-kit`.
+- `ludion devdocs scene-kind-map` — `kind: map`/`map-kit`.
 - `ludion devdocs scene-kind-sprite-font` — `kind: font`/`font-source`, `kind: sprite`/`palette`/`atlas-source`/`atlas`.
 - `ludion devdocs scene-kind-generation` — `kind: generation`/`origin` and `kind: mesh-edit`.
 - `ludion devdocs assembly-animation` — `assembly`/`part`/`animation` and their evaluator.
@@ -31,7 +31,7 @@ floats/vertex: `xyz` + handedness `w` ∈ {−1, 1}), optional per-vertex `emiss
 `base_color_texture`/`metallic_roughness_texture`/`normal_texture`/`occlusion_texture`/
 `emissive_texture`, each `{ path, wrap?, scale?/strength? }` with `path` relative to the document's
 own directory — then optional `alpha_mode` (`opaque`/`mask`/`blend`), `alpha_cutoff` and `double_sided`, each
-omitted at its default (`opaque`, `0.5`, `false`) — optional `rim` (`{ color, strength, power }`, shared with voxel and sculpt via `ludion-scene`'s `rim` module; `L1111` on a bad value) — optional skin keys `joints` (each `name`, `parent?`, `rest: { t, r, s }`,
+omitted at its default (`opaque`, `0.5`, `false`) — optional `rim` (`{ color, strength, power }`, shared with voxel via `ludion-scene`'s `rim` module; `L1111` on a bad value) — optional skin keys `joints` (each `name`, `parent?`, `rest: { t, r, s }`,
 `inverse_bind` — 16 floats, column-major; parent-first order, at most 256), `weights` and
 `bone_indices` (4 per vertex each), all three or none — optional surface tags `surfaces` (local names, block list, at most 256) and `triangle_surfaces` (run-length `[count, local index]` pairs in triangle order; both or neither, counts summing to the triangle count, `L1696`), which are the `MeshDocument.surfaces` field (`MeshSurfaces`; `check_mesh`, `parse_mesh` and `emit_mesh` carry them, so a rewrite cannot drop the tags) — and a required `indices` triangle list. It mirrors the scene pipeline (`parse` →
 `validate` → `check` → canonical `emit`) and takes **no** registry, because a mesh document is
@@ -88,9 +88,8 @@ reuses `emit_doc("profile", …)` verbatim.
 ## Verify
 
 ```
-cargo test -p ludion-scene                                        # includes mesh_roundtrip / voxel_roundtrip / sculpt round-trip / sprite_roundtrip / atlas_roundtrip / generation emit fixed point / doc byte-idempotence
+cargo test -p ludion-scene                                        # includes mesh_roundtrip / voxel_roundtrip / sprite_roundtrip / atlas_roundtrip / generation emit fixed point / doc byte-idempotence
 cargo run -p ludion-cli -- check-scene examples/gallery/voxels/lantern.voxel.yaml
-cargo run -p ludion-cli -- check-scene crates/ludion-sculpt/tests/fixtures/idol.sculpt.yaml
 # voxel verb family and voxel drift: ludion devdocs scene-kind-voxel
 cargo run -p ludion-cli -- map-check crates/ludion-cli/tests/fixtures/district.map.yaml
 node scripts/map-drift.mjs                                        # committed generated scenes still match their maps

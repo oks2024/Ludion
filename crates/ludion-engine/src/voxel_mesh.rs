@@ -80,8 +80,7 @@ pub(crate) fn load_grid(
 }
 
 /// Reads and validates the voxel document at `root`/`rel`, returning it with the source bytes'
-/// content hash — the read+parse step shared by [`load`], [`load_grid`] and the sculpt loader, whose
-/// `shape: voxel` parts read their field out of a voxel document ([`crate::sculpt_mesh`]).
+/// content hash — the read+parse step shared by [`load`] and [`load_grid`].
 pub(crate) fn read_document(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,

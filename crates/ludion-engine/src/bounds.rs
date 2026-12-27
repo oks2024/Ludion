@@ -16,7 +16,7 @@
 //! A document-backed mesh is sized from its real extent, loaded through the engine's
 //! [`AssetCache`] (a miss loads and inserts, a hit is a map lookup, so a repeat poll is cheap and
 //! the answer never depends on whether a render ran first): a voxel model, assembly or assembly
-//! part from its grid, an asset, sculpt or character from its vertex extent at rest. A document
+//! part from its grid, an asset or character from its vertex extent at rest. A document
 //! that will not load costs that mesh its real size and nothing else — it keeps the unit box.
 //!
 //! Camera rule matches a render's: exactly one [`Camera`](crate::components::Camera) is used, more
@@ -277,7 +277,7 @@ impl Extents<'_> {
     /// The object-space AABB used for bounds. Each procedural primitive has its box (matching
     /// `ludion_renderer::mesh` — cube and sphere span ±0.5 on every axis; the plane is flat in Y,
     /// ±0.5 in X and Z). A voxel model, a voxel assembly and a single assembly part are their grid's
-    /// [`grid_box`] (bottom-centered: a model sits on the ground); an asset mesh, a sculpt and a
+    /// [`grid_box`] (bottom-centered: a model sits on the ground); an asset mesh and a
     /// skinned assembly are the min/max of their vertices at rest. When the document does not load the
     /// answer is [`fallback_box`], because `render.bounds` must answer for a broken scene.
     fn local_box(&mut self, source: &PlacedMeshSource) -> (Vec3, Vec3) {
@@ -312,12 +312,11 @@ impl Extents<'_> {
                         .map(|found| grid_box(found.size))
                 }),
             PlacedMeshSource::Asset(rel) => return self.vertex_box('a', rel, fallback),
-            PlacedMeshSource::Sculpt(rel) => return self.vertex_box('s', rel, fallback),
         };
         loaded.unwrap_or(fallback)
     }
 
-    /// The vertex-extent box of the mesh-valued source `rel` (`kind` tags asset / sculpt /
+    /// The vertex-extent box of the mesh-valued source `rel` (`kind` tags asset or
     /// skinned assembly), memoized for the query; `fallback` when it will not load or has no vertices.
     fn vertex_box(&mut self, kind: char, rel: &str, fallback: (Vec3, Vec3)) -> (Vec3, Vec3) {
         let key = format!("{kind}{rel}");
@@ -332,7 +331,6 @@ impl Extents<'_> {
     fn load_vertex_box(&mut self, kind: char, rel: &str) -> Option<(Vec3, Vec3)> {
         let mesh = match kind {
             'a' => Arc::clone(self.cache.load_mesh(self.root, rel).ok()?),
-            's' => Arc::clone(self.cache.load_sculpt(self.root, rel).ok()?),
             _ => {
                 let path = self.cache.load_character(self.root, rel).ok()?.mesh.clone();
                 Arc::clone(self.cache.load_mesh(self.root, &path).ok()?)
@@ -349,13 +347,14 @@ impl Extents<'_> {
 
 /// The box a source gets when its document cannot be loaded: ±0.5 for a primitive or asset mesh,
 /// bottom-centered (x,z ∈ ±0.5, y ∈ [0, 1] — a model sits on the ground) for a voxel
-/// model, assembly, assembly part or sculpt.
+/// model, assembly or assembly part.
 fn fallback_box(source: &PlacedMeshSource) -> (Vec3, Vec3) {
     match source {
         PlacedMeshSource::Voxel(_)
         | PlacedMeshSource::Assembly(_)
-        | PlacedMeshSource::AssemblyPart(_, _)
-        | PlacedMeshSource::Sculpt(_) => (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5)),
+        | PlacedMeshSource::AssemblyPart(_, _) => {
+            (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.0, 0.5))
+        }
         _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
     }
 }

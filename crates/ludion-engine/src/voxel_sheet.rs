@@ -333,8 +333,8 @@ fn gi_volume_empty(path: &Path, index: usize, skipped: &SkipReport) -> Diagnosti
         ),
         (
             &skipped.unsupported,
-            "sculpt, assembly or empty mesh",
-            "sculpts, assemblies and meshes with no triangles are not voxelized",
+            "assembly or empty mesh",
+            "assemblies and meshes with no triangles are not voxelized",
         ),
         (
             &skipped.cutout,

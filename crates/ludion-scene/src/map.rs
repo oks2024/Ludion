@@ -80,12 +80,11 @@ const PROBE_KEYS: [&str; 2] = ["radius", "speed"];
 const PRIMITIVE_KEYS: [&str; 9] = [
     "name", "shape", "voxel", "mesh", "color", "collider", "y", "scale", "variants",
 ];
-const PRIMITIVE_KEYS_EXTRA: [&str; 8] = [
+const PRIMITIVE_KEYS_EXTRA: [&str; 7] = [
     "presentation",
     "merge",
     "footprint",
     "static",
-    "sculpt",
     "roughness",
     "metallic",
     "emissive",
@@ -508,17 +507,14 @@ pub enum MeshSpec {
     Voxel(String),
     /// A mesh asset document path (`meshes/*.mesh.yaml`).
     Mesh(String),
-    /// A sculpt document path (`sculpts/*.sculpt.yaml`).
-    Sculpt(String),
 }
 
 impl MeshSpec {
     /// The `Mesh.shape` value: a bare string for a primitive, else a one-key
-    /// `{voxel|asset|sculpt: path}`.
+    /// `{voxel|asset: path}`.
     fn shape_value(&self) -> Value {
         match self {
             MeshSpec::Shape(s) => Value::String(s.clone()),
-            MeshSpec::Sculpt(p) => json!({ "sculpt": p }),
             MeshSpec::Voxel(p) => json!({ "voxel": p }),
             MeshSpec::Mesh(p) => json!({ "asset": p }),
         }
@@ -1112,7 +1108,7 @@ fn parse_primitive(
     };
     let mut prim = KitPrimitive::default();
     let before = diagnostics.len();
-    // A primitive names one mesh source (shape | voxel | mesh | sculpt), or none when collider-only.
+    // A primitive names one mesh source (shape | voxel | mesh), or none when collider-only.
     let mut mesh: Option<MeshSpec> = None;
     let mut sources = 0usize;
     let mut has_collider = false;
@@ -1163,16 +1159,10 @@ fn parse_primitive(
                 )
                 .map(MeshSpec::Mesh);
             }
+            // Still a source, so the refusal is not followed by "needs a mesh source".
             "sculpt" => {
                 sources += 1;
-                mesh = envelope::expect_string(
-                    &entry.node,
-                    &child("sculpt"),
-                    "the sculpt path",
-                    code::MAP_DOCUMENT_STRUCTURE,
-                    diagnostics,
-                )
-                .map(MeshSpec::Sculpt);
+                diagnostics.push(sculpt_source_removed(child("sculpt")));
             }
             "color" => {
                 inert.push("color");
@@ -1273,7 +1263,7 @@ fn parse_primitive(
         if !has_collider {
             diagnostics.push(
                 structure(
-                    "a primitive needs a mesh source (`shape`, `voxel`, `mesh` or `sculpt`) or a `collider`",
+                    "a primitive needs a mesh source (`shape`, `voxel` or `mesh`) or a `collider`",
                 )
                 .with_help(
                     "add `shape: cube` (or another source) for a visible piece, or a `collider` alone for an invisible blocker",
@@ -1290,7 +1280,7 @@ fn parse_primitive(
                         ),
                     )
                     .with_help(format!(
-                        "remove `{key}`, or add a mesh source (`shape`, `voxel`, `mesh` or `sculpt`)"
+                        "remove `{key}`, or add a mesh source (`shape`, `voxel` or `mesh`)"
                     ))
                     .with_path(format!("{pointer}/{key}")),
                 );
@@ -1298,6 +1288,15 @@ fn parse_primitive(
         }
     }
     (diagnostics.len() == before).then_some(prim)
+}
+
+fn sculpt_source_removed(path: String) -> Diagnostic {
+    Diagnostic::new(
+        code::SCULPT_REMOVED,
+        "a map kit's `sculpt:` source was removed",
+    )
+    .with_help("name a `kind: mesh` document with `mesh:`")
+    .with_path(path)
 }
 
 fn parse_collider(
@@ -1404,15 +1403,17 @@ fn parse_variants(node: &Node, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
         let child = format!("{pointer}/{index}");
         let NodeValue::Mapping(entries) = &item.value else {
             diagnostics.push(
-                structure(
-                    "a variant must be a one-key mesh source (`shape`/`voxel`/`mesh`/`sculpt`)",
-                )
-                .with_path(child),
+                structure("a variant must be a one-key mesh source (`shape`/`voxel`/`mesh`)")
+                    .with_path(child),
             );
             continue;
         };
         let mut mesh = None;
         for entry in entries {
+            if entry.key == "sculpt" {
+                diagnostics.push(sculpt_source_removed(format!("{child}/sculpt")));
+                continue;
+            }
             let value = envelope::expect_string(
                 &entry.node,
                 &format!("{child}/{}", pointer_token(&entry.key)),
@@ -1424,11 +1425,10 @@ fn parse_variants(node: &Node, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
                 ("shape", Some(s)) => Some(MeshSpec::Shape(s)),
                 ("voxel", Some(s)) => Some(MeshSpec::Voxel(s)),
                 ("mesh", Some(s)) => Some(MeshSpec::Mesh(s)),
-                ("sculpt", Some(s)) => Some(MeshSpec::Sculpt(s)),
                 (other, _) => {
                     diagnostics.push(
                         structure(&format!(
-                            "a variant key must be `shape`, `voxel`, `mesh`, or `sculpt`, found `{other}`"
+                            "a variant key must be `shape`, `voxel`, or `mesh`, found `{other}`"
                         ))
                         .with_path(child.clone()),
                     );

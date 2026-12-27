@@ -43,8 +43,7 @@ pub const VOXEL_CELL_BUDGET: u64 = 262_144;
 
 /// The most cells (`size.x * size.y * size.z`) any grid a voxel verb or an assembly builds may hold
 /// (256³) — a hard limit, where [`VOXEL_CELL_BUDGET`] is a style warning. It keeps a `grow`, an
-/// `upscale`, an assembly `size` or `voxel new --size` from allocating without bound, and matches
-/// the sculpt lattice's cell ceiling.
+/// `upscale`, an assembly `size` or `voxel new --size` from allocating without bound.
 pub const VOXEL_MAX_CELLS: u64 = 16_777_216;
 
 /// The reserved glyph meaning "empty cell". It can never name a palette entry.

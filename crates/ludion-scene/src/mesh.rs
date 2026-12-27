@@ -301,8 +301,7 @@ pub struct MeshTextures {
 /// `1` for the other three maps, where it is never written).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureRef {
-    /// The PNG this map reads, **relative to the mesh document's own directory** — the same rule a
-    /// sculpt part's `path` follows ([`crate::SculptShape::Voxel`]). Non-empty.
+    /// The PNG this map reads, **relative to the mesh document's own directory**. Non-empty.
     pub path: String,
     /// The sampler wrap mode for both axes.
     pub wrap: TextureWrap,

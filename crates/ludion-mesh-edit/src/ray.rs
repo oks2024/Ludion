@@ -2,7 +2,7 @@
 //!
 //! Möller–Trumbore, **double-sided** (a generated mesh is flagged double-sided and its winding is
 //! not something an author can see), nearest positive `t`, ties resolved to the **lower triangle
-//! index** — the tie rule the UV rasteriser and `ludion-sculpt`'s triangle soup already follow.
+//! index** — the tie rule the UV rasteriser follows too.
 //! Brute force over the list: a few thousand triangles per pick is microseconds, and a pick is one
 //! ray, not a frame.
 //!

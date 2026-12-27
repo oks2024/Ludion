@@ -1,6 +1,6 @@
 //! The model-view harness: one model document → one deterministic turntable **contact sheet**.
 //!
-//! [`render_model_sheet`] takes a single `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, `.sculpt.yaml`,
+//! [`render_model_sheet`] takes a single `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`,
 //! or `.prefab.yaml` document,
 //! synthesizes a standard turntable scene around it (a normalized model, a ground plane, a per-view
 //! camera, and a neutral key + fill light rig), renders each requested [`ModelView`], and stitches
@@ -19,8 +19,7 @@
 //!
 //! **Bounds.** A voxel document's model-space AABB is `[-sx/2, sx/2] × [0, sy] × [-sz/2, sz/2]` (the
 //! mesher's bottom-center, 1-voxel-per-unit convention — `crate::voxel_mesh`); a mesh document's is
-//! the min/max over its vertex positions, and a sculpt's the min/max over the positions it meshes to
-//! (`ludion_sculpt::mesh`, already bottom-centered in world units). The bounding-sphere radius is half the AABB diagonal,
+//! the min/max over its vertex positions. The bounding-sphere radius is half the AABB diagonal,
 //! clamped to `MIN_RADIUS` so a degenerate (empty / single-point) model still frames.
 //!
 //! **Normalization.** The model is scaled by `k = 1/radius` so it fits a unit bounding sphere, and
@@ -74,11 +73,8 @@
 //! candidate value of one pointer. The domain is the palette
 //! ([`apply_palette_overrides`](ludion_scene::apply_palette_overrides)), because value calibration
 //! is the loop this harness exists to close. A `kind: voxel` document and a `kind: assembly` both
-//! own one, and both are reachable; a `kind: sculpt` document widens the domain to every numeric
-//! field ([`apply_sculpt_overrides`](ludion_scene::apply_sculpt_overrides) — `/resolution`,
-//! `/parts/<i>/blend`, …), and since those move the surface its framing is re-meshed from the
-//! overridden document; a `.mesh.yaml` asset carries per-vertex colors and no palette, so it is
-//! refused.
+//! own one, and both are reachable; a `.mesh.yaml` asset carries per-vertex colors and no palette, so it
+//! is refused.
 //!
 //! **Delivery is a staged file, and that is load-bearing.** The extractor resolves a
 //! `Mesh.shape: { voxel: … }` by re-reading the document from the scene's project root, so an
@@ -95,23 +91,6 @@
 //! declared `scale:` earns under the vertical slice's gameplay camera
 //! (`PX_PER_WORLD_UNIT`, measured in `docs/voxel-craft.md`); the requested sheet size then sets
 //! only the cell's aspect.
-//!
-//! # Sculpt parts (`part` / `isolate`)
-//!
-//! [`ModelSheetRequest::part`] frames a sculpt's sheet on one named part: the fit above runs on the
-//! part's meshed bounds (`ludion_sculpt::PartStats::bounds`) instead of the whole model's, while the
-//! model keeps standing on the ground plane, so what surrounds the part stays in the picture — one
-//! image answers "does the eye sit in the socket". Two rules keep any part framable. The part's box
-//! is grown about its center to at least `MIN_PART_FRACTION` of the model's largest extent on every
-//! axis, since an eye's meshed shell can be thousandths of a unit thick. And each view's camera
-//! distance `D` is raised, when it must be, until the camera sits outside the whole model's box by
-//! `CAMERA_CLEARANCE` (measured perpendicular to the face the view ray leaves through), so a camera
-//! never starts inside the surface around the part: the part is then seen past whatever of the
-//! model lies in front of it, smaller in the cell, which is what `isolate` is for. [`ModelSheetRequest::isolate`] hides the rest:
-//! after extraction the cell's model mesh keeps only the triangles with a vertex attributed to the
-//! part (`ludion_sculpt::SculptMesh::part_of`), so the part's own rim survives instead of opening up
-//! where it blends into its neighbours. The filtered mesh takes its own hash, so the renderer's mesh
-//! cache never serves it in place of the whole model.
 //!
 //! # Posed sheets and strips (`clip` / `time` / `strip`)
 //!
@@ -188,7 +167,6 @@
 //! requested sheet, so the sheet is exactly `cell × grid` and can be larger than the request.
 
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ludion_core::codes::code;
@@ -199,12 +177,11 @@ use ludion_core::math::{
 };
 use ludion_core::time::{FrameIndex, SimTime, TickRate};
 use ludion_ecs::Schedule;
-use ludion_renderer::{FrameSize, MeshData, QualityParams, RenderScene, RenderedImage, Renderer};
+use ludion_renderer::{FrameSize, QualityParams, RenderedImage, Renderer};
 use ludion_scene::{
     AnimationDocument, AppliedOverride, AssembledGrid, AssemblyDocument, MeshDocument,
-    PaletteEntry, SceneOverride, SculptDocument, VoxelDocument,
+    PaletteEntry, SceneOverride, VoxelDocument,
 };
-use ludion_sculpt::{SculptMesh, SculptSources};
 use ludion_sim::{SimConfig, SimDriver};
 use serde_json::Value;
 
@@ -378,8 +355,7 @@ impl ModelChannel {
 #[derive(Clone, Copy, Debug)]
 pub struct ModelSweep<'a> {
     /// A palette pointer, e.g. `/palette/G/emissive` (see
-    /// [`apply_palette_overrides`](ludion_scene::apply_palette_overrides) for the domain), or on a
-    /// sculpt any numeric field, e.g. `/parts/1/blend`.
+    /// [`apply_palette_overrides`](ludion_scene::apply_palette_overrides) for the domain).
     pub pointer: &'a str,
     /// The values to try there, one rendered cell each.
     pub values: &'a [Value],
@@ -400,8 +376,7 @@ pub struct ModelSweep<'a> {
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct ModelSheetRequest<'a> {
-    /// The `.voxel.yaml` / `.mesh.yaml` / `.assembly.yaml` / `.sculpt.yaml` documents to render.
-    /// **One** is the
+    /// The `.voxel.yaml` / `.mesh.yaml` / `.assembly.yaml` documents to render. **One** is the
     /// turntable sheet; **two or more** is a lineup — every model in one cell, side by side on one
     /// ground plane under one rig, at honest relative sizes.
     pub models: &'a [&'a Path],
@@ -415,11 +390,11 @@ pub struct ModelSheetRequest<'a> {
     pub height: u32,
     /// A scene whose lighting and grade replace the synthesized neutral rig.
     pub rig: Option<&'a Path>,
-    /// Palette overrides applied to every cell, in order (`--set`). Voxel, assembly and sculpt
+    /// Palette overrides applied to every cell, in order (`--set`). Voxel and assembly
     /// documents, and a single model — calibrate one model, then line it up.
     pub set: &'a [SceneOverride],
-    /// One palette pointer swept across values, one cell each (`--sweep`). Voxel, assembly and
-    /// sculpt documents, exactly one view, a single model, and no [`strip`](Self::strip) — a sweep
+    /// One palette pointer swept across values, one cell each (`--sweep`). Voxel and assembly
+    /// documents, exactly one view, a single model, and no [`strip`](Self::strip) — a sweep
     /// already spends the sheet's cells.
     pub sweep: Option<ModelSweep<'a>>,
     /// Size the cell so the subject renders at the pixel coverage its declared `scale:` earns under
@@ -471,11 +446,6 @@ pub struct ModelSheetRequest<'a> {
     /// to a multiple of N, the clip or fade taken to begin on a grid tick. `None` and `Some(1)` are
     /// every tick. Needs [`clip`](Self::clip) or [`crossfade`](Self::crossfade); `Some(0)` is `L1317`.
     pub hold: Option<u32>,
-    /// Frame every view on this named part of a `kind: sculpt` model instead of the whole model,
-    /// keeping the rest of the model in the picture. A single model only.
-    pub part: Option<&'a str>,
-    /// With [`part`](Self::part), draw only the part's own triangles and hide the rest of the model.
-    pub isolate: bool,
     /// Draw one contribution of the stage instead of the finished picture. `None` — the default —
     /// is the ordinary sheet, byte-identical to every sheet rendered before channels existed.
     pub channel: Option<ModelChannel>,
@@ -503,8 +473,6 @@ impl<'a> ModelSheetRequest<'a> {
             root_motion: false,
             ik: &[],
             hold: None,
-            part: None,
-            isolate: false,
             channel: None,
         }
     }
@@ -993,13 +961,6 @@ pub(crate) const NEAR: f32 = 0.05;
 pub(crate) const FAR: f32 = 100.0;
 /// Smallest bounding-sphere radius, so a degenerate (empty / single-point) model still frames.
 const MIN_RADIUS: f32 = 1e-3;
-/// The smallest box a part sheet frames on any axis, as a fraction of the whole model's largest
-/// extent: tight enough to read an eye, loose enough that a sliver of a part never shrinks the
-/// unit-sphere fit to nothing.
-const MIN_PART_FRACTION: f32 = 0.125;
-/// How far past the model's box a part sheet's camera stops, in normalized sheet units measured
-/// perpendicular to the face it leaves through — a margin beyond the near plane.
-const CAMERA_CLEARANCE: f32 = 2.0 * NEAR;
 /// Point-light range as a multiple of the camera distance `D`, so attenuation never clips the model.
 const LIGHT_RANGE_FACTOR: f32 = 5.0;
 /// Key-light intensity (premultiplied into its color by the renderer). Tuned for a clear mid-tone
@@ -1062,21 +1023,18 @@ const UI_CANVAS_HEIGHT: f32 = 1080.0;
 /// # Errors
 /// Every failure is a `Vec<Diagnostic>`:
 /// - `L1117` if the model cannot be read, has no `kind:` key, or names a `kind:` that is none of
-///   `mesh`, `voxel`, `assembly`, or `sculpt`; if a `rig` scene cannot be read or holds none of the
+///   `mesh`, `voxel`, `assembly`, or `prefab`; if a `rig` scene cannot be read or holds none of the
 ///   four liftable component types; or if an overridden copy cannot be staged in the temp directory.
 /// - `L1110`/`L1111` (mesh), `L1113`/`L1114` (voxel), `L1137`/`L1138` (assembly structure/data,
-///   including its part files' own `L1139`/`L1140` and the missing-file `L1101`), or
-///   `L1156`/`L1157`/`L1160` (sculpt) if the document is invalid — including a value an override
-///   put out of range, which is the document's own diagnostic, not the override's.
+///   including its part files' own `L1139`/`L1140` and the missing-file `L1101`) if the document
+///   is invalid — including a value an override put out of range, which is the document's own diagnostic, not the override's.
 /// - `L4008` for an override outside the document's domain, an override against a mesh document, a
-///   sweep that does not fit one sheet of one view, or that is paired with a strip; or a `part` that
-///   is not a surfaced part of a single sculpt, and an `isolate` without a `part`.
+///   sweep that does not fit one sheet of one view, or that is paired with a strip.
 /// - the rig scene's own parse/validation diagnostics (`L1001`–`L1014`) if it is not a valid scene.
 /// - `L2003`/`L2004`/`L2005` from the GPU (adapter, device, or readback).
 pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, Vec<Diagnostic>> {
     let lineup = request.models.len() > 1;
     check_clip_flags(request)?;
-    check_part_flags(request)?;
     // A strip spends its one cell on phases exactly as a lineup spends it on models, so the two
     // share every layout decision from here down.
     let fanned = request.strip.is_some()
@@ -1100,13 +1058,8 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
     }
 
     // --- All CPU-side work happens before the GPU is requested. ---
-    let mut loaded = load_models(request.models)?;
+    let loaded = load_models(request.models)?;
     check_alone(&loaded)?;
-    remesh_overridden_sculpt(request, &mut loaded)?;
-    let focus = request
-        .part
-        .map(|name| resolve_part(&loaded[0], name))
-        .transpose()?;
     let posed = match (request.clip, request.crossfade, request.blend) {
         (Some(clip), _, _) => Some(resolve_clip(request, request.models[0], &loaded[0], clip)?),
         (None, Some(spec), _) => Some(resolve_crossfade(
@@ -1135,11 +1088,12 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
         .filter_map(|report| report.root)
         .map(|[x, z, yaw]| ([x as f32, z as f32], yaw as f32))
         .collect();
-    let subject = match &focus {
-        _ if !travels.is_empty() => Subject::travel(bounds[0], &travels),
-        _ if row => Subject::lineup(&bounds, row_direction(views[0])),
-        Some(focus) => Subject::part(bounds[0], focus.bounds),
-        None => Subject::single(bounds[0]),
+    let subject = if !travels.is_empty() {
+        Subject::travel(bounds[0], &travels)
+    } else if row {
+        Subject::lineup(&bounds, row_direction(views[0]))
+    } else {
+        Subject::single(bounds[0])
     };
 
     // One cell per swept value, else one per view — a row being one cell whatever it holds. Not
@@ -1227,9 +1181,6 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
     // Synthesize, validate, and extract every cell's scene up front — a `check` failure here is an
     // internal bug (our own YAML), surfaced raw rather than swallowed. Extraction is CPU-only.
     let mut render_scenes = Vec::with_capacity(staged.roots.len());
-    // Consecutive cells share a root unless a sweep staged one per value, so the attribution is
-    // meshed once per distinct root.
-    let mut attribution: Option<(&Path, Vec<Option<u32>>)> = None;
     for (index, root) in staged.roots.iter().enumerate() {
         // A sweep spends its cells on values (one view, N labels); every other sheet spends them on
         // views (one cell each, labelled with the orientation it shows).
@@ -1261,26 +1212,13 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
         driver.run_ticks(0);
         // `now` is tick 0 for every un-posed sheet, which is exactly what `extract()` passes — so a
         // rest-pose sheet extracts byte-identically to what it always did.
-        let mut render_scene = extract_at(
+        let render_scene = extract_at(
             driver.world(),
             (layout.cell_w, layout.cell_h),
             ludion_assets::AssetRoot::local_document_unconfined(root),
             now,
             QualityParams::FULL.particle_density,
         )?;
-        if let Some(focus) = focus.as_ref().filter(|_| request.isolate) {
-            // Extraction has already validated and meshed this root's document, so re-meshing it
-            // here cannot fail on anything the extract did not report first.
-            if attribution
-                .as_ref()
-                .is_none_or(|(at, _)| *at != root.as_path())
-            {
-                attribution = Some((root, part_attribution(root, &staged.names[0])?));
-            }
-            if let Some((_, part_of)) = &attribution {
-                isolate_part(&mut render_scene, part_of, focus.index);
-            }
-        }
         render_scenes.push(render_scene);
     }
 
@@ -1601,171 +1539,6 @@ fn travel_track(
     })
 }
 
-/// `L4008` for a part request that cannot be served, in the override family's wording: what was
-/// asked, why it does not apply, and the spelling that does.
-fn refuse_part(message: String, help: String) -> Vec<Diagnostic> {
-    vec![Diagnostic::new(code::SCENE_OVERRIDE_INVALID, message).with_help(help)]
-}
-
-/// The part flags' shape, checked before anything is read from disk: `isolate` modifies `part`, and a
-/// part belongs to one model.
-fn check_part_flags(request: &ModelSheetRequest) -> Result<(), Vec<Diagnostic>> {
-    match request.part {
-        None if request.isolate => Err(refuse_part(
-            "`--isolate` needs `--part`: there is no part to isolate".to_string(),
-            "name the part too, e.g. `--part head --isolate`; `check-scene <model>.sculpt.yaml \
-             --bounds` lists a sculpt's parts"
-                .to_string(),
-        )),
-        Some(name) if request.models.len() > 1 => Err(refuse_part(
-            format!(
-                "`--part {name}` frames one model's part, and {} models were given",
-                request.models.len()
-            ),
-            "frame the part on its own sheet (`render --model <one>.sculpt.yaml --part <name>`)"
-                .to_string(),
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// The part a `--part` sheet frames: its index in the document and its meshed bounds.
-struct Focus {
-    index: u32,
-    bounds: ([f32; 3], [f32; 3]),
-}
-
-/// Resolves `name` against the model's meshed parts — a sculpt's, the one kind whose parts are named
-/// surfaces of one mesh.
-fn resolve_part(model: &LoadedModel, name: &str) -> Result<Focus, Vec<Diagnostic>> {
-    let LoadedExtra::Sculpt(sculpt) = &model.extra else {
-        return Err(refuse_part(
-            format!(
-                "`--part {name}` frames a named part of a sculpt, but `{}` is a `kind: {}` model",
-                model.bounds.file_name,
-                model.bounds.kind.document_kind()
-            ),
-            "`--part` addresses a `kind: sculpt` document's `parts:` by name; render this model \
-             without it"
-                .to_string(),
-        ));
-    };
-    let parts = &sculpt.mesh.stats.parts;
-    let Some(index) = parts.iter().position(|part| part.name == name) else {
-        let listed = parts
-            .iter()
-            .map(|part| format!("`{}`", part.name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let help = match ludion_core::suggest::nearest(name, parts.iter().map(|p| p.name.as_str()))
-        {
-            Some(nearest) => {
-                format!("nearest match is `{nearest}`; the sculpt's parts are {listed}")
-            }
-            None if parts.is_empty() => "the sculpt has no parts yet".to_string(),
-            None => format!("the sculpt's parts are {listed}"),
-        };
-        return Err(refuse_part(
-            format!(
-                "`--part {name}` names no part of `{}`",
-                model.bounds.file_name
-            ),
-            help,
-        ));
-    };
-    let Some(bounds) = parts[index].bounds else {
-        return Err(refuse_part(
-            format!(
-                "`--part {name}` has nothing to frame: the part contributes no surface to the mesh \
-                 of `{}`",
-                model.bounds.file_name
-            ),
-            "`check-scene` reports why (`L1158`: hidden inside another part, carved away, or \
-             thinner than two grid cells); frame a part that shows, or fix this one first"
-                .to_string(),
-        ));
-    };
-    Ok(Focus {
-        index: index as u32,
-        bounds,
-    })
-}
-
-/// Re-meshes a single sculpt under the request's `--set` overrides, so its framing (bounds and part
-/// boxes) follows the surface the cells will show: a sculpt override can move geometry, which a
-/// palette override never does. The document itself stays as authored — [`stage`] applies the same
-/// overrides on the way to disk — and a sweep frames on this base, so its cells share one camera.
-fn remesh_overridden_sculpt(
-    request: &ModelSheetRequest,
-    loaded: &mut [LoadedModel],
-) -> Result<(), Vec<Diagnostic>> {
-    let [model] = loaded else {
-        return Ok(());
-    };
-    let LoadedExtra::Sculpt(sculpt) = &mut model.extra else {
-        return Ok(());
-    };
-    if request.set.is_empty() {
-        return Ok(());
-    }
-    let mut doc = sculpt.doc.clone();
-    ludion_scene::apply_sculpt_overrides(&mut doc, request.set)?;
-    sculpt.mesh =
-        ludion_sculpt::mesh_with(&doc, &sculpt.sources).map_err(|diagnostic| vec![diagnostic])?;
-    (model.bounds.min, model.bounds.max) = sculpt_aabb(&sculpt.mesh);
-    Ok(())
-}
-
-/// The per-vertex part attribution of the sculpt staged at `root`/`file_name` — the document one
-/// cell's extract just meshed, so the attribution indexes exactly that cell's vertices.
-fn part_attribution(root: &Path, file_name: &str) -> Result<Vec<Option<u32>>, Vec<Diagnostic>> {
-    let path = root.join(file_name);
-    let source = std::fs::read_to_string(&path).map_err(|error| {
-        vec![
-            Diagnostic::new(
-                code::MODEL_SHEET_INPUT,
-                format!("could not re-read sculpt `{}`: {error}", path.display()),
-            )
-            .with_help("the sheet reads the model twice; check it was not moved mid-render"),
-        ]
-    })?;
-    let doc = ludion_scene::check_sculpt(&source)?;
-    let sources = crate::sculpt_mesh::read_sculpt_sources(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
-        file_name,
-        &doc,
-    )?;
-    let mesh = ludion_sculpt::mesh_with(&doc, &sources).map_err(|diagnostic| vec![diagnostic])?;
-    Ok(mesh.part_of)
-}
-
-/// Mixed into an isolated mesh's hash so it never shares a renderer cache key with the whole model.
-const ISOLATE_HASH_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
-
-/// Keeps only the triangles of `part` in the cell's model mesh: a triangle stays when any of its
-/// vertices is attributed to the part. A sheet scene's only mesh asset is its model (the ground is a
-/// primitive), so every entry is filtered.
-fn isolate_part(scene: &mut RenderScene, part_of: &[Option<u32>], part: u32) {
-    for mesh in &mut scene.mesh_assets {
-        debug_assert_eq!(mesh.positions.len(), 3 * part_of.len());
-        let indices: Vec<u32> = mesh
-            .indices
-            .chunks_exact(3)
-            .filter(|triangle| {
-                triangle
-                    .iter()
-                    .any(|&v| part_of.get(v as usize).copied().flatten() == Some(part))
-            })
-            .flatten()
-            .copied()
-            .collect();
-        let mut isolated = MeshData::clone(mesh);
-        isolated.indices = indices;
-        isolated.hash = mesh.hash ^ ISOLATE_HASH_SALT.wrapping_mul(u64::from(part) + 1);
-        *mesh = Arc::new(isolated);
-    }
-}
-
 /// A character or a prefab renders alone: its mesh, parts and clips resolve relative to its own
 /// file, and a lineup stages every model into a numbered slot of its own.
 fn check_alone(loaded: &[LoadedModel]) -> Result<(), Vec<Diagnostic>> {
@@ -1930,8 +1703,8 @@ fn lineup_captions(
         .collect()
 }
 
-/// A model's caption text: its file name with the extension and the `.voxel`/`.mesh`/`.assembly`/
-/// `.sculpt` tag stripped, matching how `render --model` names its default output.
+/// A model's caption text: its file name with the extension and the `.voxel`/`.mesh`/`.assembly`
+/// tag stripped, matching how `render --model` names its default output.
 fn model_stem(file_name: &str) -> String {
     let stem = Path::new(file_name)
         .file_stem()
@@ -1940,7 +1713,6 @@ fn model_stem(file_name: &str) -> String {
     stem.strip_suffix(".voxel")
         .or_else(|| stem.strip_suffix(".mesh"))
         .or_else(|| stem.strip_suffix(".assembly"))
-        .or_else(|| stem.strip_suffix(".sculpt"))
         .unwrap_or(stem)
         .to_string()
 }
@@ -2120,28 +1892,12 @@ enum ModelKind {
     /// A `*.assembly.yaml` multi-part voxel assembly, referenced by a `Mesh.shape: { assembly: … }`
     /// — rendered at its rest pose.
     Assembly,
-    /// A `*.sculpt.yaml` implicit-surface model, referenced by a `Mesh.shape: { sculpt: … }`.
-    Sculpt,
     /// A skinned `*.assembly.yaml` (a mesh with bound clips), referenced by a
     /// `Mesh.shape: { assembly: … }`.
     Character,
     /// A `*.prefab.yaml` part tree, placed by an instance entry (`prefab: …`). Carries the name of
     /// its root part, the one a clip's `Animation` sits on.
     Prefab(String),
-}
-
-impl ModelKind {
-    /// The document's `kind:` value.
-    fn document_kind(&self) -> &'static str {
-        match self {
-            ModelKind::Voxel => "voxel",
-            ModelKind::Mesh => "mesh",
-            ModelKind::Assembly => "assembly",
-            ModelKind::Sculpt => "sculpt",
-            ModelKind::Character => "assembly",
-            ModelKind::Prefab(_) => "prefab",
-        }
-    }
 }
 
 /// The model's kind, model-space AABB, and file name (used both to frame the rig and to reference the
@@ -2163,25 +1919,14 @@ struct ModelBounds {
 
 /// The parsed document behind a [`LoadedModel`], when its kind needs one for later work: a voxel
 /// document for palette overrides, an assembly document for the part files a lineup must stage
-/// alongside it, or a sculpt with its mesh for overrides and part framing. A mesh document needs
+/// alongside it. A mesh document needs
 /// none — its vertex data is self-contained.
 enum LoadedExtra {
     Voxel(VoxelDocument),
     Mesh,
     Assembly(AssemblyDocument),
-    Sculpt(Box<LoadedSculpt>),
     Character(CharacterData),
     Prefab(PrefabClipData),
-}
-
-/// A sculpt document and what it meshes to — under the request's `--set` once
-/// [`remesh_overridden_sculpt`] has run, while `doc` stays as authored.
-struct LoadedSculpt {
-    doc: SculptDocument,
-    mesh: SculptMesh,
-    /// The voxel documents its `shape: voxel` parts read, resolved once at load: an override
-    /// re-meshes the same sources, and staging copies exactly the files they name.
-    sources: SculptSources,
 }
 
 /// A loaded model document: its bounds, plus the parsed document when its kind needs one — palette
@@ -2212,19 +1957,21 @@ fn load_models(models: &[&Path]) -> Result<Vec<LoadedModel>, Vec<Diagnostic>> {
 
 /// Reads the document at `model`, dispatches on its `kind:`, validates it, and computes its bounds.
 fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
-    let source =
-        std::fs::read_to_string(model).map_err(|error| {
-            vec![
+    let source = std::fs::read_to_string(model).map_err(|error| {
+        vec![
             Diagnostic::new(
                 code::MODEL_SHEET_INPUT,
-                format!("could not read model document `{}`: {error}", model.display()),
+                format!(
+                    "could not read model document `{}`: {error}",
+                    model.display()
+                ),
             )
             .with_help(
-                "pass a readable `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, `.sculpt.yaml`, \
+                "pass a readable `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, \
                  or `.prefab.yaml` model document (check the path and permissions)",
             ),
         ]
-        })?;
+    })?;
 
     let file_name = model
         .file_name()
@@ -2239,7 +1986,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                     ),
                 )
                 .with_help(
-                    "pass a `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, `.sculpt.yaml`, or \
+                    "pass a `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, or \
                      `.prefab.yaml` model document",
                 ),
             ]
@@ -2323,33 +2070,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                 extra: LoadedExtra::Assembly(doc),
             })
         }
-        // Meshed here, before the GPU, because a sculpt's bounds exist only as its mesh; `extract`
-        // meshes it again from the cell's project root, the harness's established double-parse.
-        Some("sculpt") => {
-            let doc = ludion_scene::check_sculpt(&source)?;
-            let sources = crate::sculpt_mesh::read_sculpt_sources(
-                ludion_assets::AssetRoot::local_document_unconfined(
-                    model.parent().unwrap_or_else(|| Path::new(".")),
-                ),
-                &file_name,
-                &doc,
-            )?;
-            let mesh =
-                ludion_sculpt::mesh_with(&doc, &sources).map_err(|diagnostic| vec![diagnostic])?;
-            let (min, max) = sculpt_aabb(&mesh);
-            Ok(LoadedModel {
-                bounds: ModelBounds {
-                    kind: ModelKind::Sculpt,
-                    min,
-                    max,
-                    file_name,
-                    // The mesher already works in world units.
-                    scale: 1.0,
-                    emissive_texture: false,
-                },
-                extra: LoadedExtra::Sculpt(Box::new(LoadedSculpt { doc, mesh, sources })),
-            })
-        }
+        Some("sculpt") => Err(ludion_scene::sculpt_kind_removed()),
         // The retired `kind: character`: `check_assembly` reports `L1246` with the one-line fix.
         Some("character") => Err(ludion_scene::check_assembly(&source)
             .err()
@@ -2390,13 +2111,13 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                 code::MODEL_SHEET_INPUT,
                 format!(
                     "model document `{}` has kind `{other}`, but the model view harness renders \
-                     only `voxel`, `mesh`, `assembly`, `sculpt`, or `prefab` documents",
+                     only `voxel`, `mesh`, `assembly`, or `prefab` documents",
                     model.display()
                 ),
             )
             .with_help(
                 "point `render --model` at a `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, \
-                 `.sculpt.yaml`, or `.prefab.yaml` document",
+                 or `.prefab.yaml` document",
             ),
         ]),
         None => Err(vec![
@@ -2404,13 +2125,13 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                 code::MODEL_SHEET_INPUT,
                 format!(
                     "model document `{}` has no `kind:` key; the model view harness needs a \
-                     `voxel`, `mesh`, `assembly`, `sculpt`, or `prefab` document (a \
+                     `voxel`, `mesh`, `assembly`, or `prefab` document (a \
                      scene has no `kind:` and cannot be rendered as a model)",
                     model.display()
                 ),
             )
             .with_help(
-                "add `kind: voxel`, `kind: mesh`, `kind: assembly`, `kind: sculpt`, `kind: \
+                "add `kind: voxel`, `kind: mesh`, `kind: assembly`, `kind: \
                  character`, or `kind: prefab`, or render a scene with `render --scene`",
             ),
         ]),
@@ -2605,7 +2326,7 @@ fn clip_names<'a>(
                 "{what} cannot pose this model: only an assembly, a character or a prefab has \
                  parts or bones to pose and clips to name them from"
             ),
-            "a `.voxel.yaml`/`.mesh.yaml`/`.sculpt.yaml` model is one rigid piece — render it \
+            "a `.voxel.yaml`/`.mesh.yaml` model is one rigid piece — render it \
              without `--clip`/`--crossfade`, or point `--model` at the assembly, character or \
              prefab that animates it",
         )),
@@ -3723,13 +3444,12 @@ fn stage(
     let mut base = match &one.extra {
         LoadedExtra::Voxel(doc) => Overridden::Voxel(doc.clone()),
         LoadedExtra::Assembly(doc) => Overridden::Assembly(doc.clone(), request.models[0]),
-        LoadedExtra::Sculpt(sculpt) => Overridden::Sculpt(sculpt.doc.clone(), request.models[0]),
         LoadedExtra::Mesh => {
             return Err(vec![
                 Diagnostic::new(
                     code::SCENE_OVERRIDE_INVALID,
                     "`--set`/`--sweep` cannot override this model: only a voxel or assembly \
-                     document has a palette, and a sculpt its numeric fields"
+                     document has a palette"
                         .to_string(),
                 )
                 .with_help(
@@ -3821,13 +3541,11 @@ fn stage(
 enum Overridden<'a> {
     Voxel(VoxelDocument),
     Assembly(AssemblyDocument, &'a Path),
-    Sculpt(SculptDocument, &'a Path),
 }
 
 impl Overridden<'_> {
     /// Writes the request's overrides into this document — the one palette a voxel or assembly
-    /// owns (in an assembly's case the one every part it places resolves its glyphs against), or any
-    /// numeric field of a sculpt.
+    /// owns (in an assembly's case the one every part it places resolves its glyphs against).
     fn apply(
         &mut self,
         overrides: &[SceneOverride],
@@ -3837,12 +3555,11 @@ impl Overridden<'_> {
             Self::Assembly(doc, _) => {
                 ludion_scene::apply_assembly_palette_overrides(doc, overrides)
             }
-            Self::Sculpt(doc, _) => ludion_scene::apply_sculpt_overrides(doc, overrides),
         }
     }
 
     /// Writes one cell's project root: the mutated document under its original file name, plus the
-    /// dependency tree an assembly or sculpt reads relative to itself. A dependency path that
+    /// dependency tree an assembly reads relative to itself. A dependency path that
     /// climbs out of the model's directory is re-rooted inside `root` and the emitted document
     /// names the staged path.
     fn write(&self, root: &Path, file_name: &str) -> Result<(), Vec<Diagnostic>> {
@@ -3851,11 +3568,6 @@ impl Overridden<'_> {
             Self::Assembly(doc, source) => {
                 let staged = stage_assembly_dependencies(source, doc, root)?;
                 let text = ludion_scene::emit_assembly(staged.as_ref().unwrap_or(doc));
-                write_staged(root, file_name, &text)
-            }
-            Self::Sculpt(doc, source) => {
-                let staged = stage_sculpt_dependencies(source, doc, root)?;
-                let text = ludion_scene::emit_sculpt(staged.as_ref().unwrap_or(doc));
                 write_staged(root, file_name, &text)
             }
         }
@@ -3883,8 +3595,6 @@ fn stage_lineup(sources: &[&Path], loaded: &[LoadedModel]) -> Result<Staged, Vec
         let rewritten = match &model.extra {
             LoadedExtra::Assembly(doc) => stage_assembly_dependencies(source, doc, &slot)?
                 .map(|doc| ludion_scene::emit_assembly(&doc)),
-            LoadedExtra::Sculpt(sculpt) => stage_sculpt_dependencies(source, &sculpt.doc, &slot)?
-                .map(|doc| ludion_scene::emit_sculpt(&doc)),
             // `check_alone` refuses a character or a prefab in a lineup before anything is staged.
             LoadedExtra::Voxel(_)
             | LoadedExtra::Mesh
@@ -3938,30 +3648,6 @@ fn stage_assembly_dependencies(
     }
     for clip in &mut staged.clips {
         clip.file = staged_key(&keys, &clip.file);
-    }
-    Ok(Some(staged))
-}
-
-/// [`stage_assembly_dependencies`] for a sculpt: the voxel models and the meshes its parts name. A
-/// mesh document's own texture maps are not among them — the mesher reads its triangles only.
-fn stage_sculpt_dependencies(
-    source: &Path,
-    doc: &SculptDocument,
-    slot: &Path,
-) -> Result<Option<SculptDocument>, Vec<Diagnostic>> {
-    let mut files = ludion_sculpt::voxel_paths(doc);
-    files.extend(ludion_sculpt::mesh_paths(doc));
-    let keys = copy_dependencies(source, &files, slot, code::SCULPT_DOCUMENT_DATA)?;
-    if !keys_rewritten(&keys) {
-        return Ok(None);
-    }
-    let mut staged = doc.clone();
-    for part in &mut staged.parts {
-        if let ludion_scene::SculptShape::Voxel { path, .. }
-        | ludion_scene::SculptShape::Mesh { path, .. } = &mut part.shape
-        {
-            *path = staged_key(&keys, path);
-        }
     }
     Ok(Some(staged))
 }
@@ -4252,11 +3938,6 @@ fn mesh_aabb(doc: &MeshDocument) -> ([f32; 3], [f32; 3]) {
     )
 }
 
-/// [`mesh_aabb`] over the positions a sculpt meshed to.
-fn sculpt_aabb(mesh: &SculptMesh) -> ([f32; 3], [f32; 3]) {
-    points_aabb(mesh.positions.chunks_exact(3).map(|v| [v[0], v[1], v[2]]))
-}
-
 /// The min/max box of `points`, or the origin when there are none.
 fn points_aabb(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
     let mut min = [f32::INFINITY; 3];
@@ -4297,26 +3978,6 @@ impl NormalizeRig {
     }
 }
 
-/// The box a part sheet frames: the part's meshed bounds with every axis shorter than
-/// [`MIN_PART_FRACTION`] of the model's largest extent grown about its center to that length. A
-/// thin or tiny part (an eye's shell) would otherwise set a unit sphere so small that the whole
-/// sheet is a few pixels of surface seen from a camera pressed against it.
-fn framed_part_box(model: &ModelBounds, part: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
-    let largest = (0..3)
-        .map(|axis| model.max[axis] - model.min[axis])
-        .fold(0.0f32, f32::max);
-    let shortest = largest * MIN_PART_FRACTION;
-    let (mut min, mut max) = part;
-    for axis in 0..3 {
-        if max[axis] - min[axis] < shortest {
-            let center = 0.5 * (min[axis] + max[axis]);
-            min[axis] = center - 0.5 * shortest;
-            max[axis] = center + 0.5 * shortest;
-        }
-    }
-    (min, max)
-}
-
 /// Half a box's diagonal — its bounding-sphere radius — clamped to [`MIN_RADIUS`] so a degenerate
 /// box still frames.
 fn bounding_radius(min: [f32; 3], max: [f32; 3]) -> f32 {
@@ -4352,10 +4013,6 @@ pub(crate) struct Subject {
     world_height: f32,
     /// That height after normalization — what actually lands in the cell.
     normalized_height: f32,
-    /// The whole model's box in normalized sheet space when the camera frames something inside it
-    /// (a part), so [`camera_distance`](Self::camera_distance) can keep the camera out of the model.
-    /// `None` when the framed subject is the whole of every model.
-    enclosure: Option<([f32; 3], [f32; 3])>,
 }
 
 impl Subject {
@@ -4379,61 +4036,7 @@ impl Subject {
             target: rig.target,
             world_height: height * world_scale,
             normalized_height: height * rig.scale,
-            enclosure: None,
         }
-    }
-
-    /// One model framed on a box inside it — a sculpt part's meshed bounds, grown by
-    /// [`framed_part_box`]. The box is fitted to the unit sphere and centered on the camera target
-    /// exactly as [`single`](Self::single) fits a whole model, but the model keeps its own floor on
-    /// the ground plane, so the rest of it stands where it always does around the part. That rest can
-    /// surround the camera's fit position, so the model's box is kept as the
-    /// [`enclosure`](Self::enclosure) every view's camera must stay outside.
-    fn part(bounds: &ModelBounds, part: ([f32; 3], [f32; 3])) -> Subject {
-        let (min, max) = framed_part_box(bounds, part);
-        let k = 1.0 / bounding_radius(min, max);
-        let floor = bounds.min[1];
-        let height = max[1] - min[1];
-        let translation = [
-            -(min[0] + max[0]) * 0.5 * k,
-            -floor * k,
-            -(min[2] + max[2]) * 0.5 * k,
-        ];
-        let seat = |p: [f32; 3]| [0, 1, 2].map(|axis| p[axis] * k + translation[axis]);
-        Subject {
-            placements: vec![Placement {
-                translation,
-                scale: k,
-                yaw_degrees: 0.0,
-                base: Vec3::ZERO,
-            }],
-            target: Vec3::new(0.0, k * ((min[1] + max[1]) * 0.5 - floor), 0.0),
-            world_height: height * bounds.scale,
-            normalized_height: height * k,
-            enclosure: Some((seat(bounds.min), seat(bounds.max))),
-        }
-    }
-
-    /// The camera's distance from [`target`](Self::target) in `view`: the unit-sphere
-    /// [`fit_distance`], raised when the subject has an [`enclosure`](Self::enclosure) until the
-    /// camera is outside it. The view ray from the target leaves the box through the first face it
-    /// crosses; the camera stops [`CAMERA_CLEARANCE`] beyond that face (perpendicular to it). With no
-    /// enclosure this is exactly `fit_distance`, which keeps every whole-model sheet unchanged.
-    fn camera_distance(&self, view: ModelView, cell_w: u32, cell_h: u32) -> f32 {
-        let fit = fit_distance(cell_w, cell_h);
-        let Some((min, max)) = self.enclosure else {
-            return fit;
-        };
-        let (direction, _) = view.direction_and_up();
-        let exit = (0..3)
-            .filter(|&axis| direction[axis].abs() > f32::EPSILON)
-            .map(|axis| {
-                let step = direction[axis];
-                let face = if step > 0.0 { max[axis] } else { min[axis] };
-                ((face - self.target[axis]) / step).max(0.0) + CAMERA_CLEARANCE / step.abs()
-            })
-            .fold(f32::INFINITY, f32::min);
-        fit.max(exit)
     }
 
     /// A row of models standing side by side on one ground plane, the union of their **scaled** AABBs
@@ -4507,7 +4110,6 @@ impl Subject {
             target: Vec3::new(0.0, k * height * 0.5, 0.0),
             world_height: height,
             normalized_height: height * k,
-            enclosure: None,
         }
     }
 
@@ -4562,7 +4164,6 @@ impl Subject {
             target: Vec3::new(0.0, k * height * 0.5, 0.0),
             world_height: height,
             normalized_height: height * k,
-            enclosure: None,
         }
     }
 }
@@ -4605,7 +4206,7 @@ pub(crate) struct ViewRig {
 impl ViewRig {
     pub(crate) fn compute(view: ModelView, subject: &Subject, cell_w: u32, cell_h: u32) -> ViewRig {
         let target = subject.target;
-        let distance = subject.camera_distance(view, cell_w, cell_h);
+        let distance = fit_distance(cell_w, cell_h);
         let (direction, up) = view.direction_and_up();
         let position = target + direction * distance;
 
@@ -4772,7 +4373,6 @@ fn synthesize_scene(
             ModelKind::Voxel => MeshSource::Voxel(name.clone()),
             ModelKind::Mesh => MeshSource::Asset(name.clone()),
             ModelKind::Assembly | ModelKind::Character => MeshSource::Assembly(name.clone()),
-            ModelKind::Sculpt => MeshSource::Sculpt(name.clone()),
             ModelKind::Prefab(root_part) => {
                 entities.push(prefab_instance_entity(
                     index,
@@ -6311,10 +5911,11 @@ entities:
             std::fs::write(&path, format!("format: 1\nkind: {}\n", entry.name)).unwrap();
             let refused = match load_model(&path) {
                 Ok(_) => false,
-                // The retired `character` kind is refused with its own `L1246` instead.
+                // A retired kind is refused with its own code instead.
                 Err(diagnostics) => diagnostics.iter().any(|d| {
                     d.message.contains(&format!("has kind `{}`", entry.name))
                         || d.code == ludion_core::codes::code::CHARACTER_MERGED
+                        || d.code == ludion_core::codes::code::SCULPT_REMOVED
                 }),
             };
             assert_eq!(
@@ -6906,7 +6507,6 @@ entities:
         assert_eq!(model_stem("house-c.voxel.yaml"), "house-c");
         assert_eq!(model_stem("rock.mesh.yaml"), "rock");
         assert_eq!(model_stem("figure.assembly.yaml"), "figure");
-        assert_eq!(model_stem("idol.sculpt.yaml"), "idol");
         assert_eq!(model_stem("plain.yaml"), "plain");
     }
 
@@ -6949,111 +6549,6 @@ entities:
             (captions[1].offset[0], captions[1].size),
         );
         assert!(captions[0].size >= CAPTION_MIN_SIZE);
-    }
-
-    /// The committed idol sculpt, shared with `ludion-sculpt`'s conformance test.
-    fn idol_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../ludion-sculpt/tests/fixtures/idol.sculpt.yaml")
-    }
-
-    /// A sculpt loads as `ModelKind::Sculpt`, bounded by the positions it meshes to — bottom-centered
-    /// world units, so the floor is `y = 0` and no declared scale applies.
-    #[test]
-    fn a_sculpt_loads_with_bounds_from_its_mesh() {
-        let loaded = load_model(&idol_path()).unwrap_or_else(|d| panic!("{d:#?}"));
-        assert!(matches!(loaded.bounds.kind, ModelKind::Sculpt));
-        let LoadedExtra::Sculpt(sculpt) = &loaded.extra else {
-            panic!("a sculpt loads its document and mesh");
-        };
-        assert_eq!(
-            (loaded.bounds.min, loaded.bounds.max),
-            sculpt_aabb(&sculpt.mesh)
-        );
-        assert_eq!(loaded.bounds.min[1], 0.0);
-        assert!(
-            loaded.bounds.max[1] > 1.0,
-            "the idol stands over a unit tall"
-        );
-        assert_eq!(loaded.bounds.scale, 1.0);
-        assert_eq!(model_stem(&loaded.bounds.file_name), "idol");
-    }
-
-    /// A part sheet fits the part's box to the unit sphere around the camera target, while the
-    /// model's own floor stays on the ground plane.
-    #[test]
-    fn a_part_subject_frames_the_part_on_the_models_floor() {
-        let loaded = load_model(&idol_path()).unwrap_or_else(|d| panic!("{d:#?}"));
-        let focus = resolve_part(&loaded, "head").unwrap_or_else(|d| panic!("{d:#?}"));
-        let (min, max) = framed_part_box(&loaded.bounds, focus.bounds);
-        let subject = Subject::part(&loaded.bounds, focus.bounds);
-        let placement = &subject.placements[0];
-        let k = placement.scale;
-        assert!((k - 1.0 / bounding_radius(min, max)).abs() < 1e-6);
-        let seat = |p: [f32; 3]| {
-            Vec3::new(
-                p[0] * k + placement.translation[0],
-                p[1] * k + placement.translation[1],
-                p[2] * k + placement.translation[2],
-            )
-        };
-        assert!(
-            seat(loaded.bounds.min).y.abs() < 1e-5,
-            "the floor stays at y = 0"
-        );
-        let center = (seat(min) + seat(max)) * 0.5;
-        assert!(
-            (center - subject.target).length() < 1e-4,
-            "{center} vs {}",
-            subject.target
-        );
-    }
-
-    /// A sliver of a part on a large body still frames: its box grows to the minimum on every axis
-    /// about its own center, and every view's camera stops outside the whole model's box.
-    #[test]
-    fn a_tiny_part_frames_a_padded_box_from_outside_the_model() {
-        let body = ModelBounds {
-            kind: ModelKind::Sculpt,
-            min: [-2.0, 0.0, -1.5],
-            max: [2.0, 4.0, 1.5],
-            file_name: "body.sculpt.yaml".to_string(),
-            scale: 1.0,
-            emissive_texture: false,
-        };
-        // An eye's meshed shell on the body's front face: 0.16 x 0.03 x 0.007 units.
-        let eye = ([0.2, 3.0, -1.5], [0.36, 3.03, -1.493]);
-
-        let (min, max) = framed_part_box(&body, eye);
-        let shortest = MIN_PART_FRACTION * 4.0;
-        for axis in 0..3 {
-            assert!(
-                max[axis] - min[axis] >= shortest - 1e-5,
-                "axis {axis}: {min:?}..{max:?}"
-            );
-            let centered = (min[axis] + max[axis]) - (eye.0[axis] + eye.1[axis]);
-            assert!(centered.abs() < 1e-5, "axis {axis} moved off the part");
-        }
-
-        let subject = Subject::part(&body, eye);
-        let (lo, hi) = subject
-            .enclosure
-            .expect("a part subject keeps its model's box");
-        for view in ModelView::ALL {
-            let (direction, _) = view.direction_and_up();
-            let camera = subject.target + direction * subject.camera_distance(view, 320, 240);
-            assert!(
-                (0..3).any(|axis| camera[axis] < lo[axis] || camera[axis] > hi[axis]),
-                "{} camera {camera} is inside the model {lo:?}..{hi:?}",
-                view.name()
-            );
-        }
-        // A whole-model subject keeps the plain fit.
-        let whole = Subject::single(&body);
-        assert_eq!(
-            whole.camera_distance(ModelView::Front, 320, 240),
-            fit_distance(320, 240)
-        );
     }
 
     /// The voxel AABB is bottom-center, 1 voxel = 1 unit (matches the mesher convention).

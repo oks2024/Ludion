@@ -43,7 +43,7 @@ hash, the `frame` LFR1 format) is `ludion devdocs ludion-protocol`; the WS host 
 ## Rules
 
 - **`ludion-engine` depends on `ludion-protocol` but never on `ludion-server`.** The Cargo.toml
-  dependency list — core, ecs, scene, assets, sculpt, sim, renderer, protocol, crossbeam-channel — is
+  dependency list — core, ecs, scene, assets, sim, renderer, protocol, crossbeam-channel — is
   the gate: no tokio, no tungstenite. The server plugs into the engine, not the reverse.
 - **`dispatch.rs` contains no logic, only routing**, and there is **no wildcard arm** — the exhaustive
   match IS the parity gate, so a command without a handler is a compile error. When a handler grows,

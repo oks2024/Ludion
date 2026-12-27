@@ -1127,8 +1127,6 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
         ik: &ik,
         root_motion: request.root_motion,
         hold: request.hold,
-        part: None,
-        isolate: false,
         channel: request.channel,
     });
 
@@ -1276,7 +1274,7 @@ fn join_owners(owners: &[String]) -> String {
 }
 
 /// The default `--out` for model and sprite mode: `<name>.sheet.png` in the current directory, where
-/// `<name>` is the document's file stem with a trailing `.voxel`/`.mesh`/`.assembly`/`.sculpt`/
+/// `<name>` is the document's file stem with a trailing `.voxel`/`.mesh`/`.assembly`/
 /// `.prefab`/`.sprite` suffix stripped (`lantern.voxel.yaml` -> `lantern.sheet.png`, `ship.sprite.yaml` ->
 /// `ship.sheet.png`). Atlas mode has its own name ([`default_atlas_out`]) because a sprite document
 /// and the atlas it is packed into routinely share a stem, and one silently overwriting the other's
@@ -1300,7 +1298,6 @@ fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
         .strip_suffix(".voxel")
         .or_else(|| stem.strip_suffix(".mesh"))
         .or_else(|| stem.strip_suffix(".assembly"))
-        .or_else(|| stem.strip_suffix(".sculpt"))
         .or_else(|| stem.strip_suffix(".prefab"))
         .or_else(|| stem.strip_suffix(".sprite"))
         .unwrap_or(&stem);

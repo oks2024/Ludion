@@ -111,7 +111,6 @@ impl Part {
         let source = match &self.asset {
             None => self.placed.source,
             Some((MeshKind::Voxel, path, _)) => PlacedMeshSource::Voxel(path),
-            Some((MeshKind::Sculpt, path, _)) => PlacedMeshSource::Sculpt(path),
             Some((_, path, _)) => PlacedMeshSource::Asset(path),
         };
         PlacedMesh {
@@ -668,7 +667,6 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
             PlacedMeshSource::Primitive(_) => None,
             PlacedMeshSource::Asset(rel) => Some((MeshKind::Asset, rel)),
             PlacedMeshSource::Voxel(rel) => Some((MeshKind::Voxel, rel)),
-            PlacedMeshSource::Sculpt(rel) => Some((MeshKind::Sculpt, rel)),
             _ => return Class::Loose(None),
         };
         let (asset, shape) = match kind {

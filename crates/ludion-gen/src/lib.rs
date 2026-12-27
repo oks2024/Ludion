@@ -16,7 +16,7 @@
 //!
 //! **This is a host-side crate with no determinism denylist.** It reads a wall clock (a run id is a
 //! UTC timestamp), it may use std collections, and nothing it produces enters a `WorldHash` — the
-//! sim-side rules that bind `ludion-sculpt` and `ludion-scene` would be meaningless here. What it
+//! sim-side rules that bind `ludion-scene` and the sim crates would be meaningless here. What it
 //! writes into the project instead goes through the canonical writers those crates own.
 //!
 //! # The failure taxonomy

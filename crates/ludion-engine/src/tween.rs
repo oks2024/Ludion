@@ -8,8 +8,7 @@ use ludion_core::time::TickRate;
 use ludion_ecs::{World, is_presentation};
 
 use crate::components::{
-    Mesh, MeshSource, PlaybackClock, Sprite, Transform, Tween, TweenField, TweenTrack, UiEase,
-    UiTweenRepeat,
+    Mesh, PlaybackClock, Sprite, Transform, Tween, TweenField, TweenTrack, UiEase, UiTweenRepeat,
 };
 use crate::diagnostics::Diagnostics;
 use crate::entity_list::EntityList;
@@ -238,23 +237,11 @@ pub(crate) fn report_inert_emissive(
     if latched {
         return;
     }
-    let sculpt = world
-        .get::<Mesh>(id)
-        .ok()
-        .flatten()
-        .is_some_and(|mesh| matches!(mesh.shape, MeshSource::Sculpt(_)));
-    let (cause, fix) = if sculpt {
-        (
-            "a sculpt always authors its material",
-            "drive the glow with `flash` toward an HDR `flash_color`",
-        )
-    } else {
-        (
-            "a palette or document sets `roughness`, `metallic`, `emissive` or `porosity`",
-            "drop those fields (or put the glow in the palette), or drive it with `flash` toward \
-             an HDR `flash_color`",
-        )
-    };
+    let (cause, fix) = (
+        "a palette or document sets `roughness`, `metallic`, `emissive` or `porosity`",
+        "drop those fields (or put the glow in the palette), or drive it with `flash` toward \
+         an HDR `flash_color`",
+    );
     degraded.push((
         key,
         Diagnostic::new(

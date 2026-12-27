@@ -183,7 +183,6 @@ mod scene_nav;
 mod scene_physics;
 mod scene_session;
 mod screen_effect;
-mod sculpt_mesh;
 mod secondary_view;
 pub mod sequences;
 mod settings;
@@ -505,7 +504,6 @@ pub use scene_check::{
 pub use scene_cover::scene_cover_config;
 pub use scene_nav::scene_nav_config;
 pub use screen_effect::scene_screen_effect_diagnostics;
-pub use sculpt_mesh::{SculptStats, read_sculpt_sources};
 pub use secondary_view::scene_render_view_diagnostics;
 pub use sequences::{SequenceEvents, SequencePreview};
 pub use settings::{

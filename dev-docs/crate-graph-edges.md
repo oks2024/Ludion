@@ -53,7 +53,7 @@ ludion-cover           → core  [xxhash-rust]
 ludion-ecs             → core  [erased-serde, schemars, serde, serde_json]
     dev: (none)  [schemars, serde, serde_json]
 ludion-engine          → ai, assets, camera, components, core, cover, ecs, font, nav, physics,
-      projectiles, protocol, renderer, scene, sculpt, sim, slots, spatial, sprite, terrain  [base64,
+      projectiles, protocol, renderer, scene, sim, slots, spatial, sprite, terrain  [base64,
       crossbeam-channel, schemars, serde, serde_json, toml, wgpu, xxhash-rust]
     dev: cook, testkit  [png, proptest]
 ludion-font            → assets(bake), core, scene  [harfrust(bake), skrifa(bake)]
@@ -79,8 +79,6 @@ ludion-renderer        → assets, core, font, render-graph  [bytemuck, naga, po
     dev: cook, shader-bindgen, terrain
 ludion-scene           → core, ecs  [ryu, saphyr-parser, schemars, serde, serde_json]
     dev: (none)  [proptest]
-ludion-sculpt          → core, scene
-    dev: assets
 ludion-server          → assets{watch}, core, engine, protocol  [crossbeam-channel, futures-util,
       lz4_flex, qoi, serde_json, socket2, tokio, tokio-tungstenite]
     dev: client, renderer, testkit  [png, schemars, serde, tungstenite]
@@ -120,8 +118,8 @@ assets/watch    ← ludion(wire), cli, server
 font/bake       ← cli
 
 no wgpu in the tree: ai, assets, audio, camera, client, components, cook, core, cover, ecs, font,
-      gen, import, mcp, mesh-edit, nav, physics, projectiles, protocol, scene, sculpt,
-      shader-bindgen, sim, slots, spatial, sprite, terrain, texgen
+      gen, import, mcp, mesh-edit, nav, physics, projectiles, protocol, scene, shader-bindgen, sim,
+      slots, spatial, sprite, terrain, texgen
 ```
 <!-- end generated -->
 

@@ -77,6 +77,7 @@ const FRESH: &str = "format: 1\nname: menu\nseed: 1\nentities:\n  - name: menu\n
 const BARE: &str = "format: 1\nname: menu\nseed: 1\nentities:\n  - name: menu\n";
 
 const RUN: &str = "save/suspend.json";
+const SLOT: &str = "save/checkpoints/one.json";
 
 /// `drift` of `None` never tells the builder.
 fn boot(dir: &Path, shape: Shape, drift: impl Into<Option<DiskDrift>>, scene: &str) -> Engine {
@@ -2404,4 +2405,175 @@ fn a_held_checkpoint_of_an_old_profile_leaves_the_live_one() {
     );
     assert_eq!(player::<PlayerWithoutTitle>(&mut engine).get().coins, 9);
     assert_eq!(backups(&dir).len(), 1);
+}
+
+const BEFORE_SCULPT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/before-sculpt-removal"
+);
+
+const CUBE: &str = "format: 1\nname: hub\nseed: 5\nentities:\n  - name: a\n    components:\n      \
+                    Mesh:\n        shape: cube\n";
+
+const SCULPTED: &str = "format: 1\nname: hub\nseed: 5\nentities:\n  - name: a\n    components:\n      \
+                        Mesh:\n        shape:\n          sculpt: ball.sculpt.yaml\n";
+
+const BALL: &str = "format: 1\nkind: sculpt\nresolution: 16\ntriangles: 600\npalette:\n  S:\n    \
+                    color:\n      - 0.5\n      - 0.5\n      - 0.5\n      - 1.0\nbones:\n  - name: \
+                    root\nparts:\n  - name: body\n    shape: sphere\n    radius: 0.5\n    material: S\n";
+
+/// A build of the built-in components alone, saving both runs and checkpoint files.
+fn saving(dir: &Path, scene: &str) -> Engine {
+    let mut engine = Engine::builder()
+        .project_root(dir)
+        .persist_profile()
+        .run_save()
+        .checkpoints(CheckpointConfig { max_slots: 1 })
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(scene).unwrap();
+    engine
+}
+
+/// Wrote the files under `BEFORE_SCULPT`, by the last engine that built sculpts. It refuses to
+/// overwrite them: a later engine's save would prove nothing about an older one's.
+#[test]
+#[ignore = "writes a committed fixture once"]
+fn write_save_fixtures() {
+    for (kind, scene) in [("plain", CUBE), ("sculpt", SCULPTED)] {
+        let dir = ScratchDir::new(&format!("before-sculpt-{kind}"));
+        std::fs::write(dir.join("ball.sculpt.yaml"), BALL).unwrap();
+        let mut engine = saving(&dir, scene);
+        engine.advance_live();
+        engine
+            .world_mut()
+            .resource_mut::<Checkpoints>()
+            .unwrap()
+            .persist_file("one", "one");
+        suspend(&mut engine);
+        for (name, from) in [("run", RUN), ("checkpoint", "save/checkpoints/one.json")] {
+            let to = Path::new(BEFORE_SCULPT).join(format!("{name}-{kind}.json"));
+            assert!(!to.exists(), "{} is never rewritten", to.display());
+            std::fs::create_dir_all(BEFORE_SCULPT).unwrap();
+            std::fs::copy(dir.join(from), to).unwrap();
+        }
+    }
+}
+
+/// The saves of `kind` under `BEFORE_SCULPT`, in a scratch save folder.
+fn older_saves(kind: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("after-sculpt-{kind}"));
+    std::fs::write(dir.join("ball.sculpt.yaml"), BALL).unwrap();
+    std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+    let fixture = |name: &str| Path::new(BEFORE_SCULPT).join(format!("{name}-{kind}.json"));
+    std::fs::copy(fixture("run"), dir.join(RUN)).unwrap();
+    std::fs::copy(fixture("checkpoint"), dir.join(SLOT)).unwrap();
+    dir
+}
+
+fn load_slot(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .load_file("one");
+    engine.advance_live();
+}
+
+/// The component schema differs from the older saves', so each loads through the migration.
+#[test]
+fn a_save_of_before_the_sculpt_removal_without_one_loads() {
+    let dir = older_saves("plain");
+    let stamp = |dir: &Path| {
+        let file: Value = serde_json::from_slice(&bytes(dir)).unwrap();
+        file["build"]["game_schema"].clone()
+    };
+    let older = stamp(&dir);
+    assert_eq!(older, json!("6eef6a40a792b377"));
+    let mut engine = saving(&dir, BARE);
+    resumes(&mut engine);
+    suspend(&mut engine);
+    assert_ne!(stamp(&dir), older, "another build wrote the older one");
+
+    let mut engine = saving(&dir, BARE);
+    load_slot(&mut engine);
+    assert_eq!(checkpoints(&engine).disk_error(), None);
+    assert_eq!(
+        snapshot_of(&mut engine)["entities"][0]["components"]["Name"],
+        "a"
+    );
+}
+
+const REMOVED: &str =
+    "`Mesh.shape: { sculpt: … }` was removed: the engine no longer builds sculpts";
+
+#[test]
+fn a_suspended_run_naming_a_sculpt_is_refused_and_kept() {
+    let dir = older_saves("sculpt");
+    let before = bytes(&dir);
+    let mut engine = saving(&dir, BARE);
+    let outcome = resume(&mut engine);
+    let (kind, reason) = refused(&outcome);
+    assert_eq!(kind, RefusalKind::OtherBuild);
+    assert!(reason.contains(REMOVED), "{reason}");
+    assert_eq!(bytes(&dir), before);
+    assert!(backups(&dir).is_empty());
+
+    suspend(&mut engine);
+    assert_eq!(backups(&dir), [before]);
+}
+
+#[test]
+fn a_checkpoint_file_naming_a_sculpt_is_refused_and_kept() {
+    let dir = older_saves("sculpt");
+    let before = std::fs::read(dir.join(SLOT)).unwrap();
+    let mut engine = saving(&dir, BARE);
+    load_slot(&mut engine);
+    let error = checkpoints(&engine).disk_error().expect("refused");
+    assert!(error.message.contains(REMOVED), "{}", error.message);
+    assert_eq!(std::fs::read(dir.join(SLOT)).unwrap(), before);
+
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .persist_file("one", "one");
+    engine.advance_live();
+    let kept: Vec<Vec<u8>> = std::fs::read_dir(dir.join("save/checkpoints"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("one.json.bak."))
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    assert_eq!(kept, [before]);
+}
+
+/// A scene kept aside holds its components as values: the refusal still says why.
+#[test]
+fn a_kept_scene_naming_a_sculpt_is_refused_with_the_reason() {
+    let dir = ScratchDir::new("run-drift-sculpt-residue");
+    let mut engine = district(&dir, Doors::V1, true);
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    suspend(&mut engine);
+    drop(engine);
+    edit_file(&dir.join(RUN), |file| {
+        // A file without checksums is read as it is.
+        let sums = file.as_object_mut().expect("an envelope");
+        sums.remove("body_hash");
+        sums.remove("head_hash");
+        // As an older build wrote it, so it loads through the migration.
+        file["build"]["game_schema"] = json!("6eef6a40a792b377");
+        file["snapshot"]["residue"][0]["records"][0]["bag"]
+            .as_array_mut()
+            .expect("a kept record")
+            .push(json!(["Mesh", { "shape": { "sculpt": "ball.sculpt.yaml" } }]));
+    });
+    let before = bytes(&dir);
+    let mut engine = district(&dir, Doors::V1, false);
+    let outcome = resume(&mut engine);
+    let (_, reason) = refused(&outcome);
+    assert!(reason.contains(REMOVED), "{reason}");
+    assert_eq!(bytes(&dir), before);
 }

@@ -3,7 +3,7 @@
 //! A texel is sampled at its centre `((x + 0.5) / width, (y + 0.5) / height)`, with `v` measured
 //! **downward from the top row** — glTF's convention and the row order of
 //! [`ludion_assets::Image::rgba`]. A texel covered by more than one UV triangle resolves to the
-//! **lower triangle index**, the rule `ludion-sculpt`'s triangle soup already follows, so a texel
+//! **lower triangle index**, so a texel
 //! centre sitting exactly on a shared edge has one answer rather than two.
 //!
 //! **UVs must lie in `[0, 1]`.** A map is addressed in that square, so a UV outside it means the

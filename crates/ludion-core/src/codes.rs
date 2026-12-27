@@ -304,7 +304,7 @@ pub mod code {
     pub const SCENE_COMPONENT_MISMATCH: DiagnosticCode = DiagnosticCode::new("L1014");
 
     /// `L1015` — a file (or directory listing) a command reads as input could not be read: a scene,
-    /// a model/sculpt/mesh/atlas/font/map document, a profile or sweep source, a golden suite
+    /// a model/mesh/atlas/font/map document, a profile or sweep source, a golden suite
     /// directory or its manifest. Raised by `ludion-cli`, `ludion-engine`, `ludion-mesh-edit`,
     /// `ludion-testkit`. The name predates its widening to every input file.
     pub const SCENE_IO: DiagnosticCode = DiagnosticCode::new("L1015");
@@ -1128,37 +1128,6 @@ pub mod code {
     /// such an engine hosts anyone's scene and cannot know a game's kinds. Raised by `ludion-engine`.
     pub const DOC_KIND_NOT_REGISTERED: DiagnosticCode = DiagnosticCode::new("L1155");
 
-    /// `L1156` — a `kind: sculpt` document's structure is wrong: a missing or wrong-typed key, a
-    /// non-mapping root or part, an unrecognized `kind`, `shape`, `op` or `mirror` value, or a key no
-    /// part, bone or `repeat` has (with a nearest match). Raised by `ludion-scene`
-    /// (`Plan/mesh-modeling.md`, "The document").
-    pub const SCULPT_DOCUMENT_STRUCTURE: DiagnosticCode = DiagnosticCode::new("L1156");
-
-    /// `L1157` — a structurally sound `kind: sculpt` document's data does not hang together: a
-    /// non-finite float, `resolution` outside `4..=128`, `triangles` below 12, a duplicate or empty
-    /// part name, a non-positive dimension, a `round` past half the box, a negative `blend`, a
-    /// `repeat` `count` below 2, a `material` naming no palette glyph, missing on a `union` part or
-    /// authored on a `subtract`/`intersect` part, an empty `deform`, a `taper` scale that is not
-    /// positive, a negative `noise` `amplitude` or a `noise` `scale` that is not positive, or a key
-    /// that belongs to another shape (with that shape's key list). Raised by `ludion-scene`.
-    pub const SCULPT_DOCUMENT_DATA: DiagnosticCode = DiagnosticCode::new("L1157");
-
-    /// `L1158` — a sculpt part cannot be seen in the meshed result: it is thinner than two grid cells
-    /// at the document's `resolution`, or contributes no surface vertex. A **warning** — authored and
-    /// never seen, the mesh analogue of a wrong pivot. Raised by the sculpt mesher.
-    pub const SCULPT_PART_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L1158");
-
-    /// `L1159` — a sculpt's meshed surface splits into more than one connected component. A
-    /// **warning** carrying the nearest pair of vertices between each stray piece and the main body,
-    /// the `L1129` shape. Raised by the sculpt mesher.
-    pub const SCULPT_DISCONNECTED: DiagnosticCode = DiagnosticCode::new("L1159");
-
-    /// `L1160` — a sculpt document's bone tree is invalid: an empty or duplicate bone name, a
-    /// `parent` or part `bone` naming no bone, a first bone that has a parent, a second root, a
-    /// `parent` chain that loops, or a bone position that is half-authored (`head` without `tail`,
-    /// or the reverse) or non-finite. Raised by `ludion-scene`.
-    pub const SCULPT_BONE_TREE: DiagnosticCode = DiagnosticCode::new("L1160");
-
     /// `L1161` — a `kind: generation` document's structure is wrong: a missing or wrong-typed key, a
     /// non-mapping root, `images` or `inputs`, an unrecognized `kind`, or a key a generation recipe
     /// does not have (with a nearest match). Raised by `ludion-scene`
@@ -1556,6 +1525,10 @@ pub mod code {
     /// `L1246` — a retired `character` spelling: `kind: character` or `Mesh.shape: { character: … }`,
     /// both merged into `assembly`.
     pub const CHARACTER_MERGED: DiagnosticCode = DiagnosticCode::new("L1246");
+
+    /// `L1248` — a file names a sculpt, which the engine no longer builds: `kind: sculpt`,
+    /// `Mesh.shape: { sculpt: … }` or a map kit's `sculpt:` source.
+    pub const SCULPT_REMOVED: DiagnosticCode = DiagnosticCode::new("L1248");
 
     /// `L1206` — an imported animation clip, after key reduction, strays from the source motion by
     /// more than the model-space error bound on some joint. The clip is refused (never downgraded
@@ -5066,7 +5039,7 @@ default:
         title: "input file could not be read",
         explanation: "\
 A file (or directory listing) a command reads as input could not be read from disk: a scene, a
-model, sculpt, mesh, atlas, font or map document, a replay session (`.lrp`), a profile or sweep
+model, mesh, atlas, font or map document, a replay session (`.lrp`), a profile or sweep
 source, a golden suite directory or its manifest file.
 
 The message includes the operating system's reason — typically the file does not exist, the path is
@@ -5197,7 +5170,7 @@ diagnostic means the file at that resolved path
 does not exist, is a directory, or could not be opened for reading. The message includes the
 operating system's reason, and — when the diagnostic comes from extracting a scene — a JSON Pointer
 naming the exact component field, plus a suggestion of the nearest filename that does exist in the
-assets directory (a likely fix for a typo). `check-scene` reports it for a scene's mesh, voxel, sculpt, assembly,
+assets directory (a likely fix for a typo). `check-scene` reports it for a scene's mesh, voxel, assembly,
 character, collider-mesh, mesh-texture and decal-map files before any render.
 
 Fix: correct the path so it names an existing file relative to the scene, or add the missing asset.
@@ -5568,7 +5541,7 @@ discards, that content is silently gone — usually because the ops were meant t
 order, or the earlier op meant to target the kept half.
 
 This is a **warning**, not a validation failure: the model the ops produce is well-formed either
-way, and a mirror deliberately overwriting hand-placed detail (an asymmetric prosthetic sculpted
+way, and a mirror deliberately overwriting hand-placed detail (an asymmetric prosthetic carved
 first, then squared off by a mirror) is legal. The warning exists because that is rarely what an
 author meant.
 
@@ -6573,151 +6546,6 @@ not validated, so a game whose content root holds data-docs of a kind it never r
 
 Fix: nothing is required to host the scene — the skip is expected. To load the documents, host the
 scene through the game's own binary, whose builder registers the kind.",
-    },
-    CodeEntry {
-        code: code::SCULPT_DOCUMENT_STRUCTURE,
-        severity: Severity::Error,
-        title: "sculpt document structure error",
-        explanation: "\
-A `kind: sculpt` document (`sculpts/*.sculpt.yaml`, an implicit-surface model of named primitives)
-does not have the shape the format requires.
-
-The document is a strict-subset YAML mapping, keys in this canonical order:
-
-  format: 1
-  kind: sculpt
-  name: idol            # optional
-  resolution: 32        # optional integer, cells per world unit
-  triangles: 4000       # optional integer, decimation target
-  palette:              # required, the voxel palette shape
-    S:
-      color:            # block style: one number per line, no [a, b] lists
-        - 0.5
-        - 0.5
-        - 0.5
-        - 1.0
-  bones:                # required; the first entry is the root
-    - name: root
-  parts:                # required, evaluated in file order
-    - name: body
-      shape: capsule
-      ...
-
-This code covers: an empty or non-mapping document; a missing `format`, `kind`, `palette`, `bones`
-or `parts`; a wrong-typed value (a string where a number is expected, a float where `resolution`,
-`triangles` or `repeat.count` needs an integer, a vector without exactly three numbers); a bone or
-part that is not a mapping, or is missing `name` (and, for a part, `shape` or that shape's required
-dimension); a `shape` other than `sphere`, `capsule`, `ellipsoid`, `box`, `torus`, `cone`, `voxel`,
-`mesh`; an `op`
-other than `union`, `subtract`, `intersect`; a `mirror` other than `x`, `y`, `z`; and a key that no
-document, bone, part or `repeat` has at all.
-
-The JSON Pointer names the offending key (`/parts/2/radius`, `/bones/1`); an unknown key or value
-carries a nearest-match suggestion.
-
-Fix: correct the named key. A key that exists but belongs to a *different* shape (a `radii` on a
-`box`) is the separate `L1157`, which lists the keys the part's shape takes.",
-    },
-    CodeEntry {
-        code: code::SCULPT_DOCUMENT_DATA,
-        severity: Severity::Error,
-        title: "sculpt document data is inconsistent",
-        explanation: "\
-A `kind: sculpt` document parsed structurally, but its values do not describe a model the mesher
-can build.
-
-This code covers:
-
-  - a non-finite number anywhere (`NaN`, `±Infinity`);
-  - `resolution` outside `4..=128`, or `triangles` below 12;
-  - an empty part name, or a part name used twice (an empty `parts: []` is legal — a scaffold);
-  - a non-positive dimension: `radius`, `tube`, `height`, or a component of `radii` or `size`;
-  - a box `round` that is negative or exceeds half the box's smallest `size`;
-  - a negative `blend`, or a `repeat` whose `count` is below 2;
-  - a union part with no `material`, a `material` naming no palette glyph, or a `material` on a
-    subtract or intersect part (they contribute no material, so it would never be seen);
-  - a capsule part carrying a non-zero `at` (a capsule is placed by `from` and `to`);
-  - a `deform` with none of `bend`, `twist`, `taper`, or a `taper` scale that is not positive;
-  - a `noise` whose `amplitude` is negative or whose `scale` is not positive;
-  - a key that belongs to another shape than the part's own — a `radii` on a `box` — reported
-    with a nearest match and the key list of the part's shape;
-  - a palette defect: a key that is not one printable-ASCII glyph (or is the reserved `.`), a
-    duplicate glyph, a non-finite color, a `metallic`/`roughness` outside `[0, 1]`, a negative
-    `emissive`.
-
-The JSON Pointer names the offending value (`/parts/3/size/1`, `/resolution`,
-`/palette/S/roughness`).
-
-Fix: correct the named value. Structure problems (a missing key, a wrong type, an unknown shape) are
-`L1156`; bone-tree problems are `L1160`.",
-    },
-    CodeEntry {
-        code: code::SCULPT_PART_UNRESOLVED,
-        severity: Severity::Warning,
-        title: "sculpt part is not resolved by the mesh",
-        explanation: "\
-A part of a `kind: sculpt` document leaves no trace in the meshed surface: it is thinner than two
-grid cells at the document's `resolution` (spacing `1 / resolution` world units), or it contributes
-no surface vertex at all — swallowed by a larger part, carved away by a later `subtract`, or placed
-inside another body.
-
-This is a **warning**, not a failure: the model meshes and renders. It exists because a part that
-is authored and never seen is almost always a mistake, the mesh analogue of a wrong pivot — and one
-a render alone does not reveal.
-
-The message names the part and its JSON Pointer (`/parts/<i>`), its smallest dimension against the
-cell size, or its surface vertex count. When the part is swallowed it also names the culprit, as
-\"hidden by part <name>\": the part that owns the field where the victim sits inside, which is often
-written *after* the victim rather than beside it in the list.
-
-Fix: thicken the part to at least two cells, raise `resolution`, move it out of the body that hides
-it, or delete it if it is not meant to show.",
-    },
-    CodeEntry {
-        code: code::SCULPT_DISCONNECTED,
-        severity: Severity::Warning,
-        title: "sculpt mesh has disconnected components",
-        explanation: "\
-The meshed surface of a `kind: sculpt` document splits into more than one connected component, so
-part of the model floats free of the main body.
-
-This is a **warning**, not a failure: a deliberately detached accent (a hovering rune, a halo) is
-legal content. It exists to catch the limb a changed `at`, `radius` or `blend` pulled away from the
-body — a gap that is easy to miss on a sheet.
-
-The message has the shape of the voxel `L1129` report: the component count and the main body's
-vertex count, then one line per stray piece, smallest first, naming its vertex count and the
-**nearest pair** of vertices between it and the main body with the distance between them in world
-units. The nearest pair locates the fix.
-
-Fix: if the piece was meant to attach, move the part toward the named point, grow it, or raise the
-`blend` of the part joining it. If the detachment is intentional, no action is needed.",
-    },
-    CodeEntry {
-        code: code::SCULPT_BONE_TREE,
-        severity: Severity::Error,
-        title: "sculpt bone tree is invalid",
-        explanation: "\
-A `kind: sculpt` document's `bones:` list does not form one tree, or a part is parented to a bone
-that is not in it.
-
-Every part carries a `bone` (default: the root), and `bones:` lists `{name, parent}` entries in
-authored order; the first entry is the root and has no `parent`, every later entry names one. A bone
-may also carry `head` and `tail`, the two ends of the segment it spans — both or neither.
-
-This code covers: an empty `bones:` list (no root); an empty bone name, or one used twice; a first
-bone with a `parent`; a later bone without one (a second root); a `parent` naming the bone itself or
-no bone of the document; a chain of `parent` links that loops; a `head` without a `tail` or the
-reverse, or a non-finite component in either; and a part `bone` naming no bone.
-
-The JSON Pointer names the offending entry (`/bones/2/parent`, `/parts/4/bone`, `/bones`); an unknown
-bone name carries a nearest-match suggestion over the document's bone names.
-
-Fix: give the first bone no `parent` and every other bone the name of an earlier one, and make
-every part `bone` name a bone in the list. An unrigged model needs exactly one bone:
-
-  bones:
-    - name: root",
     },
     CodeEntry {
         code: code::SETTINGS_ENVELOPE,
@@ -9067,7 +8895,7 @@ rather than draw every cell in the same pose.
 The diagnostic's JSON Pointer names the legend entry (`/legend/<glyph>`).
 
 Fix: place an animated skinned assembly as its own entity (a `Mesh` with that `{ assembly: }` shape,
-plus an `Animation`), and keep the grid for static shapes: assets, voxel, sculpt, voxel assemblies and
+plus an `Animation`), and keep the grid for static shapes: assets, voxel, voxel assemblies and
 primitives.",
     },
     CodeEntry {
@@ -9116,6 +8944,24 @@ in a scene, a prefab body, an instance override and a value written over the wir
 The diagnostic's JSON Pointer ends in `/shape/character`.
 
 Fix: write `assembly:` for `character:`, and name the document `*.assembly.yaml`.",
+    },
+    CodeEntry {
+        code: code::SCULPT_REMOVED,
+        severity: Severity::Error,
+        title: "sculpts were removed",
+        explanation: "\
+A file names a sculpt. The engine no longer builds sculpts, in any of the three spellings:
+
+- a component says `Mesh.shape: { sculpt: … }`, in a scene, a prefab body, an instance override, a
+  `MeshGrid` legend, a value written over the wire or a saved world;
+- a map kit primitive or variant names a `sculpt:` source;
+- a document says `kind: sculpt`.
+
+Nothing is drawn in its place. A saved run or checkpoint in which an entity still has a sculpt is
+refused, and its file is kept.
+
+Fix: export or generate the model as a `kind: mesh` document, and write `{ asset: <path>.mesh.yaml }`
+for the shape, or `mesh:` for the map kit's source.",
     },
     CodeEntry {
         code: code::IMPORT_CLIP_ERROR_BOUND,
@@ -12679,7 +12525,7 @@ first entity of each.
 What voxelizes: cubes, planes, spheres, voxel models and unskinned asset meshes. What is skipped:
 a mesh carrying `GiDynamic` (its light is injected per frame, so it never enters the static grid);
 skinned meshes and characters (their shape moves with the pose); an instance whose placement is not
-finite; and sculpts, assemblies and asset meshes with no triangles, which are not voxelized. When the
+finite; and assemblies and asset meshes with no triangles, which are not voxelized. When the
 message says the scene places no mesh, there is simply no geometry to fill the grid.
 
 This differs from `L2104`, which means the scene authors no `GiVolume` at all. Here the opt-in is
@@ -16156,7 +16002,7 @@ file that cannot be read.",
         severity: Severity::Error,
         title: "scene destination is not a scene",
         explanation: "\
-`scene.save` found a `kind:` document (a prefab, mesh, sculpt and so on) at the destination.
+`scene.save` found a `kind:` document (a prefab, mesh, voxel model and so on) at the destination.
 Saving the world there would replace that asset with a scene, so nothing was written, even with
 `force`.
 
@@ -16664,6 +16510,26 @@ pub const RETIRED: &[(&str, &str)] = &[
          cost, which the profile budgets measure, or file size, which the size gate measures",
     ),
     (
+        "L1156",
+        "a sculpt document's structure error; sculpts were removed, and `L1248` refuses a file that names one",
+    ),
+    (
+        "L1157",
+        "a sculpt document's data-consistency error; sculpts were removed, and `L1248` refuses a file that names one",
+    ),
+    (
+        "L1158",
+        "a sculpt part the mesh did not resolve; sculpts were removed, and `L1248` refuses a file that names one",
+    ),
+    (
+        "L1159",
+        "a sculpt's mesh in more than one component; sculpts were removed, and `L1248` refuses a file that names one",
+    ),
+    (
+        "L1160",
+        "a sculpt document's bone-tree error; sculpts were removed, and `L1248` refuses a file that names one",
+    ),
+    (
         "L1193",
         "a `SkinBone`'s out-of-range or self-referencing `skin`, which the generic entity-reference \
          check already refuses as L1017 on every reachable path",
@@ -16904,11 +16770,6 @@ mod tests {
         code::DOC_ENVELOPE_INVALID,
         code::DOC_SCHEMA_MISMATCH,
         code::DOC_KIND_NOT_REGISTERED,
-        code::SCULPT_DOCUMENT_STRUCTURE,
-        code::SCULPT_DOCUMENT_DATA,
-        code::SCULPT_PART_UNRESOLVED,
-        code::SCULPT_DISCONNECTED,
-        code::SCULPT_BONE_TREE,
         code::PROFILE_LOAD_FAILED,
         code::PROFILE_SAVE_FAILED,
         code::SETTINGS_ENVELOPE,
@@ -17022,6 +16883,7 @@ mod tests {
         code::MESH_GRID_ANIMATED_SHAPE,
         code::IMPORT_SYNC_REFUSED,
         code::CHARACTER_MERGED,
+        code::SCULPT_REMOVED,
         code::IMPORT_CLIP_ERROR_BOUND,
         code::IMPORT_CLIP_EXTRAS_INVALID,
         code::IMPORT_CLIP_AT_REST,
@@ -17667,8 +17529,6 @@ mod tests {
             code::VOXEL_COMMENT_DROPPED,
             code::AUDIO_LISTENER_DUPLICATE,
             code::DOC_KIND_NOT_REGISTERED,
-            code::SCULPT_PART_UNRESOLVED,
-            code::SCULPT_DISCONNECTED,
             code::SETTINGS_ENVELOPE,
             code::SETTINGS_RESET,
             code::SETTINGS_KEY_DROPPED,

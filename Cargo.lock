@@ -1852,7 +1852,6 @@ dependencies = [
  "ludion-protocol",
  "ludion-renderer",
  "ludion-scene",
- "ludion-sculpt",
  "ludion-sim",
  "ludion-slots",
  "ludion-spatial",
@@ -2078,15 +2077,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "ludion-sculpt"
-version = "0.1.0"
-dependencies = [
- "ludion-assets",
- "ludion-core",
- "ludion-scene",
 ]
 
 [[package]]

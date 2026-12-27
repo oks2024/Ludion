@@ -5,7 +5,10 @@
 use ludion_core::codes::code;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
-use ludion_engine::{Engine, EngineBuilder, RunRecording, RunRecordingConfig, replay_hashes_with};
+use ludion_engine::{
+    Engine, EngineBuilder, ReplayPlayback, ReplayPlaybackConfig, RunRecording, RunRecordingConfig,
+    replay_hashes_with,
+};
 use ludion_protocol::replay::ReplayReader;
 use ludion_sim::WorldHash;
 use ludion_testkit::ScratchDir;
@@ -109,6 +112,35 @@ fn a_changed_schema_refuses_and_the_same_build_replays() {
 
     let err = replay_hashes_with(game_v2(&dir), &bytes, &dir).unwrap_err();
     assert_eq!(err.code, code::REPLAY_GAME_MISMATCH, "{}", err.message);
+
+    let mut newer = base(&dir, true)
+        .components(|registry| {
+            registry.register::<TallyV2>("Tally")?;
+            Ok(())
+        })
+        .replay_playback(ReplayPlaybackConfig {
+            dir: "save/replays".to_string(),
+        })
+        .build()
+        .expect("boots");
+    newer
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .refresh();
+    newer.advance_live();
+    let playback = newer.world().resource::<ReplayPlayback>().unwrap();
+    assert_eq!(
+        playback.entries()[0]
+            .refusal
+            .as_ref()
+            .map(|d| d.code.as_str()),
+        Some("L1404")
+    );
+    assert_eq!(
+        std::fs::read(newer.run_recording_path("run")).unwrap(),
+        bytes
+    );
 
     let replayed = replay_hashes_with(game(&dir, false, None), &bytes, &dir).unwrap();
     assert_eq!(replayed, live);

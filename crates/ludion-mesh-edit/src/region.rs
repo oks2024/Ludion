@@ -1,10 +1,9 @@
 //! Region algebra: the signed distance of a [`MeshEditRegionShape`], the weight its `feather` turns
 //! that distance into, and the world-space box the pair occupies.
 //!
-//! The primitives are the sculpt part vocabulary read in the source mesh's own coordinates (a
+//! The primitives are read in the source mesh's own coordinates (a
 //! `capsule` is a polyline of two or more points, and a `fill` contributes only its bounding sphere
-//! here): a `box`'s `at` is its **centre** and its `size` the **full** extent along each axis, exactly as a
-//! sculpt box part reads the same two fields.
+//! here): a `box`'s `at` is its **centre** and its `size` the **full** extent along each axis.
 //!
 //! Every irrational operation goes through [`ludion_core::math`], so a region evaluates to the same
 //! bits on Windows x86-64 and macOS arm64 — the derived PNG is byte-compared across both.

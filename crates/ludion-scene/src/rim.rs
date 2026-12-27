@@ -1,4 +1,4 @@
-//! The document-level `rim:` block shared by voxel, sculpt and mesh documents: one rim per
+//! The document-level `rim:` block shared by voxel and mesh documents: one rim per
 //! document, the same shape and ranges as `ludion_components::Rim`. This crate holds it as `f64`
 //! like every other float here; the engine narrows to `f32`.
 

@@ -1,9 +1,8 @@
-//! The document-level `rim:` block on voxel, sculpt and mesh documents: canonical round trip,
+//! The document-level `rim:` block on voxel and mesh documents: canonical round trip,
 //! byte-identity without it, and range errors under `/rim`.
 
 use ludion_scene::{
-    DocRim, emit_mesh, emit_sculpt, emit_voxel, parse_mesh, parse_sculpt, parse_voxel,
-    validate_mesh, validate_sculpt, validate_voxel,
+    DocRim, emit_mesh, emit_voxel, parse_mesh, parse_voxel, validate_mesh, validate_voxel,
 };
 
 const RIM: &str =
@@ -34,30 +33,6 @@ size:
 slices:
   -
     - \"A\"
-";
-
-const SCULPT: &str = "\
-format: 1
-kind: sculpt
-resolution: 32
-triangles: 4000
-@RIM@palette:
-  S:
-    color:
-      - 0.35
-      - 0.33
-      - 0.3
-      - 1.0
-bones:
-  - name: root
-parts:
-  - name: plinth
-    shape: box
-    size:
-      - 1.2
-      - 0.3
-      - 1.2
-    material: S
 ";
 
 const MESH: &str = "\
@@ -107,32 +82,6 @@ fn voxel_out_of_range_strength_reports_pointer() {
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert_eq!(diags[0].code.as_str(), "L1114");
     assert_eq!(diags[0].path.as_deref(), Some("/rim/strength"));
-}
-
-#[test]
-fn sculpt_rim_round_trips_before_palette() {
-    let source = with(SCULPT, RIM);
-    let doc = parse_sculpt(&source).expect("parses");
-    assert_eq!(doc.rim, Some(expected()));
-    assert!(validate_sculpt(&doc).is_empty());
-    assert_eq!(emit_sculpt(&doc), source);
-}
-
-#[test]
-fn sculpt_without_rim_is_byte_identical() {
-    let source = with(SCULPT, "");
-    let doc = parse_sculpt(&source).expect("parses");
-    assert_eq!(doc.rim, None);
-    assert_eq!(emit_sculpt(&doc), source);
-}
-
-#[test]
-fn sculpt_out_of_range_power_reports_pointer() {
-    let doc = parse_sculpt(&with(SCULPT, "rim:\n  power: 0.0\n")).expect("parses");
-    let diags = validate_sculpt(&doc);
-    assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0].code.as_str(), "L1157");
-    assert_eq!(diags[0].path.as_deref(), Some("/rim/power"));
 }
 
 #[test]
@@ -186,12 +135,6 @@ fn voxel_refusals(s: &str) -> Result<DocRimHolder, Vec<ludion_core::diagnostics:
     })
 }
 
-fn sculpt_refusals(s: &str) -> Result<DocRimHolder, Vec<ludion_core::diagnostics::Diagnostic>> {
-    parse_sculpt(s).map(|d| DocRimHolder {
-        diagnostics: validate_sculpt(&d),
-    })
-}
-
 fn mesh_refusals(s: &str) -> Result<DocRimHolder, Vec<ludion_core::diagnostics::Diagnostic>> {
     parse_mesh(s).map(|d| DocRimHolder {
         diagnostics: validate_mesh(&d),
@@ -202,9 +145,8 @@ fn mesh_refusals(s: &str) -> Result<DocRimHolder, Vec<ludion_core::diagnostics::
 #[test]
 fn narrowing_to_f32_is_validated_on_every_kind() {
     type Parse = fn(&str) -> Result<DocRimHolder, Vec<ludion_core::diagnostics::Diagnostic>>;
-    let kinds: [(&str, &str, Parse, &str); 3] = [
+    let kinds: [(&str, &str, Parse, &str); 2] = [
         ("voxel", VOXEL, voxel_refusals, "L1114"),
-        ("sculpt", SCULPT, sculpt_refusals, "L1157"),
         ("mesh", MESH, mesh_refusals, "L1111"),
     ];
     for (kind, template, parse, code) in kinds {

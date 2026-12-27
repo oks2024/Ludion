@@ -358,9 +358,9 @@ pub fn canonical_idempotence(data: &[u8]) -> bool {
     true
 }
 
-/// `KINDS` rows a `Here` checker validates but that have no canonical emitter (`character` is the
-/// retired kind whose checker only reports `L1246`).
-const CHECK_ONLY: &[&str] = &["voxel-ops", "character"];
+/// `KINDS` rows a `Here` checker validates but that have no canonical emitter (`character` and
+/// `sculpt` are retired kinds whose checkers only report why).
+const CHECK_ONLY: &[&str] = &["voxel-ops", "character", "sculpt"];
 
 /// Checks `source` as `kind`; a document that passes must emit canonical text that re-checks as
 /// the same document and re-emits byte-identical. Returns whether `source` passed.
@@ -472,7 +472,6 @@ fn round_trip(kind: &str, source: &str) -> Option<bool> {
             },
         ),
         "fonts" => canonical(kind, source, s::check_fonts, s::emit_fonts),
-        "sculpt" => canonical(kind, source, s::check_sculpt, s::emit_sculpt),
         "generation" => canonical(kind, source, s::check_generation, s::emit_generation),
         "origin" => canonical(
             kind,
@@ -734,6 +733,19 @@ mod tests {
             .filter(|name| !super::CHECK_ONLY.contains(name) && !accepted.contains(*name))
             .collect();
         assert!(without.is_empty(), "no seed passes for {without:?}");
+    }
+
+    #[test]
+    fn the_seed_of_a_removed_sculpt_is_refused() {
+        let source = include_str!("../corpus/kind_roundtrip/sculpt.yaml");
+        let errors = ludion_scene::sculpt_kind_removed();
+        assert_eq!(errors[0].code.as_str(), "L1248");
+        let entry = ludion_scene::kind_entry("sculpt").expect("the retired row");
+        let super::KindCheck::Here(check) = entry.check else {
+            panic!("checked here");
+        };
+        assert_eq!(check(source), Err(errors));
+        assert!(!super::kind_roundtrip(source.as_bytes()));
     }
 
     #[test]

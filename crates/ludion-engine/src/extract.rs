@@ -120,10 +120,6 @@ pub(crate) trait SceneAssets {
     /// Resolves a `Mesh.shape: voxel` path to its authored occupancy grid (the D15 accessor —
     /// `Plan/gi-wave0-voxelizer.md` §6), kept reachable past meshing for the voxelizer.
     fn voxel_grid(&mut self, rel: &str) -> Result<Arc<VoxelStaticGrid>, Vec<Diagnostic>>;
-    /// Resolves a `Mesh.shape: sculpt` path to renderer-ready [`MeshData`] (the sculpt document's
-    /// parts meshed as one surface). Lands in the same `mesh_assets` list as
-    /// [`mesh`](SceneAssets::mesh).
-    fn sculpt(&mut self, rel: &str) -> Result<Arc<MeshData>, Vec<Diagnostic>>;
     /// Resolves a `Mesh.shape: assembly` path to its meshed parts (every part file read and meshed
     /// on its own, with the rest pose that places them). Each part's `MeshData` lands in the same
     /// `mesh_assets` list as [`mesh`](SceneAssets::mesh), one entry per part.
@@ -228,9 +224,6 @@ impl SceneAssets for CachedAssets<'_> {
     }
     fn voxel_grid(&mut self, rel: &str) -> Result<Arc<VoxelStaticGrid>, Vec<Diagnostic>> {
         self.cache.load_voxel_grid(self.root, rel).cloned()
-    }
-    fn sculpt(&mut self, rel: &str) -> Result<Arc<MeshData>, Vec<Diagnostic>> {
-        self.cache.load_sculpt(self.root, rel).cloned()
     }
     fn assembly(&mut self, rel: &str) -> Result<Arc<AssemblyData>, Vec<Diagnostic>> {
         self.cache.load_assembly(self.root, rel).cloned()
@@ -1826,12 +1819,12 @@ fn extract_inner(
 
     assets.extract_begin(ExtractPhase::Meshes);
     let mut assembly_counts = AssemblyCounts::default();
-    // Resolve asset meshes, voxel models, sculpts, and assemblies in the same first-encounter (entity)
+    // Resolve asset meshes, voxel models and assemblies in the same first-encounter (entity)
     // order, deduplicated by path — so two `Mesh` components pointing at the same document produce one
     // `mesh_assets` entry (one run of entries for an assembly, one per part), and two extractions of
-    // one world produce identical `mesh_assets`. All four share this one list (every one becomes a
+    // one world produce identical `mesh_assets`. All three share this one list (every one becomes a
     // `MeshShape::Asset(index)`); their paths never collide (`meshes/*.mesh.yaml` vs
-    // `voxels/*.voxel.yaml` vs `sculpts/*.sculpt.yaml` vs `*.assembly.yaml`). A character resolves
+    // `voxels/*.voxel.yaml` vs `*.assembly.yaml`). A character resolves
     // to its mesh's path, so it shares that entry with a plain `asset` of the same mesh. Primitives
     // resolve inline in `place`.
     let static_flat = statics.flat();
@@ -1896,17 +1889,6 @@ fn extract_inner(
                 mesh.index,
                 mesh.site,
                 MeshKind::Voxel,
-                assets,
-                &mut mesh_assets,
-                &mut mesh_path_index,
-                &mut errors,
-            )
-            .map(MeshShape::Asset),
-            PlacedMeshSource::Sculpt(rel) => resolve_mesh(
-                rel,
-                mesh.index,
-                mesh.site,
-                MeshKind::Sculpt,
                 assets,
                 &mut mesh_assets,
                 &mut mesh_path_index,
@@ -4497,8 +4479,6 @@ pub(crate) enum PlacedMeshSource<'w> {
     Asset(&'w str),
     /// An unresolved voxel-model path (`voxels/*.voxel.yaml`), relative to the content root.
     Voxel(&'w str),
-    /// An unresolved sculpt-model path (`sculpts/*.sculpt.yaml`), relative to the content root.
-    Sculpt(&'w str),
     /// An unresolved assembly path, relative to the content root. A skinned one resolves to its
     /// mesh's `mesh_assets` index; a voxel one is the one source that resolves to *several* meshes
     /// — one per part — all sharing this placement's transform.
@@ -4517,7 +4497,6 @@ pub(crate) fn placed_source(shape: &MeshSource) -> PlacedMeshSource<'_> {
         MeshSource::Asset(path) => PlacedMeshSource::Asset(path),
         MeshSource::Voxel(path) => PlacedMeshSource::Voxel(path),
         MeshSource::Assembly(path) => PlacedMeshSource::Assembly(path),
-        MeshSource::Sculpt(path) => PlacedMeshSource::Sculpt(path),
         MeshSource::AssemblyPart { assembly, part } => {
             PlacedMeshSource::AssemblyPart(assembly, part)
         }
@@ -4843,9 +4822,6 @@ impl SceneAssets for RefLoader {
     fn voxel_grid(&mut self, _: &str) -> Result<Arc<VoxelStaticGrid>, Vec<Diagnostic>> {
         Err(Self::unresolved())
     }
-    fn sculpt(&mut self, _: &str) -> Result<Arc<MeshData>, Vec<Diagnostic>> {
-        Err(Self::unresolved())
-    }
     fn assembly(&mut self, _: &str) -> Result<Arc<AssemblyData>, Vec<Diagnostic>> {
         Err(Self::unresolved())
     }
@@ -4937,7 +4913,6 @@ pub(crate) fn asset_refs(world: &World, project_root: AssetRoot<'_>) -> AssetRef
             PlacedMeshSource::Primitive(_) => continue,
             PlacedMeshSource::Asset(path) => (&mut refs.meshes, path),
             PlacedMeshSource::Voxel(path) => (&mut refs.voxels, path),
-            PlacedMeshSource::Sculpt(path) => (&mut refs.sculpts, path),
             PlacedMeshSource::Assembly(path) | PlacedMeshSource::AssemblyPart(path, _) => {
                 (&mut refs.assemblies, path)
             }
@@ -7549,8 +7524,6 @@ pub(crate) enum MeshKind {
     Asset,
     /// A `*.voxel.yaml` voxel model.
     Voxel,
-    /// A `*.sculpt.yaml` sculpt model.
-    Sculpt,
     /// The skinned mesh a skinned `*.assembly.yaml` document names.
     Character,
 }
@@ -7565,17 +7538,14 @@ impl MeshKind {
         match self {
             MeshKind::Asset | MeshKind::Character => assets.mesh(rel),
             MeshKind::Voxel => assets.voxel(rel),
-            MeshKind::Sculpt => assets.sculpt(rel),
         }
     }
 
-    /// The noun prefixing a load diagnostic's message (`mesh asset` / `voxel model` /
-    /// `sculpt model`).
+    /// The noun prefixing a load diagnostic's message (`mesh asset` / `voxel model`).
     fn label(self) -> &'static str {
         match self {
             MeshKind::Asset => "mesh asset",
             MeshKind::Voxel => "voxel model",
-            MeshKind::Sculpt => "sculpt model",
             MeshKind::Character => "character mesh",
         }
     }
@@ -7585,7 +7555,6 @@ impl MeshKind {
         match self {
             MeshKind::Asset => "asset",
             MeshKind::Voxel => "voxel",
-            MeshKind::Sculpt => "sculpt",
             MeshKind::Character => "assembly",
         }
     }

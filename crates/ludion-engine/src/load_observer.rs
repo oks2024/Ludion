@@ -87,7 +87,6 @@ pub(crate) enum LoadKind {
     Mesh,
     Voxel,
     VoxelGrid,
-    Sculpt,
     Assembly,
     Character,
     PrefabClips,
@@ -96,12 +95,11 @@ pub(crate) enum LoadKind {
 
 impl LoadKind {
     /// Every kind, in the order a report lists them.
-    pub(crate) const ALL: [LoadKind; 9] = [
+    pub(crate) const ALL: [LoadKind; 8] = [
         LoadKind::Texture,
         LoadKind::Mesh,
         LoadKind::Voxel,
         LoadKind::VoxelGrid,
-        LoadKind::Sculpt,
         LoadKind::Assembly,
         LoadKind::Character,
         LoadKind::PrefabClips,
@@ -115,7 +113,6 @@ impl LoadKind {
             LoadKind::Mesh => "mesh",
             LoadKind::Voxel => "voxel",
             LoadKind::VoxelGrid => "voxel_grid",
-            LoadKind::Sculpt => "sculpt",
             LoadKind::Assembly => "assembly",
             LoadKind::Character => "character",
             LoadKind::PrefabClips => "prefab_clips",

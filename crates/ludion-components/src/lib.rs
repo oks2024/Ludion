@@ -462,26 +462,22 @@ fn atlas_reference_diagnostics(present: impl Fn(&str) -> bool, prefix: &str) -> 
 /// shape:
 ///   assembly: "models/player.assembly.yaml"  # a multi-part voxel model
 /// shape:
-///   sculpt: "sculpts/idol.sculpt.yaml"   # an implicit-surface model
-/// shape:
 ///   assembly_part:                       # one part of an assembly, drawn on its own entity
 ///     assembly: "models/player.assembly.yaml"
 ///     part: lower-arm-l
 /// ```
 ///
-/// The `asset`/`voxel`/`assembly`/`sculpt` paths are rooted exactly like [`Sprite::texture`] —
+/// The `asset`/`voxel`/`assembly` paths are rooted exactly like [`Sprite::texture`] —
 /// relative to the content root, the directory of the scene the engine was started with (inside a
 /// `kind: prefab` they are relative to the prefab file, rebased at parse). `asset`
 /// names a `*.mesh.yaml` document (`ludion_scene::check_mesh`); `voxel` names a `*.voxel.yaml`
 /// document (`ludion_scene::check_voxel`), greedily meshed into per-quad-colored geometry; `assembly`
 /// names a `*.assembly.yaml` document (`ludion_scene::check_assembly`): a voxel one with the part
 /// files it declares, each meshed on its own, or a skinned one (`mesh:` in place of `parts:`) whose
-/// skinned mesh is drawn like an `asset` and whose `clips:` map `Animation.clip` resolves through;
-/// `sculpt` names a `*.sculpt.yaml` document (`ludion_scene::check_sculpt`), its primitive parts
-/// meshed as one smooth surface. All resolve to
-/// vertex data at extract time. A voxel model's origin is bottom-centered (it sits on the ground) and
-/// so are an assembly's assembled grid and a sculpt's surface; `Mesh.color` still tints them, and
-/// `Transform.scale` sizes them (1 voxel = 1 unit; a sculpt is authored in world units).
+/// skinned mesh is drawn like an `asset` and whose `clips:` map `Animation.clip` resolves through.
+/// All resolve to vertex data at extract time. A voxel model's origin is bottom-centered (it sits on
+/// the ground) and so is an assembly's assembled grid; `Mesh.color` still tints them, and
+/// `Transform.scale` sizes them (1 voxel = 1 unit).
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MeshSource {
@@ -502,10 +498,6 @@ pub enum MeshSource {
     /// draws its skinned mesh, a `SkinBone` part can name it, and `Animation.clip` names a key of its
     /// `clips:`.
     Assembly(#[schemars(with = "ludion_ecs::AssetPathSchema")] String),
-    /// A sculpt model document at this content-root-relative path (`sculpts/*.sculpt.yaml`): named
-    /// primitive parts folded into one signed distance field, meshed at load into a smooth triangle
-    /// surface with blended palette colors and materials.
-    Sculpt(#[schemars(with = "ludion_ecs::AssetPathSchema")] String),
     /// One named part of an assembly document, drawn on its own entity rather than the whole model
     /// (`Plan/physics.md` W3's ragdoll authoring): `assembly` is the same content-root-relative path
     /// `Assembly` takes, `part` is one of its `parts:` entries' `name`. Extract meshes the same part
@@ -581,7 +573,7 @@ pub struct Mesh {
     #[schemars(range(min = 0.0, max = 1.0))]
     pub medium: Option<f32>,
     /// Wet-surface porosity in `[0, 1]` (default none, meaning `0.5`): how far rain darkens this mesh.
-    /// Inert on geometry that authors its own material (a voxel palette, a sculpt or a mesh document
+    /// Inert on geometry that authors its own material (a voxel palette or a mesh document
     /// that sets any material field), and not inherited from `Parent`. Render-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
@@ -696,9 +688,23 @@ impl SemanticValidate for Mesh {
         out
     }
 
-    /// `shape: { character: … }` is `L1246`.
+    /// `shape: { character: … }` is `L1246`, `shape: { sculpt: … }` is `L1248`.
     fn retired_spelling(value: &Value) -> Option<Diagnostic> {
-        value.get("shape")?.as_object()?.get("character")?;
+        let shape = value.get("shape")?.as_object()?;
+        if shape.contains_key("sculpt") {
+            return Some(
+                Diagnostic::new(
+                    code::SCULPT_REMOVED,
+                    "`Mesh.shape: { sculpt: … }` was removed: the engine no longer builds sculpts",
+                )
+                .with_path("/shape/sculpt")
+                .with_help(
+                    "export or generate the model as a `kind: mesh` document and write \
+                     `{ asset: <path>.mesh.yaml }`",
+                ),
+            );
+        }
+        shape.get("character")?;
         Some(
             Diagnostic::new(
                 code::CHARACTER_MERGED,
@@ -4800,7 +4806,7 @@ pub struct Viewmodel {}
 /// Marks a renderable that does not move, so the renderer can keep it in a persistent buffer.
 /// Authored `Static: {}`; a field-less flag, so any extra field raises the ordinary `L1014`.
 ///
-/// Eligible: a `Mesh` with a primitive shape, an unskinned `asset`, a `voxel` or `sculpt` model
+/// Eligible: a `Mesh` with a primitive shape, an unskinned `asset`, a `voxel` model
 /// (LOD chains included), or a `MeshGrid`, mirrored placements included. Anything else (a skinned
 /// asset, `assembly`, `assembly_part`, `character`, `SkinBone`, `ParentJoint`, `Viewmodel`, a
 /// sprite, particle emitter, text, decal, light, `GroundMarker`, `Volley`, `PatternPlayer`) is
@@ -5630,7 +5636,7 @@ fn glyph_not_in_legend(index: usize, col: usize, glyph: char) -> Diagnostic {
 ///
 /// - `cell_size` — the world-unit pitch of the grid (default `1.0`, strictly positive).
 /// - `legend` — a map from a single-glyph string to a [`Mesh`]; every field means what it does on
-///   the `Mesh` component, so every static shape works (asset, voxel, sculpt, assembly,
+///   the `Mesh` component, so every static shape works (asset, voxel, assembly,
 ///   primitives); a skinned assembly is `L1244`, found when the assembly file is read. A legend key
 ///   that is not one glyph, or is a space, is `L1020`.
 /// - `rows` — equal-length strings, one glyph per cell, far row first. A space is the one empty cell
@@ -8599,31 +8605,6 @@ mod tests {
             serde_json::json!({ "assembly": "models/player.assembly.yaml" })
         );
         assert_eq!(serde_json::from_value::<Mesh>(json).unwrap(), mesh);
-    }
-
-    /// A `sculpt` shape serializes as a one-key map (serde external tagging) beside the other
-    /// document-backed sources, and round-trips.
-    #[test]
-    fn mesh_sculpt_shape_round_trips() {
-        let mesh = Mesh {
-            shape: MeshSource::Sculpt("sculpts/idol.sculpt.yaml".to_string()),
-            ..Mesh::default()
-        };
-        let json = serde_json::to_value(&mesh).unwrap();
-        assert_eq!(
-            json["shape"],
-            serde_json::json!({ "sculpt": "sculpts/idol.sculpt.yaml" })
-        );
-        assert_eq!(serde_json::from_value::<Mesh>(json).unwrap(), mesh);
-    }
-
-    /// A `sculpt` shape validates against the registry schema through the real scene checker.
-    #[test]
-    fn sculpt_shape_validates_in_a_scene() {
-        let registry = builtin_registry();
-        let sculpt = "format: 1\nentities:\n  - components:\n      Mesh:\n        shape:\n          \
-                      sculpt: \"sculpts/idol.sculpt.yaml\"\n";
-        ludion_scene::check(sculpt, &registry).expect("sculpt shape validates");
     }
 
     /// An `assembly` shape validates against the registry schema through the real scene checker —
@@ -14336,11 +14317,10 @@ entities:
     /// edit here, and a component not listed holds none.
     #[test]
     fn asset_path_fields_are_pinned() {
-        const SHAPES: [&str; 5] = [
+        const SHAPES: [&str; 4] = [
             "/shape/assembly",
             "/shape/assembly_part/assembly",
             "/shape/asset",
-            "/shape/sculpt",
             "/shape/voxel",
         ];
         let legend: Vec<String> = SHAPES.iter().map(|s| format!("/legend/*{s}")).collect();

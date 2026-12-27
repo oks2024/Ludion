@@ -25,7 +25,7 @@
 //! **assembly** is the `*.assembly.yaml` document plus every `*.part.yaml` and `*.anim.yaml` it
 //! names, so a reload of a part or clip file re-reads every cached assembly that named it. A
 //! **character** is its document plus its mesh document and every clip it binds, so a reload of the
-//! mesh or a clip re-reads the character. A **sculpt** is its document plus the voxel and mesh documents its parts name, and a **mesh** is its
+//! mesh or a clip re-reads the character. A **mesh** is its
 //! document plus the texture PNGs it binds. An **atlas** is the `*.atlas.yaml` document plus the
 //! packed colour PNG its `maps: { color }` names, so re-running `ludion generate-atlas` — which
 //! rewrites both — invalidates the entry from either side. One `dependents` map records every such
@@ -119,7 +119,6 @@ enum AssetKind {
     Mesh,
     Voxel,
     VoxelGrid,
-    Sculpt,
     Assembly,
     Character,
     /// Keys the remembered failure of an assembly's body read; it never holds an entry.
@@ -142,7 +141,6 @@ impl AssetKind {
             AssetKind::Mesh => LoadKind::Mesh,
             AssetKind::Voxel => LoadKind::Voxel,
             AssetKind::VoxelGrid => LoadKind::VoxelGrid,
-            AssetKind::Sculpt => LoadKind::Sculpt,
             AssetKind::Assembly | AssetKind::AssemblyBody => LoadKind::Assembly,
             AssetKind::Character => LoadKind::Character,
             AssetKind::PrefabClips => LoadKind::PrefabClips,
@@ -170,7 +168,6 @@ pub(crate) struct AssetRefs {
     pub(crate) luts: BTreeSet<String>,
     pub(crate) meshes: BTreeSet<String>,
     pub(crate) voxels: BTreeSet<String>,
-    pub(crate) sculpts: BTreeSet<String>,
     /// Skinned and voxel assemblies alike; [`AssetCache::assembly_body`] tells them apart.
     pub(crate) assemblies: BTreeSet<String>,
     /// The prefabs whose clips an animated instance root plays.
@@ -185,9 +182,8 @@ enum Decoded {
     Texture(Arc<TextureImage>),
     /// A mesh map under its role, with why a cooked role fell back to the PNG.
     MeshMap(MapRole, MapImage, Option<CookMiss>),
-    Voxel(MeshData),
+    Voxel(Box<MeshData>),
     VoxelGrid(VoxelStaticGrid),
-    Sculpt(MeshData),
     Assembly(AssemblyData),
     Character(CharacterData),
     PrefabClips(PrefabClipData),
@@ -249,19 +245,15 @@ fn decode(
         AssetKind::Voxel => {
             let mesh = crate::voxel_mesh::load(project_root, rel)?;
             let hash = mesh.hash;
-            (Decoded::Voxel(mesh), vec![(key.to_string(), hash)])
+            (
+                Decoded::Voxel(Box::new(mesh)),
+                vec![(key.to_string(), hash)],
+            )
         }
         AssetKind::VoxelGrid => {
             let grid = crate::voxel_mesh::load_grid(project_root, rel)?;
             let hash = grid.hash;
             (Decoded::VoxelGrid(grid), vec![(key.to_string(), hash)])
-        }
-        AssetKind::Sculpt => {
-            let (mesh, sources) = crate::sculpt_mesh::load_with_sources(project_root, rel)?;
-            let vertices = (mesh.positions.len() / 3) as u64;
-            crate::mesh_limit::check(&format!("`{rel}`"), vertices, mesh.indices.len() as u64)
-                .map_err(|d| vec![d])?;
-            (Decoded::Sculpt(mesh), sources)
         }
         AssetKind::Assembly => {
             let (data, sources) = crate::assembly_mesh::load_with_sources(project_root, rel)?;
@@ -288,7 +280,7 @@ fn decode(
 }
 
 /// A CPU cache of decoded assets — texture [`TextureImage`]s, asset [`MeshData`], voxel-model
-/// [`MeshData`], the voxel-model [`VoxelStaticGrid`] (D15), sculpt-model [`MeshData`], meshed
+/// [`MeshData`], the voxel-model [`VoxelStaticGrid`] (D15), meshed
 /// [`AssemblyData`], and [`AtlasAsset`]s — keyed by slash-normalized project-root-relative path.
 ///
 /// One map per asset kind (a path names exactly one kind, though a voxel path names both a mesh and a
@@ -320,7 +312,6 @@ pub(crate) struct AssetCache {
     meshes: BTreeMap<String, Arc<MeshData>>,
     voxels: BTreeMap<String, Arc<MeshData>>,
     voxel_grids: BTreeMap<String, Arc<VoxelStaticGrid>>,
-    sculpts: BTreeMap<String, Arc<MeshData>>,
     assemblies: BTreeMap<String, Arc<AssemblyData>>,
     characters: BTreeMap<String, Arc<CharacterData>>,
     prefab_clips: BTreeMap<String, Arc<PrefabClipData>>,
@@ -338,8 +329,8 @@ pub(crate) struct AssetCache {
     atlases: BTreeMap<String, Arc<AtlasAsset>>,
     luts: BTreeMap<String, Arc<CubeLut>>,
     /// Which cached entries each **source file** feeds, as `(kind, entry key)`: an entry's own
-    /// document key maps to itself, and every other file it read (an assembly's part or clip, a
-    /// sculpt's voxel or mesh part, a mesh's texture, an atlas's colour map) maps to every entry that
+    /// document key maps to itself, and every other file it read (an assembly's part or clip, a mesh's
+    /// texture, an atlas's colour map) maps to every entry that
     /// names it — one limb file, or one PNG, legitimately serves several. This is what makes an edit
     /// to such a file reloadable: the watcher reports the file that changed, and only the cache knows
     /// which entries were read out of it.
@@ -398,7 +389,6 @@ impl AssetCache {
             meshes: BTreeMap::new(),
             voxels: BTreeMap::new(),
             voxel_grids: BTreeMap::new(),
-            sculpts: BTreeMap::new(),
             assemblies: BTreeMap::new(),
             characters: BTreeMap::new(),
             prefab_clips: BTreeMap::new(),
@@ -766,27 +756,6 @@ impl AssetCache {
             observer.reused(AssetKind::VoxelGrid.load_kind(), &key);
         }
         Ok(self.voxel_grids.get(&key).expect("just inserted on a miss"))
-    }
-
-    /// Reads the sculpt model at `rel` **through** the cache — the sculpt analog of
-    /// [`load_voxel`](AssetCache::load_voxel): a hit returns the meshed [`MeshData`], a miss reads +
-    /// validates + meshes the document once (via [`crate::sculpt_mesh`]), inserts it, and returns it.
-    ///
-    /// # Errors
-    /// `L1101`/`L1156`/`L1157`/`L1160` if a *missing* entry cannot be read, parsed, validated, or
-    /// meshed; a cached entry never errors.
-    pub(crate) fn load_sculpt(
-        &mut self,
-        project_root: AssetRoot<'_>,
-        rel: &str,
-    ) -> Result<&Arc<MeshData>, Vec<Diagnostic>> {
-        let key = normalize_key(rel);
-        if !self.sculpts.contains_key(&key) {
-            self.load_entry(project_root, AssetKind::Sculpt, rel)?;
-        } else if let Some(observer) = self.observer.as_deref_mut() {
-            observer.reused(AssetKind::Sculpt.load_kind(), &key);
-        }
-        Ok(self.sculpts.get(&key).expect("just inserted on a miss"))
     }
 
     /// Reads the multi-part assembly at `rel` **through** the cache — the assembly analog of
@@ -1159,9 +1128,8 @@ impl AssetCache {
                 }
                 self.mesh_maps.insert((key, role), image).is_some()
             }
-            Decoded::Voxel(mesh) => self.voxels.insert(key, Arc::new(mesh)).is_some(),
+            Decoded::Voxel(mesh) => self.voxels.insert(key, Arc::from(mesh)).is_some(),
             Decoded::VoxelGrid(grid) => self.voxel_grids.insert(key, Arc::new(grid)).is_some(),
-            Decoded::Sculpt(mesh) => self.sculpts.insert(key, Arc::new(mesh)).is_some(),
             Decoded::Assembly(data) => self.assemblies.insert(key, Arc::new(data)).is_some(),
             Decoded::Character(data) => self.characters.insert(key, Arc::new(data)).is_some(),
             Decoded::PrefabClips(data) => self.prefab_clips.insert(key, Arc::new(data)).is_some(),
@@ -1178,7 +1146,6 @@ impl AssetCache {
             AssetKind::Mesh => self.meshes.contains_key(key),
             AssetKind::Voxel => self.voxels.contains_key(key),
             AssetKind::VoxelGrid => self.voxel_grids.contains_key(key),
-            AssetKind::Sculpt => self.sculpts.contains_key(key),
             AssetKind::Assembly => self.assemblies.contains_key(key),
             AssetKind::Character => self.characters.contains_key(key),
             AssetKind::AssemblyBody => false,
@@ -1202,7 +1169,6 @@ impl AssetCache {
             AssetKind::Mesh => self.meshes.remove(key).is_some(),
             AssetKind::Voxel => self.voxels.remove(key).is_some(),
             AssetKind::VoxelGrid => self.voxel_grids.remove(key).is_some(),
-            AssetKind::Sculpt => self.sculpts.remove(key).is_some(),
             AssetKind::Assembly => self.assemblies.remove(key).is_some(),
             AssetKind::Character => self.characters.remove(key).is_some(),
             AssetKind::AssemblyBody => false,
@@ -1283,7 +1249,6 @@ impl AssetCache {
         self.luts.retain(|key, _| refs.luts.contains(key));
         self.voxels.retain(|key, _| refs.voxels.contains(key));
         self.voxel_grids.retain(|key, _| refs.voxels.contains(key));
-        self.sculpts.retain(|key, _| refs.sculpts.contains(key));
         self.assemblies
             .retain(|key, _| refs.assemblies.contains(key));
         self.characters
@@ -1377,11 +1342,10 @@ impl AssetCache {
         // Stage 1: everything that is one file-set to one value.
         let (voxel, skinned) = self.partition_assemblies(project_root, &refs.assemblies);
         let mut jobs: Vec<(AssetKind, &str)> = Vec::new();
-        let others: [(AssetKind, &BTreeSet<String>); 7] = [
+        let others: [(AssetKind, &BTreeSet<String>); 6] = [
             (AssetKind::Atlas, &refs.atlases),
             (AssetKind::Lut, &refs.luts),
             (AssetKind::Voxel, &refs.voxels),
-            (AssetKind::Sculpt, &refs.sculpts),
             (AssetKind::Assembly, &voxel),
             (AssetKind::Character, &skinned),
             (AssetKind::PrefabClips, &refs.prefab_clips),
@@ -1585,8 +1549,8 @@ impl AssetCache {
 
     /// Re-reads every entry built from the file `key` and returns that file's own content hash.
     /// `key` must be one [`resolve_key`](AssetCache::resolve_key) returned: a cached entry's document,
-    /// or any file one was read from (an assembly's part or clip, a sculpt's voxel or mesh part, a
-    /// mesh's texture, an atlas's packed image).
+    /// or any file one was read from (an assembly's part or clip, a mesh's texture, an atlas's packed
+    /// image).
     ///
     /// The whole entry is re-read whichever of its files moved — a bake rewrites an atlas's document
     /// and image together, and a document holding regions the new image no longer has is exactly the
@@ -1596,10 +1560,9 @@ impl AssetCache {
     /// moved always does.
     ///
     /// # Errors
-    /// `L1101`/`L1102` (texture), `L1101`/`L1110`/`L1111` (mesh, or a sculpt's mesh part),
-    /// `L1101`/`L1113`/`L1114` (voxel, or a sculpt's voxel part), `L1101`/`L1156`/`L1157`/`L1160`
-    /// (sculpt), `L1101`/`L1137`–`L1142` (assembly), or `L1101`/`L1102`/`L1153` (atlas) if a dependent
-    /// entry can no longer be read, decoded, or validated, and `L1860` if a mesh, voxel, sculpt or
+    /// `L1101`/`L1102` (texture), `L1101`/`L1110`/`L1111` (mesh), `L1101`/`L1113`/`L1114` (voxel),
+    /// `L1101`/`L1137`–`L1142` (assembly), or `L1101`/`L1102`/`L1153` (atlas) if a dependent
+    /// entry can no longer be read, decoded, or validated, and `L1860` if a mesh, voxel or
     /// assembly entry is now larger than one GPU buffer. Every dependent is re-read; the first
     /// failure is returned and each failed entry is left dropped and remembered under `key`, so a
     /// later reload of that file re-reads it; a one-shot extract, or a live pass once the failure is
@@ -1691,12 +1654,6 @@ impl AssetCache {
     #[cfg(test)]
     pub(crate) fn contains_voxel_grid(&self, key: &str) -> bool {
         self.voxel_grids.contains_key(&normalize_key(key))
-    }
-
-    /// Whether the cache holds a sculpt model at `key` (in its normalized form). Test-only.
-    #[cfg(test)]
-    pub(crate) fn contains_sculpt(&self, key: &str) -> bool {
-        self.sculpts.contains_key(&normalize_key(key))
     }
 
     /// Whether the cache holds a meshed assembly at `key` (in its normalized form). Test-only.
@@ -2289,96 +2246,6 @@ slices:
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A sculpt model is cached in its own map exactly like a voxel model: a miss reads + meshes once,
-    /// a hit reuses, and `resolve_key` + `reload` re-check and re-mesh the changed bytes.
-    #[test]
-    fn sculpt_miss_loads_hit_reuses_reload_re_reads() {
-        fn sculpt_doc(radius: &str) -> String {
-            format!(
-                "format: 1
-kind: sculpt
-resolution: 16
-triangles: 200
-palette:
-  S:
-    color:
-      - 0.5
-      - 0.5
-      - 0.5
-      - 1.0
-bones:
-  - name: root
-parts:
-  - name: ball
-    shape: sphere
-    radius: {radius}
-    material: S
-"
-            )
-        }
-        let dir = std::env::temp_dir().join(format!("ludion-sculpt-cache-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sculpts")).unwrap();
-        let rel = "sculpts/ball.sculpt.yaml";
-        std::fs::write(dir.join(rel), sculpt_doc("0.5")).unwrap();
-
-        let mut cache = AssetCache::new();
-        let first = cache
-            .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-            .unwrap()
-            .hash;
-        assert!(cache.contains_sculpt(rel));
-        assert!(
-            !cache
-                .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-                .unwrap()
-                .positions
-                .is_empty()
-        );
-
-        // A hit does not re-read a changed file.
-        std::fs::write(dir.join(rel), sculpt_doc("0.4")).unwrap();
-        assert_eq!(
-            cache
-                .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-                .unwrap()
-                .hash,
-            first
-        );
-
-        assert_eq!(
-            cache
-                .resolve_key(ludion_assets::AssetRoot::content(&dir), rel)
-                .as_deref(),
-            Some(rel)
-        );
-        let abs = dir.join(rel);
-        assert_eq!(
-            cache
-                .resolve_key(
-                    ludion_assets::AssetRoot::content(&dir),
-                    &abs.to_string_lossy()
-                )
-                .as_deref(),
-            Some(rel)
-        );
-
-        // Reload drops the entry and re-meshes the changed bytes → a different hash.
-        let reloaded = cache
-            .reload(ludion_assets::AssetRoot::content(&dir), rel)
-            .unwrap();
-        assert_ne!(reloaded, first);
-        assert_eq!(
-            cache
-                .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-                .unwrap()
-                .hash,
-            reloaded
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// An assembly is cached like a voxel model, with the one difference that makes it its own kind:
     /// it is read from **several** files, so `resolve_key` answers for a *part* file too and
     /// `reload`ing that part re-meshes the whole assembly (its content hash folds every part's, so
@@ -2936,122 +2803,6 @@ indices:
         )
     }
 
-    /// A sculpt naming one `shape: voxel` part, a one-cell voxel document (`glyph` picks its content
-    /// hash) beside it.
-    fn write_voxel_sculpt(dir: &Path, glyph: &str) {
-        std::fs::write(
-            dir.join("sculpts/hull.voxel.yaml"),
-            format!(
-                "format: 1
-kind: voxel
-size:
-  - 1
-  - 1
-  - 1
-palette:
-  {glyph}:
-    color:
-      - 1.0
-      - 0.5
-      - 0.2
-      - 1.0
-slices:
-  -
-    - \"{glyph}\"
-"
-            ),
-        )
-        .unwrap();
-    }
-
-    /// A sculpt is read from its voxel part's file too: `resolve_key` answers for the part, `reload`
-    /// of it re-meshes the sculpt, and the sculpt's hash — which folds the part's — moves.
-    #[test]
-    fn a_sculpt_part_edit_reloads_the_sculpt() {
-        let dir =
-            std::env::temp_dir().join(format!("ludion-sculpt-part-cache-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sculpts")).unwrap();
-        let rel = "sculpts/hull.sculpt.yaml";
-        let part = "sculpts/hull.voxel.yaml";
-        std::fs::write(
-            dir.join(rel),
-            "format: 1
-kind: sculpt
-resolution: 16
-triangles: 200
-palette:
-  S:
-    color:
-      - 0.5
-      - 0.5
-      - 0.5
-      - 1.0
-bones:
-  - name: root
-parts:
-  - name: hull
-    shape: voxel
-    path: hull.voxel.yaml
-    size: 0.5
-    material: S
-",
-        )
-        .unwrap();
-        write_voxel_sculpt(&dir, "A");
-
-        let mut cache = AssetCache::new();
-        let first = cache
-            .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-            .unwrap()
-            .hash;
-        assert_ne!(
-            first,
-            ludion_assets::load_bytes(ludion_assets::AssetRoot::content(&dir), rel)
-                .unwrap()
-                .hash
-        );
-
-        // The part file resolves — by relative name and by absolute path — to the sculpt's edge.
-        assert_eq!(
-            cache
-                .resolve_key(ludion_assets::AssetRoot::content(&dir), part)
-                .as_deref(),
-            Some(part)
-        );
-        let abs = dir.join(part);
-        assert_eq!(
-            cache
-                .resolve_key(
-                    ludion_assets::AssetRoot::content(&dir),
-                    &abs.to_string_lossy()
-                )
-                .as_deref(),
-            Some(part)
-        );
-
-        write_voxel_sculpt(&dir, "B");
-        let reloaded = cache
-            .reload(ludion_assets::AssetRoot::content(&dir), part)
-            .unwrap();
-        assert_eq!(
-            reloaded,
-            ludion_assets::load_bytes(ludion_assets::AssetRoot::content(&dir), part)
-                .unwrap()
-                .hash
-        );
-        assert!(cache.contains_sculpt(rel));
-        assert_ne!(
-            cache
-                .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-                .unwrap()
-                .hash,
-            first
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A mesh is read from its texture PNG too: editing the PNG and reloading it re-reads the mesh,
     /// whose hash folds the PNG's — so the renderer's mesh (and material bind group) re-keys.
     #[test]
@@ -3077,7 +2828,13 @@ parts:
                 .hash
         );
 
-        // A watcher reports the canonical absolute path of the PNG.
+        // The PNG resolves by relative name, and by the canonical absolute path a watcher reports.
+        assert_eq!(
+            cache
+                .resolve_key(ludion_assets::AssetRoot::content(&dir), "textures/t.png")
+                .as_deref(),
+            Some("textures/t.png")
+        );
         let abs = std::fs::canonicalize(dir.join("textures/t.png")).unwrap();
         let key = cache
             .resolve_key(
@@ -3096,6 +2853,7 @@ parts:
                 .unwrap()
                 .hash
         );
+        assert!(cache.contains_mesh(rel), "the reload re-reads the mesh");
         assert_ne!(
             cache
                 .load_mesh(ludion_assets::AssetRoot::content(&dir), rel)
@@ -4070,16 +3828,6 @@ parts:
         );
     }
 
-    /// The sculpt at `sculpts/hull.sculpt.yaml` and its voxel part beside it.
-    fn write_sculpt(dir: &Path, glyph: &str) {
-        write_file(
-            dir,
-            "sculpts/hull.sculpt.yaml",
-            "format: 1\nkind: sculpt\nresolution: 16\ntriangles: 200\npalette:\n  S:\n    color:\n      - 0.5\n      - 0.5\n      - 0.5\n      - 1.0\nbones:\n  - name: root\nparts:\n  - name: hull\n    shape: voxel\n    path: hull.voxel.yaml\n    size: 0.5\n    material: S\n",
-        );
-        write_voxel_sculpt(dir, glyph);
-    }
-
     /// The assembly `models/<name>.assembly.yaml` with its one part `models/parts/<name>.part.yaml`
     /// (`row` picks the part's content), binding the clip `models/anims/walk.anim.yaml` when `clip`.
     fn write_assembly(dir: &Path, name: &str, row: &str, clip: bool) {
@@ -4347,38 +4095,6 @@ parts:
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn revalidation_drops_a_sculpt_whose_part_changed() {
-        let dir = revalidation_dir("sculpt");
-        write_sculpt(&dir, "A");
-        let rel = "sculpts/hull.sculpt.yaml";
-        let refs = AssetRefs {
-            sculpts: named(rel),
-            ..AssetRefs::default()
-        };
-
-        let mut cache = AssetCache::new();
-        let first = cache
-            .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-            .unwrap()
-            .hash;
-        write_voxel_sculpt(&dir, "B");
-        cache.retain_referenced(ludion_assets::AssetRoot::content(&dir), &refs);
-
-        assert!(
-            !cache.contains_sculpt(rel),
-            "its voxel part changed on disk"
-        );
-        assert_ne!(
-            cache
-                .load_sculpt(ludion_assets::AssetRoot::content(&dir), rel)
-                .unwrap()
-                .hash,
-            first
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// With nothing edited, revalidation keeps every kind, and the recorded file hashes are exactly the
     /// files the dependency edges name.
     #[test]
@@ -4386,14 +4102,12 @@ parts:
         let dir = revalidation_dir("untouched");
         write_atlas(&dir, [10, 20, 30, 255]);
         write_voxel(&dir, "A");
-        write_sculpt(&dir, "A");
         write_assembly(&dir, "fixture", "AA", true);
         write_walk_clip(&dir, 90.0);
         write_character(&dir);
         let refs = AssetRefs {
             atlases: named("a.atlas.yaml"),
             voxels: named("voxels/v.voxel.yaml"),
-            sculpts: named("sculpts/hull.sculpt.yaml"),
             assemblies: BTreeSet::from([
                 "models/fixture.assembly.yaml".to_string(),
                 CHARACTER.to_string(),
@@ -4418,12 +4132,6 @@ parts:
             )
             .unwrap();
         cache
-            .load_sculpt(
-                ludion_assets::AssetRoot::content(&dir),
-                "sculpts/hull.sculpt.yaml",
-            )
-            .unwrap();
-        cache
             .load_assembly(
                 ludion_assets::AssetRoot::content(&dir),
                 "models/fixture.assembly.yaml",
@@ -4437,7 +4145,6 @@ parts:
         assert!(cache.contains_atlas("a.atlas.yaml"));
         assert!(cache.contains_voxel("voxels/v.voxel.yaml"));
         assert!(cache.contains_voxel_grid("voxels/v.voxel.yaml"));
-        assert!(cache.contains_sculpt("sculpts/hull.sculpt.yaml"));
         assert!(cache.contains_assembly("models/fixture.assembly.yaml"));
         assert!(cache.contains_character(CHARACTER));
         let edges: Vec<_> = cache.dependents.keys().collect();

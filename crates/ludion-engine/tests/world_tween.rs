@@ -507,27 +507,6 @@ fn one_voxel(material: &str) -> String {
     )
 }
 
-const SCULPT: &str = "\
-format: 1
-kind: sculpt
-resolution: 16
-triangles: 200
-palette:
-  S:
-    color:
-      - 0.5
-      - 0.5
-      - 0.5
-      - 1.0
-bones:
-  - name: root
-parts:
-  - name: ball
-    shape: sphere
-    radius: 0.5
-    material: S
-";
-
 #[test]
 fn emissive_on_a_mesh_with_its_own_material_reports() {
     let dir = scratch(
@@ -535,7 +514,6 @@ fn emissive_on_a_mesh_with_its_own_material_reports() {
         &[
             ("voxels/lit.voxel.yaml", &one_voxel("    emissive: 1.0\n")),
             ("voxels/plain.voxel.yaml", &one_voxel("")),
-            ("sculpts/ball.sculpt.yaml", SCULPT),
         ],
     );
     let tween = mesh_tween(PlaybackClock::Real);
@@ -544,10 +522,6 @@ fn emissive_on_a_mesh_with_its_own_material_reports() {
     for (shape, authored) in [
         (voxel("voxels/lit.voxel.yaml"), true),
         (voxel("voxels/plain.voxel.yaml"), false),
-        (
-            MeshSource::Sculpt("sculpts/ball.sculpt.yaml".to_string()),
-            true,
-        ),
     ] {
         let mut engine = project(&dir, shape, tween.clone());
         meshes(&mut engine);

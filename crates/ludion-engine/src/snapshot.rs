@@ -2180,7 +2180,10 @@ fn check_residue(
                 }
                 if !kept {
                     changed |= read;
-                    lost.push(format!("{name} kept by scene `{}`", scene.scene));
+                    let why = retired_reason(registry, name, value)
+                        .map(|why| format!(": {why}"))
+                        .unwrap_or_default();
+                    lost.push(format!("{name} kept by scene `{}`{why}", scene.scene));
                 }
             }
         }
@@ -2302,6 +2305,16 @@ fn check_residue_numbers(
     Ok(())
 }
 
+/// The removal message and way out of a value written in a spelling `name` no longer reads, which
+/// says more than the serde error it fails with.
+fn retired_reason(registry: &ludion_ecs::Registry, name: &str, value: &Value) -> Option<String> {
+    let retired = registry.get(name)?.retired_spelling(value)?;
+    Some(match retired.help {
+        Some(help) => format!("{}; {help}", retired.message),
+        None => retired.message,
+    })
+}
+
 /// Migrates one snapshotted component onto `entity`, pushing a [`RestoreEntry`] for any drift.
 ///
 /// The three outcomes (drop-unregistered / drop-undeserializable / kept-with-field-diff) are exactly
@@ -2350,7 +2363,7 @@ fn migrate_component(
         entries.push(RestoreEntry::ComponentUndeserializable {
             entity,
             component: name.to_string(),
-            error: diagnostic.message,
+            error: retired_reason(registry, name, snapshot_value).unwrap_or(diagnostic.message),
         });
         return Ok(());
     }

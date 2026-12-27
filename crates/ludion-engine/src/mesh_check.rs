@@ -20,7 +20,6 @@ use crate::manifest;
 enum Doc {
     Mesh,
     Voxel,
-    Sculpt,
     Assembly,
     Character,
 }
@@ -421,7 +420,6 @@ fn mesh_sites(shape: &MeshSource, site: MeshSite, index: usize, sites: &mut Vec<
         MeshSource::Cube | MeshSource::Plane | MeshSource::Sphere => return,
         MeshSource::Asset(path) => (Doc::Mesh, path, "mesh asset", "asset"),
         MeshSource::Voxel(path) => (Doc::Voxel, path, "voxel model", "voxel"),
-        MeshSource::Sculpt(path) => (Doc::Sculpt, path, "sculpt model", "sculpt"),
         MeshSource::Assembly(path) => {
             whole = true;
             (Doc::Assembly, path, "assembly", "assembly")
@@ -513,7 +511,6 @@ fn read_one(root: AssetRoot<'_>, doc: Doc, rel: &str) -> Read {
         Doc::Voxel => crate::voxel_mesh::read_document(root, rel).map(|(document, _)| {
             read.faults = crate::voxel_mesh::over_limit(&format!("`{rel}`"), &document);
         }),
-        Doc::Sculpt => crate::sculpt_mesh::read_document(root, rel).map(|_| ()),
         Doc::Assembly => {
             crate::assembly_mesh::load_documents(root, rel).map(|(assembly, parts, ..)| {
                 read.faults = crate::assembly_mesh::over_limit(rel, &assembly, &parts);
@@ -814,11 +811,10 @@ indices:
     }
 
     #[test]
-    fn a_missing_voxel_sculpt_and_assembly_report_at_their_tails() {
+    fn a_missing_voxel_and_assembly_report_at_their_tails() {
         let dir = scratch("kinds");
         let entities = [
             mesh_entity("voxel: gone.voxel.yaml"),
-            mesh_entity("sculpt: gone.sculpt.yaml"),
             mesh_entity("assembly: gone.assembly.yaml"),
             mesh_entity(
                 "assembly_part:\n            assembly: gone2.assembly.yaml\n            part: arm",
@@ -830,11 +826,10 @@ indices:
             at(&found),
             [
                 ("L1101", "/entities/0/components/Mesh/shape/voxel"),
-                ("L1101", "/entities/1/components/Mesh/shape/sculpt"),
-                ("L1101", "/entities/2/components/Mesh/shape/assembly"),
+                ("L1101", "/entities/1/components/Mesh/shape/assembly"),
                 (
                     "L1101",
-                    "/entities/3/components/Mesh/shape/assembly_part/assembly"
+                    "/entities/2/components/Mesh/shape/assembly_part/assembly"
                 ),
             ],
             "{found:?}"

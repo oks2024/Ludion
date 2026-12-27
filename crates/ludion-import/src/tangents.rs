@@ -7,7 +7,7 @@
 //!
 //! Every input and intermediate value is `f64`, and every operation is plain arithmetic plus
 //! `f64::sqrt` — no `glam`, no trigonometry — in a fixed association order, so the result is
-//! bit-identical on x86_64 and arm64: the same property `ludion-sculpt`'s `edt` module leans on.
+//! bit-identical on x86_64 and arm64: both round each of those operations exactly as IEEE 754 says.
 
 use ludion_scene::DEGENERATE_VECTOR_LENGTH_SQUARED;
 
