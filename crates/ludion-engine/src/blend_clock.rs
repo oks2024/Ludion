@@ -90,9 +90,14 @@ pub(crate) fn layer_fallback_phase(
 ///     .unwrap();
 /// ```
 pub fn blend_clocks(world: &mut World, ctx: &SystemCtx) {
-    let Some(mut library) = world.remove_resource::<AnimationLibrary>() else {
-        return;
-    };
+    world.resource_scope(|world, library: &mut Option<AnimationLibrary>| {
+        if let Some(library) = library {
+            advance_clocks(world, ctx, library);
+        }
+    });
+}
+
+fn advance_clocks(world: &mut World, ctx: &SystemCtx, library: &mut AnimationLibrary) {
     let mut candidates: Vec<(EntityId, Animation, Model)> = world
         .query_ids::<(&Animation, &Mesh)>()
         .filter_map(|(id, (animation, mesh))| match &mesh.shape {
@@ -251,8 +256,8 @@ pub fn blend_clocks(world: &mut World, ctx: &SystemCtx) {
             }
         }
         let _ = world.insert(id, clock);
+        crate::unwind::fail_point("blend_clocks");
     }
-    world.insert_resource(library);
 }
 
 /// The names of the events the dominant point of `blend` fires as the shared phase moves over the

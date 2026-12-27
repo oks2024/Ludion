@@ -824,15 +824,6 @@ impl Nav {
         self.full_rebuild = true;
     }
 
-    /// Empties the search scratch, which a panic may have left in the middle of a search.
-    pub(crate) fn clear_scratch(&mut self) {
-        self.route_scratch.clear();
-        for coarse in self.coarse.iter_mut().flatten() {
-            coarse.plan = CoarseScratch::default();
-            coarse.window = WindowScratch::default();
-        }
-    }
-
     /// The sector graph of the class called `class` (`""` is the first); `None` for an unknown class or
     /// while no `NavGroup` has asked for that class's coarse layer.
     pub fn sector_graph(&self, class: &str) -> Option<&SectorGraph> {
@@ -3049,123 +3040,121 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
     };
     let names = world.resource_scope(|world, nav: &mut Option<Nav>| {
         if let Some(nav) = nav.as_mut() {
-            reset_on_unwind(nav, Nav::clear_scratch, |nav| {
-                let mut budget = nav.config.max_path_requests_per_tick;
-                let escape_side = (2.0 * nav.config.chokepoint_width / nav.config.cell_size).ceil();
-                let sizes = RejoinSizes {
-                    sector_cells: nav.config.sector_cells,
-                    window_sectors: nav.config.group_window_sectors,
-                    escape_nodes: (escape_side * escape_side) as usize,
-                    now: ctx.game_frame.as_u64(),
-                    stall_ticks: if ctx.dt > 0.0 {
-                        (REJOIN_STALL_S / ctx.dt).round() as u64
-                    } else {
-                        0
-                    },
+            let mut budget = nav.config.max_path_requests_per_tick;
+            let escape_side = (2.0 * nav.config.chokepoint_width / nav.config.cell_size).ceil();
+            let sizes = RejoinSizes {
+                sector_cells: nav.config.sector_cells,
+                window_sectors: nav.config.group_window_sectors,
+                escape_nodes: (escape_side * escape_side) as usize,
+                now: ctx.game_frame.as_u64(),
+                stall_ticks: if ctx.dt > 0.0 {
+                    (REJOIN_STALL_S / ctx.dt).round() as u64
+                } else {
+                    0
+                },
+            };
+            // Goal routes take the budget first, so member rejoins never starve them. The pick and the
+            // write-back run serially in ascending entity order; only the pure `plan` calls run in parallel.
+            let mut picks: Vec<(usize, NavGoal, Pick)> = Vec::new();
+            let mut jobs: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
+            for (i, steer) in steers.iter_mut().enumerate() {
+                if steer.agent.flying || !steer.due {
+                    continue;
+                }
+                let (Some(class), Some(goal)) = (steer.class, steer.goal) else {
+                    continue;
                 };
-                // Goal routes take the budget first, so member rejoins never starve them. The pick and the
-                // write-back run serially in ascending entity order; only the pure `plan` calls run in parallel.
-                let mut picks: Vec<(usize, NavGoal, Pick)> = Vec::new();
-                let mut jobs: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
-                for (i, steer) in steers.iter_mut().enumerate() {
-                    if steer.agent.flying || !steer.due {
-                        continue;
-                    }
-                    let (Some(class), Some(goal)) = (steer.class, steer.goal) else {
-                        continue;
-                    };
-                    let Some(grid) = nav.grids.get(class) else {
-                        continue;
-                    };
-                    let Some(pick) = pick_route(grid, &nav.tables[class], steer, goal, &mut budget)
-                    else {
-                        continue;
-                    };
-                    if pick.planned {
-                        jobs.push((class, steer.pos, goal.at));
-                    }
-                    picks.push((i, goal, pick));
+                let Some(grid) = nav.grids.get(class) else {
+                    continue;
+                };
+                let Some(pick) = pick_route(grid, &nav.tables[class], steer, goal, &mut budget)
+                else {
+                    continue;
+                };
+                if pick.planned {
+                    jobs.push((class, steer.pos, goal.at));
                 }
-                // Job `i` plans with scratch slot `i`, whatever thread runs it.
-                let mut pool = std::mem::take(&mut nav.route_scratch);
-                if pool.len() < jobs.len() {
-                    pool.resize_with(jobs.len(), PathScratch::default);
+                picks.push((i, goal, pick));
+            }
+            // Job `i` plans with scratch slot `i`, whatever thread runs it.
+            let mut pool = std::mem::take(&mut nav.route_scratch);
+            if pool.len() < jobs.len() {
+                pool.resize_with(jobs.len(), PathScratch::default);
+            }
+            let spare = pool.split_off(jobs.len());
+            let mut work: Vec<_> = jobs
+                .into_iter()
+                .zip(pool)
+                .map(|(job, scratch)| (job, scratch, None))
+                .collect();
+            let (grids, tables) = (&nav.grids, &nav.tables);
+            par::par_chunks(&mut work, ROUTE_PLAN_CHUNK, |_, chunk| {
+                for ((class, from, to), scratch, path) in chunk {
+                    *path = Some(plan(
+                        &grids[*class],
+                        &tables[*class],
+                        &PathRequest::new(*from, *to),
+                        false,
+                        scratch,
+                    ));
                 }
-                let spare = pool.split_off(jobs.len());
-                let mut work: Vec<_> = jobs
-                    .into_iter()
-                    .zip(pool)
-                    .map(|(job, scratch)| (job, scratch, None))
-                    .collect();
-                let (grids, tables) = (&nav.grids, &nav.tables);
-                par::par_chunks(&mut work, ROUTE_PLAN_CHUNK, |_, chunk| {
-                    for ((class, from, to), scratch, path) in chunk {
-                        *path = Some(plan(
-                            &grids[*class],
-                            &tables[*class],
-                            &PathRequest::new(*from, *to),
-                            false,
-                            scratch,
-                        ));
-                    }
-                });
-                let mut pool = Vec::with_capacity(work.len() + spare.len());
-                let mut paths = Vec::with_capacity(work.len());
-                for (_, scratch, path) in work {
-                    pool.push(scratch);
-                    paths.push(path);
-                }
-                pool.extend(spare);
-                nav.route_scratch = pool;
-                let mut paths = paths.into_iter().flatten();
-                for (i, goal, pick) in picks {
-                    let path = if pick.planned { paths.next() } else { None };
-                    plan_logs.extend(apply_route(&mut steers[i], goal, pick.reason, path, tick));
-                }
-                for steer in steers
-                    .iter_mut()
-                    .filter(|s| !s.agent.flying && s.goal.is_none() && s.due)
-                {
-                    let Some(class) = steer.class else {
-                        continue;
-                    };
-                    if steer.slot.is_some() {
-                        let (grid, table, coarse) = nav.member_parts(class);
-                        let Some(grid) = grid else {
-                            continue;
-                        };
-                        let trail = steer.unit.and_then(|unit| {
-                            trails
-                                .binary_search_by_key(&unit, |t| t.unit)
-                                .ok()
-                                .map(|i| &trails[i])
-                        });
-                        let yielding = steer
-                            .unit
-                            .is_some_and(|u| yields.binary_search_by_key(&u, |p| p.0).is_ok());
-                        stranded.extend(member_plan(
-                            grid,
-                            table,
-                            coarse,
-                            trail,
-                            sizes,
-                            yielding,
-                            steer,
-                            &mut budget,
-                        ));
-                        continue;
-                    }
-                    let (grid, cache, _) = nav.split_class(class);
+            });
+            let mut pool = Vec::with_capacity(work.len() + spare.len());
+            let mut paths = Vec::with_capacity(work.len());
+            for (_, scratch, path) in work {
+                pool.push(scratch);
+                paths.push(path);
+            }
+            pool.extend(spare);
+            nav.route_scratch = pool;
+            let mut paths = paths.into_iter().flatten();
+            for (i, goal, pick) in picks {
+                let path = if pick.planned { paths.next() } else { None };
+                plan_logs.extend(apply_route(&mut steers[i], goal, pick.reason, path, tick));
+            }
+            for steer in steers
+                .iter_mut()
+                .filter(|s| !s.agent.flying && s.goal.is_none() && s.due)
+            {
+                let Some(class) = steer.class else {
+                    continue;
+                };
+                if steer.slot.is_some() {
+                    let (grid, table, coarse) = nav.member_parts(class);
                     let Some(grid) = grid else {
                         continue;
                     };
-                    steer.node = grid.node_at(steer.agent.target);
-                    if let Some(node) = steer.node {
-                        cache.field(grid, node);
-                    }
+                    let trail = steer.unit.and_then(|unit| {
+                        trails
+                            .binary_search_by_key(&unit, |t| t.unit)
+                            .ok()
+                            .map(|i| &trails[i])
+                    });
+                    let yielding = steer
+                        .unit
+                        .is_some_and(|u| yields.binary_search_by_key(&u, |p| p.0).is_ok());
+                    stranded.extend(member_plan(
+                        grid,
+                        table,
+                        coarse,
+                        trail,
+                        sizes,
+                        yielding,
+                        steer,
+                        &mut budget,
+                    ));
+                    continue;
                 }
-                fail_point("nav_steer");
-            });
+                let (grid, cache, _) = nav.split_class(class);
+                let Some(grid) = grid else {
+                    continue;
+                };
+                steer.node = grid.node_at(steer.agent.target);
+                if let Some(node) = steer.node {
+                    cache.field(grid, node);
+                }
+            }
+            fail_point("nav_steer");
         }
         if tick.is_some()
             && let Some(sink) = world.resource_mut::<NavTrace>()

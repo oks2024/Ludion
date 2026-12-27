@@ -51,6 +51,11 @@
 //! **Held frames.** A frame the game held crosses nothing: the resource is cleared and the walk
 //! skipped, so an event is never delivered twice for one gameplay frame.
 //!
+//! **A system panic.** The library and the walk record survive it, and the record keeps what the last
+//! finished walk wrote. So an event due on the panicked tick is not fired if the walk had not finished,
+//! except that a base clip's can fire one tick late: always on a bound entity, under a game clock at
+//! half speed or less, and sometimes under any slowed one. Later events fire, and none twice.
+//!
 //! **Order.** Entities in ascending id order, then crossing time, then authored order, then `end`.
 //! The walk is sequential, so the log is thread-count invariant by construction.
 //!
@@ -446,6 +451,20 @@ pub fn animation_events(world: &mut World, ctx: &SystemCtx) {
 }
 
 fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
+    report_sprite_fades(world);
+    // Both resources come out of the world for the walk, so the query can iterate the world
+    // directly: no per-tick copy of the record, the shapes or the clip names.
+    world.resource_scope(|world, library: &mut Option<AnimationLibrary>| {
+        let Some(library) = library else {
+            return;
+        };
+        world.resource_scope(|world, record: &mut Option<AnimationWalk>| {
+            walk_clips(world, ctx, library, record, fired);
+        });
+    });
+}
+
+fn report_sprite_fades(world: &mut World) {
     let sprite_fades: Vec<EntityId> = world
         .query_ids::<(&Animation, &Sprite)>()
         .filter(|(_, (animation, sprite))| sprite.atlas.is_some() && animation.fade > 0.0)
@@ -466,20 +485,24 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
             ),
         );
     }
+}
 
-    // Both resources come out of the world for the walk, so the query can iterate the world
-    // directly: no per-tick copy of the record, the shapes or the clip names.
-    let Some(mut library) = world.remove_resource::<AnimationLibrary>() else {
-        return;
-    };
-    let mut record = world.remove_resource::<AnimationWalk>();
-
+fn walk_clips(
+    world: &mut World,
+    ctx: &SystemCtx,
+    library: &mut AnimationLibrary,
+    record: &mut Option<AnimationWalk>,
+    fired: &mut Vec<ClipEvent>,
+) {
     // The record's tick is the world's gameplay tick; each entity walks on its own clock.
     let record_tick = ctx.game_instant.ticks_floor();
     let mut failures = Vec::new();
     // Entities whose clip is off `game` and loses something by it, with their report keys.
     let mut dropped = Vec::new();
     let mut walked = Vec::new();
+    // `(walked, record)` indices of the clip names the next record takes over from this one. They
+    // move after the walk, so a panic in it leaves the record as the last walk wrote it.
+    let mut unmoved: Vec<(usize, usize)> = Vec::new();
     // Entities in ascending id order: a mesh model, else the instance's prefab for a root part.
     let mut playing: BTreeMap<EntityId, (Animation, Model)> = BTreeMap::new();
     // An entity with no base clip still walks its event-firing layers.
@@ -529,7 +552,7 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
                 crate::diagnostics::offender_key(world, id)
             );
             if !crate::diagnostics::is_latched(world, code::ANIMATION_CLOCK_VISUAL_ONLY, &key)
-                && drops_something(world, &mut library, id, &model, &animation.clip)
+                && drops_something(world, library, id, &model, &animation.clip)
             {
                 dropped.push((id, animation.clip.clone(), key));
             }
@@ -593,20 +616,20 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
             let at =
                 |time: GameTime| clock_elapsed(time, frame, speed, anchor.as_ref()) * timing.speed;
             let t_now = at(now);
-            let old = record.as_mut().and_then(|record| {
+            let old = record.as_ref().and_then(|record| {
                 let index = record.clips.binary_search_by_key(&id, |c| c.entity).ok()?;
-                Some((record.tick, &mut record.clips[index]))
+                Some((record.tick, index, &record.clips[index]))
             });
             let resumed = old
                 .as_ref()
                 // A scaled clock repeats a gameplay tick across sim ticks, so the same tick resumes too.
-                .filter(|(tick, last)| {
+                .filter(|(tick, _, last)| {
                     // A bound entity advances every tick, so its record is always the previous walk's.
                     (bound || *tick == ticks || tick + 1 == ticks)
                         && last.clip == *clip
                         && last.started == frame
                 })
-                .map(|(_, last)| last.t);
+                .map(|(_, _, last)| last.t);
             let prev = match resumed {
                 Some(t) => Some(t),
                 // Started this tick, or stamped after last tick's walk: nothing has been walked yet.
@@ -618,7 +641,10 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
             // walked; keeping the furthest point fires nothing until the clock passes it again.
             let reached = resumed.map_or(t_now, |p| t_now.max(p));
             let walked_clip = match old {
-                Some((_, last)) if last.clip == *clip => std::mem::take(&mut last.clip),
+                Some((_, index, last)) if last.clip == *clip => {
+                    unmoved.push((walked.len(), index));
+                    String::new()
+                }
                 _ => clip.clone(),
             };
             walked.push(WalkedClip {
@@ -636,10 +662,15 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
                 layer: String::new(),
             }));
         }
-        walk_layers(world, &mut library, ctx, id, &model, fired);
+        walk_layers(world, library, ctx, id, &model, fired);
     }
-    world.insert_resource(library);
-    world.insert_resource(AnimationWalk {
+    crate::unwind::fail_point("animation_events");
+    if let Some(record) = record.as_mut() {
+        for (to, from) in unmoved {
+            walked[to].clip = std::mem::take(&mut record.clips[from].clip);
+        }
+    }
+    *record = Some(AnimationWalk {
         tick: record_tick,
         clips: walked,
     });

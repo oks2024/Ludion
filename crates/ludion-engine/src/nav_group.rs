@@ -69,7 +69,7 @@
 //! function of the start-of-tick route, written back ascending. The coarse layer is derived and never hashed: a
 //! restored world rebuilds it and resumes the stored route, whose portals are world points.
 
-use crate::unwind::{fail_point, reset_on_unwind};
+use crate::unwind::fail_point;
 use ludion_ai::{Group, GroupMember};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -943,7 +943,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
     groups.sort_unstable_by_key(|(id, _)| *id);
     let planned = world.resource_scope(|world, nav: &mut Option<Nav>| {
         let nav = nav.as_mut()?;
-        Some(reset_on_unwind(nav, Nav::clear_scratch, |nav| {
+        Some({
             let units = gather(world, nav, groups);
 
             let now = ctx.game_frame.as_u64();
@@ -1188,7 +1188,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
             walks.sort_unstable_by_key(|w| w.unit);
             fail_point("nav_group_step");
             (walks, strands, lost)
-        }))
+        })
     });
     let Some((walks, strands, lost)) = planned else {
         return;

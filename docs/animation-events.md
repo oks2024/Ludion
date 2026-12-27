@@ -18,6 +18,12 @@ stepped playback (`hold`). The skinned assembly document, clips and `crossfade` 
   Only the incoming clip of a crossfade emits.
 - A `t: 0` event fires once per clip start, never lost or doubled: on the start tick for a clip stamped by a system
   registered before `animation_events`, on the next tick (with its first clip time) for a later one (a reaction to `end`).
+- **A system panic costs that tick's events.** After the resume, an event due on the panicked tick does not fire
+  if `animation_events` had not published it; the base clip's (not a blend's or a layer's) can fire one tick late
+  instead: always on an entity a holding sequence binds (`ludion docs sequences`), sometimes under a slowed game
+  clock, always at half speed or less. Later events fire, and none fires twice. A blend whose `BlendClock` did
+  not advance on that tick runs a tick behind and loses nothing. A base clip started on that tick is walked from
+  its start on the next; a layer or blend started on it can lose an event at its very start.
 - **None off `game`.** A clip on `Animation.clock` `real` or a playhead fires nothing (`end`
   included); one that authored events warns `L2312` once, a presentation entity never.
 - **Consuming events makes clip timing sim input.** A retimed or re-imported clip moves the
