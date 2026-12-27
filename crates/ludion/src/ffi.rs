@@ -718,6 +718,50 @@ pub(crate) mod tests {
         }
     }
 
+    /// A mobile or background host stops through the C surface, which gives the game no last tick.
+    #[test]
+    fn a_native_stop_gives_no_last_tick() {
+        use ludion_engine::{RunSave, Shutdown};
+
+        fn suspending(closing_only: bool) -> ludion_engine::EngineBuilder {
+            builder().run_save().system("save", move |world, _| {
+                let closing = world.resource::<Shutdown>().is_some_and(Shutdown::closing);
+                let pending = world
+                    .resource::<RunSave>()
+                    .is_some_and(|run| run.pending().is_some());
+                if (closing || (!closing_only && !pending))
+                    && let Some(run) = world.resource_mut::<RunSave>()
+                {
+                    run.suspend();
+                }
+            })
+        }
+
+        let content = ludion_testkit::ScratchDir::new("ffi-closing");
+        let source = content_root("ffi-closing");
+        std::fs::create_dir_all(content.join("scenes")).unwrap();
+        std::fs::copy(
+            source.join("scenes/main.yaml"),
+            content.join("scenes/main.yaml"),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(source);
+        let content_c = CString::new(content.to_str().unwrap()).unwrap();
+        let save_c = CString::new(content.join("save-root").to_str().unwrap()).unwrap();
+        let file = content.join("save-root/save/suspend.json");
+        let session = |closing_only: bool| {
+            let params = params(&content_c, &save_c);
+            let handle = unsafe { start_with(suspending(closing_only), &params, None) };
+            step_hash(&unsafe { &*handle }.engine);
+            assert!(unsafe { ludion_suspend(handle) });
+            assert_eq!(unsafe { ludion_stop(handle) }, 0);
+        };
+        session(false);
+        let before = std::fs::read(&file).expect("a suspended run");
+        session(true);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
     /// Polls `embedded` through the C surface until `ludion_ended` turns true, then stops it, which
     /// reports the failure.
     #[cfg(feature = "wire")]

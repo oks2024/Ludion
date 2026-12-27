@@ -103,5 +103,7 @@ serde = { workspace = true }
 schemars = { workspace = true }
 
 [dev-dependencies]
+# `ScratchDir` for tests. Path only, so it is no part of a published manifest.
+ludion-testkit = { path = "../ludion-testkit" }
 # `tests/ui_tooltip_example.rs` reads the extracted UI rows, to check where the example's card draws.
 ludion-renderer = { path = "../ludion-renderer", version = "0.1.0" }

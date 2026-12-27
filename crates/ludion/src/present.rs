@@ -50,7 +50,7 @@ use crossbeam_channel::{Receiver, Sender};
 use ludion_core::codes::code;
 use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_engine::live::SIM_STOP_GRACE;
+use ludion_engine::live::{SIM_STOP_GRACE, StopReason};
 use ludion_engine::{CursorGrab, CursorMode};
 use ludion_window::chrome::{
     self, CursorAutoHide, ExtentDebounce, FullscreenChord, GrabAction, HostOp, HostPlatform,
@@ -588,9 +588,9 @@ impl App {
     /// Arms the stop timer: a sim that never ends the boot must not hang the window forever.
     // The window host owns the wall clock; the stop deadline never touches the sim.
     #[allow(clippy::disallowed_methods)]
-    fn request_stop(&mut self) {
+    fn request_stop(&mut self, reason: StopReason) {
         if let Some(embedded) = &self.embedded {
-            embedded.request_stop();
+            embedded.request_stop(reason);
             self.stop_timer.arm(Instant::now(), self.stop_grace);
         }
     }
@@ -687,12 +687,26 @@ impl ApplicationHandler<HostEvent> for App {
         }
     }
 
+    /// AppKit ends the process when this returns, without coming back from `run_app`.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        // A stop that ran out of time has had its wait.
+        if self.stuck {
+            return;
+        }
+        // The result, not the end of the boot: the engine's drop may need this thread. A fault or a
+        // game's quit that came first keeps its reason.
+        if let Some(embedded) = &self.embedded {
+            embedded.request_stop(StopReason::Person);
+            embedded.wait_written(SIM_STOP_GRACE);
+        }
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: HostEvent) {
         match event {
-            HostEvent::Stop => self.request_stop(),
+            HostEvent::Stop => self.request_stop(StopReason::Person),
             HostEvent::RenderFault => {
                 self.fatal.get_or_insert(Fatal::Engine);
-                self.request_stop();
+                self.request_stop(StopReason::LostDevice);
             }
             HostEvent::Ended => event_loop.exit(),
             HostEvent::CursorLock(grab) => {
@@ -769,7 +783,7 @@ impl ApplicationHandler<HostEvent> for App {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => self.request_stop(),
+            WindowEvent::CloseRequested => self.request_stop(StopReason::Person),
             WindowEvent::Resized(size) => {
                 self.surface_size = (size.width, size.height);
                 if let Some(soft) = &mut self.soft {

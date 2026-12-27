@@ -31,6 +31,12 @@ layout, construction and disk seams are `ludion devdocs ludion`; the window crat
   exit); a game exports the one
   symbol its native host calls. The FFI start binds loopback `9411` under `wire`, as `launch` does
   (`start_with(.., None)` is the unit tests', which must not contend for it). `Plan/ios-target.md` D5.
+- **Every way out names its `StopReason` before it signals.** `present.rs` (close button, Ctrl-C,
+  render fault) and `host_until` (Ctrl-C, render fault, supervisor) do; `Stopper` alone says `Other`,
+  so no outside host gives a last tick. The window's `exiting()` names a person: on macOS, Cmd+Q and
+  the end of a session end the process when it returns. It waits for the published result
+  (`wait_written`), never for `ended` or a join: the engine drops after the result, and its drop may
+  need the main thread that `exiting()` holds.
 - **The safe rect is host geometry, never world state.** `StartOptions::safe_rect` /
   `Embedded::resize(w, h, safe)` fit the present (`letterbox_in`, one packed atomic on `PresentSize`,
   also read by the cursor map) into a rect of the surface; unless an explicit render size names one,

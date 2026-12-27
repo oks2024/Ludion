@@ -1658,6 +1658,7 @@ dependencies = [
  "ludion-server",
  "ludion-sim",
  "ludion-spatial",
+ "ludion-testkit",
  "ludion-window",
  "schemars",
  "serde",

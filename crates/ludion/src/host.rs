@@ -30,6 +30,8 @@ use ludion_core::console;
 #[cfg(all(feature = "wire", not(feature = "window")))]
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::Engine;
+#[cfg(any(feature = "wire", not(feature = "window"), test))]
+use ludion_engine::live::StopReason;
 #[cfg(feature = "wire")]
 use ludion_server::Server;
 
@@ -155,15 +157,22 @@ pub(crate) fn host_until(
 ) -> ExitCode {
     let ended = embedded.ended();
     let render_fault = embedded.render_fault();
-    let faulted = crossbeam_channel::select! {
-        recv(ctrl_c) -> _ => false,
-        recv(ended) -> _ => false,
-        recv(supervisor) -> _ => false,
+    let reason = crossbeam_channel::select! {
+        recv(ctrl_c) -> _ => Some(StopReason::Person),
+        recv(ended) -> _ => None,
+        recv(supervisor) -> _ => Some(StopReason::Other),
         // `Err` means the engine dropped its sender: the host is ending, like `ended`.
-        recv(render_fault) -> fault => fault.is_ok(),
+        recv(render_fault) -> fault => fault.is_ok().then_some(StopReason::LostDevice),
     };
+    if let Some(reason) = reason {
+        embedded.request_stop(reason);
+    }
     let code = embedded.stop();
-    if faulted { ExitCode::FAILURE } else { code }
+    if reason == Some(StopReason::LostDevice) {
+        ExitCode::FAILURE
+    } else {
+        code
+    }
 }
 
 /// Fires once the process's stdin reaches EOF — the supervising process holding the write end died

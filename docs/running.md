@@ -153,10 +153,9 @@ Recordings embed the scene text, so an `.lrp` is self-contained and replays iden
 
 ## Quitting from a system
 
-A system is handed `&mut World`, so it asks the host to stop the same way it asks for a district
-change — by setting a resource the engine honors at the frame boundary. `Shutdown` is that resource,
-and `request()` is its whole surface: the title screen's back binding, a quit menu item, an
-end-of-demo timer.
+A system is handed `&mut World`, so it asks the host to stop as it asks for a district change: with a
+resource honored at the frame boundary. `Shutdown::request()` serves a title screen's back binding, a
+quit menu item, an end-of-demo timer.
 
 ```rust,ignore
 use ludion::prelude::*;
@@ -170,12 +169,42 @@ fn quit_on_back(world: &mut World, _ctx: &SystemCtx) {
 }
 ```
 
-The request is honored exactly as the wire `engine.shutdown` is: the host leaves its loop after the
-current frame and runs the same graceful teardown Ctrl-C triggers — recordings flushed, connections
-closed, exit 0 — and a `--window` session closes its window. Calling it every frame requests one quit, not many. Driving an `Engine` yourself with no host
+The request is honored as the wire `engine.shutdown` is: after the current frame the host flushes
+recordings, closes connections and its window, and exits 0. Calling it every frame requests one quit. Driving an `Engine` yourself with no host
 (a test, `--replay-frames`) sets `Engine::shutdown_requested()` and nothing else, so a test can
 assert on the quit. A quit in the same frame as a `SceneSwitch` wins, and since a quit mutates no
 world state it writes no replay record: the recording ends at that frame, and so does the replay.
+
+## Saving when the player closes the game
+
+When a person or a lost device ends a hosted game, it gets one last tick, in which
+`Shutdown::closing()` is true:
+
+- **Yes:** the window's close button, Alt+F4, Ctrl-C, Cmd+Q, the end of a Mac session, a render fault.
+- **No:** the game's own quit, `engine.shutdown`, a `ludion dev` rebuild, `Embedded::stop`, the C interface.
+- **Windows:** closing the console does not save, closing the window does; logging off does not either.
+
+```rust,ignore
+fn save_on_close(world: &mut World, _ctx: &SystemCtx) {
+    let closing = world.resource::<Shutdown>().is_some_and(Shutdown::closing);
+    let playing = world.query::<(&Run,)>().next().is_some(); // the game's own test
+    if closing && playing {
+        world.resource_mut::<RunSave>().unwrap().suspend();
+    }
+}
+```
+
+Guard with "a run is being played": from a title screen, `suspend()` replaces the player's run (it is
+kept as a `.bak` the game does not offer): without the guard, every close from the title adds one.
+
+- A scene switch, a checkpoint load and a resume asked for in this tick are dropped, and no sound plays.
+- A paused game steps once; a recording has ended by then. The host waits at most 5 s.
+- There is no such tick after a system panic, during a replay or before the first tick. It does run
+  after a command handler panicked.
+- If the last tick itself panics, nothing is saved, the old run stays, `L4007` is printed, and the host
+  still ends normally.
+
+`Engine::closing_tick()` runs it in a test.
 
 ## Gotchas
 

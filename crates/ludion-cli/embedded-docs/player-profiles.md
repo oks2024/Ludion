@@ -248,7 +248,12 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   its name; the next `suspend()` or `discard()` backs it up first. A loss is found at the resume,
   not at boot: a later build is offered the file again. A game version from before this change
   moves a newer version's run to a `.bak` file when it resumes, suspends or discards. A resume
-  takes the file, so a crash before the next suspend loses the run.
+  takes the file, so a crash before the next suspend loses the run, and so does a quit the game asks
+  for itself, or a close the game does not answer with a suspend.
+- **When the player closes the game:** `suspend()` on `Shutdown::closing()`, only during a run
+  (`ludion docs running` § Saving when the player closes the game).
+- **Checkpoints in a run:** a game without `.checkpoints(..)` refuses a run that holds them
+  (`OtherBuild`; the file is kept).
 - **Missing files:** `resume()` first checks the files the saved world and its held checkpoints
   name. It is refused (`MissingFiles`, the files named) without a mesh a collider needs, a terrain,
   a playing sequence or a path something is moving along right now, or a texture, model or other

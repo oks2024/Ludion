@@ -43,7 +43,7 @@ fn main() -> std::process::ExitCode {
 - `--record` pins the default extent, because mouse coordinates are render-target pixels: record committed `.lrp` files at the default extent, never from a resized window.
 - A `CursorLock` request (lock, confine, release) reaches the host but never the world, the hash, snapshots or the wire.
 - Title, fullscreen and cursor never reach the world, the hash, snapshots or the wire; the extent travels as an ordinary recorded `render.size`.
-- `launch` has no argv, no scene file in the title, and in a `window`-only build no listener and no tokio. It must run on the main thread. Closing the window, Ctrl-C or a `Shutdown` request (`ludion docs running`) stops it gracefully.
+- `launch` has no argv, no scene file in the title, and in a `window`-only build no listener and no tokio. It must run on the main thread. Closing the window, Ctrl-C or a `Shutdown` request stops it gracefully; which of them give the game a last tick to save in is `ludion docs running` § Saving when the player closes the game.
 - With the default features `launch` also binds the loopback listener. On a box with no display it fails `L2007`.
 
 ## Gotchas
