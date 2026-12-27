@@ -2474,8 +2474,8 @@ mod tests {
         );
     }
 
-    /// A loopback address that binds now and is free again on return. The range sits below every
-    /// OS's ephemeral range, so nothing can claim the port between the drop and the caller's check.
+    /// A loopback address that binds now. The range sits below every OS's ephemeral range, so
+    /// nothing else claims the port, but a child forked by another test may hold it a moment longer.
     fn free_non_ephemeral_port() -> String {
         for port in 21000..22000u16 {
             let addr = format!("127.0.0.1:{port}");
@@ -2489,12 +2489,17 @@ mod tests {
     /// A port nobody holds is taken as-is: no wire call, no wait, no surprise for the common start.
     #[test]
     fn reclaiming_a_free_port_is_a_no_op() {
+        let _fork = children::tests::no_forks();
         let free = free_non_ephemeral_port();
-        assert!(port_is_free(&free));
-        assert_eq!(
-            reclaim_port_within(&free, Duration::from_millis(50), Duration::from_millis(50)),
-            Ok(())
-        );
+        let take = || reclaim_port_within(&free, Duration::from_millis(50), Duration::ZERO);
+        // A child another test forks may hold the dropped socket until it execs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut taken = take();
+        while taken.is_err() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            taken = take();
+        }
+        assert_eq!(taken, Ok(()));
     }
 
     /// A listener that is not a stage engine cannot be asked to leave, so the human is told which
