@@ -137,6 +137,13 @@ AiLevels:              # every field optional; defaults shown
 - **The take-out trap.** Inside a callback the agent's own `Mind` and blackboard are out of the world
   (they read as defaults through `cx.world`): use `cx.bb`, `cx.send`, `cx.go`. Reading *other* agents
   through `cx.world` is fine.
+- **A panic in a callback** leaves the agent its `Mind` and blackboard as the callback had left them, so a
+  blackboard may be half changed, and the agents after it did not run. Inbox events are lost only if the panic
+  came after the inbox was taken: that tick's events not yet handled go, while a panic in the first start keeps
+  them. An interrupted transition is not resumed, so a target it had not reached is lost (a sibling, a deeper
+  `Go` target, or on a first start a deeper authored `state`): the next tick goes on down the `initial` chain,
+  and a state with children but no `initial` keeps the agent there. An `enter` that panicked does not run again.
+  A panic in `exit` leaves the state active, so its `exit` runs again at the next transition that leaves it.
 - Everything sim-side is deterministic: no wall clock, no `HashMap`, no randomness except the world RNG.
 
 ## Example

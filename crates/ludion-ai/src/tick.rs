@@ -1,6 +1,7 @@
 //! [`ai_tick`]: the one generic system that runs every agent of a machine.
 
 use std::any::TypeId;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -44,7 +45,8 @@ pub const MAX_TRANSITIONS_PER_TICK: u32 = 8;
 ///    agent's turn comes.
 ///
 /// Agents spawned during the tick start on the next one. Inside a callback the agent's own `Mind`
-/// and blackboard are out of the world: use [`Cx::bb`](crate::Cx::bb).
+/// and blackboard are out of the world: use [`Cx::bb`](crate::Cx::bb). A panic in a callback puts
+/// both back as the callback left them, then goes on; the next tick goes on down the `initial` chain.
 pub fn ai_tick<M: Machine>(world: &mut World, ctx: &SystemCtx) {
     roster_upsert::<M>(world, ctx);
     if !ctx.game_advanced() {
@@ -175,7 +177,9 @@ fn run_agent<M: Machine>(
         cause: None,
         since_update,
     };
-    let updated = drive(&mut cx, &mut mind, due);
+    // Both are out of the world: a panic in a callback waits until they are written back.
+    let driven = catch_unwind(AssertUnwindSafe(|| drive(&mut cx, &mut mind, due)));
+    let updated = matches!(driven, Ok(true));
 
     let Cx {
         active, own_inbox, ..
@@ -203,6 +207,9 @@ fn run_agent<M: Machine>(
         if overflowed {
             overflow_fault::<M>(world, agent);
         }
+    }
+    if let Err(payload) = driven {
+        resume_unwind(payload);
     }
     rate.map(|r| (r.level, updated))
 }
@@ -316,6 +323,8 @@ fn start<M: Machine>(cx: &mut Cx<'_, M>, mind: &Mind<M>) {
     let path = path_to(target);
     if mind.entered.len() == path.len() && M::ALL.contains(&mind.state) {
         cx.active = path.into_iter().zip(mind.entered.iter().copied()).collect();
+        // A panic mid-transition can leave the agent above its `initial` child; a finished one never does.
+        follow_initial(cx);
         return;
     }
     let now = cx.ctx.game_time.ticks();
