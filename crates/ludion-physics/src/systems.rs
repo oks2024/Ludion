@@ -379,23 +379,26 @@ pub(crate) fn place_cells(
 /// a hit answers before the first write.
 pub fn sync_mesh_surfaces(world: &mut World) {
     sync_terrain_cells(world);
-    let Some(mut meshes) = world.remove_resource::<ColliderMeshes>() else {
+    let live = world.resource_scope(|world, meshes: &mut Option<ColliderMeshes>| {
+        let meshes = meshes.as_mut()?;
+        let live: Vec<Claimed> = world
+            .query_ids::<(&Collider,)>()
+            .filter(|(_, (collider,))| claims(collider))
+            .map(|(entity, (collider,))| {
+                (
+                    entity,
+                    [0.0; 3],
+                    [0.0, 0.0, 0.0, 1.0],
+                    None,
+                    resolve_mesh(Some(&mut *meshes), collider),
+                )
+            })
+            .collect();
+        Some(live)
+    });
+    let Some(live) = live else {
         return;
     };
-    let live: Vec<Claimed> = world
-        .query_ids::<(&Collider,)>()
-        .filter(|(_, (collider,))| claims(collider))
-        .map(|(entity, (collider,))| {
-            (
-                entity,
-                [0.0; 3],
-                [0.0, 0.0, 0.0, 1.0],
-                None,
-                resolve_mesh(Some(&mut meshes), collider),
-            )
-        })
-        .collect();
-    world.insert_resource(meshes);
     let tagged = tagged_meshes(&live);
     if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
         physics.set_mesh_surfaces(&tagged);
@@ -524,29 +527,26 @@ fn gather<P: PhysicsPose, R: ParentPose>(
             .map(|KinematicTeleports(entities)| entities.clone())
             .unwrap_or_default()
     };
-    // Taken out before the query: resolving a mesh needs it mutably beside the query.
-    let mut meshes = world.remove_resource::<ColliderMeshes>();
-
-    let mut live: Vec<Claimed> = world
-        .query_ids::<(&Collider, &P)>()
-        .filter(|(_, (collider, _))| claims(collider))
-        .map(|(entity, (collider, pose))| {
-            let mesh = resolve_mesh(meshes.as_mut(), collider);
-            let stale = physics
-                .is_some_and(|physics| physics.is_stale(entity, collider, mesh_hash_of(&mesh)));
-            let source = stale.then(|| collider.clone());
-            (
-                entity,
-                pose.translation(),
-                pose.rotation_quat(),
-                source,
-                mesh,
-            )
-        })
-        .collect();
-    if let Some(meshes) = meshes {
-        world.insert_resource(meshes);
-    }
+    // Taken out for the query: resolving a mesh needs it mutably beside the query.
+    let mut live = world.resource_scope(|world, meshes: &mut Option<ColliderMeshes>| {
+        world
+            .query_ids::<(&Collider, &P)>()
+            .filter(|(_, (collider, _))| claims(collider))
+            .map(|(entity, (collider, pose))| {
+                let mesh = resolve_mesh(meshes.as_mut(), collider);
+                let stale = physics
+                    .is_some_and(|physics| physics.is_stale(entity, collider, mesh_hash_of(&mesh)));
+                let source = stale.then(|| collider.clone());
+                (
+                    entity,
+                    pose.translation(),
+                    pose.rotation_quat(),
+                    source,
+                    mesh,
+                )
+            })
+            .collect::<Vec<Claimed>>()
+    });
     // A motor owns its entity's capsule: a `Collider` beside it is dropped, so the motor row below is
     // the only one. Reported (not retried per tick) through the rejection queue once a world exists.
     let motor_rows = motor_rows::<P>(world);
