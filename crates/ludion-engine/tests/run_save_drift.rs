@@ -12,8 +12,8 @@ use ludion_core::ids::EntityId;
 use ludion_ecs::{EntityRefSchema, Registry, SystemCtx, World};
 use ludion_engine::{
     CheckpointConfig, CheckpointInfo, Checkpoints, DiskDrift, Engine, KeptMigration, KeptPlace,
-    ProjectileConfig, RefusalKind, RestoreEntry, RestoreOutcome, ResumeOutcome, RunRecording,
-    RunRecordingConfig, RunSave, SceneSwitch, spawn_projectile,
+    Profile, ProjectileConfig, RefusalKind, RestoreEntry, RestoreOutcome, ResumeOutcome,
+    RunRecording, RunRecordingConfig, RunSave, SceneSwitch, spawn_projectile,
 };
 use ludion_projectiles::ProjectileDesc;
 use ludion_protocol::Command;
@@ -2136,4 +2136,272 @@ fn the_disk_slot_a_boot_refuses_is_moved_aside() {
         assert_eq!(*kind, RefusalKind::Unreadable, "{reason}");
         assert_eq!(reason, "there is no disk checkpoint");
     }
+}
+
+// What a resume loses of the profile.
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+struct Player {
+    coins: u32,
+    title: String,
+    best: f32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+struct PlayerWithoutTitle {
+    coins: u32,
+    best: f32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+struct PlayerRetyped {
+    coins: u32,
+    title: u32,
+    best: f32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+struct PlayerWithRank {
+    coins: u32,
+    title: String,
+    best: f32,
+    #[serde(default)]
+    rank: u32,
+}
+
+const PROFILE: &str = "save/profile.yaml";
+
+trait Kept:
+    Serialize + serde::de::DeserializeOwned + JsonSchema + Default + Send + Sync + 'static
+{
+}
+impl<T> Kept for T where
+    T: Serialize + serde::de::DeserializeOwned + JsonSchema + Default + Send + Sync + 'static
+{
+}
+
+fn boot_as<P: Kept>(dir: &Path, shape: Shape) -> Engine {
+    let mut engine = Engine::builder()
+        .project_root(dir)
+        .persist_profile()
+        .run_save()
+        .checkpoints(CheckpointConfig::default())
+        .profile::<P>()
+        .components(shape)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(FRESH).unwrap();
+    engine
+}
+
+fn player<P: Kept>(engine: &mut Engine) -> &mut Profile<P> {
+    engine
+        .world_mut()
+        .resource_mut::<Profile<P>>()
+        .expect("a profile")
+}
+
+/// A run suspended holding `coins` 7 and `title` "knight", its profile never saved.
+fn run_with_profile(label: &str, best: f32) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("run-profile-{label}"));
+    let mut engine = boot_as::<Player>(&dir, v1);
+    engine.load_inline_scene(SAVED).unwrap();
+    let held = player::<Player>(&mut engine).get_mut();
+    (held.coins, held.title, held.best) = (7, "knight".to_owned(), best);
+    engine.advance_live();
+    suspend(&mut engine);
+    assert!(dir.join(RUN).exists() && !dir.join(PROFILE).exists());
+    dir
+}
+
+/// The warnings that name a copy of the run file.
+fn copy_warnings(engine: &Engine) -> Vec<String> {
+    engine
+        .reported_diagnostics()
+        .entries()
+        .iter()
+        .map(|entry| &entry.diagnostic)
+        .filter(|diagnostic| diagnostic.message.contains("suspend.json.bak."))
+        .map(|diagnostic| format!("{} {}", diagnostic.code, diagnostic.message))
+        .collect()
+}
+
+/// Resumes the run of `dir` on a build whose profile loses something: the file is kept as it was,
+/// and the one warning says `says`.
+#[track_caller]
+fn resume_keeps_a_copy(mut engine: Engine, dir: &Path, says: &str) -> Engine {
+    let written = bytes(dir);
+    let outcome = resume(&mut engine);
+    assert!(
+        matches!(outcome, ResumeOutcome::Resumed { .. }),
+        "{outcome:?}"
+    );
+    assert!(!dir.join(RUN).exists(), "the run is used up");
+    assert_eq!(backups(dir), [written]);
+    let warnings = copy_warnings(&engine);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("L1121 "), "{warnings:?}");
+    assert!(warnings[0].contains(says), "{says} in {warnings:?}");
+    engine
+}
+
+#[test]
+fn a_resume_that_drops_a_profile_field_keeps_the_run_file() {
+    // The same build stamp, then another: the profile's type is in neither.
+    for (label, shape) in [("cut-same", v1 as Shape), ("cut-other", with_spare)] {
+        let dir = run_with_profile(label, 1.5);
+        let engine = boot_as::<PlayerWithoutTitle>(&dir, shape);
+        resume_keeps_a_copy(engine, &dir, "`title`");
+    }
+}
+
+#[test]
+fn a_resume_that_cannot_read_the_profile_keeps_the_run_file() {
+    for (label, shape) in [("retyped-same", v1 as Shape), ("retyped-other", with_spare)] {
+        let dir = run_with_profile(label, 1.5);
+        let engine = boot_as::<PlayerRetyped>(&dir, shape);
+        resume_keeps_a_copy(engine, &dir, "no longer deserializes");
+    }
+}
+
+#[test]
+fn a_resume_that_gives_up_a_profile_value_keeps_the_run_file() {
+    let dir = run_with_profile("gave-up", f32::INFINITY);
+    let engine = boot_as::<Player>(&dir, v1);
+    resume_keeps_a_copy(engine, &dir, "`best`");
+}
+
+#[test]
+fn a_resume_by_a_game_without_a_profile_keeps_the_run_file() {
+    let dir = run_with_profile("no-profile", 1.5);
+    let engine = boot(&dir, v1, None, FRESH);
+    resume_keeps_a_copy(engine, &dir, "registers no profile");
+}
+
+#[test]
+fn a_resume_that_loses_nothing_of_the_profile_keeps_no_copy() {
+    for (label, added) in [("unchanged", false), ("added", true)] {
+        let dir = run_with_profile(label, 1.5);
+        let mut engine = match added {
+            true => boot_as::<PlayerWithRank>(&dir, v1),
+            false => boot_as::<Player>(&dir, v1),
+        };
+        let outcome = resume(&mut engine);
+        assert!(
+            matches!(outcome, ResumeOutcome::Resumed { .. }),
+            "{outcome:?}"
+        );
+        assert!(backups(&dir).is_empty(), "{label}");
+        assert!(copy_warnings(&engine).is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn two_resumes_of_the_same_bytes_keep_one_copy() {
+    let dir = run_with_profile("twice", 1.5);
+    let written = bytes(&dir);
+    for _ in 0..2 {
+        std::fs::write(dir.join(RUN), &written).unwrap();
+        let engine = boot_as::<PlayerWithoutTitle>(&dir, v1);
+        resume_keeps_a_copy(engine, &dir, "`title`");
+    }
+}
+
+#[test]
+fn a_cut_off_copy_of_the_name_is_not_taken_for_the_copy() {
+    let dir = run_with_profile("cut-off", 1.5);
+    let written = bytes(&dir);
+    let copy = block_backup(&dir.join(RUN));
+    std::fs::remove_dir(&copy).unwrap();
+    std::fs::write(&copy, &written[..written.len() / 2]).unwrap();
+    let engine = boot_as::<PlayerWithoutTitle>(&dir, v1);
+    resume_keeps_a_copy(engine, &dir, "`title`");
+}
+
+#[test]
+fn a_resume_whose_copy_fails_is_refused_and_keeps_the_file() {
+    let dir = run_with_profile("blocked", 1.5);
+    let written = bytes(&dir);
+    let blocked = block_backup(&dir.join(RUN));
+    let mut engine = boot_as::<PlayerWithoutTitle>(&dir, v1);
+    player::<PlayerWithoutTitle>(&mut engine).get_mut().coins = 3;
+
+    let outcome = resume(&mut engine);
+    let (kind, reason) = refused(&outcome);
+    assert_eq!(kind, RefusalKind::Other);
+    assert!(reason.contains("could not be copied"), "{reason}");
+    assert_eq!(bytes(&dir), written);
+    assert_eq!(pending_refusal(&engine), None);
+    assert!(!dir.join("save/suspend.json.resuming").exists());
+    assert_eq!(player::<PlayerWithoutTitle>(&mut engine).get().coins, 3);
+
+    std::fs::remove_dir(blocked).unwrap();
+    resume_keeps_a_copy(engine, &dir, "`title`");
+}
+
+/// The build of `P` saves a good profile of its own, then resumes the old run and saves again.
+#[track_caller]
+fn save_after_a_losing_resume<P: Kept>(label: &str, edit: fn(&mut P)) {
+    let dir = run_with_profile(label, 1.5);
+    let mut earlier = boot_as::<P>(&dir, v1);
+    edit(player::<P>(&mut earlier).get_mut());
+    player::<P>(&mut earlier).save();
+    earlier.advance_live();
+    drop(earlier);
+    let good = std::fs::read(dir.join(PROFILE)).unwrap();
+
+    let mut engine = boot_as::<P>(&dir, v1);
+    resume(&mut engine);
+    player::<P>(&mut engine).save();
+    engine.advance_live();
+    assert_ne!(std::fs::read(dir.join(PROFILE)).unwrap(), good, "{label}");
+    let kept = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.to_string_lossy().contains("profile.yaml.bak.")
+                && std::fs::read(path).unwrap() == good
+        })
+        .count();
+    assert_eq!(kept, 1, "{label}");
+}
+
+#[test]
+fn a_profile_save_after_a_losing_resume_backs_the_saved_file_up() {
+    save_after_a_losing_resume::<PlayerWithoutTitle>("save-after-cut", |held| held.coins = 50);
+    save_after_a_losing_resume::<PlayerRetyped>("save-after-retyped", |held| held.title = 50);
+}
+
+#[test]
+fn a_held_checkpoint_of_an_old_profile_leaves_the_live_one() {
+    let dir = ScratchDir::new("run-profile-held");
+    let mut engine = boot_as::<Player>(&dir, v1);
+    engine.load_inline_scene(SAVED).unwrap();
+    player::<Player>(&mut engine).get_mut().title = "knight".to_owned();
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .capture("a");
+    engine.advance_live();
+    suspend(&mut engine);
+    drop(engine);
+
+    let mut engine = boot_as::<PlayerWithoutTitle>(&dir, v1);
+    resume(&mut engine);
+    player::<PlayerWithoutTitle>(&mut engine).get_mut().coins = 9;
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .restore("a");
+    engine.advance_live();
+    let restored = checkpoints(&engine).last_restore();
+    assert!(
+        matches!(restored, Some(RestoreOutcome::Restored { .. })),
+        "{restored:?}"
+    );
+    assert_eq!(player::<PlayerWithoutTitle>(&mut engine).get().coins, 9);
+    assert_eq!(backups(&dir).len(), 1);
 }

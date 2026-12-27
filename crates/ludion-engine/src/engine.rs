@@ -3973,6 +3973,30 @@ impl Engine {
             self.refuse_restored_run(path, &parked, reason, saved.info, Some(help.to_string()));
             return;
         }
+        // Asked before the world is replaced: a run that would cost the player part of the profile
+        // is copied first, or not resumed.
+        let loss = match self.profile_loss(&saved.snapshot) {
+            None => None,
+            Some(lost) => match crate::player_profile::copy_backup_of(&parked, path) {
+                Ok(copy) => Some((lost, copy)),
+                Err(error) => {
+                    let reason = format!(
+                        "the run would lose part of its profile ({lost}), and its file could not \
+                         be copied first ({error})"
+                    );
+                    let help = format!(
+                        "the suspended run was left in place; move `{}` away or check the save \
+                         location is writable, then `resume()` again",
+                        error.blocked.display()
+                    );
+                    if self.put_back_run(path, &parked, &reason) {
+                        self.set_known_run(Some(saved.hash));
+                        self.refuse_resume_parking(reason, &help);
+                    }
+                    return;
+                }
+            },
+        };
         self.set_known_run(None);
         // The host's pacing outlives the resume: a paused or stepping host stays so.
         let host_state = (self.driver.run_state(), self.driver.speed());
@@ -4043,6 +4067,21 @@ impl Engine {
             frame: request_frame,
             request: RunSaveRequest::Resume,
         });
+        if let Some((lost, copy)) = loss {
+            // The next profile save writes over what the file holds.
+            if self.persisting() {
+                self.profile_backup.get_or_insert(BackupMode::Copy);
+            }
+            let message = format!(
+                "the resumed run's profile lost part of what it held ({lost}); the run file is \
+                 kept as `{copy}` beside it"
+            );
+            self.announce(
+                Diagnostic::new(ludion_core::codes::code::PROFILE_LOAD_FAILED, message).with_help(
+                    "a build whose profile type holds these can still read them from that copy",
+                ),
+            );
+        }
         match crate::run_save::remove_file(&parked, None) {
             Ok(()) => self.session.run_save_error = None,
             Err(message) => self.report_run_save_failure(
@@ -4129,16 +4168,9 @@ impl Engine {
         (held > 0).then(|| format!("the run holds {held} checkpoint(s), and this game keeps none"))
     }
 
-    /// Puts the parked file of a failed restore back under its name. It stays there when `kept`,
-    /// the help of a refusal another version of the game may not repeat, and is backed up without.
-    pub(crate) fn refuse_restored_run(
-        &mut self,
-        path: &Path,
-        parked: &Path,
-        reason: String,
-        info: SuspendInfo,
-        kept: Option<String>,
-    ) {
+    /// Puts the parked run back under its name. `false` when it is not there; the resume is then
+    /// already reported refused.
+    fn put_back_run(&mut self, path: &Path, parked: &Path, reason: &str) -> bool {
         if let Err(error) = crate::run_save::put_back(parked, path) {
             if std::fs::symlink_metadata(parked)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -4154,7 +4186,7 @@ impl Engine {
                     None,
                     None,
                 );
-                return;
+                return false;
             }
             self.report_resume_refusal(
                 RefusalKind::Unreadable,
@@ -4166,6 +4198,22 @@ impl Engine {
                 None,
                 None,
             );
+            return false;
+        }
+        true
+    }
+
+    /// Puts the parked file of a failed restore back under its name. It stays there when `kept`,
+    /// the help of a refusal another version of the game may not repeat, and is backed up without.
+    pub(crate) fn refuse_restored_run(
+        &mut self,
+        path: &Path,
+        parked: &Path,
+        reason: String,
+        info: SuspendInfo,
+        kept: Option<String>,
+    ) {
+        if !self.put_back_run(path, parked, &reason) {
             return;
         }
         let kind = match &kept {
@@ -6988,6 +7036,37 @@ impl Engine {
         }
     }
 
+    /// What a restore of `snapshot` loses of the profile it holds, in words; `None` when nothing.
+    /// Nothing of the engine changes.
+    fn profile_loss(&self, snapshot: &serde_json::Value) -> Option<String> {
+        use ludion_protocol::profile::ProfileMigrationEntry as Entry;
+
+        let text = snapshot.get("profile")?.as_str()?;
+        let Some(kind) = self.profile_kind.as_ref() else {
+            return Some("all of it: this game registers no profile".to_string());
+        };
+        let (report, gave_up) = kind.load_text(text, &mut World::new());
+        let quoted = |names: &[String]| {
+            let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+            names.join(", ")
+        };
+        let mut lost = Vec::new();
+        for entry in &report.entries {
+            match entry {
+                Entry::Reset { reason, .. } => lost.push(reason.clone()),
+                Entry::FieldsDropped { fields } => {
+                    lost.push(format!("dropped: {}", quoted(fields)));
+                }
+                _ => {}
+            }
+        }
+        // Not the report's filled fields: those a newer type added cost nothing.
+        if let Some(fields) = gave_up.filter(|fields| !fields.is_empty()) {
+            lost.push(format!("given up for a default: {}", quoted(&fields)));
+        }
+        (!lost.is_empty()).then(|| lost.join("; "))
+    }
+
     /// The live player profile rendered to its canonical `kind: profile` text, or `None` when no
     /// profile is registered (or the resource is somehow absent). This is the profile-at-start a
     /// recording embeds in its [`ReplayHeader`] and a snapshot embeds in its keyframe, so a replay or a
@@ -7011,7 +7090,7 @@ impl Engine {
         let (report, gave_up) = kind.load_text(text, self.driver.world_mut());
         self.profile_migration = report;
         // The next save would write a default over what the file holds.
-        if gave_up && self.persisting() {
+        if gave_up.is_some() && self.persisting() {
             self.profile_backup.get_or_insert(BackupMode::Copy);
         }
     }

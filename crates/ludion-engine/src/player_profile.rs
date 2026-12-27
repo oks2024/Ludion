@@ -248,7 +248,7 @@ type ProfileInstaller =
 /// A profile kind's monomorphized install-from-text path: parse engine-emitted canonical profile
 /// `text` and build a `Profile<P>` from it (or `P::default()` on any failure), never touching disk —
 /// the replay-header / snapshot-keyframe continuation seam ([`install_profile_from_text_resource`]).
-type ProfileTextInstaller = fn(&mut World, &str) -> (ProfileMigration, bool);
+type ProfileTextInstaller = fn(&mut World, &str) -> (ProfileMigration, Option<Vec<String>>);
 
 /// A profile kind's monomorphized emitter: read the live `Profile<P>` and render it to canonical text
 /// via [`ludion_scene::emit_doc`] with `kind: profile`. The frame-boundary save drain's renderer.
@@ -344,9 +344,14 @@ impl ProfileKind {
     /// to `P::default()` with an `L1121` [`Reset`](ProfileMigrationEntry::Reset) carrying an empty
     /// `backup` (there is no on-disk file to preserve). Never panics on the text's contents.
     ///
-    /// The `bool` is whether a value of the text was given up for a default, so that the file is
-    /// to be copied before it is next written.
-    pub(crate) fn load_text(&self, text: &str, world: &mut World) -> (ProfileMigration, bool) {
+    /// Also returns `Some` when a value of the text was given up for a default, so that the file
+    /// is to be copied before it is next written: the fields that did, which the report lists among
+    /// those it filled, or none for a profile reset whole.
+    pub(crate) fn load_text(
+        &self,
+        text: &str,
+        world: &mut World,
+    ) -> (ProfileMigration, Option<Vec<String>>) {
         (self.install_text)(world, text)
     }
 
@@ -573,8 +578,7 @@ fn back_up_once(
     let backup = path.with_file_name(&backup_name);
     let made = match mode {
         BackupMode::Move => rename(path, &backup),
-        BackupMode::Copy if std::fs::read(&backup).is_ok_and(|held| held == bytes) => Ok(()),
-        BackupMode::Copy => ludion_core::atomic::write_durable(&backup, &bytes),
+        BackupMode::Copy => write_copy(&backup, &bytes),
     };
     let made = made.or_else(|error| {
         // The copy exists, so the write over the file loses nothing.
@@ -589,6 +593,28 @@ fn back_up_once(
         BackupMode::Copy => BackupError::new(path, Some(&backup), error),
     })?;
     Ok(Some(backup_name))
+}
+
+/// Writes the copy unless it is already there whole.
+fn write_copy(backup: &Path, bytes: &[u8]) -> io::Result<()> {
+    if std::fs::read(backup).is_ok_and(|held| held == bytes) {
+        return Ok(());
+    }
+    ludion_core::atomic::write_durable(backup, bytes)
+}
+
+/// [`BackupMode::Copy`] of the bytes at `from`, under the name a backup of `of` would have: for a
+/// file set aside under another name. Returns the backup's file name.
+pub(crate) fn copy_backup_of(from: &Path, of: &Path) -> Result<String, BackupError> {
+    let file_name = of
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("save");
+    let bytes = std::fs::read(from).map_err(|error| BackupError::new(from, None, error))?;
+    let name = backup_name(file_name, &bytes);
+    let backup = of.with_file_name(&name);
+    write_copy(&backup, &bytes).map_err(|error| BackupError::new(of, Some(&backup), error))?;
+    Ok(name)
 }
 
 fn backup_name(file_name: &str, bytes: &[u8]) -> String {
@@ -1198,7 +1224,10 @@ where
 /// failure to honor the text at all — a bad envelope, a value that no longer deserializes, or a
 /// newer-than-engine `format` — backs off to `P::default()` with an `L1121` reset whose `backup` is
 /// empty (there is no file to back up; the reason names the embedded-text failure).
-fn install_profile_from_text_resource<P>(world: &mut World, text: &str) -> (ProfileMigration, bool)
+fn install_profile_from_text_resource<P>(
+    world: &mut World,
+    text: &str,
+) -> (ProfileMigration, Option<Vec<String>>)
 where
     P: Serialize + DeserializeOwned + Default + Send + Sync + 'static,
 {
@@ -1208,7 +1237,7 @@ where
                 Ok((value, filled)) => {
                     let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
                     let mut report = field_drift_report(&envelope.fields, &reserialized);
-                    let gave_up = !filled.is_empty();
+                    let gave_up = (!filled.is_empty()).then(|| filled.clone());
                     report_defaulted(&mut report, filled);
                     world.insert_resource(Profile::new(value));
                     (report, gave_up)
@@ -1237,12 +1266,12 @@ where
 /// [`Reset`](ProfileMigrationEntry::Reset) with an **empty** backup — the failure shape for the
 /// off-disk install path, where there is no file to preserve (unlike the disk load, which backs the
 /// file up first).
-fn reset_to_default<P>(world: &mut World, reason: String) -> (ProfileMigration, bool)
+fn reset_to_default<P>(world: &mut World, reason: String) -> (ProfileMigration, Option<Vec<String>>)
 where
     P: Default + Send + Sync + 'static,
 {
     world.insert_resource(Profile::new(P::default()));
-    (reset_report(String::new(), reason), true)
+    (reset_report(String::new(), reason), Some(Vec::new()))
 }
 
 /// The monomorphized body of every [`ProfileKind::emit`]: read the live `Profile<P>` and render it to

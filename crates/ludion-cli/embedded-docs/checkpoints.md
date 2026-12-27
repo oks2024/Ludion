@@ -202,6 +202,7 @@ fn configure() -> EngineBuilder {
 - After a migrated load, the slot in the store holds this build's shapes, so `restore` and `persist` work as for a file of this build.
 - The boot reads follow the switch: by default a schema-changed file is listed with `refusal: None` and the Continue file is not backed up. A file that would **lose** something is found only at load.
 - Until a load of it succeeds, another build's file is backed up by the first write over it (`discard_disk` moves it aside too), in every session.
+- The profile's type is not part of the build: a resume that loses some of the profile it holds keeps a copy of the run file (`ludion docs player-profiles`).
 
 ## Suspend, checkpoint or restart
 

@@ -289,7 +289,10 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   fails after a backup, the old file is put back under its name. Only if that fails too, or another
   file has appeared there, is it in the backup alone, and `pending()` is `None`.
 - **Profile:** the resume installs the snapshot's profile (the restore rule), so do not write the
-  profile between a suspend and its resume; `discard()` when a new run starts.
+  profile between a suspend and its resume; `discard()` when a new run starts. A resume that loses part
+  of it (a dropped field, a value given up, a profile the game cannot read or no longer registers)
+  first keeps the run file as `suspend.json.bak.<hash>` and warns (`L1121`); if that copy fails, the
+  resume is refused (`RefusalKind::Other`) and the run stays.
 
 To roll back to the last threshold after a death with the profile, frame and recording kept, use `Checkpoints` (`ludion docs checkpoints`), not a suspend.
 

@@ -6811,7 +6811,9 @@ never destroyed.
 
 A profile is loaded *leniently*, unlike an authored data-doc (`L1119`/`L1120`): a field the game
 added since the save is filled from its default, and a field the game removed is dropped — neither
-triggers this code. The default-profile path is only taken when the file cannot be honored at all:
+triggers this code at a profile load. A resumed run does warn when it loses part of the profile it
+held (a dropped field, a value given up, a profile it cannot read): the run file is first copied to
+`suspend.json.bak.<content-hash>`. The default-profile path is only taken when the file cannot be honored at all:
 
   - its envelope is malformed — a missing or non-integer `format`, or a `kind` that is missing, not a
     string, or not `profile` (a non-mapping or unparseable document counts too);
