@@ -1,12 +1,23 @@
 //! The pad thread's rumble: the pure mixer and the output side that plays its result.
 //!
 //! `RumbleMix` collapses overlapping requests to one pair of motor strengths; it is pure bookkeeping,
-//! so the mixing rules are unit-tested without a pad. `PadRumble` plays that pair on the pad through
-//! gilrs force feedback, or through the Apple backend first when the `apple-rumble` feature is on.
+//! so the mixing rules are unit-tested without a pad. `PadRumble` plays that pair on player one's
+//! pad, through the source that reads it: gilrs force feedback, or the Apple backend for a
+//! GameController pad when the `apple-rumble` feature is on.
 
 use gilrs::{GamepadId, Gilrs};
 use ludion_core::rumble::RumbleCommand;
+#[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
+use objc2_game_controller::GCController;
 use std::time::Duration;
+
+/// The pad to rumble, by the source that reads it.
+pub(crate) enum RumblePad<'a> {
+    Gilrs(&'a mut Gilrs, GamepadId),
+    /// Without `apple-rumble` a GameController pad has nothing to play on.
+    #[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
+    Apple(&'a GCController),
+}
 
 /// What the pad thread has playing on the pad. Dropping a gilrs effect stops it.
 #[derive(Default)]
@@ -18,22 +29,18 @@ pub(crate) struct PadRumble {
 
 impl PadRumble {
     /// Replaces the current output with `motors` on `pad`; silence when there is no pad or no motor.
-    pub(crate) fn set(
-        &mut self,
-        gilrs: &mut Gilrs,
-        pad: Option<GamepadId>,
-        motors: (f32, f32),
-        now: Duration,
-    ) {
+    pub(crate) fn set(&mut self, pad: Option<RumblePad>, motors: (f32, f32), now: Duration) {
         self.effect = None;
         #[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
         self.apple.stop();
-        if let (Some(id), true) = (pad, motors != (0.0, 0.0)) {
-            #[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
-            if self.apple.play(motors, now) {
-                return;
+        if let (Some(pad), true) = (pad, motors != (0.0, 0.0)) {
+            match pad {
+                RumblePad::Gilrs(gilrs, id) => self.effect = play_rumble(gilrs, id, motors),
+                #[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
+                RumblePad::Apple(controller) => {
+                    self.apple.play(controller, motors, now);
+                }
             }
-            self.effect = play_rumble(gilrs, id, motors);
         }
         #[cfg(not(all(feature = "apple-rumble", target_vendor = "apple")))]
         let _ = now;

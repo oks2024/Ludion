@@ -9,14 +9,13 @@
 //! intensity. Core Haptics caps a continuous event at 30 s, so a mix that stays constant is replayed
 //! once its pattern is [`REFRESH_AFTER`] old. Every `Retained` here is `!Send`: the struct is built and
 //! used on the pad thread only, and each call runs in its own autorelease pool because a background
-//! thread has none. Any failure releases the pad and declines, so the caller falls back to gilrs and
-//! the next mix change retries.
+//! thread has none. Any failure releases the pad and declines, and the next mix change retries.
 // The objc2 FFI is unsafe; the rest of the crate stays `deny(unsafe_code)`.
 #![allow(unsafe_code)]
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, msg_send};
+use objc2::{AnyThread, Message, msg_send};
 use objc2_core_haptics::{
     CHHapticEngine, CHHapticEvent, CHHapticEventParameter, CHHapticEventParameterIDHapticIntensity,
     CHHapticEventTypeHapticContinuous, CHHapticPattern, CHHapticPatternPlayer,
@@ -74,12 +73,12 @@ struct Lane {
 }
 
 struct Pad {
-    // Keeps the controller (and so its haptics) alive for the engines.
-    _controller: Retained<GCController>,
+    // Retained to keep the haptics alive for the engines, and to tell one controller from another.
+    controller: Retained<GCController>,
     lanes: Vec<Lane>,
 }
 
-/// The Apple haptics backend for the one primary pad.
+/// The Apple haptics backend for player one's pad.
 #[derive(Default)]
 pub(crate) struct AppleRumble {
     pad: Option<Pad>,
@@ -88,12 +87,28 @@ pub(crate) struct AppleRumble {
 }
 
 impl AppleRumble {
-    /// Plays `motors`; `false` when no controller or haptics engine can, so the caller falls back.
-    pub(crate) fn play(&mut self, motors: (f32, f32), now: Duration) -> bool {
+    /// Plays `motors` on `controller`; `false` when it has no haptics or an engine fails.
+    pub(crate) fn play(
+        &mut self,
+        controller: &GCController,
+        motors: (f32, f32),
+        now: Duration,
+    ) -> bool {
         autoreleasepool(|_| {
-            if self.pad.is_none() {
-                self.pad = Pad::acquire();
+            let held = self.pad.as_ref();
+            if held.is_some_and(|pad| !std::ptr::eq(&*pad.controller, controller)) {
+                self.release_inner();
             }
+            if self.pad.is_none() {
+                self.pad = Pad::acquire(controller);
+            }
+            self.start(motors, now)
+        })
+    }
+
+    /// Starts `motors` on the engines already held.
+    fn start(&mut self, motors: (f32, f32), now: Duration) -> bool {
+        autoreleasepool(|_| {
             let Some(pad) = self.pad.as_mut() else {
                 return false;
             };
@@ -111,7 +126,7 @@ impl AppleRumble {
     /// Replays the running mix once its pattern nears the 30 s cap.
     pub(crate) fn refresh(&mut self, now: Duration) {
         if self.pad.is_some() && self.playing != (0.0, 0.0) && refresh_due(self.started, now) {
-            self.play(self.playing, now);
+            self.start(self.playing, now);
         }
     }
 
@@ -143,26 +158,22 @@ impl AppleRumble {
 }
 
 impl Pad {
-    /// The first controller with haptics, with a started engine per grip (or one default engine).
-    fn acquire() -> Option<Pad> {
-        // SAFETY: plain class/instance queries; `controllers` is only a snapshot of the connected set.
-        let controllers = unsafe { GCController::controllers() };
-        controllers.iter().find_map(|controller| {
-            // SAFETY: as above.
-            let haptics = unsafe { controller.haptics() }?;
-            let sides: &[Side] = if has_handles(&haptics) {
-                &[Side::Left, Side::Right]
-            } else {
-                &[Side::Default]
-            };
-            let lanes = sides
-                .iter()
-                .map(|&side| Lane::new(&haptics, side))
-                .collect::<Option<Vec<_>>>()?;
-            Some(Pad {
-                _controller: controller,
-                lanes,
-            })
+    /// `controller`'s haptics, with a started engine per grip (or one default engine).
+    fn acquire(controller: &GCController) -> Option<Pad> {
+        // SAFETY: a plain getter on a live controller.
+        let haptics = unsafe { controller.haptics() }?;
+        let sides: &[Side] = if has_handles(&haptics) {
+            &[Side::Left, Side::Right]
+        } else {
+            &[Side::Default]
+        };
+        let lanes = sides
+            .iter()
+            .map(|&side| Lane::new(&haptics, side))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Pad {
+            controller: controller.retain(),
+            lanes,
         })
     }
 
@@ -297,11 +308,15 @@ mod tests {
     }
 
     #[test]
-    fn with_no_controller_play_declines_and_release_is_a_no_op() {
-        let mut backend = AppleRumble::default();
-        assert!(!backend.play((1.0, 1.0), Duration::ZERO));
-        backend.stop();
-        backend.release();
-        assert!(!backend.play((0.5, 0.0), Duration::from_secs(1)));
+    fn a_controller_without_haptics_declines_and_release_is_a_no_op() {
+        autoreleasepool(|_| {
+            // SAFETY: a class factory with no arguments; no hardware is behind the object.
+            let controller = unsafe { GCController::controllerWithExtendedGamepad() };
+            let mut backend = AppleRumble::default();
+            assert!(!backend.play(&controller, (1.0, 1.0), Duration::ZERO));
+            backend.stop();
+            backend.release();
+            assert!(!backend.play(&controller, (0.5, 0.0), Duration::from_secs(1)));
+        });
     }
 }

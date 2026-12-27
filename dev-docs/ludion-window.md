@@ -34,8 +34,13 @@ frame-streaming wire format itself to `frame-streaming`, the protocol/`Client` S
   `KeyMapper::release_held` frees every held key on window focus loss.
 - `crates/ludion-window/src/mouse.rs` — cursor-position → render-target-space mapping
   (`map_cursor_to_frame`; `window_to_surface` first scales a window beyond the surface cap) plus mouse button/wheel → wire event `Value`s.
-- `crates/ludion-window/src/gamepad.rs` — `gilrs` axis/button → wire `gamepad_*` event `Value`s
-  (pure mapping; capture itself happens in `lib.rs`'s gamepad thread).
+- `crates/ludion-window/src/gamepad.rs` — the pad rules, free of `gilrs` types: player one, what it
+  holds, promotion, and the wire `gamepad_*` event `Value`s.
+- `crates/ludion-window/src/gilrs_pads.rs` — `gilrs` axis/button → the engine's names, and what a
+  pad is, including whether any of its input can be read (capture itself happens in `lib.rs`'s
+  gamepad thread).
+- `crates/ludion-window/src/apple_pads.rs` — the Apple source: GameController polled into the same
+  samples, and which gilrs pads it owns.
 - `ludion_core::letterbox` — the letterbox geometry math shared by the presenter and the cursor
   mapping (so "where the frame is drawn" and "where a click lands" never disagree), moved to
   `ludion-core` so `ludion-render-graph`'s in-process present target can share it too.
@@ -90,9 +95,10 @@ control to `event_loop.run_app`:
   pre-built `input.inject` event `Value`s from *all* input sources (keyboard, mouse, gamepad — see
   Gotchas) and forwards each as `Command::InputInject`. Reconnects lazily: a dropped connection just
   clears its `Client`, and the next event triggers a fresh `Client::connect` before sending.
-- **Gamepad thread** — polls `gilrs` for the first connected pad only (multi-pad is out of scope)
-  and pushes mapped `gamepad_*` `Value`s onto the same channel the input thread drains. Ends
-  immediately, harmlessly, if no gamepad backend exists on the machine.
+- **Gamepad thread** — follows the first connected pad only (multi-pad is out of scope) and pushes
+  mapped `gamepad_*` `Value`s onto the same channel the input thread drains. A pad with no button or
+  axis the engine can read is never chosen, even alone; it is reported on stderr (`L2014`) once per
+  connection. Ends immediately, harmlessly, if no gamepad source can start. See "Pad sources".
 - **Waiter thread** — blocks on the caller's `stop` receiver (a host's Ctrl-C hook) or an internal
   signal fired when the event loop tears down for any other reason, and asks the loop to exit.
 
@@ -109,6 +115,30 @@ drops the app (which drops `input_tx`, ending the input thread's `recv`), signal
 joins all four threads with bounded waits before `run` returns `Ok(())` (clean) or the fatal
 diagnostic (typically `L3009` connection-lost, or `L2007`/`L2003`/`L2004` for a window/GPU-adapter/
 GPU-device that could never be created in the first place).
+
+## Pad sources
+Windows and Linux read pads through `gilrs`, blocking in it for 8 ms with a player one and 100 ms
+without. Apple reads them through GameController, on by default, and keeps `gilrs` for the rest:
+
+- **One pad, one source.** `gilrs` gives ids and no HID device, GameController gives no ids, so
+  ownership is asked per model: a HID device with those ids that GameController supports makes the
+  `gilrs` pad *held back* (not a pad to the rules, no event, no `L2014`). A controller without an
+  `extendedGamepad` counts as not listed.
+- **The fallback.** If GameController lists no pad for 5 s, held-back pads are admitted as ordinary
+  `gilrs` pads; they are withdrawn as soon as it lists one, before that one joins.
+- **Known limit.** Of two owned pads of which GameController lists only one, the other stays silent.
+- **Focus.** GameController delivers nothing in the background, so the host shares a focus flag. A
+  loss releases what player one holds and ignores both sources; on return a GameController button or
+  trigger counts once it has been seen released, a `gilrs` button still held at its next press but a
+  `gilrs` trigger still held as soon as its level changes, a stick on either from its first change.
+  Whenever the GameController reader starts over, every reading in its first 100 ms is only the
+  baseline: after a focus return GameController shows a neutral pad before the held state arrives.
+- **Pace.** The thread never blocks inside `gilrs`, whose default filters loop over the events they
+  drop: it drains the queue, then sleeps 4 ms with a player one and 100 ms without.
+  GameController is read at most every 4 ms, player one's pad only.
+- **Rumble** follows player one's controller: `gilrs` force feedback for a `gilrs` pad, GameController
+  haptics (`apple-rumble`) for one GameController reads, otherwise silence.
+- **Same feel.** The raw readings get `gilrs`'s 0.1 dead zone, rescaled (sticks radial).
 
 ## Verify
 ```
@@ -144,9 +174,10 @@ goldens already cover; this crate's own tests are headless (`run_frame_stream` d
 - **Reconnect time is never build time.** During a long rebuild the *old* child is still serving, so
   the stream never drops; only the gap between the old child's shutdown and the new child's listen
   is an outage.
-- **Multi-pad setups only ever drive the first-seen connected gamepad.** A second pad's events are
-  silently ignored (`gamepad.rs`); this is a recorded scope limit (`Plan/phase-13-input.md`), not a
-  bug to chase.
+- **Multi-pad setups only ever drive the first-seen connected gamepad with readable input.** A
+  second pad's events are silently ignored (`gamepad.rs`); this is a recorded scope limit
+  (`Plan/phase-13-input.md`), not a bug to chase. A pad that does nothing and printed `L2014` was
+  skipped because its mapping holds no name the engine can forward.
 - **AltGr on Windows.** The OS reports AltGr as AltRight plus a ControlLeft press, so the fold sends
   `Ctrl` and `Alt` down together. A game should not bind a Ctrl chord that a non-US layout types as
   AltGr.

@@ -34,13 +34,15 @@
 //!   also survives a lost connection — injections during the blink are simply dropped (the sim is
 //!   down) and it reconnects lazily on the next event — and it never ends the loop; the stream thread
 //!   owns the fatal path.
-//! - **The gamepad thread** owns a [`gilrs::Gilrs`] instance and polls it (`next_event_blocking` with
-//!   a short timeout, so it wakes promptly to check for shutdown) for the first connected pad only
+//! - **The gamepad thread** reads the pads: through a [`gilrs::Gilrs`] instance, and on Apple through
+//!   GameController first, gilrs keeping only the pads GameController does not own. It waits no longer
+//!   than 100 ms, so it wakes promptly to check for shutdown, and follows the first connected pad only
 //!   (which it announces; when it unplugs, it releases what that pad held, says so and promotes the
-//!   next one),
-//!   translating axis/button samples into `gamepad_*` event `Value`s onto the same channel the input
-//!   thread drains (`gamepad.rs` holds the pure mapping; capture is out-of-sim by construction — the
-//!   sim only ever sees what this thread injects).
+//!   next one; a pad with no button or axis the engine can read is reported on stderr and never
+//!   chosen), translating axis/button samples into `gamepad_*` event `Value`s onto the same channel
+//!   the input thread drains (`gamepad.rs` holds the pad rules, `gilrs_pads.rs` and `apple_pads.rs`
+//!   the two sources; capture is out-of-sim by construction — the sim only ever sees what this
+//!   thread injects).
 //! - **A small waiter thread** blocks on the caller's `stop` receiver and, when it fires, asks the
 //!   event loop to exit — this is how a host wires Ctrl-C.
 //!
@@ -73,16 +75,20 @@
 //! # Ok::<(), ludion_core::diagnostics::Diagnostic>(())
 //! ```
 
+#[cfg(target_vendor = "apple")]
+mod apple_pads;
 pub mod chrome;
 mod frame;
 pub mod gamepad;
+mod gilrs_pads;
 mod gpu;
 pub mod host_input;
 pub mod keymap;
 pub mod mouse;
 mod reconnect;
-// The one platform cfg in `crates/`: objc2 refuses non-Apple targets, and the Windows `--all-features`
-// clippy gate must stay green (`Plan/input-actions.md` decision 33).
+// This crate's `target_vendor = "apple"` sites (pads and their rumble) are the one platform cfg in
+// `crates/`: objc2 refuses non-Apple targets, and the Windows `--all-features` clippy gate must stay
+// green (`Plan/input-actions.md` decision 33).
 #[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
 mod apple_rumble;
 mod rumble;
@@ -115,6 +121,15 @@ use crate::host_input::HostInput;
 /// the stream thread replaces and the main thread reads. `Arc` so a redraw clones only a pointer,
 /// never the megabyte of pixels.
 type FrameSlot = Arc<Mutex<Option<Arc<DecodedFrame>>>>;
+
+/// A pad, by the source that reads it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PadId {
+    Gilrs(GamepadId),
+    /// The number `apple_pads` gave a GameController pad.
+    #[cfg(target_vendor = "apple")]
+    Apple(u32),
+}
 
 /// The window title while the stream is retrying a lost connection: the base title with a visible
 /// reconnect flag. This flag is the plan's "visible state" — a reconnect must never silently mask a
@@ -171,6 +186,7 @@ pub fn run(options: WindowOptions, stop: Receiver<()>) -> Result<(), Diagnostic>
 
     let slot: FrameSlot = Arc::new(Mutex::new(None));
     let running = Arc::new(AtomicBool::new(true));
+    let focused = Arc::new(AtomicBool::new(false));
     let (input_tx, input_rx) = crossbeam_channel::unbounded::<serde_json::Value>();
     // Wakes the waiter thread on loop exit when `stop` never fired (e.g. the window was closed).
     let (internal_stop_tx, internal_stop_rx) = crossbeam_channel::bounded::<()>(1);
@@ -189,6 +205,7 @@ pub fn run(options: WindowOptions, stop: Receiver<()>) -> Result<(), Diagnostic>
         },
         crossbeam_channel::never(),
         running.clone(),
+        focused.clone(),
     );
     let waiter = spawn_waiter_thread(stop, internal_stop_rx, proxy.clone());
 
@@ -197,6 +214,7 @@ pub fn run(options: WindowOptions, stop: Receiver<()>) -> Result<(), Diagnostic>
         slot,
         input_tx,
         input: HostInput::default(),
+        focused,
         presenter: None,
         window: None,
         window_size: (0, 0),
@@ -249,6 +267,8 @@ struct App {
     input_tx: Sender<serde_json::Value>,
     /// Maps keyboard, mouse and focus events to `input.inject` events.
     input: HostInput,
+    /// Whether the window has focus, shared with the pad thread.
+    focused: Arc<AtomicBool>,
     presenter: Option<Presenter>,
     window: Option<Arc<Window>>,
     /// The window's inner size in physical pixels; the surface may be smaller (the texture cap).
@@ -375,6 +395,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.presenter = Some(presenter);
                 let size = window.inner_size();
                 self.window_size = (size.width, size.height);
+                self.focused.store(window.has_focus(), Ordering::Relaxed);
                 self.window = Some(window);
             }
             Err(diagnostic) => self.fail(event_loop, diagnostic),
@@ -401,6 +422,9 @@ impl ApplicationHandler<UserEvent> for App {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        if let WindowEvent::Focused(focused) = event {
+            self.focused.store(focused, Ordering::Relaxed);
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -525,107 +549,195 @@ fn connect_input(url: &str) -> Option<Client> {
         .ok()
 }
 
-/// The gamepad thread: poll `gilrs` for the first connected pad's events and hand mapped
-/// `gamepad_*` event `Value`s to `send` (this crate's own viewer sends them on the channel its input
-/// thread drains; the facade's in-process present host stamps its own channel's items).
+/// The gamepad thread: follow the first connected pad and hand mapped `gamepad_*` event `Value`s to
+/// `send` (this crate's own viewer sends them on the channel its input thread drains; the facade's
+/// in-process present host stamps its own channel's items).
 ///
-/// `Gilrs::new` failing (no backend available, e.g. an unsupported OS configuration) simply ends the
-/// thread immediately — the headless/no-gamepad degrade (`InputState` stays default) covers it, same
-/// as a machine with the backend but no pad plugged in, which just never yields an event. Polls with
-/// a bounded timeout (rather than an unbounded block) so the thread notices `running` going false and
-/// exits promptly on teardown, without busy-waiting between samples. Only the first-seen connected
-/// pad's events are forwarded (multi-pad is out of scope, `Plan/phase-13-input.md`). That pad is
-/// announced with `gamepad_connected` and its family, whether it is there at the start or plugged in
-/// later; other pads send nothing. A `Disconnected` from it sends the releases for everything it
-/// held (axes to zero, buttons up) and `gamepad_disconnected`, then promotes and announces the next
-/// still-connected pad, if any.
+/// Pads are read through `gilrs`. On Apple they are read through GameController, and `gilrs` keeps
+/// the pads GameController does not own. When no source can start the thread ends immediately — the
+/// headless/no-gamepad degrade (`InputState` stays default) covers it, same as a machine with a
+/// backend but no pad plugged in, which just never yields an event. No wait is longer than 100 ms,
+/// so the thread notices `running` going false and exits promptly on teardown, without busy-waiting
+/// between samples. Only the first-seen connected pad's events are forwarded (multi-pad is out of
+/// scope, `Plan/phase-13-input.md`). That pad is announced with `gamepad_connected` and its family,
+/// whether it is there at the start or plugged in later; other pads send nothing. When it leaves, the
+/// thread sends the releases for everything it held (axes to zero, buttons up) and
+/// `gamepad_disconnected`, then promotes and announces the next still-connected pad, if any. A pad
+/// with no button or axis the engine can read is never that pad: it is reported on stderr (`L2014`),
+/// once per connection.
 ///
 /// `rumble` carries the engine's force-feedback commands (the out-of-process viewer passes a channel
 /// that never yields). They are mixed per motor and played on the primary pad; a disconnect clears
-/// them, and with no primary pad they are discarded. The poll timeout is 8 ms while a primary pad is
-/// connected, so a command waits at most that long, and 100 ms (about 10 wakeups a second) otherwise.
+/// them, and with no primary pad they are discarded. A command waits at most the thread's wait with a
+/// primary pad (8 ms, on Apple 4 ms); without one the thread wakes about 10 times a second.
+///
+/// `focused` is whether the host window has focus, read on Apple only: GameController stops
+/// delivering in the background. A loss sends the releases for what the pad holds and ignores the
+/// pads until focus returns; a button or trigger still held then counts again once released.
 pub fn spawn_gamepad_thread(
     send: impl Fn(serde_json::Value) + Send + 'static,
     rumble: Receiver<ludion_core::rumble::RumbleCommand>,
     running: Arc<AtomicBool>,
+    focused: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let mut gilrs = match Gilrs::new() {
-            Ok(gilrs) => gilrs,
-            Err(_) => return, // no gamepad backend on this machine: nothing to poll, ever
-        };
-        let mut primary: Option<GamepadId> = gilrs.gamepads().next().map(|(id, _)| id);
-        if let Some(id) = primary {
-            send(connected_event(&gilrs, id));
+        let mut gilrs = Gilrs::new().ok();
+        if cfg!(not(target_vendor = "apple")) && gilrs.is_none() {
+            return; // no gamepad backend on this machine: nothing to poll, ever
         }
-        let mut held = gamepad::PadHeld::default();
+        #[cfg(target_vendor = "apple")]
+        let mut apple = apple_pads::ApplePads::default();
+        let mut pads = gamepad::Pads::<PadId>::default();
         let start = std::time::Instant::now();
+        for (id, pad) in gilrs.iter().flat_map(Gilrs::gamepads) {
+            let info = gilrs_pads::describe(&pad);
+            #[cfg(target_vendor = "apple")]
+            if apple_pads::owns(info.vendor, info.product) {
+                apple.hold(id, info, start.elapsed());
+                continue;
+            }
+            connect_pad(&mut pads, PadId::Gilrs(id), info, &send);
+        }
         let mut mix = rumble::RumbleMix::default();
         let mut applied = (0.0_f32, 0.0_f32);
         let mut output = rumble::PadRumble::default();
+        let mut was_active = true;
         while running.load(Ordering::Relaxed) {
             let now = start.elapsed();
+            let active = !cfg!(target_vendor = "apple") || focused.load(Ordering::Relaxed);
+            if was_active && !active {
+                for value in pads.release_held() {
+                    send(value);
+                }
+            }
+            was_active = active;
+            #[cfg(target_vendor = "apple")]
+            for change in apple.poll(now, active, pads.primary()) {
+                match change {
+                    apple_pads::Change::Join(id, info) => {
+                        connect_pad(&mut pads, id, info, &send);
+                    }
+                    apple_pads::Change::Leave(id) => {
+                        drop_pad(&mut pads, id, &mut mix, &mut applied, &mut output, &send);
+                    }
+                    apple_pads::Change::Sample(sample) => {
+                        let value = pads.primary().and_then(|id| pads.sample(id, sample));
+                        if let Some(value) = value {
+                            send(value);
+                        }
+                    }
+                }
+            }
             for command in rumble.try_iter() {
                 mix.apply(now, command);
             }
-            if primary.is_none() {
+            if pads.primary().is_none() {
                 mix.clear();
             }
             let motors = mix.motors(now);
             if motors != applied {
                 applied = motors;
-                output.set(&mut gilrs, primary, motors, now);
+                let pad = match pads.primary() {
+                    Some(PadId::Gilrs(id)) => {
+                        let gilrs = gilrs.as_mut();
+                        gilrs.map(|gilrs| rumble::RumblePad::Gilrs(gilrs, id))
+                    }
+                    #[cfg(all(feature = "apple-rumble", target_vendor = "apple"))]
+                    Some(PadId::Apple(number)) => {
+                        apple.controller(number).map(rumble::RumblePad::Apple)
+                    }
+                    _ => None,
+                };
+                output.set(pad, motors, now);
             }
             output.refresh(now);
-            let timeout = Duration::from_millis(if primary.is_some() { 8 } else { 100 });
-            let Some(event) = gilrs.next_event_blocking(Some(timeout)) else {
-                continue; // timed out with no event: loop back and re-check `running`
+            let Some(event) = next_event(gilrs.as_mut(), pads.primary().is_some()) else {
+                continue; // no event: loop back and re-check `running`
             };
             match event.event {
                 gilrs::EventType::Connected => {
-                    if primary.is_none() {
-                        primary = Some(event.id);
-                        send(connected_event(&gilrs, event.id));
+                    let Some(gilrs) = gilrs.as_ref() else {
+                        continue;
+                    };
+                    let info = gilrs_pads::describe(&gilrs.gamepad(event.id));
+                    #[cfg(target_vendor = "apple")]
+                    if apple_pads::owns(info.vendor, info.product) {
+                        apple.hold(event.id, info, now);
+                        continue;
                     }
-                    continue;
+                    connect_pad(&mut pads, PadId::Gilrs(event.id), info, &send);
                 }
                 gilrs::EventType::Disconnected => {
-                    if primary == Some(event.id) {
-                        mix.clear();
-                        applied = (0.0, 0.0);
-                        output.release();
-                    }
-                    let connected = gilrs.gamepads().map(|(id, _)| id);
-                    let family_of = |id| pad_family(&gilrs, id);
-                    for value in gamepad::on_disconnect(
-                        &mut primary,
-                        event.id,
-                        &mut held,
-                        connected,
-                        family_of,
-                    ) {
+                    #[cfg(target_vendor = "apple")]
+                    apple.forget(event.id);
+                    let id = PadId::Gilrs(event.id);
+                    drop_pad(&mut pads, id, &mut mix, &mut applied, &mut output, &send);
+                }
+                _ => {
+                    let value = gilrs_pads::sample(&event.event)
+                        .filter(|_| active)
+                        .and_then(|sample| pads.sample(PadId::Gilrs(event.id), sample));
+                    if let Some(value) = value {
                         send(value);
                     }
-                    continue;
                 }
-                _ => {}
-            }
-            if primary != Some(event.id) {
-                continue; // a second pad: out of scope, ignore its events
-            }
-            if let Some(value) = held.forward(&event.event) {
-                send(value);
             }
         }
     })
 }
 
-fn pad_family(gilrs: &Gilrs, id: GamepadId) -> &'static str {
-    gamepad::family_name(gilrs.gamepad(id).vendor_id())
+/// The next `gilrs` event, waiting a while for one: 8 ms with a primary pad, 100 ms without.
+#[cfg(not(target_vendor = "apple"))]
+fn next_event(gilrs: Option<&mut Gilrs>, primary: bool) -> Option<gilrs::Event> {
+    let timeout = Duration::from_millis(if primary { 8 } else { 100 });
+    gilrs?.next_event_blocking(Some(timeout))
 }
 
-fn connected_event(gilrs: &Gilrs, id: GamepadId) -> serde_json::Value {
-    gamepad::connected_value(pad_family(gilrs, id))
+/// The next queued `gilrs` event, else `None` after a sleep: 4 ms with a primary pad, 100 ms without.
+/// Never blocks inside `gilrs`: its default filters loop over the events they drop, so a noisy pad
+/// could keep a blocking read from returning, and GameController must still be polled.
+#[cfg(target_vendor = "apple")]
+fn next_event(gilrs: Option<&mut Gilrs>, primary: bool) -> Option<gilrs::Event> {
+    let event = gilrs.and_then(Gilrs::next_event);
+    if event.is_none() {
+        std::thread::sleep(Duration::from_millis(if primary { 4 } else { 100 }));
+    }
+    event
+}
+
+/// Adds a pad, sending its announcement and printing its report, when it has either.
+fn connect_pad(
+    pads: &mut gamepad::Pads<PadId>,
+    id: PadId,
+    info: gamepad::PadInfo,
+    send: &impl Fn(serde_json::Value),
+) {
+    let (event, report) = pads.connect(id, info);
+    if let Some(value) = event {
+        send(value);
+    }
+    if let Some(report) = report {
+        ludion_core::console::error_line(&report);
+    }
+}
+
+/// Removes a pad, whichever source lost it; player one takes its rumble with it.
+fn drop_pad(
+    pads: &mut gamepad::Pads<PadId>,
+    id: PadId,
+    mix: &mut rumble::RumbleMix,
+    applied: &mut (f32, f32),
+    output: &mut rumble::PadRumble,
+    send: &impl Fn(serde_json::Value),
+) {
+    if pads.primary() == Some(id) {
+        mix.clear();
+        *applied = (0.0, 0.0);
+        output.release();
+    }
+    for value in pads.disconnect(id) {
+        send(value);
+    }
 }
 
 /// The waiter thread: forward the caller's `stop` to the loop as a clean shutdown, or exit quietly

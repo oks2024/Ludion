@@ -145,11 +145,18 @@
     `createEngineWithLocality:` to iOS/tvOS/visionOS though Apple ships it on macOS 11+, so it is sent
     with `msg_send!`; the crate's `forbid(unsafe_code)` became `deny(unsafe_code)` with an `allow` in
     `apple_rumble.rs` only.
+    *Amended 2026-12-26:* rumble plays on player one's controller, not the first one with haptics. A
+    `gilrs` pad plays through `gilrs` only and a GameController pad through this backend only, with no
+    fallback between them; a different controller releases the previous engines. The `objc2`,
+    `objc2-foundation` and `objc2-game-controller` dependencies are no longer optional (pad input needs
+    them); the feature adds `objc2-core-haptics`.
 33. **The one platform cfg (owner condition).** `target_vendor = "apple"` (the Cargo target table for the
     objc2 deps, the `apple_rumble` module declaration and the gated `PadRumble` field and calls) is the
     single sanctioned platform site in `crates/`. A cargo feature alone cannot carry it: objc2
     `compile_error!`s off Apple, and `check.mjs` and `ci.yml` run `clippy --workspace --all-features` on
     Windows. Any other platform code needs a fresh owner ruling.
+    *Amended 2026-12-26 (owner ruling):* the Apple site also covers pad input through GameController
+    (`apple_pads` and the gates around it), on by default with no cargo feature.
 34. **Three recorded events (W3a).** `gamepad_connected{family}`, `gamepad_disconnected` and
     `focus{gained}` are appended to `InputEvent`, never reordered. `InputState` folds them and the sim sees
     devices from recorded input only. The schema change moves `replay_content_hash` once (the round's
@@ -158,6 +165,8 @@
     of a session with no device event is byte-identical.
 35. **Family from the USB vendor id.** `0x045E` is `xbox`, `0x054C` `playstation`, `0x057E` `nintendo`;
     anything else, or no id, is `generic`. Product-id tables wait for a third-party pad mislabelled.
+    *Amended 2026-12-26:* a pad read through GameController has no ids, so its family comes from the
+    product category. There is no product-id table either way.
 36. **Host emission.** The pad thread sends `gamepad_connected` for the start-of-session primary and for a
     plug that becomes primary; other pads send nothing. A primary unplug sends the releases for what it
     held, `gamepad_disconnected`, then the promoted pad's `gamepad_connected`. The shared window router
@@ -274,6 +283,22 @@ a headless test shows no controller declines and release is a no-op. No `WorldHa
 or schema moved. **Owed:** a real pad felt on the M4 with `--features apple-rumble` (both grips, the 2 s
 cap, the focus-loss stop, the unplug stop), gilrs input still arriving with the backend active, and a
 Windows `clippy --workspace --all-features` run to prove the feature inert there.
+
+**Apple pad input (2026-12-26):** macOS reads pads through GameController, with `gilrs` for the pads it
+does not own, and rumble follows player one's controller (decisions 32–33, amended). Headless tests
+cover the reading-to-sample rules, held-back pads, the focus baseline and a controller without haptics.
+Hand-checked on macOS by USB with an Xbox Series pad: buttons, d-pad, triggers and sticks at full range;
+plugged in before and after start; one disconnect and one connect on unplug and replug, no `L2014`; a held
+stick back at zero on unplug; no press fired on return to the window, and one press after a return works.
+**Rumble finding:** that pad does not shake by USB on macOS, though every call succeeds; a stand-alone Core
+Haptics program (3 s at full intensity, window in front) does not shake it either. Whether the connection
+or that pad's motors is the cause is open. **Open finding:** later the same pad, replugged, stayed listed
+but sent no input to any program, the system's own Xbox button action included; cause unknown.
+**Owed** hand checks on macOS: that finding, after a reboot; input and rumble by Bluetooth; a button held
+across a return to the window stays silent until released, then several presses in a row all arrive (one
+run logged one press where three were asked for); CPU of an idle game with the pad connected against
+without. If at hand: a PlayStation or Switch pad (family, face button positions) and a pad GameController
+does not own.
 
 **R13:** `UiNav.back` ships (`Escape`/`East`, `ui_back`); no pinned artifact moved.
 

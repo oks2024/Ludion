@@ -76,6 +76,12 @@ Player one's pad (the capture layer forwards the first connected pad only; when 
 next connected pad becomes player one). Sticks and triggers are **level analog**; buttons are edges
 like keys.
 
+Windows and Linux read pads through gilrs. macOS reads them through GameController, and through gilrs
+for the pads GameController does not handle; names, ranges and signs are the same. A pad with no
+button or axis the engine can read never becomes player one: the window prints `L2014` for it on
+stderr. On macOS, if two pads of the same kind are connected and GameController lists only one of
+them, the other stays silent.
+
 - `input.gamepad().connected()` / `.family()` — whether that pad is there, and what kind it is
   (Devices and focus, below).
 - `input.gamepad().left_stick()` / `.right_stick()` — `[f32; 2]`, each axis in `[-1, 1]`. **+Y is
@@ -314,7 +320,7 @@ four; the editor viewer and the iOS host send none yet.
 
 | event | when the window sends it |
 |---|---|
-| `{"kind": "gamepad_connected", "family": "xbox"}` | player one's pad is there at the start, is plugged in, or is promoted. `family` comes from the USB vendor id: `xbox`, `playstation`, `nintendo`, else `generic` |
+| `{"kind": "gamepad_connected", "family": "xbox"}` | player one's pad is there at the start, is plugged in, or is promoted. `family` is `xbox`, `playstation`, `nintendo` or `generic`, from the USB vendor id (on macOS, from GameController's product category for the pads it reads) |
 | `{"kind": "gamepad_disconnected"}` | player one's pad unplugs; a promoted pad's `gamepad_connected` follows |
 | `{"kind": "focus", "gained": false}` | the window loses focus (`true`: gets it back) |
 | `{"kind": "cursor_inside", "inside": false}` | the cursor leaves the window's client area (`true`: comes back) |
@@ -330,6 +336,15 @@ it had forwarded as down, so an Alt-Tab mid-hold never leaves the hero walking; 
 return resumes on its next real press. When player one's pad unplugs, the window zeroes every
 non-zero axis (the trigger buttons release with their axes) and releases held buttons. The sim
 synthesizes no release of its own.
+
+On macOS no pad input arrives while the window is not in front: on focus loss the window releases
+what player one's pad held. On return a button or trigger counts again only once it has been
+released, so a press made or held elsewhere does nothing; a stick counts from its first movement.
+A button or trigger pressed, or a stick moved, in the first tenth of a second after the return (or
+after a pad becomes player one) is taken as already held. That is a pad read through GameController;
+on one macOS reads through `gilrs`, a held button counts at its next press, but a held trigger counts
+again as soon as its level changes.
+These releases come from the pad's own thread, so they can land just after the `focus` event.
 
 **Reads.** `input.gamepad().connected()`, and `input.gamepad().family()` (`Some(GamepadFamily)` only
 while connected). `input.focused()` (true until told otherwise) and `input.focus_changed()` (true on
@@ -435,11 +450,14 @@ the systems. Headless and in the out-of-process viewer nothing listens, so a gam
 when the window loses focus and when the primary pad disconnects. `Engine::set_rumble_intensity(0..=1)`
 scales every request (0 drops them); the settings menu binds the player's choice to it.
 
-**Backends.** Windows plays through gilrs force feedback. macOS rumbles with the `apple-rumble` cargo
-feature (`ludion = { ..., features = ["apple-rumble"] }`): GameController haptics, the left grip plays
-`low` and the right plays `high`, and a pad with one locality takes the louder of the two. Without the
-feature macOS is silent (gilrs's macOS force feedback is a stub), and on Windows the feature is inert.
-The example `cargo run -p ludion --example rumble` presses a key headless and prints the command.
+**Backends.** Rumble plays on player one's pad. Windows plays through gilrs force feedback. macOS
+rumbles with the `apple-rumble` cargo feature (`ludion = { ..., features = ["apple-rumble"] }`):
+GameController haptics, the left grip plays `low` and the right plays `high`, and a pad with one
+locality takes the louder of the two. macOS is silent without the feature, and for a pad GameController
+does not handle (gilrs's macOS force feedback is a stub). On macOS a pad may also accept rumble and
+stay still, as seen with an Xbox Series pad by USB, so never rely on rumble alone to tell the player
+something. On Windows the feature is inert. The example `cargo run -p ludion --example rumble` presses
+a key headless and prints the command.
 
 ## Aim recipe — cursor/stick to the ground plane
 

@@ -2415,6 +2415,10 @@ pub mod code {
     /// by `ludion-render-graph`'s `Gpu::wait`.
     pub const RENDER_GPU_STALLED: DiagnosticCode = DiagnosticCode::new("L2013");
 
+    /// `L2014` — a connected gamepad has no button or axis the engine can read, so it never becomes
+    /// player one. Raised by `ludion-window`'s gamepad thread, on stderr.
+    pub const GAMEPAD_WITHOUT_INPUT: DiagnosticCode = DiagnosticCode::new("L2014");
+
     /// `L2101` — a scene contains more than one `Camera` without a `RenderView`, so the renderer cannot
     /// choose which one frames the shot. Raised by `ludion-engine`'s extract; the JSON Pointer names the
     /// extra camera's entity. (Zero cameras is not an error — a documented default framing is used.)
@@ -12357,6 +12361,17 @@ Fix: the last change of the scene is the likely cause; undo it, then restart the
 the game, or `ludion dev`). Restart the machine if the screen stays frozen.",
     },
     CodeEntry {
+        code: code::GAMEPAD_WITHOUT_INPUT,
+        severity: Severity::Warning,
+        title: "a connected gamepad has no input the engine can read",
+        explanation: "\
+The system lists the pad, but none of its buttons or axes reaches the engine. The pad is not player
+one, and any working pad is used instead. A game keeps its keyboard and mouse prompts while no other
+pad is connected. The report is printed on the host's stderr, once per connection.
+
+Fix: connect the pad the other way (Bluetooth instead of USB, or the reverse), or try another pad.",
+    },
+    CodeEntry {
         code: code::RENDER_MULTIPLE_CAMERAS,
         severity: Severity::Error,
         title: "scene has more than one camera",
@@ -17198,6 +17213,7 @@ mod tests {
         code::RENDER_DEVICE_LOST,
         code::RENDER_EXTENT_INVALID,
         code::RENDER_GPU_STALLED,
+        code::GAMEPAD_WITHOUT_INPUT,
         code::RENDER_MULTIPLE_CAMERAS,
         code::RENDER_NO_CAMERA,
         code::GI_VOLUME_CELL_BUDGET_EXCEEDED,
@@ -17727,6 +17743,7 @@ mod tests {
             code::STATIC_REWRITTEN,
             code::PATTERN_SYSTEM_NOT_RUN,
             code::VOXEL_LOD_EMPTY_LEVEL,
+            code::GAMEPAD_WITHOUT_INPUT,
             code::VOLLEY_INVALID,
             code::RENDER_PLACEMENT_NON_FINITE,
             code::TRAIL_SOCKET_MISSING,

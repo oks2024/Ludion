@@ -16,7 +16,7 @@ default = ["wire", "window"]
 # no listener, no `ludion-server` (so no tokio) in the tree, and no argv shell (so no clap).
 wire = ["dep:ludion-server", "dep:clap", "dep:ludion-assets"]
 # The game's own window `run --window` opens beside the listener: winit for the event loop and
-# `ludion-window` for the device-event builders and the gilrs poll thread it shares with the
+# `ludion-window` for the device-event builders and the pad thread it shares with the
 # viewer. On by default; a build
 # for a device with no desktop window turns it off, and then `--window` is refused before anything
 # binds (`L0018`). Independent of `wire`: with both, the window hosts the listener alongside itself;
@@ -74,7 +74,7 @@ ctrlc.workspace = true
 # `--window`'s stop channel and its device-event queue).
 crossbeam-channel.workspace = true
 # `--window`'s device-event builders (keyboard/mouse/gamepad → `input.inject` event values) and its
-# gilrs poll thread, shared with the out-of-process viewer so both windows record the same events.
+# pad thread, shared with the out-of-process viewer so both windows record the same events.
 # Optional behind the default `window` feature.
 ludion-window = { path = "../ludion-window", version = "0.1.0", optional = true }
 # `--window`'s event loop, on the process's main thread (see `present.rs`). Optional behind `window`.

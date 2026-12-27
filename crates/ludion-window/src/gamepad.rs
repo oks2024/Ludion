@@ -1,102 +1,42 @@
-//! Mapping `gilrs` gamepad samples to the engine's abstract gamepad vocabulary, mirroring
-//! `keymap.rs`/`mouse.rs`: hand-built event `Value`s, no dependency on `ludion_sim`.
+//! The pad rules, whatever reads the pads: who is player one, what it holds, promotion, and the
+//! `input.inject` events, mirroring `keymap.rs`/`mouse.rs`: hand-built event `Value`s, no dependency
+//! on `ludion_sim`. A source (`gilrs_pads.rs`, `apple_pads.rs`) describes pads and turns their input
+//! into samples in the engine's names.
 //!
-//! `gilrs` names buttons/axes after the SDL game-controller model, which the engine's
-//! `GamepadButton`/`GamepadAxis` (Plan/phase-13-input.md decision 1) already mirrors. The engine takes
-//! each analog trigger as an axis (`GamepadAxis::LeftTrigger`/`RightTrigger`, level `[0, 1]`), but
-//! gilrs 0.11 reports it as a button: XInput and WGI on Windows, and IOKit on macOS (Sim
-//! Brake/Accelerator, `gilrs-core` `platform/macos/io_kit.rs`), map it to `Button::LeftTrigger2`/
-//! `RightTrigger2` and send its level as `ButtonChanged`. A mapping that names the trigger `leftz`/
-//! `rightz` sends `Axis::LeftZ`/`RightZ` instead. Both sources write the one trigger axis, last sample
-//! wins. gilrs's own `ButtonPressed`/`Released` for the trigger buttons (its threshold) are dropped:
-//! the sim synthesises `GamepadButton::LeftTrigger`/`RightTrigger` from the axis at
-//! `TRIGGER_THRESHOLD`. `Button::LeftTrigger`/`RightTrigger` (the *shoulder* buttons, SDL `LB`/`RB`)
-//! map to `"left_shoulder"`/`"right_shoulder"`, the standard gilrs/SDL naming (shoulder = `Trigger`,
-//! analog trigger = `Trigger2`). `Axis::DPadX`/`DPadY` (a hat reported as an axis pair on some
-//! backends) are unmapped: the engine has no d-pad axis, only d-pad buttons, and the button path is
-//! what every platform this crate targets actually reports.
-//!
-//! Only the first connected pad is forwarded (a settled out-of-scope, `Plan/phase-13-input.md`); the
-//! poll loop in `lib.rs` owns which pad that is, and announces it with `gamepad_connected` and its
-//! [`family_name`]. When it unplugs, [`on_disconnect`] releases whatever it held (the OS reports no
-//! release for an unplugged pad), says `gamepad_disconnected` and promotes the next connected pad.
+//! Only the first connected pad with readable input is forwarded (multi-pad is a settled
+//! out-of-scope, `Plan/phase-13-input.md`), and it is announced with `gamepad_connected` and its
+//! [`family_name`]. A connected pad with no button or axis the engine can read is reported and never
+//! becomes player one: announcing it would switch a keyboard player's prompts to pad glyphs. When
+//! player one unplugs, the pad rules release whatever it held (the OS reports no release for an
+//! unplugged pad), say `gamepad_disconnected` and promote the next connected, readable pad.
 
-use gilrs::{Axis, Button};
+use ludion_core::codes::code;
+use ludion_core::diagnostics::Diagnostic;
+use serde_json::Value;
 
-/// Maps a `gilrs` axis to the engine's abstract axis name, or `None` for an axis the engine's vocabulary
-/// has no name for (`DPadX`/`DPadY`/`Unknown`). `LeftZ`/`RightZ` are one of the two trigger sources
-/// (see the module docs).
-fn axis_name(axis: Axis) -> Option<&'static str> {
-    match axis {
-        Axis::LeftStickX => Some("left_stick_x"),
-        Axis::LeftStickY => Some("left_stick_y"),
-        Axis::RightStickX => Some("right_stick_x"),
-        Axis::RightStickY => Some("right_stick_y"),
-        Axis::LeftZ => Some("left_trigger"),
-        Axis::RightZ => Some("right_trigger"),
-        Axis::DPadX | Axis::DPadY | Axis::Unknown => None,
-    }
+/// One change on a pad, in the engine's names (`gamepad_axis` / `gamepad_button_*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PadSample {
+    /// An axis level, not yet clamped.
+    Axis(&'static str, f32),
+    /// A button edge; `true` is down.
+    Button(&'static str, bool),
 }
 
-/// Clamps a raw axis sample to the wire's documented range: sticks to `[-1, 1]`, triggers to `[0, 1]`
-/// — defensive, since driver/platform normalization is not guaranteed exact at the extremes.
-fn clamp_axis_value(axis: Axis, value: f32) -> f32 {
-    match axis {
-        Axis::LeftZ | Axis::RightZ => clamp_trigger(value),
-        _ => value.clamp(-1.0, 1.0),
-    }
-}
-
-fn clamp_trigger(value: f32) -> f32 {
-    value.clamp(0.0, 1.0)
-}
-
-/// Maps a `gilrs` button to the engine's abstract button name, or `None` for one with no engine
-/// equivalent (`C`, `Z`, `Mode`, `Unknown`) and for the analog trigger buttons `LeftTrigger2`/
-/// `RightTrigger2`, whose digital edges the engine synthesises from the trigger axis (module docs).
-fn button_name(button: Button) -> Option<&'static str> {
-    match button {
-        Button::South => Some("south"),
-        Button::East => Some("east"),
-        Button::West => Some("west"),
-        Button::North => Some("north"),
-        Button::LeftTrigger => Some("left_shoulder"),
-        Button::RightTrigger => Some("right_shoulder"),
-        Button::LeftThumb => Some("left_stick"),
-        Button::RightThumb => Some("right_stick"),
-        Button::Start => Some("start"),
-        Button::Select => Some("select"),
-        Button::DPadUp => Some("dpad_up"),
-        Button::DPadDown => Some("dpad_down"),
-        Button::DPadLeft => Some("dpad_left"),
-        Button::DPadRight => Some("dpad_right"),
-        Button::C
-        | Button::Z
-        | Button::Mode
-        | Button::LeftTrigger2
-        | Button::RightTrigger2
-        | Button::Unknown => None,
-    }
-}
-
-/// The engine axis name and the clamped value for a `gilrs` axis sample, or `None` for an unmapped axis.
-fn axis_sample(axis: Axis, value: f32) -> Option<(&'static str, f32)> {
-    Some((axis_name(axis)?, clamp_axis_value(axis, value)))
-}
-
-/// The engine trigger axis name and the clamped level for a `gilrs` `ButtonChanged` of an analog
-/// trigger button, or `None` for any other button (digital buttons go through Pressed/Released).
-fn trigger_sample(button: Button, value: f32) -> Option<(&'static str, f32)> {
-    let name = match button {
-        Button::LeftTrigger2 => "left_trigger",
-        Button::RightTrigger2 => "right_trigger",
-        _ => return None,
-    };
-    Some((name, clamp_trigger(value)))
+/// What the pad rules need to know about a connected pad.
+#[derive(Clone)]
+pub(crate) struct PadInfo {
+    pub name: String,
+    /// The engine's pad family name (see [`family_name`]).
+    pub family: &'static str,
+    pub vendor: Option<u16>,
+    pub product: Option<u16>,
+    /// Whether any of its buttons or axes can reach the engine.
+    pub readable: bool,
 }
 
 /// The `input.inject` event `Value` for an axis level, in the Wave 1 pinned shape.
-fn axis_value(name: &str, value: f32) -> serde_json::Value {
+pub(crate) fn axis_value(name: &str, value: f32) -> Value {
     serde_json::json!({
         "kind": "gamepad_axis",
         "axis": name,
@@ -105,7 +45,7 @@ fn axis_value(name: &str, value: f32) -> serde_json::Value {
 }
 
 /// The `input.inject` event `Value` for a button edge (`kind` is `gamepad_button_down`/`_up`).
-fn button_value(kind: &str, name: &str) -> serde_json::Value {
+fn button_value(kind: &str, name: &str) -> Value {
     serde_json::json!({"kind": kind, "button": name})
 }
 
@@ -120,12 +60,12 @@ pub fn family_name(vendor: Option<u16>) -> &'static str {
 }
 
 /// The `input.inject` event `Value` announcing the primary pad.
-pub fn connected_value(family: &str) -> serde_json::Value {
+pub fn connected_value(family: &str) -> Value {
     serde_json::json!({"kind": "gamepad_connected", "family": family})
 }
 
 /// The `input.inject` event `Value` for the primary pad leaving.
-pub fn disconnected_value() -> serde_json::Value {
+pub fn disconnected_value() -> Value {
     serde_json::json!({"kind": "gamepad_disconnected"})
 }
 
@@ -133,44 +73,37 @@ pub fn disconnected_value() -> serde_json::Value {
 /// no release for what the pad was holding) can neutralise them. Trigger buttons are not tracked: the
 /// sim synthesises them from the trigger axis, so zeroing the axis releases them.
 #[derive(Default)]
-pub struct PadHeld {
+pub(crate) struct PadHeld {
     /// The last forwarded (clamped) value per engine axis name.
-    axes: Vec<(&'static str, f32)>,
+    pub(crate) axes: Vec<(&'static str, f32)>,
     /// The buttons forwarded as down, in press order.
     buttons: Vec<&'static str>,
 }
 
 impl PadHeld {
-    /// Maps a primary-pad `gilrs` event to the event `Value` to inject (`None`: nothing to forward)
-    /// and records what it leaves held.
-    pub fn forward(&mut self, event: &gilrs::EventType) -> Option<serde_json::Value> {
-        match *event {
-            gilrs::EventType::AxisChanged(axis, value, _) => {
-                let (name, clamped) = axis_sample(axis, value)?;
-                Some(self.record_axis(name, clamped))
+    /// The event `Value` for a primary-pad sample, recording what it leaves held.
+    pub(crate) fn forward(&mut self, sample: PadSample) -> Value {
+        match sample {
+            // Driver and platform normalization is not guaranteed exact at the extremes.
+            PadSample::Axis(name @ ("left_trigger" | "right_trigger"), value) => {
+                self.record_axis(name, value.clamp(0.0, 1.0))
             }
-            gilrs::EventType::ButtonChanged(button, value, _) => {
-                let (name, clamped) = trigger_sample(button, value)?;
-                Some(self.record_axis(name, clamped))
-            }
-            gilrs::EventType::ButtonPressed(button, _) => {
-                let name = button_name(button)?;
+            PadSample::Axis(name, value) => self.record_axis(name, value.clamp(-1.0, 1.0)),
+            PadSample::Button(name, true) => {
                 if !self.buttons.contains(&name) {
                     self.buttons.push(name);
                 }
-                Some(button_value("gamepad_button_down", name))
+                button_value("gamepad_button_down", name)
             }
-            gilrs::EventType::ButtonReleased(button, _) => {
-                let name = button_name(button)?;
+            PadSample::Button(name, false) => {
                 self.buttons.retain(|&held| held != name);
-                Some(button_value("gamepad_button_up", name))
+                button_value("gamepad_button_up", name)
             }
-            _ => None,
         }
     }
 
     /// Records `value` as the axis's last level and returns its event.
-    fn record_axis(&mut self, name: &'static str, value: f32) -> serde_json::Value {
+    fn record_axis(&mut self, name: &'static str, value: f32) -> Value {
         match self.axes.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = value,
             None => self.axes.push((name, value)),
@@ -180,7 +113,7 @@ impl PadHeld {
 
     /// A zero for every axis last forwarded non-zero (fixed vocabulary order), then a `button_up` per
     /// held button in press order; forgets them all.
-    fn release(&mut self) -> Vec<serde_json::Value> {
+    pub(crate) fn release(&mut self) -> Vec<Value> {
         const ORDER: [&str; 6] = [
             "left_stick_x",
             "left_stick_y",
@@ -209,83 +142,159 @@ impl PadHeld {
     }
 }
 
-/// Handles pad `gone` disconnecting. When it is the primary, promotes the first `connected` pad
-/// other than `gone` (or none) and returns the events to inject: the releases for everything it
-/// held, then `gamepad_disconnected`, then the promoted pad's `gamepad_connected` with the family
-/// `family_of` gives it. Any other pad changes nothing. Generic over the pad id so tests need no
-/// real `gilrs::GamepadId`.
-pub fn on_disconnect<Id: Copy + PartialEq>(
-    primary: &mut Option<Id>,
-    gone: Id,
-    held: &mut PadHeld,
-    connected: impl IntoIterator<Item = Id>,
-    family_of: impl Fn(Id) -> &'static str,
-) -> Vec<serde_json::Value> {
-    if *primary != Some(gone) {
-        return Vec::new();
+/// A pad seen since the thread started. A slot is kept for good and updated in place, so promotion
+/// follows first-seen order even when a replug reuses an id.
+struct Slot<Id> {
+    id: Id,
+    family: &'static str,
+    readable: bool,
+    connected: bool,
+}
+
+/// The pads and player one among them. Generic over the pad id so tests need no real one.
+pub(crate) struct Pads<Id> {
+    slots: Vec<Slot<Id>>,
+    primary: Option<Id>,
+    held: PadHeld,
+}
+
+impl<Id> Default for Pads<Id> {
+    fn default() -> Self {
+        Pads {
+            slots: Vec::new(),
+            primary: None,
+            held: PadHeld::default(),
+        }
     }
-    let mut events = held.release();
-    events.push(disconnected_value());
-    *primary = connected.into_iter().find(|&id| id != gone);
-    events.extend(primary.map(|id| connected_value(family_of(id))));
-    events
+}
+
+impl<Id: Copy + PartialEq> Pads<Id> {
+    /// Player one, if any.
+    pub fn primary(&self) -> Option<Id> {
+        self.primary
+    }
+
+    /// The `gamepad_connected` to send if the pad becomes primary, and the report if it has no input.
+    pub fn connect(&mut self, id: Id, info: PadInfo) -> (Option<Value>, Option<Diagnostic>) {
+        let slot = Slot {
+            id,
+            family: info.family,
+            readable: info.readable,
+            connected: true,
+        };
+        // A backend may repeat the connection of a pad that never left.
+        let was_connected = match self.slots.iter_mut().find(|s| s.id == id) {
+            Some(old) => std::mem::replace(old, slot).connected,
+            None => {
+                self.slots.push(slot);
+                false
+            }
+        };
+        let event = (self.primary.is_none() && info.readable).then(|| {
+            self.primary = Some(id);
+            connected_value(info.family)
+        });
+        let report = (!info.readable && !was_connected).then(|| no_input_report(&info));
+        (event, report)
+    }
+
+    /// Empty unless `id` was primary: releases, `gamepad_disconnected`, the promoted pad's
+    /// `gamepad_connected`.
+    pub fn disconnect(&mut self, id: Id) -> Vec<Value> {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
+            slot.connected = false;
+        }
+        if self.primary != Some(id) {
+            return Vec::new();
+        }
+        let mut events = self.held.release();
+        events.push(disconnected_value());
+        let next = self.slots.iter().find(|s| s.connected && s.readable);
+        self.primary = next.map(|s| s.id);
+        events.extend(next.map(|s| connected_value(s.family)));
+        events
+    }
+
+    /// `None` unless `id` is primary.
+    pub fn sample(&mut self, id: Id, sample: PadSample) -> Option<Value> {
+        (self.primary == Some(id)).then(|| self.held.forward(sample))
+    }
+
+    /// The releases for everything player one holds; it stays player one.
+    pub fn release_held(&mut self) -> Vec<Value> {
+        self.held.release()
+    }
+}
+
+fn no_input_report(info: &PadInfo) -> Diagnostic {
+    let id = |id: Option<u16>| id.map_or_else(|| "unknown".to_string(), |id| format!("{id:#06x}"));
+    Diagnostic::new(
+        code::GAMEPAD_WITHOUT_INPUT,
+        format!(
+            "the gamepad `{}` (vendor {}, product {}) is connected but has no button or axis the \
+             engine can read",
+            info.name,
+            id(info.vendor),
+            id(info.product)
+        ),
+    )
+    .with_help(
+        "it does not become player one; try Bluetooth instead of USB, or the reverse, or another pad",
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gilrs::EventType;
-    use gilrs::ev::Code;
 
-    /// `PadHeld` ignores the raw code; any constructible one will do.
-    fn code() -> Code {
-        Button::South.to_nec().unwrap()
-    }
-
-    fn axis(axis: Axis, value: f32) -> EventType {
-        EventType::AxisChanged(axis, value, code())
-    }
-
-    // The mapping, observed through the one production path.
-    fn axis_event(a: Axis, value: f32) -> Option<serde_json::Value> {
-        PadHeld::default().forward(&axis(a, value))
-    }
-
-    fn button_down_event(button: Button) -> Option<serde_json::Value> {
-        PadHeld::default().forward(&EventType::ButtonPressed(button, code()))
-    }
-
-    fn button_up_event(button: Button) -> Option<serde_json::Value> {
-        PadHeld::default().forward(&EventType::ButtonReleased(button, code()))
-    }
-
-    fn trigger(button: Button, value: f32) -> EventType {
-        EventType::ButtonChanged(button, value, code())
-    }
-
-    fn zero(name: &str) -> serde_json::Value {
+    fn zero(name: &str) -> Value {
         axis_value(name, 0.0)
     }
 
-    /// A pad holding stick X full right, the right trigger at 0.8 (as Windows reports it) and South.
-    fn busy_pad() -> PadHeld {
-        let mut held = PadHeld::default();
-        held.forward(&axis(Axis::LeftStickX, 1.0));
-        held.forward(&trigger(Button::RightTrigger2, 0.8));
-        held.forward(&EventType::ButtonPressed(Button::South, code()));
-        held
+    fn info(vendor: Option<u16>, readable: bool) -> PadInfo {
+        PadInfo {
+            name: "Some Pad".to_string(),
+            family: family_name(vendor),
+            vendor,
+            product: Some(0x0B12),
+            readable,
+        }
     }
 
     /// Pad 2 is a Nintendo pad; any other is generic.
-    fn family_of(id: i32) -> &'static str {
-        if id == 2 { "nintendo" } else { "generic" }
+    fn pad(id: i32) -> PadInfo {
+        info((id == 2).then_some(0x057E), true)
+    }
+
+    fn dead() -> PadInfo {
+        info(Some(0x045E), false)
+    }
+
+    fn pads(ids: &[i32]) -> Pads<i32> {
+        let mut pads = Pads::default();
+        for &id in ids {
+            pads.connect(id, pad(id));
+        }
+        pads
+    }
+
+    /// Stick X full right, the right trigger at 0.8 and South, held by player one.
+    fn hold(pads: &mut Pads<i32>) {
+        let primary = pads.primary().unwrap();
+        for sample in [
+            PadSample::Axis("left_stick_x", 1.0),
+            PadSample::Axis("right_trigger", 0.8),
+            PadSample::Button("south", true),
+        ] {
+            pads.sample(primary, sample);
+        }
     }
 
     #[test]
     fn primary_unplug_releases_then_disconnects_then_announces_the_promoted_pad() {
-        let mut held = busy_pad();
-        let mut primary = Some(1);
-        let out = on_disconnect(&mut primary, 1, &mut held, [1, 2], family_of);
+        let mut pads = pads(&[1, 2]);
+        hold(&mut pads);
+        let out = pads.disconnect(1);
         assert_eq!(
             out,
             vec![
@@ -296,39 +305,35 @@ mod tests {
                 serde_json::json!({"kind": "gamepad_connected", "family": "nintendo"}),
             ]
         );
-        assert_eq!(primary, Some(2));
-        assert!(held.release().is_empty());
+        assert_eq!(pads.primary(), Some(2));
+        assert!(pads.held.release().is_empty());
     }
 
     #[test]
     fn a_non_primary_unplug_changes_nothing() {
-        let mut held = busy_pad();
-        let mut primary = Some(1);
-        assert!(on_disconnect(&mut primary, 2, &mut held, [1, 2], family_of).is_empty());
-        assert_eq!(primary, Some(1));
-        assert_eq!(held.release().len(), 3);
+        let mut pads = pads(&[1, 2]);
+        hold(&mut pads);
+        assert!(pads.disconnect(2).is_empty());
+        assert_eq!(pads.primary(), Some(1));
+        assert_eq!(pads.held.release().len(), 3);
     }
 
     #[test]
     fn promotion_is_none_when_no_pad_is_left() {
-        let mut held = busy_pad();
-        let mut primary = Some(1);
-        let out = on_disconnect(&mut primary, 1, &mut held, [1], family_of);
-        assert_eq!(primary, None);
+        let mut pads = pads(&[1]);
+        hold(&mut pads);
+        let out = pads.disconnect(1);
+        assert_eq!(pads.primary(), None);
         assert_eq!(out.len(), 4);
         assert_eq!(out.last(), Some(&disconnected_value()));
     }
 
     #[test]
     fn an_axis_returned_to_zero_is_not_resent() {
-        let mut held = PadHeld::default();
-        held.forward(&axis(Axis::LeftStickX, 1.0));
-        held.forward(&axis(Axis::LeftStickX, 0.0));
-        let mut primary = Some(1);
-        assert_eq!(
-            on_disconnect(&mut primary, 1, &mut held, [], family_of),
-            vec![disconnected_value()]
-        );
+        let mut pads = pads(&[1]);
+        pads.sample(1, PadSample::Axis("left_stick_x", 1.0));
+        pads.sample(1, PadSample::Axis("left_stick_x", 0.0));
+        assert_eq!(pads.disconnect(1), vec![disconnected_value()]);
     }
 
     #[test]
@@ -347,168 +352,128 @@ mod tests {
     #[test]
     fn a_released_button_is_not_released_again() {
         let mut held = PadHeld::default();
-        held.forward(&EventType::ButtonPressed(Button::East, code()));
-        held.forward(&EventType::ButtonReleased(Button::East, code()));
-        assert!(held.release().is_empty());
-    }
-
-    #[test]
-    fn trigger_button_edges_are_never_forwarded_or_released() {
-        let mut held = PadHeld::default();
-        assert_eq!(
-            held.forward(&EventType::ButtonPressed(Button::RightTrigger2, code())),
-            None
-        );
-        assert_eq!(
-            held.forward(&EventType::ButtonReleased(Button::LeftTrigger2, code())),
-            None
-        );
-        held.forward(&axis(Axis::LeftZ, 1.0));
-        let out = held.release();
-        assert_eq!(out, vec![zero("left_trigger")]);
-        assert!(out.iter().all(|e| e["kind"] == "gamepad_axis"));
-    }
-
-    #[test]
-    fn a_trigger_button_change_forwards_the_trigger_axis() {
-        assert_eq!(
-            PadHeld::default().forward(&trigger(Button::LeftTrigger2, 0.8)),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "left_trigger",
-                "value_bits": 0.8f32.to_bits(),
-            }))
-        );
-        for (raw, clamped) in [(1.3, 1.0f32), (-0.2, 0.0)] {
-            assert_eq!(
-                PadHeld::default().forward(&trigger(Button::RightTrigger2, raw)),
-                Some(axis_value("right_trigger", clamped)),
-                "{raw}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_non_trigger_button_change_forwards_nothing() {
-        let mut held = PadHeld::default();
-        assert_eq!(held.forward(&trigger(Button::South, 1.0)), None);
+        held.forward(PadSample::Button("east", true));
+        held.forward(PadSample::Button("east", false));
         assert!(held.release().is_empty());
     }
 
     #[test]
     fn a_trigger_pulled_by_button_change_is_zeroed_on_unplug() {
-        let mut held = PadHeld::default();
-        held.forward(&trigger(Button::LeftTrigger2, 0.6));
-        let mut primary = Some(1);
+        let mut pads = pads(&[1]);
+        pads.sample(1, PadSample::Axis("left_trigger", 0.6));
         assert_eq!(
-            on_disconnect(&mut primary, 1, &mut held, [], family_of),
+            pads.disconnect(1),
             vec![zero("left_trigger"), disconnected_value()]
         );
     }
 
     #[test]
-    fn both_trigger_sources_share_one_slot_last_sample_wins() {
-        let mut held = PadHeld::default();
-        held.forward(&axis(Axis::LeftZ, 0.9));
-        held.forward(&trigger(Button::LeftTrigger2, 0.0));
-        assert!(held.release().is_empty());
-
-        held.forward(&trigger(Button::LeftTrigger2, 0.9));
-        held.forward(&axis(Axis::LeftZ, 0.4));
-        assert_eq!(held.axes, vec![("left_trigger", 0.4)]);
+    fn the_first_readable_pad_is_announced_once() {
+        let mut pads = Pads::default();
+        let (event, report) = pads.connect(1, pad(1));
+        assert_eq!(event, Some(connected_value("generic")));
+        assert!(report.is_none());
+        for id in [2, 1] {
+            let (event, report) = pads.connect(id, pad(id));
+            assert!(event.is_none() && report.is_none(), "{id}");
+        }
+        assert_eq!(pads.primary(), Some(1));
     }
 
     #[test]
-    fn stick_axes_map_to_the_pinned_shape() {
-        assert_eq!(
-            axis_event(Axis::LeftStickX, -0.75),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "left_stick_x",
-                "value_bits": (-0.75f32).to_bits(),
-            }))
-        );
-        assert_eq!(
-            axis_event(Axis::RightStickY, 0.5),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "right_stick_y",
-                "value_bits": 0.5f32.to_bits(),
-            }))
-        );
+    fn a_readable_pad_takes_over_from_an_unreadable_one_that_came_first() {
+        let mut pads = Pads::default();
+        let (event, report) = pads.connect(1, dead());
+        assert!(event.is_none() && report.is_some());
+        let (event, report) = pads.connect(1, dead());
+        assert!(event.is_none() && report.is_none());
+        let (event, report) = pads.connect(2, pad(2));
+        assert_eq!(event, Some(connected_value("nintendo")));
+        assert!(report.is_none());
+        assert_eq!(pads.primary(), Some(2));
     }
 
     #[test]
-    fn trigger_axes_map_and_clamp_to_zero_one() {
-        assert_eq!(
-            axis_event(Axis::LeftZ, 1.0),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "left_trigger",
-                "value_bits": 1.0f32.to_bits(),
-            }))
-        );
-        // Out-of-range on the low side (a driver quirk): clamps to 0.0, never a negative trigger.
-        assert_eq!(
-            axis_event(Axis::RightZ, -0.2),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "right_trigger",
-                "value_bits": 0.0f32.to_bits(),
-            }))
-        );
+    fn an_unreadable_pad_alone_is_reported_at_each_connection() {
+        let mut pads = Pads::default();
+        for _ in 0..2 {
+            let (event, report) = pads.connect(1, dead());
+            assert!(event.is_none());
+            assert_eq!(report.unwrap().code, code::GAMEPAD_WITHOUT_INPUT);
+            assert_eq!(pads.primary(), None);
+            assert!(pads.disconnect(1).is_empty());
+        }
     }
 
     #[test]
-    fn stick_axes_clamp_to_minus_one_one() {
-        assert_eq!(
-            axis_event(Axis::LeftStickX, 1.5),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "left_stick_x",
-                "value_bits": 1.0f32.to_bits(),
-            }))
-        );
-        assert_eq!(
-            axis_event(Axis::LeftStickY, -1.5),
-            Some(serde_json::json!({
-                "kind": "gamepad_axis",
-                "axis": "left_stick_y",
-                "value_bits": (-1.0f32).to_bits(),
-            }))
-        );
+    fn promotion_skips_unreadable_pads() {
+        let mut pads = pads(&[1]);
+        pads.connect(2, dead());
+        pads.connect(3, pad(3));
+        assert_eq!(pads.disconnect(1).len(), 2);
+        assert_eq!(pads.primary(), Some(3));
+        assert_eq!(pads.disconnect(3), vec![disconnected_value()]);
+        assert_eq!(pads.primary(), None);
     }
 
     #[test]
-    fn dpad_and_unknown_axes_are_unmapped() {
-        assert_eq!(axis_event(Axis::DPadX, 1.0), None);
-        assert_eq!(axis_event(Axis::DPadY, 1.0), None);
-        assert_eq!(axis_event(Axis::Unknown, 1.0), None);
+    fn promotion_keeps_slot_order_after_a_replug() {
+        let mut pads = pads(&[0, 1, 2]);
+        pads.disconnect(0);
+        assert_eq!(pads.primary(), Some(1));
+        pads.connect(0, pad(0));
+        pads.disconnect(1);
+        assert_eq!(pads.primary(), Some(0));
     }
 
     #[test]
-    fn face_and_shoulder_buttons_map_to_the_pinned_shape() {
+    fn samples_from_another_pad_are_dropped_and_leave_nothing_held() {
+        let mut pads = pads(&[1, 2]);
+        assert_eq!(pads.sample(2, PadSample::Button("south", true)), None);
+        assert_eq!(pads.sample(2, PadSample::Axis("left_stick_x", 1.0)), None);
+        assert_eq!(pads.disconnect(1).len(), 2);
+    }
+
+    #[test]
+    fn release_held_releases_once_and_keeps_player_one() {
+        let mut pads = pads(&[1, 2]);
+        hold(&mut pads);
+        assert_eq!(pads.release_held().len(), 3);
+        assert!(pads.release_held().is_empty());
+        assert_eq!(pads.primary(), Some(1));
+    }
+
+    #[test]
+    fn a_withdrawal_then_a_join_hands_player_one_over() {
+        let mut pads = pads(&[1]);
+        pads.sample(1, PadSample::Button("south", true));
+        let mut out = pads.disconnect(1);
+        out.extend(pads.connect(2, pad(2)).0);
         assert_eq!(
-            button_down_event(Button::South),
-            Some(serde_json::json!({"kind": "gamepad_button_down", "button": "south"}))
-        );
-        assert_eq!(
-            button_up_event(Button::LeftTrigger),
-            Some(serde_json::json!({"kind": "gamepad_button_up", "button": "left_shoulder"}))
-        );
-        assert_eq!(
-            button_down_event(Button::DPadUp),
-            Some(serde_json::json!({"kind": "gamepad_button_down", "button": "dpad_up"}))
+            out,
+            vec![
+                button_value("gamepad_button_up", "south"),
+                disconnected_value(),
+                connected_value("nintendo"),
+            ]
         );
     }
 
     #[test]
-    fn trigger_button_edges_and_unknown_are_unmapped() {
-        // gilrs's digital trigger edges are dropped; the trigger's level arrives as ButtonChanged or
-        // Axis::LeftZ/RightZ (module docs).
-        assert_eq!(button_down_event(Button::LeftTrigger2), None);
-        assert_eq!(button_down_event(Button::RightTrigger2), None);
-        assert_eq!(button_down_event(Button::Mode), None);
-        assert_eq!(button_down_event(Button::Unknown), None);
+    fn the_report_names_the_pad_and_its_ids() {
+        let message = no_input_report(&dead()).message;
+        assert!(
+            message.contains("`Some Pad` (vendor 0x045e, product 0x0b12)"),
+            "{message}"
+        );
+        let unnamed = PadInfo {
+            product: None,
+            ..info(None, false)
+        };
+        let message = no_input_report(&unnamed).message;
+        assert!(
+            message.contains("(vendor unknown, product unknown)"),
+            "{message}"
+        );
     }
 }

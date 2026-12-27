@@ -226,6 +226,9 @@
    instantiates and simply yields nothing — the headless/default-state path (decision 5) covers it.
    *Rejected:* a raw XInput/IOKit shim (reinvents `gilrs` across two OSes); putting `gilrs` behind a
    sim-side abstraction (there is no sim-side gamepad — the sim sees injected data only).
+   *Amended 2026-12-26:* `gilrs` is not the only backend. Some USB pads expose only vendor-page HID
+   elements on macOS, which `gilrs` cannot read, so Apple targets read pads through GameController and
+   keep `gilrs` for the ones it does not own. Both stay in `ludion-window`.
 
 7. **Unproject: two pure, deterministic helpers in a new `ludion::math` module.** Signatures
    (amending the brief's `camera_ray(camera_transform, projection, screen_pos, viewport)` to plain data

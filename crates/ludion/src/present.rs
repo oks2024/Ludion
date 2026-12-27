@@ -28,7 +28,7 @@
 //! window and surface and only forwards: device events become `input.inject` commands through the
 //! core's intake. The boot thread owns the engine, builds it, attaches the surface, binds (with `wire`)
 //! and presents.
-//! Three workers sit beside them: `ludion-window`'s `gilrs` poll (shared with the viewer, so both
+//! Three workers sit beside them: `ludion-window`'s pad thread (shared with the viewer, so both
 //! windows produce identical pad events), a forwarder draining the one device-event channel into the
 //! core, and a waiter that turns Ctrl-C and a fatal render fault into a stop request and the host
 //! ending (a wire `engine.shutdown`, a failed boot, the requested stop) into a loop exit.
@@ -179,6 +179,7 @@ pub(crate) fn host_windowed(
         embedded: None,
         proxy,
         running: running.clone(),
+        focused: Arc::new(AtomicBool::new(false)),
         input_tx,
         input: HostInput::default(),
         look_motion: ludion_engine::LookMotion::new(),
@@ -309,6 +310,8 @@ struct App {
     embedded: Option<Embedded>,
     proxy: EventLoopProxy<HostEvent>,
     running: Arc<AtomicBool>,
+    /// Whether the window has focus, shared with the pad thread.
+    focused: Arc<AtomicBool>,
     input_tx: Sender<(serde_json::Value, HostStamp)>,
     /// Maps keyboard, mouse and focus events to `input.inject` events.
     input: HostInput,
@@ -426,12 +429,14 @@ impl App {
         self.forwarder = Some(spawn_input_forwarder(embedded.injector(), input_rx));
         // Only mouse and keyboard are stamped; a gamepad sample carries no arrival.
         let gamepad_tx = self.input_tx.clone();
+        self.focused.store(window.has_focus(), Ordering::Relaxed);
         self.gamepad = Some(ludion_window::spawn_gamepad_thread(
             move |value| {
                 let _ = gamepad_tx.send((value, HostStamp::default()));
             },
             embedded.rumble_commands(),
             self.running.clone(),
+            self.focused.clone(),
         ));
         let internal_stop = self
             .internal_stop_rx
@@ -814,6 +819,7 @@ impl ApplicationHandler<HostEvent> for App {
                 self.route_input(&event);
             }
             WindowEvent::Focused(focused) => {
+                self.focused.store(focused, Ordering::Relaxed);
                 if !focused && let Some(embedded) = &self.embedded {
                     embedded.stop_rumble();
                 }

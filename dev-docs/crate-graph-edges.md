@@ -99,11 +99,11 @@ ludion-testkit         → assets, audio, core, ecs, engine, protocol, scene, si
 ludion-texgen          → core, scene  [png, serde_json]
     dev: assets
 ludion-window          → client, core, protocol, render-graph  [crossbeam-channel, gilrs, lz4_flex,
-      objc2(apple-rumble)<cfg(target_vendor = "apple")>,
+      objc2<cfg(target_vendor = "apple")>, objc2-core-foundation<cfg(target_vendor = "apple")>,
       objc2-core-haptics(apple-rumble)<cfg(target_vendor = "apple")>,
-      objc2-foundation(apple-rumble)<cfg(target_vendor = "apple")>,
-      objc2-game-controller(apple-rumble)<cfg(target_vendor = "apple")>, pollster, qoi, serde_json,
-      wgpu, winit]
+      objc2-foundation<cfg(target_vendor = "apple")>,
+      objc2-game-controller<cfg(target_vendor = "apple")>,
+      objc2-io-kit<cfg(target_vendor = "apple")>, pollster, qoi, serde_json, wgpu, winit]
 shmup-stress           → ludion  [schemars, serde]
     dev: engine, testkit  [serde_json]
 sokoban                → ludion  [schemars, serde]
