@@ -1,10 +1,10 @@
 // The recipe inspector: one control per editable value in the open `.gen.yaml`, grouped by the node
 // title the override keys on.
 //
-// IT IS A VIEW OF THE FILE, NOT OF A SCHEMA. `sculpt/SculptInspector.tsx`'s posture: the entity
-// inspector renders `FieldDescriptor`s derived from a component's JSON Schema and commits over the
-// wire; this renders positions in a text document and commits by splicing that text. Nothing is
-// shared but the look, so it reuses those stylesheet classes and none of the code.
+// IT IS A VIEW OF THE FILE, NOT OF A SCHEMA. The entity inspector renders `FieldDescriptor`s derived
+// from a component's JSON Schema and commits over the wire; this renders positions in a text document
+// and commits by splicing that text. Nothing is shared but the look, so it reuses those stylesheet
+// classes and none of the code.
 //
 // A DRAG ENDS HONESTLY. `onNumber` fires through the travel so the readout tracks the handle, and
 // the pointer release re-reports the same value as a COMMIT, so the file always ends the gesture

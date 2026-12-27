@@ -35,13 +35,12 @@ Launch: `node scripts/editor.mjs <project-dir>` (`--help`).
 
 - **A view id is also a filename.** `TerminalDrawer` reads the persona as
   `<personasDir>/<viewId>.md`, so renaming a view renames `editor/personas/<id>.md` with it or the
-  drawer breaks for that view (the Sculpt → Models rename, `Plan/editor-stage-camera.md`).
-- **The view name and the document kind are different names.** The Models view edits `kind: sculpt`
-  documents and stages `kind: mesh` ones; `scenes/sculpts/`, `src/editor/sculpt/` and the
-  `ludion sculpt` CLI kept their names.
+  drawer breaks for that view (`Plan/editor-stage-camera.md` renamed one).
+- **The view name and the document kind are different names.** The Models view stages `kind: mesh`
+  and `kind: assembly` documents; its stored selection still uses the view's old key.
 - **Library roots differ per kind.** A shape asset resolves against the content root (the loaded
-  scene's parent directory): the mesh library's root *is* the content root, while the sculpt and
-  voxel libraries prepend a subdirectory. Cross-negative tests pin it; do not copy one library's
+  scene's parent directory): the mesh library's root *is* the content root, while the voxel
+  library prepends a subdirectory. Cross-negative tests pin it; do not copy one library's
   path logic into another.
 - **What stands on a stage is a function of the current selection and the committed scene, never of
   the click history** — the subject's components are captured once at dial and every selection

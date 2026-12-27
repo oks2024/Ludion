@@ -168,10 +168,12 @@ describe('stageSlot', () => {
     // Both are checked ahead of the phase, so a stale `listening` status cannot mask them.
     expect(stageSlot(input({ isDesktop: false }))?.title).toContain('desktop editor');
     expect(stageSlot(input({ projectDir: '' }))?.title).toContain('project directory');
-    // Both model libraries hang off it — the stage is shared by the Voxel Artist and the Sculpt
-    // view, so naming only one would send half the users looking in the wrong folder.
+    // The stage is shared by the Voxel Artist and the Models view, whose libraries start at different
+    // roots, so naming only one would send half the users looking in the wrong folder.
     expect(stageSlot(input({ projectDir: '' }))?.detail).toContain('scenes/voxels');
-    expect(stageSlot(input({ projectDir: '' }))?.detail).toContain('scenes/sculpts');
+    expect(stageSlot(input({ projectDir: '' }))?.detail).toContain(
+      'meshes and assemblies anywhere under `<projectDir>/scenes`',
+    );
     expect(stageSlot(input({ isDesktop: false }))?.canRestart).toBe(false);
   });
 });

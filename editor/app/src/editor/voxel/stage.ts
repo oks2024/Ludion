@@ -192,7 +192,7 @@ export function stageSlot(input: StageSlotInput): StageSlot | null {
       tone: 'idle',
       title: 'Set a project directory',
       detail:
-        'The stage scene and the model libraries are read from it (`<projectDir>/scenes/model-stage.yaml`, with `<projectDir>/scenes/voxels` and `<projectDir>/scenes/sculpts`). Open a project from the title bar.',
+        'The stage scene and the model libraries are read from it (`<projectDir>/scenes/model-stage.yaml`, voxel models under `<projectDir>/scenes/voxels`, meshes and assemblies anywhere under `<projectDir>/scenes`). Open a project from the title bar.',
       canRestart: false,
       canAddScenes: false,
     };

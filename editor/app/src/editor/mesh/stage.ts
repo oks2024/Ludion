@@ -1,7 +1,7 @@
 // The Meshes library's paths, as pure data: where a `kind: mesh` document lives and how a scene
 // names one.
 //
-// IT IS THE SAME STAGE the Voxel Artist and the sculpt library use — `model-stage.yaml`, the `model`
+// IT IS THE SAME STAGE the Voxel Artist uses — `model-stage.yaml`, the `model`
 // host slot, `voxel/stage.ts`'s `stageScenePath` and `stageSlot` unchanged. Only the library differs.
 //
 // THE LIBRARY ROOT *IS* THE CONTENT ROOT. `Engine::load_scene_file` takes the scene's parent
@@ -9,8 +9,8 @@
 // is a plain `root.join` (`crates/ludion-assets/src/lib.rs`), so the stage scene at
 // `<projectDir>/scenes/model-stage.yaml` resolves every `Mesh.shape.asset` against
 // `<projectDir>/scenes`. That is the directory this library lists, which is why a mesh's asset
-// reference is its listing path verbatim rather than a prefixed one — unlike the voxel and sculpt
-// libraries, which list a subdirectory and have to prepend it.
+// reference is its listing path verbatim rather than a prefixed one — unlike the voxel library,
+// which lists a subdirectory and has to prepend it.
 //
 // Pure: no React, no Tauri, no DOM.
 

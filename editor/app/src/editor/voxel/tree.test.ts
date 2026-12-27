@@ -135,13 +135,13 @@ describe('navigation helpers', () => {
 describe('display names', () => {
   it('strips the model kind the browser was given', () => {
     expect(displayName('boar.voxel.yaml', '.voxel.yaml')).toBe('boar');
-    expect(displayName('idol.sculpt.yaml', '.sculpt.yaml')).toBe('idol');
+    expect(displayName('idol.mesh.yaml', '.mesh.yaml')).toBe('idol');
   });
 
   // A file that does not carry the extension is shown verbatim rather than blindly truncated — the
   // browser filters by the same suffix, so this is only reachable through a listing that did not.
   it('leaves an unrelated name alone', () => {
-    expect(displayName('boar.voxel.yaml', '.sculpt.yaml')).toBe('boar.voxel.yaml');
+    expect(displayName('boar.voxel.yaml', '.mesh.yaml')).toBe('boar.voxel.yaml');
   });
 
   it('takes the basename of a nested path', () => {

@@ -3,7 +3,7 @@
 // `useSyncedFile.ts` only wires a timer, an interval and the host's file calls to it.
 //
 // It drives the settled save/watch reducer (`fileSync.ts`) and the write throttle (`voxel/save.ts`)
-// for the four editors that own a parsed document (voxel, sculpt, recipe, pattern); the code panel's
+// for the three editors that own a parsed document (voxel, recipe, pattern); the code panel's
 // document lives in CodeMirror and keeps using the reducer on its own.
 //
 // THE RULES, the first four of which were once bugs in a hand-copied hook:

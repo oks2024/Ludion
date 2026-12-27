@@ -7,10 +7,10 @@
 // truth — the engine holds a `DocStore` entry parsed from it, and there is no `doc.save`. So every
 // committed field is a write followed by `asset.reload { path }`, which is exactly the two steps an
 // agent takes, so the tab adds no wire method. It fires `asset.reload` itself because the stage
-// watcher covers only `voxels/` and `sculpts/`. The view says so in one line, because a surface that
+// watcher covers only `voxels/`. The view says so in one line, because a surface that
 // saves on every keystroke has to.
 //
-// THE WRITE IS `systems/syncedFile.ts`'s, the same session the voxel, model and recipe editors use:
+// THE WRITE IS `systems/syncedFile.ts`'s, the same session the voxel and recipe editors use:
 // it polls the open file, and an agent's terminal edit made between two polls or while the form holds
 // unsaved changes raises the Reload / Keep mine banner and HOLDS the write, rather than reverting the
 // agent's work with the form's older copy.

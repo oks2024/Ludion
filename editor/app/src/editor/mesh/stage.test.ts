@@ -17,7 +17,7 @@ describe('paths', () => {
   });
 
   // The library root IS the stage session's content root, so the reference is the listing path — the
-  // one place this library differs from the voxel and sculpt ones, which prepend their subdirectory.
+  // one place this library differs from the voxel one, which prepends its subdirectory.
   it('names a mesh the way a scene does', () => {
     expect(meshAssetRef('meshes/idol-generated/meshes/mesh-0.mesh.yaml')).toBe(
       'meshes/idol-generated/meshes/mesh-0.mesh.yaml',

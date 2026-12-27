@@ -17,9 +17,9 @@
 //!   only ever *someone's* engine, so the host probes it first ([`probe_port`]) and reports a
 //!   [`StagePhase::Busy`] status instead of reclaiming or spawning, unless asked to `replace` a
 //!   listener that is itself a Ludion engine;
-//! - **the asset watcher** — `<content-root>/voxels/**` and `sculpts/**`, debounced, forwarding
-//!   `asset.reload {path}` to *this* session. Only the model slot wants one; it is not the only
-//!   reloader (the pattern editor sends `asset.reload` itself, by design);
+//! - **the asset watcher** — `<content-root>/voxels/**`, debounced, forwarding `asset.reload {path}`
+//!   to *this* session. Only the model slot wants one; it is not the only reloader (the pattern
+//!   editor sends `asset.reload` itself, by design);
 //! - **`check-scene`** — the subprocess behind the model readout (contract 2: one checker, the
 //!   engine's).
 //!
@@ -105,9 +105,9 @@ impl StageSlot {
         }
     }
 
-    /// Whether this slot watches `<content-root>/voxels/**` and `<content-root>/sculpts/**` for
-    /// `asset.reload`. Only the model stage does: an emitter is component fields, so there is no
-    /// asset to reload, and the game reloads nothing — it is the human's own working scene.
+    /// Whether this slot watches `<content-root>/voxels/**` for `asset.reload`. Only the model stage
+    /// does: an emitter is component fields, so there is no asset to reload, and the game reloads
+    /// nothing — it is the human's own working scene.
     pub fn watches_models(&self) -> bool {
         matches!(self, StageSlot::Model)
     }
@@ -1435,15 +1435,14 @@ impl<S: StageEventSink> Stage<S> {
 
     // ---- the watcher -------------------------------------------------------
 
-    /// Watch `<content-root>/voxels` and `<content-root>/sculpts` recursively and forward
-    /// debounced `asset.reload`s to this session. A project missing one or both directories is not
-    /// an error — nothing to watch there yet.
+    /// Watch `<content-root>/voxels` recursively and forward debounced `asset.reload`s to this
+    /// session. A project without the directory is not an error — nothing to watch there yet.
     ///
-    /// This is the reloader every file writer (the persona, the palette editor, the slice painter,
-    /// the sculpt loop) relies on; it is not the only one — `PatternEditor.tsx` sends `asset.reload`
+    /// This is the reloader every voxel file writer (the persona, the palette editor, the slice
+    /// painter) relies on; it is not the only one — `PatternEditor.tsx` sends `asset.reload`
     /// itself after its own writes, by design.
     fn start_watcher(&self, generation: u64, content_root: &Path) {
-        let roots: Vec<PathBuf> = ["voxels", "sculpts"]
+        let roots: Vec<PathBuf> = ["voxels"]
             .into_iter()
             .map(|name| content_root.join(name))
             .filter(|dir| dir.is_dir())
@@ -2342,9 +2341,9 @@ mod tests {
             "matches how a scene references the model"
         );
         assert_eq!(
-            relative_asset_path(root, Path::new("/p/scenes/sculpts/idol.sculpt.yaml")).as_deref(),
-            Some("sculpts/idol.sculpt.yaml"),
-            "a sculpt change reports under sculpts/ with no other change"
+            relative_asset_path(root, Path::new("/p/scenes/voxels/idol.voxel.yaml")).as_deref(),
+            Some("voxels/idol.voxel.yaml"),
+            "a model at the top of the watched directory keeps its directory prefix"
         );
         // The editor's own atomic write creates this sibling; the rename fires the real path.
         assert_eq!(

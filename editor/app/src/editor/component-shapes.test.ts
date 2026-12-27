@@ -78,8 +78,7 @@ const READS: readonly { readonly where: string; readonly component: string; read
   { where: 'gizmo/camera.ts parseProjection', component: 'Camera', path: ['projection', 'type'], is: (s) => s.type === 'string' },
   { where: 'gizmo/camera.ts parseProjection', component: 'Camera', path: ['projection', 'fov_y_deg'], is: NUMBER },
   { where: 'gizmo/camera.ts parseProjection', component: 'Camera', path: ['projection', 'height'], is: NUMBER },
-  { where: 'views/ModelsView.tsx, VoxelArtistView.tsx Mesh.shape.voxel', component: 'Mesh', path: ['shape', 'voxel'], is: (s) => s.type === 'string' },
-  { where: 'views/ModelsView.tsx Mesh.shape.sculpt', component: 'Mesh', path: ['shape', 'sculpt'], is: (s) => s.type === 'string' },
+  { where: 'views/VoxelArtistView.tsx Mesh.shape.voxel', component: 'Mesh', path: ['shape', 'voxel'], is: (s) => s.type === 'string' },
   { where: 'views/ModelsView.tsx Mesh.shape.assembly', component: 'Mesh', path: ['shape', 'assembly'], is: (s) => s.type === 'string' },
 ];
 

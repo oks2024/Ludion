@@ -1,5 +1,4 @@
-// A `.gen.yaml` written for EDITING: the surgical half of the contract `doc.ts` reads for —
-// `sculpt/edit.ts`'s shape on a second document kind.
+// A `.gen.yaml` written for EDITING: the surgical half of the contract `doc.ts` reads for.
 //
 // THE CONTRACT. Every write is an in-place text splice at the offset `doc.ts` measured, never a
 // parse → re-emit round trip: a recipe is hand-authored and its prompt is a 600-character line, so a

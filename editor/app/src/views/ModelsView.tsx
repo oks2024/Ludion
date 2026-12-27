@@ -1,39 +1,29 @@
 // The Models view (`Plan/mesh-modeling.md`, renamed under `Plan/editor-stage-camera.md`
-// decision 8): browse the project's `kind: sculpt` models, put one on the model stage, and judge the
-// surface the mesher actually produced.
+// decision 8): browse the project's meshes and characters, and put one on the model stage.
 //
-// IT IS THE VOXEL ARTIST'S STAGE. A sculpt is the second `Mesh.shape` model kind, so this view
-// starts the same host slot (`model`) on the same committed scene (`model-stage.yaml`) and swaps the
-// subject by `component.set` of `Mesh.shape.sculpt` exactly as the Voxel Artist sets
-// `Mesh.shape.voxel`. Nothing about the stage is sculpt-shaped; only the library is.
+// IT IS THE VOXEL ARTIST'S STAGE. This view starts the same host slot (`model`) on the same committed
+// scene (`model-stage.yaml`) and swaps the subject by `component.set` of `Mesh.shape`, exactly as the
+// Voxel Artist does. Only the libraries differ.
 //
-// THREE LIBRARIES, ONE SUBJECT. Beside the sculpts it lists the project's `kind: mesh` documents —
-// imported and generated geometry, the other `Mesh.shape` asset kind — and its skinned `kind: assembly`
-// documents (`mesh:`), a skinned mesh with its bound clips (`Mesh.shape.assembly`). That library lists
-// voxel assemblies too, which are not staged here. The stage holds exactly one subject, so the three
-// browsers share one selection.
+// TWO LIBRARIES, ONE SUBJECT. It lists the project's `kind: mesh` documents (imported and generated
+// geometry) and its skinned `kind: assembly` documents (`mesh:`), a skinned mesh with its bound clips
+// (`Mesh.shape.assembly`). That library lists voxel assemblies too, which are not staged here. The
+// stage holds exactly one subject, so the two browsers share one selection.
 //
 // A CHARACTER IS PREVIEWED THROUGH THE VOXEL ARTIST'S CLIP STRIP. Its clips are read from the
 // character file and played by the same `useClipPlayback` / `ClipStrip` — `component.set` of
 // `Animation`, `sim.pause` / `step` — so the preview needs no wire method of its own
 // (`Plan/animation-clips.md` decision 18).
 //
-// LAYOUT — the Voxel Artist's, minus every editor a sculpt does not have yet: the two asset browsers
-// over the document panel on the LEFT, the stage viewport in the CENTRE, the terminal column on the
-// RIGHT. No slice painter, no palette editor — a sculpt is fields, not cells.
+// LAYOUT — the two asset browsers on the LEFT, the stage viewport in the CENTRE, the terminal column
+// on the RIGHT. The view edits no document.
 //
 // THE SESSION IS NOT THE GAME'S. This view never touches App's `ProtocolClient`; it owns one dialed
 // at the host-spawned stage session's url once that session reports `listening`. The game server may
 // not even be running.
 //
-// The view NEVER calls `asset.reload`: the host's watcher does the reloading, so a
-// save by the persona — or by the document panel, once it edits — is what updates the viewport, and
-// a rejected file blanks the subject until the next good save.
-//
-// SCULPTS CARRY NO DECLARED SCALE. Model space is world units at `Transform.scale: 1`
-// (`ludion docs sculpt-format`), so the stage scene's placement is the only scale there is — and
-// selecting a sculpt restores exactly that, the committed subject's own scale. The invariant is
-// unchanged; it is now written rather than assumed, because a mesh's authored scale precedes it.
+// The view NEVER calls `asset.reload`, and the host's watcher covers `voxels/` only: an edited mesh
+// reaches the stage when whoever edited it reloads it.
 //
 // A MESH'S PLACEMENT IS AUTHORED, AND IT IS LIFTED WHOLE. `ludion import` writes the mesh document
 // and the scene node that places it, and the material lives on that node (the generated idol's
@@ -67,22 +57,13 @@ import {
 } from '../editor/voxel/orbit';
 import { stageSceneName, stageScenePath, stageSlot, type Rig } from '../editor/voxel/stage';
 import {
-  SCULPT_EXT,
-  sculptAssetRef,
-  sculptDisplayName,
-  sculptFilePath,
-  sculptsRoot,
-} from '../editor/sculpt/stage';
-import { SculptInspector } from '../editor/sculpt/SculptInspector';
-import { useSculptEdit } from '../editor/sculpt/useSculptEdit';
-import { useDocumentGate } from '../shell/documentGate';
-import {
   MESH_EXT,
   meshAssetRef,
   meshDisplayName,
   meshFilePath,
   meshesRoot,
 } from '../editor/mesh/stage';
+import { MODEL_KEY, readStoredModel, type StageModel } from '../editor/mesh/storedModel';
 import {
   characterAssetRef,
   characterDisplayName,
@@ -103,27 +84,12 @@ import { vLen, vSub, type Vec3 } from '../editor/gizmo/vecmath';
  *  rather than the game. */
 const FALLBACK_STAGE_URL = 'ws://127.0.0.1:9412';
 
-/** The last selection, so switching views (which unmounts this one) doesn't lose the model on the
- *  stage. Stored as `<kind>:<relPath>`. The value keeps its pre-rename name (this was the Sculpt
- *  view) so an existing stored selection survives the view's rename to Models. */
-const MODEL_KEY = 'ludion.editor.sculptModel';
-
-/** What stands on the stage, and which library named it. The stage has exactly one subject, so the
- *  two browsers share this rather than each holding a selection that silently loses. */
-interface StageModel {
-  readonly kind: 'sculpt' | 'mesh' | 'character';
-  /** Relative to that library's root — `sculptsRoot` or `meshesRoot` (a character's too). */
-  readonly relPath: string;
-}
-
 /** The viewport's name for what is standing there. */
 function stageLabel(model: StageModel | null): string {
   if (model === null) {
     return 'no model';
   }
   switch (model.kind) {
-    case 'sculpt':
-      return sculptDisplayName(model.relPath);
     case 'mesh':
       return meshDisplayName(model.relPath);
     case 'character':
@@ -131,26 +97,8 @@ function stageLabel(model: StageModel | null): string {
   }
 }
 
-function readStoredModel(): StageModel | null {
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(MODEL_KEY);
-  } catch {
-    return null;
-  }
-  if (stored === null) {
-    return null;
-  }
-  const cut = stored.indexOf(':');
-  const kind = cut < 0 ? '' : stored.slice(0, cut);
-  // A value written before the Meshes library existed is a bare sculpt path.
-  return kind === 'sculpt' || kind === 'mesh' || kind === 'character'
-    ? { kind, relPath: stored.slice(cut + 1) }
-    : { kind: 'sculpt', relPath: stored };
-}
-
 /** The rig this view stands the subject under. The Voxel Artist owns the neutral/night toggle; a
- *  sculpt is judged for SURFACE, which is what the neutral key+fill was tuned to read. */
+ *  model here is judged for SURFACE, which is what the neutral key+fill was tuned to read. */
 const RIG: Rig = 'neutral';
 
 /** The one named entity this view reads. Names are load-bearing: `query.entities` is how it finds
@@ -232,7 +180,7 @@ export function ModelsView(props: ModelsViewProps) {
   // The subject as the committed stage scene authors it. EVERY model is written over this, never
   // over what the previous selection left: what stands on the stage is a function of the current
   // selection and the committed scene, never of the click history. Without it a mesh's authored
-  // `emissive` would follow the next sculpt onto the stage and quietly falsify the judgment the
+  // `emissive` would follow the next model onto the stage and quietly falsify the judgment the
   // stage exists for.
   const subjectBaseRef = useRef<SubjectBase>(EMPTY_SUBJECT_BASE);
 
@@ -240,7 +188,6 @@ export function ModelsView(props: ModelsViewProps) {
   const [model, setModel] = useState<StageModel | null>(readStoredModel);
   // What the lift could not do plainly: a multi-node import, or a mesh no scene or prefab places.
   const [meshNotice, setMeshNotice] = useState<string | null>(null);
-  const selectedSculpt = model?.kind === 'sculpt' ? model.relPath : null;
   const selectedMesh = model?.kind === 'mesh' ? model.relPath : null;
   const selectedCharacter = model?.kind === 'character' ? model.relPath : null;
   // The staged character's file as last read; re-read on the model poll so an edited overlay shows.
@@ -277,18 +224,7 @@ export function ModelsView(props: ModelsViewProps) {
   // `null` until the selected assembly has been read.
   const stagedSkinned = characterDoc === null ? null : isSkinned(characterDoc);
 
-  const sculpts = useMemo(() => (projectDir === '' ? '' : sculptsRoot(projectDir)), [projectDir]);
   const meshes = useMemo(() => (projectDir === '' ? '' : meshesRoot(projectDir)), [projectDir]);
-  const modelPath = useMemo(
-    () => (projectDir === '' || selectedSculpt === null ? null : sculptFilePath(projectDir, selectedSculpt)),
-    [projectDir, selectedSculpt],
-  );
-
-  // The editing session owns the file: the working document the inspector draws, its throttled
-  // writes, and the conflict policy against the persona editing the same file. Each write is what
-  // updates the viewport — the host's watcher turns it into the stage's `asset.reload`.
-  const session = useSculptEdit(modelPath);
-
   // ---------------------------------------------------------------------------------------------
   // Stage lifecycle. `stageStart` is idempotent, so every mount just asks; readiness arrives as a
   // `listening` event (a cold start builds first, which is why this can never be a promise).
@@ -458,13 +394,8 @@ export function ModelsView(props: ModelsViewProps) {
   // The selection. A click is an instruction to look at something, so it also switches to the view
   // camera — the same reasoning `useViewCamera`'s own `frameSelection` applies (decision 1's stages
   // have no bounds to frame from here, so the switch happens at the click instead).
-  const confirmDocument = useDocumentGate();
   const select = useCallback(
-    async (next: StageModel): Promise<void> => {
-      const same = next.kind === model?.kind && next.relPath === model.relPath;
-      if (!same && !(await confirmDocument())) {
-        return;
-      }
+    (next: StageModel): void => {
       setModel(next);
       setCameraMode('view');
       try {
@@ -473,16 +404,12 @@ export function ModelsView(props: ModelsViewProps) {
         // Private-mode / storage-disabled: keep it for this session only.
       }
     },
-    [model, confirmDocument, setCameraMode],
+    [setCameraMode],
   );
 
-  const handleSelectSculpt = useCallback(
-    (relPath: string) => void select({ kind: 'sculpt', relPath }),
-    [select],
-  );
-  const handleSelectMesh = useCallback((relPath: string) => void select({ kind: 'mesh', relPath }), [select]);
+  const handleSelectMesh = useCallback((relPath: string) => select({ kind: 'mesh', relPath }), [select]);
   const handleSelectCharacter = useCallback(
-    (relPath: string) => void select({ kind: 'character', relPath }),
+    (relPath: string) => select({ kind: 'character', relPath }),
     [select],
   );
 
@@ -498,16 +425,6 @@ export function ModelsView(props: ModelsViewProps) {
   /** The committed subject's scale — a `Transform` authoring none is already at the component's own
    *  default. */
   const baseScale = useCallback((): unknown => subjectBaseRef.current.transform.scale ?? [1, 1, 1], []);
-
-  const applySculpt = useCallback(
-    async (c: ProtocolClient, subject: EntityId, relPath: string): Promise<void> => {
-      await c.call(
-        componentSet(subject, 'Mesh', { ...subjectBaseRef.current.mesh, shape: { sculpt: sculptAssetRef(relPath) } }),
-      );
-      await stampScale(c, subject, baseScale());
-    },
-    [stampScale, baseScale],
-  );
 
   /** Puts a character on the stage at rest: `Mesh.shape.assembly` over the committed subject's
    *  `Mesh`, at unit scale — the skin's own size is authored in the glb. */
@@ -565,7 +482,7 @@ export function ModelsView(props: ModelsViewProps) {
         }),
       );
       // No placement means no authored scale either, and a mesh document's model space is world
-      // units — the same contract a sculpt has, and what the importer's own scene writes.
+      // units, which is what the importer's own scene writes.
       await stampScale(c, subject, placed?.lift.scale ?? [1, 1, 1]);
       if (placed === null) {
         return 'No scene or prefab places this mesh, so it is standing under the stage’s committed material at unit scale.';
@@ -584,11 +501,6 @@ export function ModelsView(props: ModelsViewProps) {
     }
     let cancelled = false;
     void (async () => {
-      if (model.kind === 'sculpt') {
-        setMeshNotice(null);
-        await applySculpt(client, subject, model.relPath);
-        return;
-      }
       if (model.kind === 'character') {
         setMeshNotice(null);
         if (stagedSkinned === true) {
@@ -610,18 +522,16 @@ export function ModelsView(props: ModelsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [client, entities.subject, model, stagedSkinned, applySculpt, applyMesh, applyCharacter, applyBase]);
+  }, [client, entities.subject, model, stagedSkinned, applyMesh, applyCharacter, applyBase]);
 
   // The status bar's line: what is on the stage, and nothing the engine did not say.
   const unstaged = stagedSkinned === false;
   const assetRef =
     model === null || unstaged
       ? null
-      : model.kind === 'sculpt'
-        ? sculptAssetRef(model.relPath)
-        : model.kind === 'character'
-          ? characterAssetRef(model.relPath)
-          : meshAssetRef(model.relPath);
+      : model.kind === 'character'
+        ? characterAssetRef(model.relPath)
+        : meshAssetRef(model.relPath);
   useEffect(() => {
     onStatusNote(assetRef);
   }, [assetRef, onStatusNote]);
@@ -677,18 +587,8 @@ export function ModelsView(props: ModelsViewProps) {
 
   return (
     <div className="main-row">
-      {/* Left column: the two libraries over the document panel. */}
+      {/* Left column: the two libraries. */}
       <div className="col col-side">
-        <AssetBrowser
-          root={sculpts}
-          ext={SCULPT_EXT}
-          selected={selectedSculpt}
-          onSelect={handleSelectSculpt}
-          reloadKey={session.savedRevision}
-          head="Sculpts"
-          counted="sculpts"
-        />
-
         {/* The mesh library is rooted at the content root itself, so it is pruned: the folders with
             no mesh in them are the rest of the game. */}
         <AssetBrowser
@@ -713,50 +613,6 @@ export function ModelsView(props: ModelsViewProps) {
         {selectedCharacter !== null && stageError !== null && <div className="vx-error">{stageError}</div>}
         {selectedMesh !== null && meshNotice !== null && <div className="insp-hint">{meshNotice}</div>}
         {selectedMesh !== null && stageError !== null && <div className="vx-error">{stageError}</div>}
-
-        {/* The document panel: what is on the stage, where its file is, and a slider per number in
-            it. Every drag writes the file; the host's watcher does the reload. */}
-        <section className="inspector vx-model">
-          <div className="panel-head">Sculpt</div>
-          <div className="insp-scroll">
-            {selectedSculpt === null ? (
-              <div className="insp-hint">Select a sculpt to put it on the stage.</div>
-            ) : (
-              <div className="vx-model-body">
-                <div className="vx-path" title={modelPath ?? selectedSculpt}>
-                  {sculptAssetRef(selectedSculpt)}
-                </div>
-
-                {session.conflict && (
-                  <div className="code-banner" role="alert">
-                    <span className="code-banner-text">
-                      This model changed on disk while you have unsaved edits. Writes are held until you
-                      choose.
-                    </span>
-                    <button type="button" className="icon-btn" onClick={session.reload}>
-                      Reload
-                    </button>
-                    <button type="button" className="icon-btn" onClick={session.keepMine}>
-                      Keep mine
-                    </button>
-                  </div>
-                )}
-
-                {session.loadError !== null && <div className="vx-error">{session.loadError}</div>}
-                {session.writeError !== null && <div className="vx-error">{session.writeError}</div>}
-                {stageError !== null && <div className="vx-error">{stageError}</div>}
-
-                {session.doc !== null && (
-                  <SculptInspector
-                    doc={session.doc}
-                    onChange={session.setScalarAt}
-                    disabled={!session.editable || session.conflict}
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        </section>
       </div>
 
       {/* Centre column: the stage's frame stream under the view camera. */}

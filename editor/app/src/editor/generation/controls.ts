@@ -1,14 +1,13 @@
 // Which control a recipe number gets, and what range it spans.
 //
-// A RECIPE'S KEYS ARE THE GRAPH'S, NOT THE ENGINE'S. `sculpt/ranges.ts` can be exhaustive over its
-// format's key set; this cannot — an input name comes from whatever node class the workflow happens
-// to use, so the set is open by construction. The answer is not a guessed slider: a key this module
-// knows gets a drag surface with a range chosen to keep the drag USEFUL, and everything else gets a
-// typed number box, which is honest about there being no sensible travel to offer.
+// A RECIPE'S KEYS ARE THE GRAPH'S, NOT THE ENGINE'S. No table of ranges here can be exhaustive: an
+// input name comes from whatever node class the workflow happens to use, so the set is open by
+// construction. The answer is not a guessed slider: a key this module knows gets a drag surface with
+// a range chosen to keep the drag USEFUL, and everything else gets a typed number box, which is
+// honest about there being no sensible travel to offer.
 //
 // A SEED IS NEVER A SLIDER. `seed`/`noise_seed` span the whole 64-bit space and a candidate's index
-// IS its seed offset (`ludion docs generation`), so the value is a pick, not a tunable — the same
-// reasoning that keeps a sculpt `noise.seed` off a slider.
+// IS its seed offset (`ludion docs generation`), so the value is a pick, not a tunable.
 //
 // `gen check` still has the final word on whether a value is legal (`L1165` is the input's declared
 // type or enum refusing it); a control is a drag surface, not a validator.

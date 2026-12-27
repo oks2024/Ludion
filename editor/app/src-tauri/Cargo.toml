@@ -37,10 +37,9 @@ tauri-plugin-log = "2"
 portable-pty = "0.9"
 base64 = "0.22"
 # The model stage's asset watcher (`src/stage.rs`, shared by the Voxel Artist and Models views):
-# `<content-root>/voxels/**` and `sculpts/**` → debounced `asset.reload`. Same crate and major
-# the engine already uses for `ludion dev`'s src watch and `ludion-assets`' watcher (root
-# `Cargo.toml` workspace deps), so the editor and the engine agree on one filesystem-watching
-# backend rather than introducing a second.
+# `<content-root>/voxels/**` → debounced `asset.reload`. Same crate and major the engine already uses
+# for `ludion dev`'s src watch and `ludion-assets`' watcher (root `Cargo.toml` workspace deps), so
+# the editor and the engine agree on one filesystem-watching backend rather than introducing a second.
 notify = "8"
 # The host's blocking wire client (`src/wire.rs`): `asset.reload` to the stage session and
 # `engine.shutdown` on teardown. Same crate and major as `ludion-client`'s sync transport. A path

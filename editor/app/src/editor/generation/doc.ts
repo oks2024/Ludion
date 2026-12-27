@@ -1,11 +1,10 @@
 // A `.gen.yaml` read for EDITING: every value of a `kind: generation` recipe the view offers a
 // control for, with the exact source span of its scalar.
 //
-// WHY POSITIONS, NOT A PARSE TREE. It is `sculpt/doc.ts`'s contract on a second document kind, for
-// the same reason: a recipe is hand-authored (a comment above a node's overrides, an authored key
-// order) and a prompt is a 600-character double-quoted line, so a canonical re-emit would turn a
-// one-number change into a whole-file diff. `edit.ts` splices the source at the offsets this module
-// measures; this file only reads.
+// WHY POSITIONS, NOT A PARSE TREE. A recipe is hand-authored (a comment above a node's overrides, an
+// authored key order) and a prompt is a 600-character double-quoted line, so a canonical re-emit
+// would turn a one-number change into a whole-file diff. `edit.ts` splices the source at the offsets
+// this module measures; this file only reads.
 //
 // WHAT IT DELIBERATELY DOES NOT DO:
 //   - It does not validate. An unknown key, a count of zero, a `workflow` that resolves nowhere: all
@@ -16,8 +15,8 @@
 //     a file to pick, not a number to drag — it is recorded as a read-only row and nothing more.
 //   - It reads only BLOCK style, the one form the strict YAML subset allows (`L1005`/`L1006`).
 //
-// OFFSETS, NOT LINE/COLUMN. `sculpt/doc.ts` carries line/column because its inspector renders them;
-// nothing here does, so a field carries the absolute offset `edit.ts` splices at directly.
+// OFFSETS, NOT LINE/COLUMN. Nothing here renders a position, so a field carries the absolute offset
+// `edit.ts` splices at directly.
 //
 // Pure: no React, no Tauri, no DOM.
 
@@ -219,8 +218,8 @@ function numberOf(entry: MapEntry, pointer: string, key: string): RecipeNumber |
 
 // --- the line scanner ------------------------------------------------------------------------- //
 //
-// An indentation-driven scan rather than a YAML library — `sculpt/doc.ts`'s shape, since the strict
-// subset a recipe allows is a handful of forms. Blank and comment-only lines are skipped
+// An indentation-driven scan rather than a YAML library: the strict subset a recipe allows is a
+// handful of forms, and every value needs its offset. Blank and comment-only lines are skipped
 // everywhere, so a header comment costs nothing to read.
 
 interface Line {

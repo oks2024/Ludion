@@ -12,9 +12,9 @@ import {
   type Splice,
 } from './edit';
 
-// Edited against a frozen, hand-authored recipe, like `sculpt/edit.test.ts` edits a real gallery
-// model: the property under test is that a hand-authored file survives an edit byte-for-byte
-// outside the one token touched, and only a real file has a long prompt to lose.
+// Edited against a frozen, hand-authored recipe: the property under test is that a hand-authored file
+// survives an edit byte-for-byte outside the one token touched, and only a real file has a long
+// prompt to lose.
 const FILES = import.meta.glob(
   '../../../fixtures/stage/generation/recipes/lantern-portrait.gen.yaml',
   { query: '?raw', import: 'default', eager: true },

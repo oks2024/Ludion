@@ -2,9 +2,9 @@
 // folder, searchable, one click to put a model on the stage.
 //
 // THE KIND IS A PROP. The Voxel Artist lists `.voxel.yaml` under `<projectDir>/scenes/voxels` and
-// the Models view lists `.sculpt.yaml` under `<projectDir>/scenes/sculpts`; nothing else about the
-// browsing differs, so the root and the extension arrive from the view rather than forking the
-// component. `ext` also takes several extensions at once — an assembly library listing
+// the Models view lists `.mesh.yaml` and `.assembly.yaml` under `<projectDir>/scenes`; nothing else
+// about the browsing differs, so the root and the extension arrive from the view rather than forking
+// the component. `ext` also takes several extensions at once — an assembly library listing
 // `.assembly.yaml` beside a model kind, say — and does one host listing per extension, merging the
 // results client-side (`mergeTrees` in `voxel/tree.ts`); the host's own listing stays single-suffix.
 //
@@ -31,7 +31,7 @@ import {
 interface AssetBrowserProps {
   /** Absolute path of the directory to list, or `''` when there is no project dir yet. */
   readonly root: string;
-  /** The model kind's double extension (`.voxel.yaml`, `.sculpt.yaml`) — the listing filter, and
+  /** The model kind's double extension (`.voxel.yaml`, `.mesh.yaml`) — the listing filter, and
    *  what a row's label strips. Several extensions merge into one tree, one host listing each; a
    *  file row then also carries a kind badge, since with only one listed kind the badge would say
    *  nothing a human doesn't already know. */
