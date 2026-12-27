@@ -31,31 +31,56 @@ fn out_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
 
+/// Owns a spawned `serve` and kills it on drop, so a failing assertion leaves no server running.
+struct ServeGuard(Child);
+
+impl std::ops::Deref for ServeGuard {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ServeGuard {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for ServeGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Spawns `ludion serve <args...>` with piped stdout (stderr discarded — the happy-path tests
 /// expect none, and not reading it risks a full-pipe stall if they're wrong; a diagnostic that
 /// never shows up there just fails the "got a listening line" assertion instead).
-fn spawn_serve(args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_ludion"))
+fn spawn_serve(args: &[&str]) -> ServeGuard {
+    let child = Command::new(env!("CARGO_BIN_EXE_ludion"))
         .arg("serve")
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .expect("failed to spawn `ludion serve`")
+        .expect("failed to spawn `ludion serve`");
+    ServeGuard(child)
 }
 
 /// Like [`spawn_serve`] but runs the child with its working directory set to `cwd` — the lever the
 /// asset-root test needs to prove `serve` resolves a scene's assets relative to the *scene file*, not
 /// the process's cwd.
-fn spawn_serve_in(cwd: &std::path::Path, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_ludion"))
+fn spawn_serve_in(cwd: &std::path::Path, args: &[&str]) -> ServeGuard {
+    let child = Command::new(env!("CARGO_BIN_EXE_ludion"))
         .arg("serve")
         .args(args)
         .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .expect("failed to spawn `ludion serve`")
+        .expect("failed to spawn `ludion serve`");
+    ServeGuard(child)
 }
 
 /// Like [`spawn_serve`] but sets one environment variable on the *child* only.
@@ -64,15 +89,16 @@ fn spawn_serve_in(cwd: &std::path::Path, args: &[&str]) -> Child {
 /// environment, and a test that set them on its own process would leak into every other test in the
 /// binary — they share one process. Setting them on the child is also the honest arrangement: it is
 /// exactly how `ludion dev` hands them to the game it supervises.
-fn spawn_serve_with_env(key: &str, value: &str, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_ludion"))
+fn spawn_serve_with_env(key: &str, value: &str, args: &[&str]) -> ServeGuard {
+    let child = Command::new(env!("CARGO_BIN_EXE_ludion"))
         .arg("serve")
         .args(args)
         .env(key, value)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .expect("failed to spawn `ludion serve`")
+        .expect("failed to spawn `ludion serve`");
+    ServeGuard(child)
 }
 
 /// Reads the mandatory first stdout line and returns the `ws://...` URL it carries, plus the
@@ -99,24 +125,21 @@ fn read_listening_url(child: &mut Child) -> (String, BufReader<ChildStdout>) {
 }
 
 /// Hard-kills the child and reaps it (see the module docs on why this isn't a graceful signal).
-fn kill(mut child: Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+fn kill(child: ServeGuard) {
+    drop(child);
 }
 
 /// Waits for the child to exit on its own, polling up to `max_polls` times at 25 ms each, and returns
-/// its [`ExitStatus`]. On timeout it hard-kills the child and panics — so a shutdown that never
+/// its [`ExitStatus`]. On timeout it panics, and the guard hard-kills the child — so a shutdown that never
 /// happens fails the test loudly instead of hanging it forever. (Polls a fixed count rather than a
 /// wall clock: this crate's determinism denylist bans `Instant::now`, even in tests.)
-fn wait_for_exit(mut child: Child, max_polls: u32) -> std::process::ExitStatus {
+fn wait_for_exit(mut child: ServeGuard, max_polls: u32) -> std::process::ExitStatus {
     for _ in 0..max_polls {
         match child.try_wait().expect("try_wait on the serve child") {
             Some(status) => return status,
             None => std::thread::sleep(std::time::Duration::from_millis(25)),
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
     panic!("serve did not exit after engine.shutdown");
 }
 
@@ -414,14 +437,7 @@ fn the_render_extent_reaches_the_hosted_engine_from_the_flag_and_the_environment
     let mut both = {
         let mut with_flag = vec!["--render-size", "960x540"];
         with_flag.extend_from_slice(&args);
-        Command::new(env!("CARGO_BIN_EXE_ludion"))
-            .arg("serve")
-            .args(&with_flag)
-            .env("LUDION_RENDER_SIZE", "not-an-extent")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("failed to spawn `ludion serve`")
+        spawn_serve_with_env("LUDION_RENDER_SIZE", "not-an-extent", &with_flag)
     };
     assert_eq!(hosted_extent(&mut both), [960, 540]);
     kill(both);
