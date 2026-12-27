@@ -942,8 +942,15 @@ mod closing {
         session.stop.stop(StopReason::Person);
         let inside = inside.recv_timeout(Duration::from_secs(10));
         let outcome = session.stop.wait_outcome(Duration::from_millis(100));
-        let stuck = join_sim(session.sim, Duration::from_millis(100), &session.stop);
+        let (ended, end) = bounded(1);
+        let sim = session.sim;
+        // `join_sim` drops the handle it gives up on; `end` still tells when the sim is gone.
+        let watcher = thread::spawn(move || ended.send(sim.join()));
+        let stuck = join_sim(watcher, Duration::from_millis(100), &session.stop);
         drop(release);
+        // The sim thread writes into `dir` until it ends.
+        let ended = end.recv_timeout(LIMIT);
+        assert!(matches!(ended, Ok(Ok(Ok(())))), "{ended:?}");
         assert!(inside.is_ok(), "the last tick ran");
         assert_eq!(outcome, StopOutcome::Running);
         let stuck = stuck.expect_err("still running");
