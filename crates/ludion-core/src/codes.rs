@@ -196,7 +196,7 @@ pub mod code {
     /// Raised by `ludion-engine`.
     pub const OPERATION_FAILED_SILENTLY: DiagnosticCode = DiagnosticCode::new("L0029");
 
-    /// `L0030` — a create verb (`ludion new`, `voxel new`, `voxel upscale`, `sculpt new`,
+    /// `L0030` — a create verb (`ludion new`, `voxel new`, `voxel upscale`,
     /// `ludion import <png>` onto an existing sprite document, or a glTF import whose `--out` holds
     /// outputs the new import would not write) found its target already present and refuses to
     /// overwrite it. Raised by `ludion-cli`.
@@ -4123,8 +4123,8 @@ Fix: report it with the command that triggered it.",
         severity: Severity::Error,
         title: "a create verb's target already exists",
         explanation: "\
-`ludion new <name>` scaffolds `./<name>`; `ludion voxel new`, `ludion voxel upscale` and
-`ludion sculpt new` write a new model file; `ludion import <png>` writes the `kind: sprite`
+`ludion new <name>` scaffolds `./<name>`; `ludion voxel new` and `ludion voxel upscale` write a
+new model file; `ludion import <png>` writes the `kind: sprite`
 document beside the image. The path they were given already exists. A glTF `ludion import` raises it
 too when its `--out` holds `meshes/`, `clips/` or `textures/` files the new import would not write,
 a `model.prefab.yaml` not generated from this input, or, with no prefab, a file differing from the one

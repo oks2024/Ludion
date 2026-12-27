@@ -11,7 +11,7 @@ components you place and the systems that drive them are `ludion docs components
 `ludion docs systems`.
 
 - `ludion docs materials` — `roughness`/`metallic`/`emissive`, and which surface authors them
-  (voxel and sculpt palettes included).
+  (voxel palettes included).
 - `ludion docs mesh-editing` — painting a mesh's emissive map with a verified, replayable region op.
 - `ludion docs texture-recipes` — procedural tileable PBR maps from a `kind: texture` recipe, the `std:` library, `ludion texture`.
 - `ludion docs terrain-format` — the `kind: terrain` height-grid recipe: steps, paths, masks, layers, `ludion terrain check`.

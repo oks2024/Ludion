@@ -82,27 +82,9 @@ fn lantern_sheet_test() -> GoldenTest {
     test
 }
 
-/// The gallery's `kind: sculpt` golden (`Plan/mesh-modeling.md` Wave 1): a 900×600 contact sheet of
-/// the stone idol (`sculpts/idol.sculpt.yaml`), proving the model-view harness meshes and renders an
-/// implicit-surface document the way [`lantern_sheet_test`] renders a voxel one. Programmatic for the
-/// same reason: directory discovery only scans top-level `*.yaml`, and the idol lives in `sculpts/`.
-fn idol_sheet_test() -> GoldenTest {
-    let gallery = gallery_dir();
-    let mut test = GoldenTest::new(
-        gallery.join("sculpts").join("idol.sculpt.yaml"),
-        os_goldens().join("idol-sheet.png"),
-    );
-    test.width = 900;
-    test.height = 600;
-    test.ssim_threshold = 1.0;
-    test
-}
-
 /// The generated idol's contact sheet (`Plan/comfy-generation.md` Wave 2): a 900×600 sheet of
 /// `tests/fixtures/idol-generated/meshes/mesh-0.mesh.yaml`, the textured mesh `gen accept`
-/// froze out of a TRELLIS.2 run — the A/B twin of [`idol_sheet_test`]'s authored sculpt at the same
-/// extent, views and rig, so the two paths to one subject are compared by two images and not by
-/// prose.
+/// froze out of a TRELLIS.2 run.
 ///
 /// The subject is the one in this suite that does not live under `examples/gallery/`: it is a
 /// frozen copy of the asset vigil accepted; the game's tree is not public. The golden stays with
@@ -112,23 +94,6 @@ fn idol_generated_sheet_test() -> GoldenTest {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/idol-generated/meshes/mesh-0.mesh.yaml"),
         os_goldens().join("idol-generated-sheet.png"),
-    );
-    test.width = 900;
-    test.height = 600;
-    test.ssim_threshold = 1.0;
-    test
-}
-
-/// The gallery's second `kind: sculpt` golden (`Plan/mesh-modeling.md` Wave 3): a 900×600 contact
-/// sheet of the quadruped at rest (`sculpts/creature.sculpt.yaml`), the first model authored on
-/// the Wave 3 keys — a `deform: taper` on the tail, horns and underside, `noise` skin on the body
-/// masses, and one `head`/`tail` bone per limb capsule. Programmatic for the same reason
-/// [`idol_sheet_test`] is: directory discovery only scans top-level `*.yaml`.
-fn creature_sheet_test() -> GoldenTest {
-    let gallery = gallery_dir();
-    let mut test = GoldenTest::new(
-        gallery.join("sculpts").join("creature.sculpt.yaml"),
-        os_goldens().join("creature-sheet.png"),
     );
     test.width = 900;
     test.height = 600;
@@ -1195,60 +1160,8 @@ fn needs_gpu_lantern_contact_sheet_matches_committed_golden_at_exactly_one() {
     }
 }
 
-/// The idol sculpt's contact sheet compares clean against its committed golden at exactly SSIM 1.0
-/// — [`lantern_contact_sheet_matches_committed_golden_at_exactly_one`]'s proof, extended to a
-/// `kind: sculpt` document. Under `LUDION_BLESS`, (re)writes the committed golden instead. Skips
-/// gracefully with no GPU adapter.
-#[test]
-fn needs_gpu_idol_contact_sheet_matches_committed_golden_at_exactly_one() {
-    let test = idol_sheet_test();
-
-    if bless_requested() {
-        match test.bless() {
-            Ok(GoldenOutcome::Blessed { .. }) => {}
-            Ok(_) => unreachable!("bless() only ever returns Blessed"),
-            Err(diagnostics) if is_skip(&diagnostics) => {
-                eprintln!(
-                    "SKIPPED idol_contact_sheet_matches_committed_golden_at_exactly_one (bless): \
-                     {}",
-                    skip_note(&diagnostics)
-                );
-            }
-            Err(diagnostics) => panic!("blessing the idol sheet failed: {diagnostics:?}"),
-        }
-        return;
-    }
-
-    let out_dir = scratch_dir("idol_sheet_out");
-    match test.run(&out_dir) {
-        Ok(GoldenOutcome::Passed { report }) => {
-            assert_eq!(
-                report.ssim,
-                Some(1.0),
-                "the idol sheet must render byte-identically to its freshly-blessed golden"
-            );
-            assert_eq!(
-                (report.actual_width, report.actual_height),
-                (900, 600),
-                "the sheet is an exact 3x2 grid of 300x300 cells"
-            );
-        }
-        Ok(GoldenOutcome::Failed { report, .. }) => {
-            panic!("the idol sheet failed its golden: {}", report.summary)
-        }
-        Ok(GoldenOutcome::Blessed { .. }) => unreachable!("run() never blesses"),
-        Err(diagnostics) if is_skip(&diagnostics) => {
-            eprintln!(
-                "SKIPPED idol_contact_sheet_matches_committed_golden_at_exactly_one: {}",
-                skip_note(&diagnostics)
-            );
-        }
-        Err(diagnostics) => panic!("the idol sheet render failed: {diagnostics:?}"),
-    }
-}
-
 /// The generated idol's contact sheet compares clean against its committed golden at exactly SSIM
-/// 1.0 — [`idol_contact_sheet_matches_committed_golden_at_exactly_one`]'s proof, extended to a
+/// 1.0 — [`lantern_contact_sheet_matches_committed_golden_at_exactly_one`]'s proof, extended to a
 /// textured `.mesh.yaml` that arrived through `gen accept`, so the sheet's texture sampling is
 /// pinned alongside its geometry. Under `LUDION_BLESS`, (re)writes the committed golden instead.
 /// Skips gracefully with no GPU adapter.
@@ -1301,58 +1214,6 @@ fn needs_gpu_generated_idol_contact_sheet_matches_committed_golden_at_exactly_on
             );
         }
         Err(diagnostics) => panic!("the generated idol sheet render failed: {diagnostics:?}"),
-    }
-}
-
-/// The creature sculpt's contact sheet compares clean against its committed golden at exactly SSIM
-/// 1.0 — [`idol_contact_sheet_matches_committed_golden_at_exactly_one`]'s proof, extended to the
-/// Wave 3 model whose field carries deformers and noise. Under `LUDION_BLESS`, (re)writes the
-/// committed golden instead. Skips gracefully with no GPU adapter.
-#[test]
-fn needs_gpu_creature_contact_sheet_matches_committed_golden_at_exactly_one() {
-    let test = creature_sheet_test();
-
-    if bless_requested() {
-        match test.bless() {
-            Ok(GoldenOutcome::Blessed { .. }) => {}
-            Ok(_) => unreachable!("bless() only ever returns Blessed"),
-            Err(diagnostics) if is_skip(&diagnostics) => {
-                eprintln!(
-                    "SKIPPED creature_contact_sheet_matches_committed_golden_at_exactly_one \
-                     (bless): {}",
-                    skip_note(&diagnostics)
-                );
-            }
-            Err(diagnostics) => panic!("blessing the creature sheet failed: {diagnostics:?}"),
-        }
-        return;
-    }
-
-    let out_dir = scratch_dir("creature_sheet_out");
-    match test.run(&out_dir) {
-        Ok(GoldenOutcome::Passed { report }) => {
-            assert_eq!(
-                report.ssim,
-                Some(1.0),
-                "the creature sheet must render byte-identically to its freshly-blessed golden"
-            );
-            assert_eq!(
-                (report.actual_width, report.actual_height),
-                (900, 600),
-                "the sheet is an exact 3x2 grid of 300x300 cells"
-            );
-        }
-        Ok(GoldenOutcome::Failed { report, .. }) => {
-            panic!("the creature sheet failed its golden: {}", report.summary)
-        }
-        Ok(GoldenOutcome::Blessed { .. }) => unreachable!("run() never blesses"),
-        Err(diagnostics) if is_skip(&diagnostics) => {
-            eprintln!(
-                "SKIPPED creature_contact_sheet_matches_committed_golden_at_exactly_one: {}",
-                skip_note(&diagnostics)
-            );
-        }
-        Err(diagnostics) => panic!("the creature sheet render failed: {diagnostics:?}"),
     }
 }
 

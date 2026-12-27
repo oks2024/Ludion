@@ -56,7 +56,7 @@ pub struct PlacementReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Groups with at least one measured mesh.
     pub groups: usize,
-    /// Mesh entities whose geometry could not be measured (voxel, sculpt, unreadable document...).
+    /// Mesh entities whose geometry could not be measured (voxel, unreadable document...).
     pub unmeasured: usize,
 }
 

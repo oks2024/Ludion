@@ -1494,60 +1494,6 @@ fn needs_gpu_a_clip_at_time_zero_writes_the_rest_pose_bytes() {
     );
 }
 
-/// A two-part sculpt: a body with a head on top.
-const FIXTURE_SCULPT: &str = r#"format: 1
-kind: sculpt
-resolution: 16
-triangles: 600
-palette:
-  S:
-    color:
-      - 0.5
-      - 0.5
-      - 0.5
-      - 1.0
-bones:
-  - name: root
-parts:
-  - name: body
-    shape: sphere
-    radius: 0.5
-    material: S
-  - name: head
-    shape: sphere
-    radius: 0.25
-    at:
-      - 0.0
-      - 0.6
-      - 0.0
-    blend: 0.05
-    material: S
-"#;
-
-/// A `--part` the sculpt does not name is an `L4008` suggesting the nearest part — refused before any
-/// GPU adapter is requested.
-#[test]
-fn an_unknown_sculpt_part_is_l4008() {
-    let model = target_tmpdir().join("fixture_part.sculpt.yaml");
-    std::fs::write(&model, FIXTURE_SCULPT).expect("fixture sculpt doc writes");
-    let out = target_tmpdir().join("should_not_frame.png");
-
-    let output = run_ludion(&[
-        "render",
-        "--model",
-        model.to_str().unwrap(),
-        "--part",
-        "haed",
-        "--out",
-        out.to_str().unwrap(),
-    ]);
-    assert!(!output.status.success(), "expected a non-zero exit");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("error[L4008]"), "{stderr}");
-    assert!(stderr.contains("nearest match is `head`"), "{stderr}");
-    assert!(!out.exists(), "a refused render writes nothing");
-}
-
 /// The textured cube `examples/import-textured/` commits — the one fixture in the tree that
 /// references an `emissive_texture` (a black map with one bright cyan corner square, a quarter of
 /// each face across).

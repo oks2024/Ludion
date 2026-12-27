@@ -10,10 +10,9 @@ description: mesh-edit region details — polyline capsule, the key colour filte
 
 ## Format
 
-- **`capsule`** takes `points:`, a polyline of **two or more** `[x, y, z]` points — everything within
-  `radius` of the line through them, in order; two points are a straight segment. It has no `from`/`to`
-  (a sculpt capsule part does; this one does not): the old spelling is `L1173` and its message shows
-  the rewrite.
+- **`capsule`** takes `points:`, a polyline of **two or more** `[x, y, z]` points — everything within `radius` of
+  the line through them, in order; two points are a straight segment. It has no `from`/`to`: the old spelling is
+  `L1173` and its message shows the rewrite.
 
 ```yaml
       capsule:

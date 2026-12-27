@@ -90,7 +90,7 @@ after the stop runs no tick. Peers attach to that address:
   whole difference). `--check-scene` parses and validates `--scene` (else the builder's default scene), printing each diagnostic
   rustc-style and then `<path>: OK (N entities, M components)` or `<path>: N errors found` (errors
   only: a warning prints and never fails), and exits 0 or 1 — no GPU, no window, nothing
-  instantiated; it opens every mesh, voxel, sculpt, assembly, collider-mesh, mesh-texture and decal-map file the scene names (`L1101`). `--render-out` writes one frame of the same scene to that PNG at
+  instantiated; it opens every mesh, voxel, assembly, collider-mesh, mesh-texture and decal-map file the scene names (`L1101`). `--render-out` writes one frame of the same scene to that PNG at
   **`--width`/`--height`** (each axis falling back to **`--render-size`** / `LUDION_RENDER_SIZE`,
   then the builder's render size). The image extent is also the `RenderExtent` your systems see, so anchored UI
   lays out as in a window of that size. It renders after **`--frames <N>`** ticks of
@@ -123,7 +123,7 @@ text-legible answer to "did my sprite land where I meant". It returns, for every
 under the current camera (the scene camera with a presentation `CameraOffset` applied; `camera: "view"` is not offset), its world-space AABB and its `screen_rect` in pixels (`{x, y, w, h}` at the
 render size), plus `on_screen` — and a `null` rect when the thing is behind the camera. An entity hidden by
 `Visibility` is still reported, with `hidden: true` (the key is absent otherwise). Pure CPU, so
-it answers even with no GPU. A voxel model or voxel assembly is boxed by its grid, a mesh, sculpt or
+it answers even with no GPU. A voxel model or voxel assembly is boxed by its grid, a mesh or
 skinned assembly by its vertex extent at rest (not a posed or animated one); a document that does not load
 gets a unit box instead, so the query still answers for a broken scene. A first-render geometry mistake becomes a diff you can read:
 

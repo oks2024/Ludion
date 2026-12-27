@@ -55,7 +55,6 @@ report `L0008` from a game project.
 - `ludion docs wire-protocol` — the JSON-over-WebSocket protocol, from a bare socket.
 - `ludion docs designer-flow` — the human-side walkthrough, for a designer briefing you.
 - `ludion docs voxel-models` — voxel models and assemblies: eight topics, from the grid to a clip.
-- `ludion docs sculpt-format` — implicit-surface models: primitives, folding, blend, bones.
 
 ## The thesis, in three lines
 

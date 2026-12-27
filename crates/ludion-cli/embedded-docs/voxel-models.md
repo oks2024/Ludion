@@ -4,10 +4,8 @@ description: Index of the eight voxel-model topics: the format, the loop, sheets
 
 # Voxel models
 
-**Scope:** the index for the voxel family. Each entry below is its own topic; pull the one covering
-what you are about to author. The engine-side machinery is `ludion docs engine-guide`'s business, not
-this page's. Smooth organic or hard-surface forms a grid would take many cells to approximate are a
-different `Mesh.shape` sibling — `ludion docs sculpt-format`.
+**Scope:** the index for the voxel family. Each entry below is its own topic; pull the one covering what you are
+about to author. The engine-side machinery is `ludion docs engine-guide`'s business, not this page's.
 
 A **voxel model** is a small 3D grid of colored cubes, authored as one strict-YAML file
 (`voxels/*.voxel.yaml`) and greedily meshed into ordinary geometry at load. It is a `Mesh.shape`,

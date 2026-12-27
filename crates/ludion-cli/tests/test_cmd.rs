@@ -84,8 +84,14 @@ fn copy_tree(src: &Path, dst: &Path) {
 /// Copies every `*.yaml`/`*.yml` scene and every asset subdirectory of the real gallery into
 /// `dir` — a throwaway project directory a test can freely bless without touching tracked files.
 /// `goldens/` (blessed output), `staged/` and the build `target/` stay behind, so a new asset
-/// directory needs no edit here.
+/// directory needs no edit here. `dir` is emptied first, so a scene removed from the gallery
+/// does not stay in an old copy.
 fn copy_gallery_into(dir: &Path) -> usize {
+    if let Err(error) = std::fs::remove_dir_all(dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("cannot empty {}: {error}", dir.display());
+    }
     std::fs::create_dir_all(dir).unwrap();
     let gallery = gallery_dir();
     for entry in std::fs::read_dir(&gallery).unwrap() {

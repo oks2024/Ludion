@@ -234,8 +234,7 @@ are **not** connected.
 - **`L1395` — a malformed `lods:`:** more than three levels, a `screen_size` that is not finite, above
   zero and below the previous level's, or a level key other than `screen_size`. A level is generated,
   so it names no file. An odd extent rounds up when halved, so a coarse level overhangs the base by
-  under one coarse cell toward +X/+Y/+Z. A sculpt `shape: voxel` part and an assembly part ignore the
-  chain.
+  under one coarse cell toward +X/+Y/+Z. An assembly part ignores the chain.
 - **`L1398` — an empty `lods:` level (warning):** a level's halved grid holds no solid cell (a coarse cell
   needs four of its eight), so it and every coarser level draw nothing. `check-scene` names the first.
   Drop it, or keep a thin model unchained.

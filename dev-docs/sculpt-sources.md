@@ -6,7 +6,7 @@ description: ludion-sculpt's source fields — edt.rs, sources.rs, soup.rs behin
 
 **Scope:** `crates/ludion-sculpt/src/{edt,sources,soup}.rs` — the field a `shape: voxel` or
 `shape: mesh` sculpt part reads from another document. The rest of the mesher is `ludion devdocs
-ludion-sculpt`; the schema these two shapes carry is `ludion docs sculpt-format-sources`.
+ludion-sculpt`; the schema these two shapes carry is `ludion_scene::sculpt`.
 
 ## Layout
 

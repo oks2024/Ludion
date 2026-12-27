@@ -44,7 +44,7 @@
 //! line names the render extent whenever it differs, so a quality setting can never silently
 //! disagree with the resolution the user asked for.
 //!
-//! **Model mode** (`--model`) renders a `.voxel.yaml`/`.mesh.yaml`/`.assembly.yaml`/`.sculpt.yaml`/`.prefab.yaml`
+//! **Model mode** (`--model`) renders a `.voxel.yaml`/`.mesh.yaml`/`.assembly.yaml`/`.prefab.yaml`
 //! model document (an assembly or prefab at its rest pose) as a turntable contact sheet via
 //! `ludion_engine::render_model_sheet` — the model-view harness that collapses the voxel/mesh
 //! authoring loop to `check-scene` → `render --model` → look at one image. `--out`
@@ -52,8 +52,7 @@
 //! synthesized bright neutral key + fill for an existing scene's lighting and grade, so a palette
 //! bound for a night game can be judged under that game's night — the lift contract and its
 //! unit-normalization caveat live in the harness's module docs. `--set`/`--sweep` address the
-//! model's **palette** here rather than a scene's components (and, on a sculpt, any numeric field —
-//! `/resolution`, `/parts/<i>/blend`), so value calibration — the slowest
+//! model's **palette** here rather than a scene's components, so value calibration — the slowest
 //! loop in voxel authoring — is one command; `--true-size` sizes the sheet cell from the model's
 //! declared `scale:` instead of the unit-sphere fit that renders every model the same size.
 //! `--clip <name>` poses an assembly with one of the clips it binds instead of rendering its rest
@@ -65,9 +64,6 @@
 //! including its binding's overlay speed), and `--crossfade <from>:<to>:<seconds>` lays out the blend
 //! of two bound clips as a strip whose phases print their fade `weight`, defaulting `--out` to
 //! `<name>-<from>-<to>-crossfade.png`.
-//! `--part <name>` frames a sculpt's six views on that part's meshed bounds with the rest of the
-//! model kept around it, and `--isolate` hides the rest — one image answers "does the eye sit in the
-//! socket"; an unknown or surfaceless part is `L4008`.
 //!
 //! **Sprite mode** (`--sprite`) composes a `kind: sprite` document's contact sheet through
 //! `ludion_engine::render_sprite_sheet`, and **atlas mode** (`--atlas`) a packed `kind: atlas`
@@ -206,10 +202,6 @@ pub struct Request<'a> {
     pub root_motion: bool,
     /// `--hold` (model mode, with `--clip` or `--crossfade`): snap each phase to a multiple of N ticks.
     pub hold: Option<u32>,
-    /// `--part` (model mode, a sculpt): frame the sheet on this named part.
-    pub part: Option<&'a str>,
-    /// `--isolate` (model mode, with `--part`): hide everything but the part.
-    pub isolate: bool,
     /// `--channel` (model mode): draw one contribution of the stage instead of the finished picture.
     pub channel: Option<ModelChannel>,
     /// `--onion` (atlas-clip mode).
@@ -1135,8 +1127,8 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
         ik: &ik,
         root_motion: request.root_motion,
         hold: request.hold,
-        part: request.part,
-        isolate: request.isolate,
+        part: None,
+        isolate: false,
         channel: request.channel,
     });
 
@@ -1297,9 +1289,7 @@ fn join_owners(owners: &[String]) -> String {
 /// `.png` of all three (`figure-wave-strip-hold5.png`), and `--root-motion` adds `-root-motion` after
 /// the clip (`humanoid-lunge-root-motion-strip.png`). The seconds
 /// are the *requested* ones — the file name is chosen before the render quantizes them, and a name
-/// that silently disagreed with the flag that produced it would be worse than one that rounds. A
-/// part sheet likewise names its part: `idol.sculpt.yaml --part head` -> `idol-head.sheet.png`, and
-/// `idol-head-isolated.sheet.png` under `--isolate`.
+/// that silently disagreed with the flag that produced it would be worse than one that rounds.
 fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
     let stem = model
         .file_stem()
@@ -1364,16 +1354,12 @@ fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
     {
         return PathBuf::from(format!("{name}-{}-blend{hold}.png", spec.name));
     }
-    match (request.clip, request.strip, request.part) {
-        (Some(clip), Some(_), _) => PathBuf::from(format!("{name}-{clip}{travel}-strip{hold}.png")),
-        (Some(clip), None, _) => PathBuf::from(format!(
+    match (request.clip, request.strip) {
+        (Some(clip), Some(_)) => PathBuf::from(format!("{name}-{clip}{travel}-strip{hold}.png")),
+        (Some(clip), None) => PathBuf::from(format!(
             "{name}-{clip}{travel}-t{}{hold}.png",
             request.time.unwrap_or(0.0).max(0.0)
         )),
-        (None, _, Some(part)) if request.isolate => {
-            PathBuf::from(format!("{name}-{part}-isolated.sheet.png"))
-        }
-        (None, _, Some(part)) => PathBuf::from(format!("{name}-{part}.sheet.png")),
         _ => PathBuf::from(format!("{name}.sheet.png")),
     }
 }

@@ -44,13 +44,12 @@ fn assert_refused_with_l0030(base: &Path, args: &[&str]) {
     assert_eq!(fs::read_to_string(taken).unwrap(), "keep me\n");
 }
 
-/// `voxel new` and `sculpt new` refuse an existing file with the same coded diagnostic.
+/// `voxel new` refuses an existing file with a coded diagnostic.
 #[test]
 fn model_new_verbs_refuse_an_existing_file_with_l0030() {
     let (base, _lock) = common::stable_scratch("model_existing_target");
     fs::write(base.join("taken.yaml"), "keep me\n").unwrap();
     assert_refused_with_l0030(&base, &["voxel", "new", "taken.yaml", "--size", "2,2,2"]);
-    assert_refused_with_l0030(&base, &["sculpt", "new", "taken.yaml"]);
 }
 
 /// `voxel upscale` refuses an existing `--out` with the same coded diagnostic.

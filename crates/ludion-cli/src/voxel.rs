@@ -50,8 +50,8 @@ pub fn run_new(
     }
 
     let palette = match palette_from {
-        Some(path) => match read_palette_from(path) {
-            Ok(palette) => palette,
+        Some(path) => match read_model(path) {
+            Ok(model) => model.palette,
             Err(exit) => return exit,
         },
         None => vec![default_palette_entry()],
@@ -801,9 +801,9 @@ fn read_model(path: &Path) -> Result<VoxelDocument, ExitCode> {
     ludion_scene::check_voxel(&source).map_err(|diagnostics| diagnostic::report(path, &diagnostics))
 }
 
-/// The one-entry neutral-gray palette stub `voxel new` and `sculpt new` scaffold when
-/// `--palette-from` names nothing.
-pub(crate) fn default_palette_entry() -> PaletteEntry {
+/// The one-entry neutral-gray palette stub `voxel new` scaffolds when `--palette-from` names
+/// nothing.
+fn default_palette_entry() -> PaletteEntry {
     PaletteEntry {
         glyph: "A".to_string(),
         color: [0.5, 0.5, 0.5, 1.0],
@@ -811,21 +811,6 @@ pub(crate) fn default_palette_entry() -> PaletteEntry {
         metallic: None,
         porosity: None,
         roughness: None,
-    }
-}
-
-/// Reads `--palette-from`'s palette, from either a voxel or a sculpt document — dispatched on
-/// [`ludion_scene::peek_kind`] the way `check-scene` dispatches a document to its checker, so
-/// `voxel new --palette-from` and `sculpt new --palette-from` share one colour-language source.
-pub(crate) fn read_palette_from(path: &Path) -> Result<Vec<PaletteEntry>, ExitCode> {
-    let source = read_file(path)?;
-    match ludion_scene::peek_kind(&source) {
-        Some(kind) if kind == "sculpt" => ludion_scene::check_sculpt(&source)
-            .map(|doc| doc.palette)
-            .map_err(|diagnostics| diagnostic::report(path, &diagnostics)),
-        _ => ludion_scene::check_voxel(&source)
-            .map(|doc| doc.palette)
-            .map_err(|diagnostics| diagnostic::report(path, &diagnostics)),
     }
 }
 

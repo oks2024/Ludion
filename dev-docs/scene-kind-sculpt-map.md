@@ -4,13 +4,13 @@ description: kind: sculpt and kind: map/map-kit in ludion-scene: parse split, ge
 
 # ludion-scene: sculpt and map documents
 
-**Scope:** Changing `sculpt.rs` or `map.rs`. Hub and shared rules: `ludion devdocs scene-kind-documents`; formats: `ludion docs sculpt-format`, `ludion docs map-authoring`.
+**Scope:** Changing `sculpt.rs` or `map.rs`. Hub and shared rules: `ludion devdocs scene-kind-documents`; map format: `ludion docs map-authoring`.
 
 ## Rules
 
 ### Sculpt documents (`kind: sculpt`)
 
-`sculpt.rs` owns `sculpts/*.sculpt.yaml` — the format itself is `ludion docs sculpt-format`. Same
+`sculpt.rs` owns `sculpts/*.sculpt.yaml` documents. Same
 structural family as `mesh.rs`/`voxel.rs` (shared `yaml`/`scalar`/`envelope` layers, no registry), but
 split three ways instead of two: `L1156` is document *structure*, `L1157` is *data consistency*
 (finite floats, ranges, name uniqueness, the `material`-vs-`op` rule), and `L1160` is the *bone tree*

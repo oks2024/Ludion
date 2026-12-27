@@ -52,7 +52,7 @@ A mesh asset with a `lods:` chain draws the coarser level its screen size select
   cull and fly away to see the levels the frozen camera picked.
 - **Voxel models** chain too: `lods: [{screen_size}]` on the `kind: voxel` document (`ludion docs voxel-format`),
   up to three levels, each a 2× majority downsample generated at load. Selection, knobs and observing are the
-  mesh chain's; sculpt and assembly parts are not chained. `examples/gallery/voxel-horde.yaml` draws four levels:
+  mesh chain's; assembly parts are not chained. `examples/gallery/voxel-horde.yaml` draws four levels:
   `ludion render --scene examples/gallery/voxel-horde.yaml --sweep /entities/0/components/Camera/lod_bias=-1,0,1,2
   --out sheet.png`.
 - **Compare:** `ludion render --scene examples/gallery/lod-hall.yaml --sweep /entities/0/components/Camera/lod_bias=-1,0,1,2

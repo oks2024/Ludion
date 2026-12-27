@@ -33,7 +33,6 @@
 //! `ludion voxel <new|apply|upscale|diff|from-json>` (the write side of voxel authoring: scaffold a
 //! model, edit one by voxel coordinates through a typed ops file, nearest-neighbor upscale one by an
 //! integer factor, diff two, or write one from a generator script's JSON intermediate),
-//! `ludion sculpt new` (scaffold an implicit-surface sculpt model),
 //! `ludion mesh <pick|apply>` (edit a mesh's texture maps: name the surface point under a pixel of a
 //! model sheet, and derive — or drift-check — the tree a `kind: mesh-edit` document owns), and
 //! `ludion texture <build|check|seeds|vendor>` (build a `kind: texture` recipe into its committed PBR
@@ -73,7 +72,6 @@ mod placement;
 mod profile;
 mod render;
 mod replay;
-mod sculpt;
 mod serve;
 mod sim_hash;
 mod sync;
@@ -235,12 +233,11 @@ enum Command {
     /// validation outcome): `--mirror-x` reports left/right symmetry, `--slice` prints an annotated
     /// layer, `--column` a vertical profile, `--exposure` what of the model is actually visible
     /// (`--from game` judges that from the gameplay camera). The flags are voxel/assembly-only —
-    /// passing any against a scene, mesh, or part is a usage error. For a `kind: sculpt` model,
-    /// `--bounds` is the equivalent authoring view (sculpt-only, same usage-error rule); it also
-    /// reads a `kind: mesh` document (a skinned one lists its joints' rest heads), and a scene,
-    /// where it prints the resolved symmetric collision-layer matrix (`--json` for one JSON object
-    /// on any document; a `kind: animation` clip's report also re-imports its `generated_from`
-    /// glTF). On a scene, `--placement` lints the placed props: floating, sunk, or overlapping
+    /// passing any against a scene, mesh, or part is a usage error. `--bounds` reads a
+    /// `kind: mesh` document (a skinned one lists its joints' rest heads) and a scene, where it
+    /// prints the resolved symmetric collision-layer matrix (`--json` for one JSON object on any
+    /// document; a `kind: animation` clip's report also re-imports its `generated_from` glTF).
+    /// On a scene, `--placement` lints the placed props: floating, sunk, or overlapping
     /// colliders (warnings only). For a `kind: sprite`, `--rows` prints every frame's glyph grid with
     /// a column ruler and row numbers.
     CheckScene {
@@ -276,10 +273,8 @@ enum Command {
         // Pinned by `from_game_requires_exposure` in `tests/check_scene_voxel.rs`.
         #[arg(long, value_enum, value_name = "VIEW", requires = "exposure")]
         from: Option<CliExposureView>,
-        /// (sculpt/mesh/scene) Sculpt: print per-part and per-bone world-unit bounds, each part's
-        /// `min..max` and surface vertex count (or "no surface"), then each bone's bounds over its
-        /// parts. Mesh: the model-space box, plus a skinned mesh's joint tree with each joint's rest
-        /// head. Scene: the resolved collision-layer matrix.
+        /// (mesh/scene) Mesh: the model-space box, plus a skinned mesh's joint tree with each
+        /// joint's rest head. Scene: the resolved collision-layer matrix.
         #[arg(long)]
         bounds: bool,
         /// Print one JSON object instead of text, no `OK` line: `{"path","kind","ok",…the kind's
@@ -362,12 +357,11 @@ enum Command {
         hashes: bool,
     },
     /// Validate a scene and render its content through the render pipeline to a PNG on a headless
-    /// GPU (`--scene`), or render a `.voxel.yaml`/`.mesh.yaml`/`.assembly.yaml`/`.sculpt.yaml`/`.prefab.yaml` model
+    /// GPU (`--scene`), or render a `.voxel.yaml`/`.mesh.yaml`/`.assembly.yaml`/`.prefab.yaml` model
     /// document as a turntable contact sheet (`--model`, an assembly at its rest pose) — exactly one
     /// target is required. Two runs with the same inputs produce byte-identical PNGs. `--set`/`--sweep`
     /// tune values for the render without touching the file: a scene's components under `--scene`, a
-    /// model's palette under `--model` (voxel and assembly documents, any numeric field of a sculpt;
-    /// a mesh has none). The two
+    /// model's palette under `--model` (voxel and assembly documents; a mesh has none). The two
     /// sprite targets need no GPU at all: `--sprite` composes a `kind: sprite` document's contact
     /// sheet (every frame labelled, a texel ruler, the applied `effects:` echoed) and `--atlas` the
     /// overview of a packed `kind: atlas` document (every region outlined and named); `--font` a
@@ -381,7 +375,7 @@ enum Command {
         /// Path to the scene file (strict-subset YAML); validated before rendering.
         #[arg(long)]
         scene: Option<PathBuf>,
-        /// Path to a model document (`.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, `.sculpt.yaml`, or `.prefab.yaml`)
+        /// Path to a model document (`.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, or `.prefab.yaml`)
         /// to render as a turntable contact sheet instead of a scene (an assembly renders at its rest
         /// pose).
         /// Conflicts with `--scene` and `--dump-timings`.
@@ -430,8 +424,7 @@ enum Command {
         // other side — see the clap 4.6 note on `--views`.
         #[arg(long, value_name = "DOC", conflicts_with_all = [
             "scene", "model", "atlas", "rig", "views", "dump_timings", "dump_voxels", "dump_gi",
-            "dump_probes", "frames", "clip", "time", "strip", "hold", "onion", "true_size", "part",
-            "isolate", "channel",
+            "dump_probes", "frames", "clip", "time", "strip", "hold", "onion", "true_size", "channel",
         ])]
         sprite: Option<PathBuf>,
         /// Overview sheet of a `kind: atlas` document: the packed image upscaled, every region
@@ -446,7 +439,7 @@ enum Command {
         // `ludion_engine::check_atlas_clip_flags`, which is `L4008` with the spelling that works.
         #[arg(long, value_name = "DOC", conflicts_with_all = [
             "scene", "model", "sprite", "rig", "views", "dump_timings", "dump_voxels", "dump_gi",
-            "dump_probes", "frames", "true_size", "set", "sweep", "part", "isolate", "channel",
+            "dump_probes", "frames", "true_size", "set", "sweep", "channel",
         ])]
         atlas: Option<PathBuf>,
         /// Specimen sheet of a `kind: font` document: its atlas image, a metric band over
@@ -454,8 +447,7 @@ enum Command {
         /// at three sizes, drawn through the same layout the game uses. Needs no GPU adapter.
         #[arg(long, value_name = "DOC", conflicts_with_all = [
             "scene", "model", "sprite", "atlas", "rig", "views", "dump_timings", "dump_voxels",
-            "dump_gi", "dump_probes", "frames", "true_size", "set", "sweep", "part", "isolate",
-            "channel",
+            "dump_gi", "dump_probes", "frames", "true_size", "set", "sweep", "channel",
         ])]
         font: Option<PathBuf>,
         /// Contact sheet of a `kind: paired` document: the roles at their aligned pose, one cell per
@@ -466,8 +458,7 @@ enum Command {
         /// --strip 6`.
         #[arg(long, value_name = "DOC", conflicts_with_all = [
             "scene", "model", "sprite", "atlas", "font", "rig", "set", "sweep", "clip", "crossfade",
-            "blend", "layer", "look", "ik", "root_motion", "hold", "part", "isolate", "channel",
-            "true_size",
+            "blend", "layer", "look", "ik", "root_motion", "hold", "channel", "true_size",
             "onion", "frames", "dump_timings", "dump_voxels", "dump_gi", "dump_probes", "steps",
             "frame",
         ])]
@@ -548,10 +539,8 @@ enum Command {
         /// With `--model` the domain is the model's palette, which is what a value-calibration pass
         /// tunes: `/palette/<glyph>/color/<0..3>`, `/palette/<glyph>/emissive`,
         /// `/palette/<glyph>/metallic`, `/palette/<glyph>/roughness`. An `.assembly.yaml` model's one
-        /// `palette:` is the same domain. A `.sculpt.yaml` model widens it to every numeric field:
-        /// `/resolution`, `/triangles`, the palette, and a part's numbers (`/parts/<i>/blend`,
-        /// `/parts/<i>/at/<0..2>`, `/parts/<i>/radius`, …). Anything else is `L4008`, as is a
-        /// `.mesh.yaml` model (no palette). A scalar the entry left unset is created.
+        /// `palette:` is the same domain. Anything else is `L4008`, as is a `.mesh.yaml` model (no
+        /// palette). A scalar the entry left unset is created.
         ///
         /// With `--sprite` the domain is the sprite document: `/palette/<glyph>/color/<0..3>`,
         /// `/palette/<glyph>/emissive`, `/seed`, a frame pivot component, and an effect parameter
@@ -841,20 +830,6 @@ enum Command {
         /// `ludion docs animation-events` § Stepped playback.
         #[arg(long, value_name = "N", conflicts_with_all = ["scene", "atlas", "sprite"])]
         hold: Option<u32>,
-        /// Frame the `--model` sheet on one named part of a `.sculpt.yaml` model: every view is
-        /// fitted to that part's meshed bounds while the rest of the model stays in the picture, so
-        /// "does the eye sit in the socket" is one image. An unknown part, or one that meshes to no
-        /// surface, is `L4008`; `check-scene <model>.sculpt.yaml --bounds` lists the parts. One
-        /// model only.
-        //
-        // `conflicts_with = "scene"` rather than `requires = "model"`, matching `--views` — see the
-        // clap 4.6 note there.
-        #[arg(long, value_name = "NAME", conflicts_with = "scene")]
-        part: Option<String>,
-        /// With `--part`, draw only that part's own triangles and hide the rest of the model (`L4008`
-        /// without `--part`).
-        #[arg(long, conflicts_with = "scene")]
-        isolate: bool,
         /// Draw one contribution of the `--model` stage instead of the finished picture. `emissive`
         /// zeroes every light, the ambient term and the whole sky/IBL environment, drops the cell
         /// caption and flattens the post stack to a pass-through, so a non-black pixel means
@@ -1393,13 +1368,6 @@ enum Command {
         #[command(subcommand)]
         command: VoxelCommand,
     },
-    /// Author sculpt models: scaffold one (`new`). The read side stays `check-scene --bounds` and
-    /// `render --model`.
-    Sculpt {
-        /// Which sculpt authoring verb to run.
-        #[command(subcommand)]
-        command: SculptCommand,
-    },
     /// Edit a mesh's texture maps: name the surface point under a pixel of a rendered model sheet
     /// (`pick`), and derive — or drift-check — the tree a `kind: mesh-edit` document owns
     /// (`apply`). Neither verb drives a sim or a render pass.
@@ -1638,7 +1606,7 @@ enum VoxelCommand {
         /// mesher never reads it.
         #[arg(long)]
         scale: Option<f64>,
-        /// Copy the palette from an existing voxel or sculpt document instead of writing a
+        /// Copy the palette from an existing voxel document instead of writing a
         /// one-entry stub — how a new model joins an existing set's colour language.
         #[arg(long, value_name = "MODEL")]
         palette_from: Option<PathBuf>,
@@ -1716,7 +1684,7 @@ enum VoxelCommand {
     /// source layer's anatomy comment moves onto the first of its `factor` output layers.
     ///
     /// The proven ladder for a 48-64^3 model: hand-author <= 32^3, `voxel upscale` to a correct,
-    /// connected, palette-identical base, then sculpt detail with `voxel apply` ops.
+    /// connected, palette-identical base, then add detail with `voxel apply` ops.
     ///
     /// Never overwrites: the default output is `<stem>-x<factor>.voxel.yaml` beside the source, and
     /// an existing file at that path (or at `--out`) stops the command outright.
@@ -1782,24 +1750,6 @@ enum VoxelCommand {
         /// — and write nothing. No committed file needed, unlike `--check`.
         #[arg(long)]
         validate: bool,
-    },
-}
-
-/// The `ludion sculpt` authoring verbs.
-#[derive(Debug, Subcommand)]
-enum SculptCommand {
-    /// Scaffold an empty sculpt model: one root bone, an empty `parts:`, and the header comment
-    /// template. It never overwrites an existing file.
-    New {
-        /// Where to write the model (`<name>.sculpt.yaml`).
-        out: PathBuf,
-        /// The model's `name:`. Defaults to the output file's stem.
-        #[arg(long)]
-        name: Option<String>,
-        /// Copy the palette from an existing voxel or sculpt document instead of writing a
-        /// one-entry stub — how a new model joins an existing set's colour language.
-        #[arg(long, value_name = "MODEL")]
-        palette_from: Option<PathBuf>,
     },
 }
 
@@ -2519,7 +2469,7 @@ fn main() -> std::process::ExitCode {
                 exposure,
                 from: from.map(Into::into).unwrap_or_default(),
             },
-            &check_scene::SculptViews { bounds, json },
+            &check_scene::BoundsViews { bounds, json },
             placement.then(|| placement::PlacementOptions::new(ground_y, tolerance, sink)),
             rows,
         ),
@@ -2583,8 +2533,6 @@ fn main() -> std::process::ExitCode {
             ik,
             root_motion,
             hold,
-            part,
-            isolate,
             channel,
             onion,
         } => {
@@ -2725,8 +2673,6 @@ fn main() -> std::process::ExitCode {
                 ik: &ik,
                 root_motion,
                 hold,
-                part: part.as_deref(),
-                isolate,
                 channel: channel.map(Into::into),
                 onion,
                 quality: &quality,
@@ -3030,13 +2976,6 @@ fn main() -> std::process::ExitCode {
             TextureCommand::Vendor { name, dest, json } => {
                 texture::run_vendor(&name, dest.as_deref(), json)
             }
-        },
-        Command::Sculpt { command } => match command {
-            SculptCommand::New {
-                out,
-                name,
-                palette_from,
-            } => sculpt::run_new(&out, name.as_deref(), palette_from.as_deref()),
         },
     }
 }

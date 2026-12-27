@@ -39,24 +39,23 @@ impl VoxelViews {
     }
 }
 
-/// The model authoring-view flags (`--bounds`, `--json`). `--bounds` applies to `kind: sculpt`
-/// documents and to a `kind: mesh` document too, where it prints the document's own model-space box
-/// (`Plan/mesh-texture-editing.md` — placing a region primitive is that question exactly; a
-/// skinned mesh adds its joint tree), and to a scene, where it prints the resolved collision-layer
-/// matrix (`--json` adds the same fields to the summary object).
-/// Passing it against another kind is a readable usage error, the [`VoxelViews`] shape.
+/// The `--bounds`/`--json` flags. `--bounds` applies to a `kind: mesh` document, where it prints the
+/// document's own model-space box (`Plan/mesh-texture-editing.md` — placing a region primitive is
+/// that question exactly; a skinned mesh adds its joint tree), and to a scene, where it prints the
+/// resolved collision-layer matrix (`--json` adds the same fields to the summary object). Passing it
+/// against another kind is a readable usage error, the [`VoxelViews`] shape.
 #[derive(Debug, Default, Clone)]
-pub struct SculptViews {
-    /// `--bounds`: print per-part and per-bone world-unit bounds on a sculpt, the vertex AABB on a
-    /// mesh (plus the joint tree of a skinned one), or the resolved layer matrix on a scene.
+pub struct BoundsViews {
+    /// `--bounds`: print the vertex AABB of a mesh (plus the joint tree of a skinned one), or the
+    /// resolved layer matrix on a scene.
     pub bounds: bool,
     /// `--json`: with `--bounds`, add a scene's layer matrix or a mesh's box and joints to the
     /// summary object; alone, an animation clip's numeric report. Any other document refuses it.
     pub json: bool,
 }
 
-impl SculptViews {
-    /// Whether any sculpt-view flag was requested.
+impl BoundsViews {
+    /// Whether `--bounds` was requested.
     fn any(&self) -> bool {
         self.bounds
     }
@@ -134,31 +133,31 @@ impl<'a> Reporter<'a> {
 /// any other kind) adds the placement lint's warnings and summary line.
 ///
 /// Dispatches on the document's top-level `kind:` key through the `ludion_scene::KINDS` table: a
-/// document declaring `kind: mesh`/`voxel`/`part`/`animation`/`palette`/`atlas-source`/`sculpt`/`prefab` is
-/// validated as that single-file document family with a rich summary, any other kind the table
-/// says `ludion-scene` checks (`mesh-edit`, `voxel-ops`, `generation`, `origin`) is validated with a
-/// bare `OK`, and one checked elsewhere (a map, a profile) is a usage error naming the verb that
-/// does; `kind: assembly` runs the full multi-file pass (the assembly
-/// document plus every part file it names, meshed), `kind: atlas` the two-file one (the document plus
-/// the packed image its regions address), and `kind: sprite` is single-file until it carries a
-/// shared-palette include, which is read and merged before the sprite is validated; a document with no
-/// `kind` key at all is a scene, validated as today; a `kind` in no row is `L1119`. Scene documents
-/// never declare `kind` (the scene format's own unknown-key rule, `L1010`, keeps it out of the scene
-/// skeleton), so these document families never collide.
+/// document declaring `kind: mesh`/`voxel`/`part`/`animation`/`palette`/`atlas-source`/`prefab` is
+/// validated as that single-file document family with a rich summary, any other kind the table says
+/// `ludion-scene` checks (`mesh-edit`, `voxel-ops`, `generation`, `origin`) is validated with a bare
+/// `OK`, and one checked elsewhere (a map, a profile) is a usage error naming the verb that does;
+/// `kind: assembly` runs the full multi-file pass (the assembly document plus every part file it
+/// names, meshed), `kind: atlas` the two-file one (the document plus the packed image its regions
+/// address), and `kind: sprite` is single-file until it carries a shared-palette include, which is
+/// read and merged before the sprite is validated; a document with no `kind` key at all is a scene,
+/// validated as today; a `kind` in no row is `L1119`. Scene documents never declare `kind` (the
+/// scene format's own unknown-key rule, `L1010`, keeps it out of the scene skeleton), so these
+/// document families never collide.
 ///
 /// The voxel-view flags in `views` apply to `kind: voxel` documents (printed before the closing
 /// `OK (…)` summary) and to `kind: assembly` documents (printed after the assembly's own report,
 /// running over the parts *composed* into one assembly-global grid at rest pose —
-/// `Plan/voxel-animation.md` decision 11); the sculpt-view flags in `sculpt_views` apply to
-/// `kind: sculpt` documents, and `--bounds` also to `kind: mesh` documents and scenes, printed the
-/// same way. Passing either family against a kind it does not answer to is a readable usage error.
+/// `Plan/voxel-animation.md` decision 11); `--bounds` in `bounds_views` applies to `kind: mesh`
+/// documents and scenes, printed the same way. Passing either family against a kind it does not
+/// answer to is a readable usage error.
 ///
 /// Either path prints a one-line success summary on success, or every diagnostic (rustc-style:
 /// L-code, message, JSON Pointer, suggestion) to stderr and a non-zero exit code on failure.
 pub fn run(
     path: &Path,
     views: &VoxelViews,
-    sculpt_views: &SculptViews,
+    bounds_views: &BoundsViews,
     placement: Option<PlacementOptions>,
     rows: bool,
 ) -> ExitCode {
@@ -170,7 +169,7 @@ pub fn run(
                 format!("could not read `{}`: {error}", path.display()),
             )
             .with_help("check the path (relative to the current directory) and permissions");
-            return Reporter::new(path, None, sculpt_views.json).fail(vec![diagnostic]);
+            return Reporter::new(path, None, bounds_views.json).fail(vec![diagnostic]);
         }
     };
     let kind = ludion_scene::peek_kind(&source);
@@ -185,10 +184,10 @@ pub fn run(
             kind.as_deref().unwrap_or("scene")
         ));
     }
-    if rows && sculpt_views.json {
+    if rows && bounds_views.json {
         return diagnostic::usage_error("--json prints the summary object; --rows is a text view");
     }
-    if sculpt_views.json {
+    if bounds_views.json {
         match kind.as_deref() {
             Some("voxel" | "assembly") if views.any() => {
                 return diagnostic::usage_error(
@@ -196,7 +195,7 @@ pub fn run(
                 );
             }
             // The bounds fields exist only on a scene or a mesh.
-            Some(other) if sculpt_views.bounds && other != "mesh" => {
+            Some(other) if bounds_views.bounds && other != "mesh" => {
                 return diagnostic::usage_error(format_args!(
                     "--json applies only to --bounds on a scene or a mesh document; this document is a {other}"
                 ));
@@ -207,18 +206,18 @@ pub fn run(
     let mut reporter = Reporter::new(
         path,
         Some(kind.clone().unwrap_or_else(|| "scene".to_string())),
-        sculpt_views.json,
+        bounds_views.json,
     );
     match kind {
-        Some(kind) if kind == "voxel" && !sculpt_views.any() => run_voxel(reporter, &source, views),
+        Some(kind) if kind == "voxel" && !bounds_views.any() => run_voxel(reporter, &source, views),
         Some(kind) if kind == "assembly" && is_skinned_assembly(&source) => {
             // The authoring views read a voxel grid; a skinned assembly has none.
-            if views.any() || sculpt_views.any() {
+            if views.any() || bounds_views.any() {
                 if views.any() {
                     diagnostic::usage_error(voxel_flags_on_non_voxel("skinned assembly"));
                 }
-                if sculpt_views.any() {
-                    diagnostic::usage_error(sculpt_flags_on_non_sculpt("skinned assembly"));
+                if bounds_views.any() {
+                    diagnostic::usage_error(bounds_flag_on_wrong_kind("skinned assembly"));
                 }
                 ExitCode::FAILURE
             } else {
@@ -228,31 +227,25 @@ pub fn run(
         // `kind: assembly` runs the same authoring views over its *composed* grid
         // (`Plan/voxel-animation.md` decision 11) — checked before the catch-all usage error below,
         // so this is the one other kind the voxel-view flags are legal against.
-        Some(kind) if kind == "assembly" && !sculpt_views.any() => run_assembly(reporter, views),
-        // `kind: sculpt` is the one kind the sculpt-view flags are legal against; a voxel-view flag
-        // here falls through to the catch-all below, which already names "sculpt" correctly.
-        Some(kind) if kind == "sculpt" && !views.any() => {
-            run_sculpt(reporter, &source, sculpt_views)
-        }
-        // `--bounds` is the one sculpt-view flag a mesh document answers: it has vertices, so it has
-        // a box, and "where is this model in its own space" is what an author placing anything on it
-        // asks first.
-        Some(kind) if kind == "mesh" && !views.any() => run_mesh(reporter, &source, sculpt_views),
+        Some(kind) if kind == "assembly" && !bounds_views.any() => run_assembly(reporter, views),
+        // A mesh document has vertices, so it has a box, and "where is this model in its own space"
+        // is what an author placing anything on it asks first.
+        Some(kind) if kind == "mesh" && !views.any() => run_mesh(reporter, &source, bounds_views),
         // `--bounds` on a scene prints the resolved collision-layer matrix; the voxel flags still
         // fall through to the usage error below.
-        None if sculpt_views.bounds && !views.any() => {
+        None if bounds_views.bounds && !views.any() => {
             run_scene(reporter, &source, true, placement.as_ref())
         }
-        other if views.any() || sculpt_views.any() => {
+        other if views.any() || bounds_views.any() => {
             // `--mirror-x`/`--slice`/`--column`/`--exposure` are voxel/assembly-only and `--bounds`
-            // is sculpt/mesh/scene-only; on the wrong kind either is a usage error, named the same
+            // is mesh/scene-only; on the wrong kind either is a usage error, named the same
             // way for a voxel, an unknown kind, and an assembly.
             let kind = other.as_deref().unwrap_or("scene").to_string();
             if views.any() {
                 diagnostic::usage_error(voxel_flags_on_non_voxel(&kind));
             }
-            if sculpt_views.any() {
-                diagnostic::usage_error(sculpt_flags_on_non_sculpt(&kind));
+            if bounds_views.any() {
+                diagnostic::usage_error(bounds_flag_on_wrong_kind(&kind));
             }
             ExitCode::FAILURE
         }
@@ -300,12 +293,10 @@ fn voxel_flags_on_non_voxel(kind: &str) -> String {
     )
 }
 
-/// The usage message for `--bounds` passed against a document it does not answer to (not a sculpt, a
-/// mesh, or a scene).
-fn sculpt_flags_on_non_sculpt(kind: &str) -> String {
+/// The usage message for `--bounds` passed against a document that is neither a mesh nor a scene.
+fn bounds_flag_on_wrong_kind(kind: &str) -> String {
     format!(
-        "--bounds applies only to sculpt documents (kind: sculpt), and also to mesh documents \
-         (kind: mesh) and scenes; this document is a {kind}"
+        "--bounds applies only to mesh documents (kind: mesh) and scenes; this document is a {kind}"
     )
 }
 
@@ -589,9 +580,8 @@ fn append_to_first_unknown_component(diagnostic: &mut Diagnostic, sentence: &str
 /// Validates a mesh asset document.
 ///
 /// `--bounds` prints the document's own model-space box (and a skinned mesh's joint tree) before
-/// the closing summary, exactly where a sculpt's per-part block goes; with `--json`
-/// the box and joints join the summary object.
-fn run_mesh(mut reporter: Reporter, source: &str, views: &SculptViews) -> ExitCode {
+/// the closing summary; with `--json` the box and joints join the summary object.
+fn run_mesh(mut reporter: Reporter, source: &str, views: &BoundsViews) -> ExitCode {
     let mesh = match ludion_scene::check_mesh(source) {
         Ok(mesh) => mesh,
         Err(diagnostics) => return reporter.fail(diagnostics),
@@ -714,144 +704,12 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
     })
 }
 
-/// Validates a sculpt document (`kind: sculpt`, an implicit-surface model — `Plan/mesh-modeling.md`
-/// decision 9): meshes it and prints the mesher's own `L1158`/`L1159` warnings, then
-/// the `--bounds` authoring view, then the closing `OK (…)` summary.
-fn run_sculpt(mut reporter: Reporter, source: &str, views: &SculptViews) -> ExitCode {
-    let path = reporter.path;
-    let doc = match ludion_scene::check_sculpt(source) {
-        Ok(doc) => doc,
-        Err(diagnostics) => return reporter.fail(diagnostics),
-    };
-    // A `shape: voxel` part's source is read relative to this document's own directory, so the
-    // document is checked exactly where it sits — the `run_assembly` rooting.
-    let root = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
-    let sources = match ludion_engine::read_sculpt_sources(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
-        &file_name,
-        &doc,
-    ) {
-        Ok(sources) => sources,
-        Err(diagnostics) => return reporter.fail(diagnostics),
-    };
-    let (result, elapsed_ms) = timed(|| ludion_sculpt::mesh_with(&doc, &sources));
-    let mesh = match result {
-        Ok(mesh) => mesh,
-        Err(diagnostic) => return reporter.fail(vec![diagnostic]),
-    };
-    for warning in ludion_sculpt::unresolved_parts(&doc, &sources, &mesh) {
-        reporter.warn(warning);
-    }
-    let positions = flat_positions(&mesh.positions);
-    let (_, warning) = ludion_sculpt::connectivity::connectivity(&positions, &mesh.indices);
-    if let Some(warning) = warning {
-        reporter.warn(warning);
-    }
-
-    // The authoring view prints between the mesher's warnings and the closing `OK (…)` summary, the
-    // `print_voxel_views` placement.
-    let (lo, hi) = mesh.stats.extent;
-    let grid: [u32; 3] =
-        std::array::from_fn(|axis| ((hi[axis] - lo[axis]) * doc.resolution as f32).round() as u32);
-    let fields = serde_json::json!({
-        "parts": doc.parts.len(),
-        "bones": doc.bones.len(),
-        "grid": grid,
-        "resolution": doc.resolution,
-        "triangles": mesh.stats.triangles_after,
-        "triangles_before_decimation": mesh.stats.triangles_before,
-        "vertices": mesh.stats.vertices,
-        "meshed_ms": elapsed_ms as u64,
-    });
-    reporter.ok(fields, || {
-        print_sculpt_views(&mesh, views);
-        println!(
-            "{}: OK (sculpt, {} part{}, {} bone{}, grid {}x{}x{} @ {}/unit, {} triangles after \
-             decimation from {}, {} vertices, meshed in {elapsed_ms} ms)",
-            path.display(),
-            doc.parts.len(),
-            if doc.parts.len() == 1 { "" } else { "s" },
-            doc.bones.len(),
-            if doc.bones.len() == 1 { "" } else { "s" },
-            grid[0],
-            grid[1],
-            grid[2],
-            doc.resolution,
-            mesh.stats.triangles_after,
-            mesh.stats.triangles_before,
-            mesh.stats.vertices,
-        );
-    })
-}
-
-/// Reinterprets a mesher's flat, 3-per-vertex position list as one `[f32; 3]` per vertex — the shape
-/// [`ludion_sculpt::connectivity::connectivity`] takes.
-fn flat_positions(positions: &[f32]) -> Vec<[f32; 3]> {
-    positions
-        .chunks_exact(3)
-        .map(|c| [c[0], c[1], c[2]])
-        .collect()
-}
-
-/// Prints the sculpt `--bounds` authoring view before the closing `OK (…)` summary — the
-/// [`print_voxel_views`] shape.
-fn print_sculpt_views(mesh: &ludion_sculpt::SculptMesh, views: &SculptViews) {
-    if views.bounds {
-        print!("{}", render_sculpt_bounds(&mesh.stats));
-    }
-}
-
-/// The `--bounds` report: one line per part (name, `min..max` in world units, surface vertex count,
-/// or "no surface" for a part the decimated mesh contributes nothing to), then one line per bone (name,
-/// the union of its parts' bounds, or "no surface").
-fn render_sculpt_bounds(stats: &ludion_sculpt::SculptStats) -> String {
-    let mut out = String::new();
-    out.push_str("bounds:\n");
-    for part in &stats.parts {
-        out.push_str(&format!(
-            "  part {}: {}\n",
-            part.name,
-            format_bounds(part.bounds)
-        ));
-        if part.bounds.is_some() {
-            out.push_str(&format!(
-                "    {} surface {}\n",
-                part.surface_vertices,
-                if part.surface_vertices == 1 {
-                    "vertex"
-                } else {
-                    "vertices"
-                }
-            ));
-        }
-    }
-    for bone in &stats.bones {
-        out.push_str(&format!(
-            "  bone {}: {}\n",
-            bone.name,
-            format_bounds(bone.bounds)
-        ));
-        if let (Some(head), Some(tail)) = (bone.head, bone.tail) {
-            out.push_str(&format!(
-                "    head {} tail {}\n",
-                format_point(head),
-                format_point(tail)
-            ));
-        }
-    }
-    out
-}
-
 /// The `--bounds` report for a `kind: mesh` document: the model-space box its `positions` span, with
 /// the centre and the size spelled out — the three numbers a region primitive is placed from, so
 /// none of them has to be arithmetic in the author's head.
 ///
-/// A mesh has no parts, so the block is the sculpt report's shape with one entry; a skinned mesh
-/// adds its joint tree, each joint's rest head in model space — the author's read of the rig.
+/// A skinned mesh adds its joint tree, each joint's rest head in model space — the author's read of
+/// the rig.
 fn render_mesh_bounds(mesh: &ludion_scene::MeshDocument) -> String {
     let box_ = mesh_box(mesh).map(|(min, max)| (min.map(|v| v as f32), max.map(|v| v as f32)));
     let mut out = String::from("bounds:\n");
@@ -942,7 +800,7 @@ fn mesh_bounds_json(mesh: &ludion_scene::MeshDocument) -> serde_json::Value {
 }
 
 /// The model-space box a mesh's `positions` span, `None` when it has none (an `L1111` document,
-/// so defensive: report it the way a part that meshed to nothing is rather than printing infinities).
+/// so defensive: report no surface rather than printing infinities).
 pub(crate) fn mesh_box(mesh: &ludion_scene::MeshDocument) -> Option<([f64; 3], [f64; 3])> {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
@@ -989,17 +847,6 @@ fn format_bounds(bounds: Option<([f32; 3], [f32; 3])>) -> String {
 /// One point as `(x, y, z)` at the `--bounds` report's 3-decimal precision.
 fn format_point(p: [f32; 3]) -> String {
     format!("({:.3}, {:.3}, {:.3})", p[0], p[1], p[2])
-}
-
-/// The one legitimate wall-clock read in `check-scene`: how long `ludion_sculpt::mesh` took, for the
-/// sculpt summary's `meshed in N ms`. `check-scene` is a CLI report, not sim-side, so this carries
-/// the sim-side determinism denylist's one documented `allow` (`crates/ludion-cli/clippy.toml`), the
-/// `dev.rs` `clock` module's precedent.
-#[allow(clippy::disallowed_methods)]
-fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
-    let start = std::time::Instant::now();
-    let value = f();
-    (value, start.elapsed().as_millis())
 }
 
 /// Validates a part document (`kind: part`, one body part of a multi-part `kind: assembly`,

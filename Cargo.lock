@@ -1738,7 +1738,6 @@ dependencies = [
  "ludion-protocol",
  "ludion-renderer",
  "ludion-scene",
- "ludion-sculpt",
  "ludion-server",
  "ludion-sim",
  "ludion-spatial",

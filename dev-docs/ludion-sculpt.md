@@ -8,8 +8,8 @@ description: The sculpt mesher crate — field, grid, surface nets, decimation, 
 (`ludion-scene`) into triangle geometry: `mesh(doc) -> SculptMesh`. It depends on `ludion-core` +
 `ludion-scene` only and knows nothing of the renderer — `ludion-engine`'s `sculpt_mesh.rs` is the
 loader wrapping `check_sculpt` + `mesh` into a `MeshData`, keyed by content hash like
-`voxel_mesh.rs`. Schema: `ludion docs sculpt-format`; Rust types: `ludion devdocs
-scene-kind-documents`; the `shape: voxel`/`shape: mesh` source field is its own spoke, `ludion devdocs
+`voxel_mesh.rs`. Schema and Rust types: `ludion devdocs
+scene-kind-sculpt-map`; the `shape: voxel`/`shape: mesh` source field is its own spoke, `ludion devdocs
 sculpt-sources`.
 
 ## Layout

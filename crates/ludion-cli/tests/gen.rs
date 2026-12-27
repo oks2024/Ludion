@@ -1,5 +1,5 @@
 //! Integration tests for `ludion gen`, driven against the built `ludion` binary — the
-//! `sculpt.rs`/`voxel_cmd.rs` pattern.
+//! `voxel_cmd.rs` pattern.
 //!
 //! `check`'s offline half needs no server at all: `--url http://127.0.0.1:9` is an address nothing
 //! answers on, so the live pass degrades to a skipped warning and the offline result alone decides

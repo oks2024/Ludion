@@ -25,7 +25,9 @@ second layer over it (`## Clear coat`).
 
 ## The three author surfaces
 
-The same three fields exist in four places, always named and ranged identically. A further field, `porosity` (`[0, 1]`, default 0.5; how far rain darkens the surface, `ludion docs weather`), follows the same surfaces and the same selection rule, as `Mesh.porosity`, a palette key and a `porosity:` list:
+The same three fields exist in three places, always named and ranged identically. A further field, `porosity`
+(`[0, 1]`, default 0.5; how far rain darkens the surface, `ludion docs weather`), follows the same surfaces and the same
+selection rule, as `Mesh.porosity`, a palette key and a `porosity:` list:
 
 1. **`Mesh` component fields** — `roughness`, `metallic`, `emissive` (the built-in component table is
    `ludion docs components`). The only surface for a primitive (`cube`/`plane`/`sphere`) or a plain
@@ -36,29 +38,22 @@ The same three fields exist in four places, always named and ranged identically.
 3. **`.mesh.yaml` per-vertex lists** — optional `emissive:`/`metallic:`/`porosity:`/`roughness:` flat lists, one
    float per vertex, alongside `positions`/`normals`/`uvs`, for a hand-authored mesh asset that wants
    per-vertex material (`ludion devdocs scene-kind-documents --section "Mesh documents (\`kind: mesh\`)"` has the exact format).
-4. **Sculpt palette entry keys** — the same shape as a voxel palette entry, one per part's
-   `material` glyph. Unlike the other three surfaces, a sculpt vertex's material is a **weighted
-   blend** of the parts that reach it — the smooth-union share each part won at that point, never a
-   selection — so a smoothed seam between two glowing and matte parts fades rather than snaps. See
-   `ludion docs sculpt-format`.
 
-One exception: `rim` (see `## Rim light`) is a single document-level block on a voxel, sculpt or
-`.mesh.yaml` document, not a per-palette or per-vertex value.
+One exception: `rim` (see `## Rim light`) is a single document-level block on a voxel or `.mesh.yaml` document, not
+a per-palette or per-vertex value.
 
 ## Precedence: selection, not blending
 
-**A mesh that authors any of its own material — any palette-entry field, any mesh-doc material
-list — uses it entirely; the `Mesh` component's fields apply only to a mesh that authors none, and
-are otherwise inert.** There is no partial mix *between surfaces*: a voxel model with one palette
-entry carrying `metallic: 1.0` ignores `Mesh.roughness`/`metallic`/`emissive` for every quad,
-including the ones whose palette entry authored nothing (those quads fall back to the default
-material `1.0/0.0/0.0`, not the component's values). Unlike `color`, which always multiplies (vertex × instance),
-metallic's default (`0.0`) is multiplication's absorbing element, so multiplying would make either a
-component-driven sweep or a palette-driven metal inexpressible. Pick **one** surface per mesh and author the whole material there. (A sculpt's own palette surface blends *within*
-itself, across its parts, as noted above — that blend is internal to the one surface a sculpt
-authors, not a mix with `Mesh`'s fields.) The selection covers the base material only: `Mesh.wrap`,
-`Mesh.clear_coat` and `Mesh.rim` apply whatever the mesh authors, though a document's `rim:` wins over
-`Mesh.rim`, which wins over an ancestor's.
+**A mesh that authors any of its own material — any palette-entry field, any mesh-doc material list — uses it
+entirely; the `Mesh` component's fields apply only to a mesh that authors none, and are otherwise inert.** There is
+no partial mix *between surfaces*: a voxel model with one palette entry carrying `metallic: 1.0` ignores
+`Mesh.roughness`/`metallic`/`emissive` for every quad, including the ones whose palette entry authored nothing
+(those quads fall back to the default material `1.0/0.0/0.0`, not the component's values). Unlike `color`, which
+always multiplies (vertex × instance), metallic's default (`0.0`) is multiplication's absorbing element, so
+multiplying would make either a component-driven sweep or a palette-driven metal inexpressible. Pick **one** surface
+per mesh and author the whole material there. The selection covers the base material only: `Mesh.wrap`,
+`Mesh.clear_coat` and `Mesh.rim` apply whatever the mesh authors, though a document's `rim:` wins over `Mesh.rim`,
+which wins over an ancestor's.
 
 ## Texture maps
 
@@ -101,10 +96,10 @@ normal_texture:
 `normal_texture` requires the document to also carry `tangents`; any texture requires `uvs` — both
 enforced by `L1111`.
 
-A mesh that references no texture is unaffected: the renderer's untextured arithmetic runs exactly
-as it did before textures existed (`ludion devdocs renderer-shading`). Voxel models, sculpt models,
-and primitives (`cube`/`plane`/`sphere`) carry no UVs and so cannot reference a texture at all —
-voxel texturing is a recorded deferred possibility, not a current surface. To mark a UV-less mesh, project a texture onto it with a `Decal` (`ludion docs decals`).
+A mesh that references no texture is unaffected: the renderer's untextured arithmetic runs exactly as it did before
+textures existed (`ludion devdocs renderer-shading`). Voxel models and primitives (`cube`/`plane`/`sphere`) carry no
+UVs and so cannot reference a texture at all — voxel texturing is a recorded deferred possibility, not a current
+surface. To mark a UV-less mesh, project a texture onto it with a `Decal` (`ludion docs decals`).
 
 ## Level-of-detail chain
 
@@ -151,11 +146,11 @@ A base-colour map bound by a `mask` mesh gets a coverage-preserving mip chain: e
 scaled so the fraction of texels at or above the cutoff matches level 0, so thin bars survive at
 distance. It holds under `textures: source` and `cooked` alike; every other map keeps the box chain.
 
-**Render-only:** a collider built from a cutout mesh stays solid, so a grating stays walkable. The GI
-voxelizer skips `mask` meshes, so light passes through a grating (`ludion docs global-illumination`).
-Voxel, sculpt and primitive meshes carry no UVs and cannot be cutout. glTF `BLEND` imports as
-`alpha_mode: blend`; `MASK` and `doubleSided` map onto these keys too. `examples/gallery/cutout-double-sided.yaml` shows it all; the Blender set-up is
-`ludion docs blender-craft`.
+**Render-only:** a collider built from a cutout mesh stays solid, so a grating stays walkable. The GI voxelizer
+skips `mask` meshes, so light passes through a grating (`ludion docs global-illumination`). Voxel and primitive
+meshes carry no UVs and cannot be cutout. glTF `BLEND` imports as `alpha_mode: blend`; `MASK` and `doubleSided` map
+onto these keys too. `examples/gallery/cutout-double-sided.yaml` shows it all; the Blender set-up is `ludion docs
+blender-craft`.
 
 ## A roughness × metallic sweep (copyable)
 
@@ -319,11 +314,11 @@ or a black `color` renders the same bytes as a scene without it.
   same way. Keep the colour a dim neutral; a saturated hue reads as a glow.
 - **Inherited down `Parent`.** A mesh without its own `Mesh.rim` takes its nearest ancestor's. A
   `Mesh`-less root cannot carry one: put the rim on the root's `Mesh`, or on every part.
-- **Documents.** A `kind: voxel`, `kind: sculpt` or `kind: mesh` document may carry one top-level
-  `rim:` with the same keys (in a voxel or sculpt document after `budget_exempt` and before `palette`; in a `.mesh.yaml` after `double_sided`). Precedence: the document's
-  rim, then `Mesh.rim`, then the inherited one. There is no per-palette-entry rim. A sculpt `voxel`/`mesh` part's source document `rim:` is ignored; only the sculpt's own applies. Assembly parts are
-  `kind: part` documents with no `rim` key, so an assembly takes its entity's `Mesh.rim`. A bad value
-  is `L1114` (voxel), `L1157` (sculpt) or `L1111` (mesh).
+- **Documents.** A `kind: voxel` or `kind: mesh` document may carry one top-level `rim:` with the same keys (in a
+  voxel document after `budget_exempt` and before `palette`; in a `.mesh.yaml` after `double_sided`). Precedence:
+  the document's rim, then `Mesh.rim`, then the inherited one. There is no per-palette-entry rim. Assembly parts are
+  `kind: part` documents with no `rim` key, so an assembly takes its entity's `Mesh.rim`. A bad value is `L1114`
+  (voxel) or `L1111` (mesh).
 - **Where it applies.** Viewmodel meshes take it, with the drawn camera as the eye; skinned meshes use
   their skinned normals. Sprites, particles and text have none. Probe captures leave it out: a probe's
   eye is not the player's.
@@ -370,9 +365,9 @@ Mesh:
 
 ## Blended meshes
 
-`Mesh.blend: alpha | additive` (absent = opaque) draws a mesh seen through, on every mesh kind: primitive,
-asset, voxel, sculpt, assembly (voxel or skinned). `color`'s alpha is the opacity; `Fade` multiplies it instead of
-dithering. It is not inherited down `Parent`, and an assembly is one entity, so all its parts blend.
+`Mesh.blend: alpha | additive` (absent = opaque) draws a mesh seen through, on every mesh kind: primitive, asset,
+voxel, assembly (voxel or skinned). `color`'s alpha is the opacity; `Fade` multiplies it instead of dithering. It is
+not inherited down `Parent`, and an assembly is one entity, so all its parts blend.
 
 An asset mesh document may say `alpha_mode: blend` instead: the mesh draws as `blend: alpha` with no
 `Mesh.blend` on the entity. `Mesh.blend` overrides the document (`additive` wins over the document's alpha);
@@ -453,6 +448,5 @@ Mesh:
 - `ludion docs lighting` — the sun and its shadow map.
 - `ludion docs post-processing` — the imaging chain.
 - `ludion docs voxel-format` — voxel model documents.
-- `ludion docs sculpt-format` — sculpt model documents and their weighted material blend.
 - `ludion docs components` — declaring components, and the built-in visual set.
 - `ludion docs blender-craft` — exporting flat-factor and emissive materials from Blender cleanly.

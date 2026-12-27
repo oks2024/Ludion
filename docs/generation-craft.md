@@ -8,8 +8,7 @@ description: Prompts, graph settings and seed budgets that make a text-to-image 
 settings that matter, the prompt shape for a subject meant to become a mesh, and how many seeds to
 spend where. The mesh reduction order and the textured bake graph are
 `ludion docs generation-craft-mesh`. The document format and the loop are `ludion docs generation`;
-the verbs, the run folder and `gen accept` are `ludion docs generation-runs`; the authored-form
-alternative this loop composes with is `ludion docs sculpt-craft`.
+the verbs, the run folder and `gen accept` are `ludion docs generation-runs`.
 
 Every number below is marked **measured** (read off a run on the reference box — a 24 GB card) or
 **convention** (a starting point to be confirmed or overturned by the next sitting). Nothing here is
@@ -163,6 +162,5 @@ silhouette.
 - `ludion docs generation` — the recipe document, the workflow file, the loop.
 - `ludion docs generation-runs` — the verbs, the run folder, provenance and `gen accept`.
 - `ludion docs generation-craft-mesh` — the reduction order, the textured bake graph, and the
-  four-view loop that conditions a run on an authored sculpt instead of a prompt.
-- `ludion docs sculpt-craft` — the authoring path a generated form composes with.
+  four-view loop that conditions a run on an authored rough form instead of a prompt.
 - `ludion docs materials` — what an accepted mesh's maps mean to the renderer.

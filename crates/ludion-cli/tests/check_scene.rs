@@ -417,3 +417,43 @@ fn a_cell_run_that_misses_the_grid_is_l1696() {
         "stderr was: {stderr}"
     );
 }
+
+/// A `kind: sculpt` document still checks, against its schema alone, and `--bounds` does not answer
+/// to it.
+#[test]
+fn a_sculpt_document_checks_bare_and_refuses_bounds() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check_scene_sculpt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("ball.sculpt.yaml");
+    std::fs::write(
+        &model,
+        "format: 1\nkind: sculpt\nresolution: 16\ntriangles: 600\npalette:\n  S:\n    color:\n\
+         \x20     - 0.5\n      - 0.5\n      - 0.5\n      - 1.0\nbones:\n  - name: root\nparts:\n\
+         \x20 - name: body\n    shape: sphere\n    radius: 0.5\n    material: S\n",
+    )
+    .unwrap();
+    let check = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ludion"))
+            .arg("check-scene")
+            .arg(&model)
+            .args(args)
+            .output()
+            .expect("failed to run the ludion binary")
+    };
+
+    let bare = check(&[]);
+    let stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(bare.status.success(), "stdout was: {stdout}");
+    assert!(
+        stdout.trim_end().ends_with(": OK (sculpt)"),
+        "stdout was: {stdout}"
+    );
+
+    let bounds = check(&["--bounds"]);
+    let stderr = String::from_utf8_lossy(&bounds.stderr);
+    assert!(!bounds.status.success());
+    assert!(
+        stderr.contains("--bounds applies only to mesh documents"),
+        "stderr was: {stderr}"
+    );
+}

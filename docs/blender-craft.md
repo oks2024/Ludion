@@ -182,4 +182,3 @@ source as PNG, so the script asserts every `bpy.data.images` entry is PNG before
 
 - `ludion docs materials` — what the imported `Mesh` factors and maps do to the render.
 - `ludion docs generation-craft-mesh` — the ComfyUI route to a textured mesh.
-- `ludion docs sculpt-authoring` — the in-engine implicit-surface route.

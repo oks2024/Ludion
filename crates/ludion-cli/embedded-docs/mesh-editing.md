@@ -66,12 +66,11 @@ ops:
   dimensions.
 - **`color`** three sRGB floats in `[0, 1]`, the authored colour — not an intensity. **`strength`**
   scales the op's weight (never the colour), `[0, 1]`, default `1`.
-- **`region`** one of `sphere { at, radius }`, `capsule { points, radius }`, `box { at, size }`,
-  `fill { at, tolerance, max_radius }`, read in the source mesh's own coordinates, each with an optional
-  `feather`: weight `1` inside the surface, falling linearly to `0` over `feather` world units
-  outside it. A `box`'s `at` is its centre and `size` its full extent per axis, as a sculpt box part
-  reads them. The polyline `capsule` (`from`/`to` is `L1173`), the `key: { map, color, tolerance }`
-  colour filter, the seeded `fill` and their soft colour edge `color_feather` are `ludion docs
+- **`region`** one of `sphere { at, radius }`, `capsule { points, radius }`, `box { at, size }`, `fill { at,
+  tolerance, max_radius }`, read in the source mesh's own coordinates, each with an optional `feather`: weight `1`
+  inside the surface, falling linearly to `0` over `feather` world units outside it. A `box`'s `at` is its centre
+  and `size` its full extent per axis. The polyline `capsule` (`from`/`to` is `L1173`), the `key: { map, color,
+  tolerance }` colour filter, the seeded `fill` and their soft colour edge `color_feather` are `ludion docs
   mesh-edit-regions`.
 
 ## The derived tree
@@ -148,7 +147,7 @@ channel are the preview.
 - **A view is named by the world axis its camera sits on.** The `front` cell sits on `-Z` (labelled
   `FRONT -Z`); a mesh facing `+Z` (a generated asset commonly does) shows its **back** there.
 - **A source mesh with no `uvs` cannot be edited** (`L1176`) — a map is sampled at vertex UVs; a
-  primitive, voxel model or sculpt model carries none.
+  primitive or voxel model carries none.
 - **A derived mesh document duplicates the source's full float lists.** A generated idol's derived
   copy can be over 1 MB even though not one vertex changed; if the size gate's 1 MiB line trips,
   the allowlist entry (`scripts/size-allowlist.txt`, with its reason spelled out) lands in the same
@@ -174,5 +173,4 @@ channel are the preview.
 - `ludion docs mesh-edit-regions` — the polyline capsule, `key` and seeded `fill`.
 - `ludion docs materials` — what `emissive`/`metallic`/`roughness` and their maps mean to the renderer.
 - `ludion docs generation-runs` — where a generated mesh's maps and provenance come from.
-- `ludion docs sculpt-craft` — the region-primitive vocabulary this format reuses, read as art direction.
 - `ludion docs scene-format` — the strict-YAML document family a mesh document belongs to.

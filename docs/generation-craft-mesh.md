@@ -7,7 +7,7 @@ description: The image-to-mesh reduction order, the textured bake graph, and the
 **Scope:** the mesh half of `ludion docs generation-craft`, split out at 11.3 KB — the reduction
 order a raw decode needs before `gen accept` can import it, what the textured bake graph produces
 and how its outputs land as `Mesh` document texture maps, and the four-view loop that conditions a
-run on an authored sculpt. The prompt/seed/image craft that composes with an accepted reference
+run on an authored rough form. The prompt/seed/image craft that composes with an accepted reference
 stays in `ludion docs generation-craft`; the accept step itself
 (the directory `--out`, the `origin:` splice) is
 `ludion docs generation-runs`; what the produced maps mean to the renderer is `ludion docs materials`.
@@ -130,21 +130,13 @@ shape):
    route. Prefer the composite: fewer nodes, and its output is an image you can look at.
 
 **Measured, and the finding that matters: four-view conditioning reconstructs a silhouette, it does
-not invent surface.** What comes back has no more detail than what went in, and usually less. On the
-gallery's 22-part authored creature the reconstruction is recognisable — four legs, tail, horned
+not invent surface.** What comes back has no more detail than what went in, and usually less. On
+a 22-part authored creature the reconstruction is recognisable — four legs, tail, horned
 head, every axis within 17 % of the authored box — but lumpy and softened. On a five-primitive smooth
 head blank it failed: the first run collapsed to a solid of revolution of the side silhouette, and
 sharpening the blank until every feature cleared its neighbours in profile recovered the horns and
 the brow ridge and still lost the muzzle. **So the blank has to state the form in profile as well as
 head-on, and buying a form this way buys geometry, not detail.**
-
-**A multi-view graph for a sculpt part stops at `SaveGLB` — no unwrap, no bake.** A `shape: mesh`
-sculpt part samples the triangles as a distance field on a 64-cell grid over the mesh's box
-(`ludion docs sculpt-format`), so it reads form and never a texture; baking three maps a part
-discards costs the bake stage and two size-allowlist entries for nothing. The reduction order above
-still applies: `RemeshMesh` then `DecimateMesh`, and with no UV seams to duplicate vertices a
-4 000-face target lands under 2 200 vertices and a `.mesh.yaml` of ≈0.4 MB — under the size gate,
-where the textured idol needed two allowlist lines.
 
 **`VaeDecodeStructureTrellis2` at `resolution: "64"` is not a tuning knob, it is a different budget**
 (measured, same graph and subject): the upsample sampler goes from ≈1 s to **≈85 s per step**, so a
@@ -162,4 +154,3 @@ Reach for it only when a feature is provably being lost to the structure grid, n
 - `ludion docs generation-craft` — the image half: prompts, seeds, image-to-image.
 - `ludion docs generation-runs` — `gen accept`'s mesh path, provenance.
 - `ludion docs materials` — what the baked maps mean to the renderer.
-- `ludion docs sculpt-craft` — authoring the rough form the four-view loop conditions on.

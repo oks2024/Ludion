@@ -27,7 +27,7 @@ beside it.
 
 What it voxelizes: cubes, planes, spheres, voxel models, and **asset meshes** (`shape: asset`) —
 each asset-mesh triangle fills the cells its surface overlaps, so a hollow building stays hollow and a
-wall casts a shell, not a solid. Skinned meshes, sculpts, assemblies (voxel or skinned) and `GiDynamic`
+wall casts a shell, not a solid. Skinned meshes, assemblies (voxel or skinned) and `GiDynamic`
 instances contribute nothing, and so do asset meshes with `alpha_mode: mask` or `blend`, so light passes through a
 grating or a pane (`ludion docs materials`). An asset mesh's albedo is its vertex colours times `Mesh.color` times
 the base-colour map's mean in linear light (white when the mesh has no base-colour map); its
@@ -178,7 +178,7 @@ screen: watch for it in `ludion profile` (`ludion docs running`), not in the ren
   can tune a field on a `GiVolume` the scene already has, but it never creates the component.
 - **`L2111`** — the scene authors a `GiVolume` but nothing placed in it voxelizes, so there is no grid
   to dump. The message counts what was skipped (`GiDynamic` instances, skinned meshes, non-finite
-  transforms, sculpts, assemblies, empty meshes and `mask` meshes, reason `cutout`) and the help points at the first entity of each;
+  transforms, assemblies, empty meshes and `mask` meshes, reason `cutout`) and the help points at the first entity of each;
   with none skipped, the scene places no mesh. Place static geometry, or drop `GiDynamic` from a mesh
   that should occlude.
 - **`L2105`** — `probe_spacing` is more than 2048 times `cell_size` (`check-scene` reports it; lower

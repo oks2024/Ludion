@@ -36,7 +36,7 @@ description: The MeshGrid component: a glyph grid of oriented mesh cells for gro
           - "4567 "
 ```
 
-`MeshGrid: {}` is valid and draws nothing. A legend value takes every `Mesh` field and static shape (asset, voxel, sculpt, assembly, primitives), so colour, material and emissive vary per glyph. A skinned assembly is `L1244`, raised by the file check (its document decides the body): cells share one entity, so they cannot pose or animate per cell; place it as its own entity. A legend `{ character: … }` is `L1246`.
+`MeshGrid: {}` is valid and draws nothing. A legend value takes every `Mesh` field and static shape (asset, voxel, assembly, primitives), so colour, material and emissive vary per glyph. A skinned assembly is `L1244`, raised by the file check (its document decides the body): cells share one entity, so they cannot pose or animate per cell; place it as its own entity. A legend `{ character: … }` is `L1246`.
 
 **Placement.** Cell `(col, row)` sits at local `(col·cell_size, 0, row·cell_size)`: column → +X, row → +Z, cell `(0, 0)` at the entity origin. The entity's whole `Transform` (and `Parent`) applies, unlike a `Tilemap`.
 

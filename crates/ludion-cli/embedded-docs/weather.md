@@ -94,19 +94,19 @@ without one); `render.debug {"view": "rain_occlusion"}` sets it too.
 
 ## Wetness
 `wetness` (default 1) darkens and glosses every opaque mesh surface the rain reaches. Per fragment the scene pass
-computes `w = wetness x exposure x facing` and applies it: the albedo is multiplied by `mix(1, 0.6, w x porosity)` and
-the roughness goes to `mix(r, 0.08, w x (1 - metallic))`, so metal stays dry-looking and the screen-space and probe
-reflections then show the wet ground with no extra wiring. Porosity is `[0, 1]` and 0.5 when nothing authors it, so a voxel palette
-(world models, assemblies), a sculpt, a primitive and an asset mesh all get wet with nothing authored. Author it where
-the material lives, with the same selection rule as `roughness` (`ludion docs materials`): geometry that authors any
-material field wins, and `Mesh.porosity` is inert on it.
+computes `w = wetness x exposure x facing` and applies it: the albedo is multiplied by `mix(1, 0.6, w x porosity)`
+and the roughness goes to `mix(r, 0.08, w x (1 - metallic))`, so metal stays dry-looking and the screen-space and
+probe reflections then show the wet ground with no extra wiring. Porosity is `[0, 1]` and 0.5 when nothing authors
+it, so a voxel palette (world models, assemblies), a primitive and an asset mesh all get wet with nothing authored.
+Author it where the material lives, with the same selection rule as `roughness` (`ludion docs materials`): geometry
+that authors any material field wins, and `Mesh.porosity` is inert on it.
 
 On a `Mesh.clear_coat` surface the water lies on the coat: the base darkens and glosses by `1 - clear_coat` of the
 above, and the coat's roughness goes to `min(clear_coat_roughness, 0.08)` by `w` (`ludion docs materials`).
 
 | Surface | Where |
 | --- | --- |
-| Voxel, assembly or sculpt model | `porosity` on a palette entry, beside `metallic` |
+| Voxel or assembly model | `porosity` on a palette entry, beside `metallic` |
 | `.mesh.yaml` asset | a per-vertex `porosity:` list, one float per vertex; authoring it alone selects the vertex material |
 | Primitive or plain asset mesh | `Mesh.porosity`, not inherited down `Parent` |
 

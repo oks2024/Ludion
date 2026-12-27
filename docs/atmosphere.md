@@ -105,7 +105,7 @@ gameplay hues that must survive haze (a bullet, a pickup, a player marker).
   and particles do not inherit a parent's value.
 - **Render-only.** It changes no sim state. Out of range is `L1014`, non-finite `L1009`, and a
   `ProjectileVisual` value is checked with `L4028`.
-- **Limits.** Probe captures and the GI bake ignore it; `Text` has none; `kind: voxel`, `sculpt` and
+- **Limits.** Probe captures and the GI bake ignore it; `Text` has none; `kind: voxel` and
   `mesh` documents carry none (set it on the entity's `Mesh`).
 - **Cost.** A frame with no value below `1` is byte-identical to one without the field.
 - `examples/gallery/medium-exempt.yaml` shows exempt and fogged pairs 25 m away in `fog_density: 0.05`.

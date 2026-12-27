@@ -104,7 +104,7 @@ Any strict-subset document parses, but the next engine write normalizes the file
 
 ### `kind:`-tagged documents (meshes, voxels, game data-docs)
 
-A `.yaml` file with a top-level `kind:` key is **not** a scene — the `kind:` scalar dispatches it to a different document family, all sharing this same strict-YAML subset and canonical writer. A scene has **no** `kind:`; `kind: mesh`/`kind: voxel`/`kind: sculpt` are engine-owned asset/model documents (`ludion docs voxel-format`, `ludion docs sculpt-format`), `kind: mesh-edit` is a write-only recipe deriving an edited copy of a `kind: mesh` document's texture maps (`ludion docs mesh-editing`), and `kind: generation`/`kind: origin` are the generation recipe and the provenance sidecar an accepted asset carries (`ludion docs generation`), `kind: map`/`kind: map-kit` are the map-authoring source documents (`ludion docs map-authoring`); any other `kind:` is a **game data-doc** — declarative game data (weapons, enemies, items) whose type the game registers with `doc_kind::<T>`. The engine peeks `kind:` on every `*.yaml` under a content root and routes: no `kind` → scene, an engine-owned kind → asset (skipped by the data-doc walk), a registered kind → its typed store, an unregistered kind → `L1119` with a nearest-match.
+A `.yaml` file with a top-level `kind:` key is **not** a scene — the `kind:` scalar dispatches it to a different document family, all sharing this same strict-YAML subset and canonical writer. A scene has **no** `kind:`; `kind: mesh`/`kind: voxel` are engine-owned asset/model documents (`ludion docs voxel-format`), `kind: mesh-edit` is a write-only recipe deriving an edited copy of a `kind: mesh` document's texture maps (`ludion docs mesh-editing`), and `kind: generation`/`kind: origin` are the generation recipe and the provenance sidecar an accepted asset carries (`ludion docs generation`), `kind: map`/`kind: map-kit` are the map-authoring source documents (`ludion docs map-authoring`); any other `kind:` is a **game data-doc** — declarative game data (weapons, enemies, items) whose type the game registers with `doc_kind::<T>`. The engine peeks `kind:` on every `*.yaml` under a content root and routes: no `kind` → scene, an engine-owned kind → asset (skipped by the data-doc walk), a registered kind → its typed store, an unregistered kind → `L1119` with a nearest-match.
 
 A data-doc opens with a two-key envelope, then the registered type's own fields flattened at the top level (never nested under a `data:` key):
 
@@ -139,7 +139,7 @@ Warnings only (stderr, JSON Pointer into the document); the exit code never chan
   protrusions (an awning), which can only add support there but would be noise as a horizontal
   footprint. Props without a collider may intersect freely.
 
-Voxel, sculpt and assembly meshes are not measured (counted as unmeasured). Put the
+Voxel and assembly meshes are not measured (counted as unmeasured). Put the
 `Collider` on the prefab root, as `ludion docs presentation` does for set dressing.
 
 ## Verify
@@ -163,7 +163,7 @@ These `cargo run -p ludion-cli -- …` lines work in the engine checkout; from a
 - Indentation is spaces; a tab is an `L1001` syntax error, often reported at a confusing position.
 - Component names are case-sensitive registry keys; `transform` is not `Transform` (you will get `L1013` with the suggestion).
 - Entity `name` is carried by the reserved `Name` component (author it through `name:`, never a `components:` block): protocols still reference entities by id, but renaming an entity changes the `WorldHash`.
-- `check-scene` opens every mesh, voxel, sculpt, assembly, collider-mesh, mesh-texture and decal-map file a scene (or a prefab it instances) names, and reports a missing or bad one as `L1101` at the entity naming it; a `MeshGrid` glyph no row uses is not opened.
+- `check-scene` opens every mesh, voxel, assembly, collider-mesh, mesh-texture and decal-map file a scene (or a prefab it instances) names, and reports a missing or bad one as `L1101` at the entity naming it; a `MeshGrid` glyph no row uses is not opened.
 - **`ludion check-scene` is built-in-only** — the CLI links no game code, so every scene naming one of
   your components fails it with `L1013`. Check those from your own binary, which has the registry:
   `cargo run -- --scene scenes/main.yaml --check-scene` validates and exits, and

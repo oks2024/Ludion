@@ -18,7 +18,7 @@ family shares, are `ludion devdocs ludion-scene`.
 - `ludion devdocs scene-kind-generation` — `kind: generation`/`origin` and `kind: mesh-edit`.
 - `ludion devdocs assembly-animation` — `assembly`/`part`/`animation` and their evaluator.
 
-Formats: `ludion docs voxel-format`, `ludion docs voxel-ops`, `ludion docs sculpt-format`,
+Formats: `ludion docs voxel-format`, `ludion docs voxel-ops`,
 `ludion docs map-authoring`, `ludion docs generation`, `ludion docs mesh-editing`,
 `ludion docs data-docs`, `ludion docs player-profiles`.
 
@@ -90,7 +90,7 @@ reuses `emit_doc("profile", …)` verbatim.
 ```
 cargo test -p ludion-scene                                        # includes mesh_roundtrip / voxel_roundtrip / sculpt round-trip / sprite_roundtrip / atlas_roundtrip / generation emit fixed point / doc byte-idempotence
 cargo run -p ludion-cli -- check-scene examples/gallery/voxels/lantern.voxel.yaml
-cargo run -p ludion-cli -- check-scene crates/ludion-sculpt/tests/fixtures/idol.sculpt.yaml --bounds
+cargo run -p ludion-cli -- check-scene crates/ludion-sculpt/tests/fixtures/idol.sculpt.yaml
 # voxel verb family and voxel drift: ludion devdocs scene-kind-voxel
 cargo run -p ludion-cli -- map-check crates/ludion-cli/tests/fixtures/district.map.yaml
 node scripts/map-drift.mjs                                        # committed generated scenes still match their maps

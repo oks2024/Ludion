@@ -64,10 +64,6 @@ ludion-protocol = { path = "../ludion-protocol", version = "0.1.0" }
 ludion-renderer = { path = "../ludion-renderer", version = "0.1.0" }
 ludion-scene = { path = "../ludion-scene", version = "0.1.0" }
 ludion-server = { path = "../ludion-server", version = "0.1.0" }
-# `check-scene`'s `kind: sculpt` report (grid extent, triangles before/after decimation, the
-# `--bounds` authoring view) and `sculpt new`'s scaffold need the mesher itself, not just the
-# document type `ludion-scene` already carries.
-ludion-sculpt = { path = "../ludion-sculpt", version = "0.1.0" }
 ludion-sim = { path = "../ludion-sim", version = "0.1.0" }
 # `ludion map-check` probes the generated district's static colliders (occupancy grid, reachability)
 # through the same spatial index the game's nav census uses (`spatial::rebuild`/`overlaps`).
