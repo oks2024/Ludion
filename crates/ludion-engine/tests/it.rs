@@ -132,6 +132,7 @@ mod nav_flyer;
 mod nav_group;
 mod nav_link;
 mod nav_path;
+mod nav_resource_panic;
 mod nav_trace;
 mod occluded_silhouette;
 mod paired_doc;

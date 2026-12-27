@@ -1433,6 +1433,57 @@ impl World {
         })
     }
 
+    /// Takes the resource of type `T` out of the world while `f` runs, so that `f` can borrow
+    /// both, and puts back what the `Option` then holds: after `f` returns, and after a panic in
+    /// it, which then goes on.
+    ///
+    /// The `Option` is `None` when there was no such resource. What it holds at the end replaces
+    /// any `T` that `f` inserted into the world itself; left `None`, such a `T` stays. A panic
+    /// leaves the value as `f` had written it: a caller with invariants to restore does that.
+    ///
+    /// ```
+    /// use ludion_ecs::World;
+    ///
+    /// struct Score(u32);
+    ///
+    /// let mut world = World::new();
+    /// world.insert_resource(Score(1));
+    /// world.resource_scope(|world, score: &mut Option<Score>| {
+    ///     let player = world.spawn();
+    ///     assert!(world.is_alive(player));
+    ///     if let Some(score) = score {
+    ///         score.0 += 1;
+    ///     }
+    /// });
+    /// assert_eq!(world.resource::<Score>().map(|s| s.0), Some(2));
+    /// ```
+    ///
+    /// # Panics
+    /// As [`remove_resource`](World::remove_resource), and with whatever `f` panics with.
+    pub fn resource_scope<T: 'static + Send + Sync, R>(
+        &mut self,
+        f: impl FnOnce(&mut World, &mut Option<T>) -> R,
+    ) -> R {
+        struct Taken<'a, T: 'static + Send + Sync> {
+            world: &'a mut World,
+            value: Option<T>,
+        }
+        impl<T: 'static + Send + Sync> Drop for Taken<'_, T> {
+            fn drop(&mut self) {
+                // Straight into the map: the write was checked when the value was taken, and a
+                // second panic here would abort.
+                if let Some(value) = self.value.take() {
+                    self.world
+                        .resources
+                        .insert(TypeId::of::<T>(), Box::new(value));
+                }
+            }
+        }
+        let value = self.remove_resource::<T>();
+        let mut taken = Taken { world: self, value };
+        f(taken.world, &mut taken.value)
+    }
+
     // --- Internal helpers ---------------------------------------------------------------------
 
     /// Returns `Ok(())` if `entity` is alive, else an `L0002` diagnostic naming the reason.

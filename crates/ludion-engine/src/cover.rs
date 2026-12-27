@@ -11,6 +11,7 @@
 //! while the statics (shapes included), the rest states and their bodies, the layer table and the
 //! config are unchanged; every other rebuild of the world gets a fresh one.
 
+use crate::unwind::{fail_point, reset_on_unwind};
 use std::collections::BTreeMap;
 
 use ludion_components::CoverHoldReason;
@@ -467,6 +468,7 @@ impl Cover {
                 .collect()
         };
         let delta = self.local.update(&source, &changed);
+        fail_point("cover_update");
         let new = all || !changed.is_empty();
         if new {
             self.last = Change { delta, causes, all };
@@ -483,6 +485,20 @@ impl Cover {
         self.stale = false;
         self.rebuilds += 1;
         (reports, new)
+    }
+
+    /// Drops everything built from the world, so the next update builds it whole: for a panic
+    /// that left part of it written.
+    fn reset_derived(&mut self) {
+        self.local = LocalPlaces::new(self.config.rules());
+        self.solids.clear();
+        self.offers.clear();
+        self.layers.clear();
+        self.ids.clear();
+        self.cells.clear();
+        self.on_layer.clear();
+        self.last = Change::default();
+        self.stale = true;
     }
 
     /// Whether `entity` was on a configured layer when the places were last derived.
@@ -711,9 +727,21 @@ pub(crate) fn refresh(world: &mut World) {
 }
 
 fn run(world: &mut World, ticked: Option<&SystemCtx>) {
-    let Some(mut cover) = world.remove_resource::<Cover>() else {
-        return;
-    };
+    let reports = world.resource_scope(|world, cover: &mut Option<Cover>| {
+        cover
+            .as_mut()
+            .map(|cover| update_places(world, ticked, cover))
+    });
+    for (layer, diagnostic) in reports.into_iter().flatten() {
+        report_full(world, layer, diagnostic);
+    }
+}
+
+fn update_places(
+    world: &mut World,
+    ticked: Option<&SystemCtx>,
+    cover: &mut Cover,
+) -> Vec<(String, Diagnostic)> {
     let movers = match ticked {
         Some(ctx) => cover_rest::update(world, ctx, &cover.config),
         None => Movers::default(),
@@ -723,9 +751,11 @@ fn run(world: &mut World, ticked: Option<&SystemCtx>) {
     } else {
         crate::ground_marker_clip::physics_of(world)
     };
-    let (reports, changed) = physics
-        .map(|physics| cover.update(physics, &movers))
-        .unwrap_or_default();
+    let (reports, changed) = reset_on_unwind(cover, Cover::reset_derived, |cover| {
+        physics
+            .map(|physics| cover.update(physics, &movers))
+            .unwrap_or_default()
+    });
     if let Some(ctx) = ticked
         && changed
         && let Some(sink) = world.resource_mut::<CoverTrace>()
@@ -741,14 +771,11 @@ fn run(world: &mut World, ticked: Option<&SystemCtx>) {
     }
     if let Some(ctx) = ticked {
         let lost = if ctx.game_advanced() {
-            cover_hold::resolve(world, ctx, &cover, &movers)
+            cover_hold::resolve(world, ctx, cover, &movers)
         } else {
             Vec::new()
         };
         world.insert_resource(CoverEvents { lost });
     }
-    world.insert_resource(cover);
-    for (layer, diagnostic) in reports {
-        report_full(world, layer, diagnostic);
-    }
+    reports
 }

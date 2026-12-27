@@ -69,6 +69,7 @@
 //! function of the start-of-tick route, written back ascending. The coarse layer is derived and never hashed: a
 //! restored world rebuilds it and resumes the stored route, whose portals are world points.
 
+use crate::unwind::{fail_point, reset_on_unwind};
 use ludion_ai::{Group, GroupMember};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -940,249 +941,258 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         return;
     }
     groups.sort_unstable_by_key(|(id, _)| *id);
-    let Some(mut nav) = world.remove_resource::<Nav>() else {
-        return;
-    };
-    let units = gather(world, &nav, groups);
+    let planned = world.resource_scope(|world, nav: &mut Option<Nav>| {
+        let nav = nav.as_mut()?;
+        Some(reset_on_unwind(nav, Nav::clear_scratch, |nav| {
+            let units = gather(world, nav, groups);
 
-    let now = ctx.game_frame.as_u64();
-    let ticks = |seconds: f32| {
-        if ctx.dt > 0.0 {
-            (seconds / ctx.dt).round() as u64
-        } else {
-            0
-        }
-    };
-    let mut budget = nav.config().max_group_plans_per_tick;
-    let config = nav.config().clone();
-    let mut walks = Vec::with_capacity(units.len());
-    let mut strands: Vec<(EntityId, [f32; 3], usize)> = Vec::new();
-    let mut lost: Vec<EntityId> = Vec::new();
-
-    // Decide what each unit wants from the plan budget, stamping a new waiter.
-    let mut pending: Vec<Pending> = Vec::with_capacity(units.len());
-    for unit in units {
-        let mut route = unit.route.clone().unwrap_or_else(|| NavGroupRoute {
-            goal: unit.goal.unwrap_or(unit.pos),
-            anchor: unit.pos,
-            heading_deg: unit.heading,
-            ..NavGroupRoute::default()
-        });
-        if !unit.members_at.is_empty()
-            && let Some((grid, coarse)) = nav.group_layer(unit.class)
-        {
-            release_cleared(grid, coarse, &mut route, &unit.members_at);
-        }
-        let Some(goal) = unit.goal else {
-            // The goal entity is gone: stand until the goal changes.
-            if route.status != GroupRouteStatus::Unreachable {
-                stand_unreachable(&mut route);
-            }
-            route.planning_since = None;
-            route.goal_lost = true;
-            lost.push(unit.unit);
-            // It still enters the lock pass: it holds the spans it stands in.
-            let goal = route.goal;
-            pending.push(Pending {
-                unit,
-                route,
-                goal,
-                need: None,
-                planned: false,
-                refined: false,
-            });
-            continue;
-        };
-        let Some((grid, coarse)) = nav.group_layer(unit.class) else {
-            continue;
-        };
-        let need = if let Some(reason) = group_reason(grid, coarse, unit.route.as_ref(), goal) {
-            route.goal = goal;
-            Some(Need::Plan(reason))
-        } else if route.goal != goal
-            && matches!(
-                route.status,
-                GroupRouteStatus::Following
-                    | GroupRouteStatus::Queued
-                    | GroupRouteStatus::AtBlocker
-                    | GroupRouteStatus::Arrived
-            )
-        {
-            // The goal moved inside its region: follow it without a coarse plan. A window short of
-            // the goal still advances when due, or a goal moving every tick would freeze it.
-            if !route.final_window {
-                route.goal = goal;
-                next_window_due(grid, &coarse.graph, &route).then_some(Need::NextWindow)
-            } else if route.waypoints.len() >= 2
-                && walkable_line(grid, route.waypoints[route.waypoints.len() - 2], goal)
-                && leg_spans_recorded(
-                    grid,
-                    coarse,
-                    &route,
-                    route.waypoints[route.waypoints.len() - 2],
-                    goal,
-                )
-            {
-                route.goal = goal;
-                if let Some(last) = route.waypoints.last_mut() {
-                    *last = goal;
-                }
-                rederive_goal_cut_exits(grid, coarse, &mut route);
-                reopen(&mut route);
-                None
-            } else {
-                Some(Need::FollowGoal)
-            }
-        } else if next_window_due(grid, &coarse.graph, &route) {
-            Some(Need::NextWindow)
-        } else {
-            None
-        };
-        if need.is_some() {
-            route.planning_since.get_or_insert(now);
-        } else {
-            route.planning_since = None;
-        }
-        pending.push(Pending {
-            unit,
-            route,
-            goal,
-            need,
-            planned: false,
-            refined: false,
-        });
-    }
-
-    // Serve the waiters oldest first while the budget lasts.
-    let mut order: Vec<usize> = (0..pending.len())
-        .filter(|&i| pending[i].need.is_some())
-        .collect();
-    order.sort_unstable_by_key(|&i| (pending[i].route.planning_since, pending[i].unit.unit));
-    for i in order {
-        let p = &mut pending[i];
-        let Some(need) = p.need else {
-            continue;
-        };
-        if budget == 0 {
-            // A plan waits in `planning`; a window waits at the window's end.
-            if matches!(need, Need::Plan(_)) {
-                clear_for_planning(&mut p.route);
-            }
-            continue;
-        }
-        let Some((grid, coarse)) = nav.group_layer(p.unit.class) else {
-            continue;
-        };
-        budget -= 1;
-        p.route.planning_since = None;
-        let route = &mut p.route;
-        let snap = 2.0 * grid.params().cell_size;
-        let horizon = p.unit.group.queue_setback + keep_of(&p.unit);
-        match need {
-            Need::Plan(reason) => {
-                p.planned = true;
-                route.goal_lost = false;
-                let (from, jumped_to) = if reason == GroupReason::New {
-                    (route.anchor, None)
+            let now = ctx.game_frame.as_u64();
+            let ticks = |seconds: f32| {
+                if ctx.dt > 0.0 {
+                    (seconds / ctx.dt).round() as u64
                 } else {
-                    plan_start(grid, route)
+                    0
+                }
+            };
+            let mut budget = nav.config().max_group_plans_per_tick;
+            let config = nav.config().clone();
+            let mut walks = Vec::with_capacity(units.len());
+            let mut strands: Vec<(EntityId, [f32; 3], usize)> = Vec::new();
+            let mut lost: Vec<EntityId> = Vec::new();
+
+            // Decide what each unit wants from the plan budget, stamping a new waiter.
+            let mut pending: Vec<Pending> = Vec::with_capacity(units.len());
+            for unit in units {
+                let mut route = unit.route.clone().unwrap_or_else(|| NavGroupRoute {
+                    goal: unit.goal.unwrap_or(unit.pos),
+                    anchor: unit.pos,
+                    heading_deg: unit.heading,
+                    ..NavGroupRoute::default()
+                });
+                if !unit.members_at.is_empty()
+                    && let Some((grid, coarse)) = nav.group_layer(unit.class)
+                {
+                    release_cleared(grid, coarse, &mut route, &unit.members_at);
+                }
+                let Some(goal) = unit.goal else {
+                    // The goal entity is gone: stand until the goal changes.
+                    if route.status != GroupRouteStatus::Unreachable {
+                        stand_unreachable(&mut route);
+                    }
+                    route.planning_since = None;
+                    route.goal_lost = true;
+                    lost.push(unit.unit);
+                    // It still enters the lock pass: it holds the spans it stands in.
+                    let goal = route.goal;
+                    pending.push(Pending {
+                        unit,
+                        route,
+                        goal,
+                        need: None,
+                        planned: false,
+                        refined: false,
+                    });
+                    continue;
                 };
-                let plan = plan_group(grid, coarse, from, p.goal, p.unit.need, horizon, &config);
-                route.portals = plan.portals;
-                match plan.window {
-                    Some(window) => {
-                        let snap_anchor = jumped_to.is_some()
-                            || reason == GroupReason::New
-                            || from != route.anchor
-                            || grid.node_at(route.anchor).is_none();
-                        apply_window(route, window, snap_anchor);
-                        // The trail past the point jumped back to runs over the closure.
-                        if let Some(k) = jumped_to {
-                            route.trail.truncate(k + 1);
+                let Some((grid, coarse)) = nav.group_layer(unit.class) else {
+                    continue;
+                };
+                let need =
+                    if let Some(reason) = group_reason(grid, coarse, unit.route.as_ref(), goal) {
+                        route.goal = goal;
+                        Some(Need::Plan(reason))
+                    } else if route.goal != goal
+                        && matches!(
+                            route.status,
+                            GroupRouteStatus::Following
+                                | GroupRouteStatus::Queued
+                                | GroupRouteStatus::AtBlocker
+                                | GroupRouteStatus::Arrived
+                        )
+                    {
+                        // The goal moved inside its region: follow it without a coarse plan. A window short of
+                        // the goal still advances when due, or a goal moving every tick would freeze it.
+                        if !route.final_window {
+                            route.goal = goal;
+                            next_window_due(grid, &coarse.graph, &route).then_some(Need::NextWindow)
+                        } else if route.waypoints.len() >= 2
+                            && walkable_line(grid, route.waypoints[route.waypoints.len() - 2], goal)
+                            && leg_spans_recorded(
+                                grid,
+                                coarse,
+                                &route,
+                                route.waypoints[route.waypoints.len() - 2],
+                                goal,
+                            )
+                        {
+                            route.goal = goal;
+                            if let Some(last) = route.waypoints.last_mut() {
+                                *last = goal;
+                            }
+                            rederive_goal_cut_exits(grid, coarse, &mut route);
+                            reopen(&mut route);
+                            None
+                        } else {
+                            Some(Need::FollowGoal)
+                        }
+                    } else if next_window_due(grid, &coarse.graph, &route) {
+                        Some(Need::NextWindow)
+                    } else {
+                        None
+                    };
+                if need.is_some() {
+                    route.planning_since.get_or_insert(now);
+                } else {
+                    route.planning_since = None;
+                }
+                pending.push(Pending {
+                    unit,
+                    route,
+                    goal,
+                    need,
+                    planned: false,
+                    refined: false,
+                });
+            }
+
+            // Serve the waiters oldest first while the budget lasts.
+            let mut order: Vec<usize> = (0..pending.len())
+                .filter(|&i| pending[i].need.is_some())
+                .collect();
+            order
+                .sort_unstable_by_key(|&i| (pending[i].route.planning_since, pending[i].unit.unit));
+            for i in order {
+                let p = &mut pending[i];
+                let Some(need) = p.need else {
+                    continue;
+                };
+                if budget == 0 {
+                    // A plan waits in `planning`; a window waits at the window's end.
+                    if matches!(need, Need::Plan(_)) {
+                        clear_for_planning(&mut p.route);
+                    }
+                    continue;
+                }
+                let Some((grid, coarse)) = nav.group_layer(p.unit.class) else {
+                    continue;
+                };
+                budget -= 1;
+                p.route.planning_since = None;
+                let route = &mut p.route;
+                let snap = 2.0 * grid.params().cell_size;
+                let horizon = p.unit.group.queue_setback + keep_of(&p.unit);
+                match need {
+                    Need::Plan(reason) => {
+                        p.planned = true;
+                        route.goal_lost = false;
+                        let (from, jumped_to) = if reason == GroupReason::New {
+                            (route.anchor, None)
+                        } else {
+                            plan_start(grid, route)
+                        };
+                        let plan =
+                            plan_group(grid, coarse, from, p.goal, p.unit.need, horizon, &config);
+                        route.portals = plan.portals;
+                        match plan.window {
+                            Some(window) => {
+                                let snap_anchor = jumped_to.is_some()
+                                    || reason == GroupReason::New
+                                    || from != route.anchor
+                                    || grid.node_at(route.anchor).is_none();
+                                apply_window(route, window, snap_anchor);
+                                // The trail past the point jumped back to runs over the closure.
+                                if let Some(k) = jumped_to {
+                                    route.trail.truncate(k + 1);
+                                }
+                            }
+                            None => {
+                                stand_unreachable(route);
+                                strands.push((p.unit.unit, p.goal, p.unit.class));
+                            }
                         }
                     }
-                    None => {
-                        stand_unreachable(route);
-                        strands.push((p.unit.unit, p.goal, p.unit.class));
+                    Need::FollowGoal => {
+                        p.refined = true;
+                        if let (Some(from), Some(to)) =
+                            (anchor_node(grid, route), nearest_node(grid, p.goal, snap))
+                        {
+                            let window =
+                                refine(grid, coarse, from, to, &[], p.unit.need, horizon, &config);
+                            // Without portals a window reaches the goal only inside its first sector; a
+                            // goal beyond it needs a coarse plan, not a window standing at the anchor.
+                            if window.status == PathStatus::Complete && window.final_window {
+                                route.goal = p.goal;
+                                apply_window(route, window, false);
+                            } else {
+                                clear_for_planning(route);
+                            }
+                        }
+                    }
+                    Need::NextWindow => {
+                        p.refined = true;
+                        let ids = portal_ids(grid, &coarse.graph, route).unwrap_or_default();
+                        if let (Some(from), Some(to)) = (
+                            anchor_node(grid, route),
+                            nearest_node(grid, route.goal, snap),
+                        ) {
+                            let window =
+                                refine(grid, coarse, from, to, &ids, p.unit.need, horizon, &config);
+                            if window.status == PathStatus::Complete {
+                                let consumed = window.consumed.min(route.portals.len());
+                                route.portals.drain(..consumed);
+                                apply_window(route, window, false);
+                            } else {
+                                // The stored coarse route no longer fits the grid inside the window: plan
+                                // anew.
+                                clear_for_planning(route);
+                            }
+                        }
                     }
                 }
             }
-            Need::FollowGoal => {
-                p.refined = true;
-                if let (Some(from), Some(to)) =
-                    (anchor_node(grid, route), nearest_node(grid, p.goal, snap))
-                {
-                    let window = refine(grid, coarse, from, to, &[], p.unit.need, horizon, &config);
-                    // Without portals a window reaches the goal only inside its first sector; a
-                    // goal beyond it needs a coarse plan, not a window standing at the anchor.
-                    if window.status == PathStatus::Complete && window.final_window {
-                        route.goal = p.goal;
-                        apply_window(route, window, false);
-                    } else {
-                        clear_for_planning(route);
-                    }
-                }
-            }
-            Need::NextWindow => {
-                p.refined = true;
-                let ids = portal_ids(grid, &coarse.graph, route).unwrap_or_default();
-                if let (Some(from), Some(to)) = (
-                    anchor_node(grid, route),
-                    nearest_node(grid, route.goal, snap),
-                ) {
-                    let window =
-                        refine(grid, coarse, from, to, &ids, p.unit.need, horizon, &config);
-                    if window.status == PathStatus::Complete {
-                        let consumed = window.consumed.min(route.portals.len());
-                        route.portals.drain(..consumed);
-                        apply_window(route, window, false);
-                    } else {
-                        // The stored coarse route no longer fits the grid inside the window: plan
-                        // anew.
-                        clear_for_planning(route);
-                    }
-                }
-            }
-        }
-    }
-    strands.sort_unstable_by_key(|&(unit, _, _)| unit);
-    let holds = chokepoint_locks(&mut pending, now);
+            strands.sort_unstable_by_key(|&(unit, _, _)| unit);
+            let holds = chokepoint_locks(&mut pending, now);
 
-    for (p, hold) in pending.into_iter().zip(holds) {
-        let stops = match nav.group_layer(p.unit.class) {
-            Some((grid, _)) => p
-                .route
-                .blockers
-                .iter()
-                .map(|&i| {
-                    let node = grid.node_at(*p.route.waypoints.get(i as usize + 1)?)?;
-                    grid.stop_tag(node)
-                })
-                .collect::<Vec<_>>(),
-            // Only a lost goal reaches here without a layer: it has no blockers.
-            None => Vec::new(),
-        };
-        if p.planned {
-            nav.count_group_plan();
-        }
-        if p.refined {
-            nav.count_group_window();
-        }
-        let stops = stops
-            .into_iter()
-            .map(|tag| nav.blocker_entity(p.unit.class, tag?))
-            .collect();
-        let goal_span = nav
-            .group_layer(p.unit.class)
-            .and_then(|(grid, coarse)| goal_span(grid, coarse, &p.route));
-        let mut walk = walk_of(&p.unit, p.route, stops, now, ticks, ctx.game_dt);
-        walk.hold = hold;
-        walk.goal_span = goal_span;
-        walks.push(walk);
-    }
-    walks.sort_unstable_by_key(|w| w.unit);
-    // Back before the parallel walk, so a panic in it cannot drop the resource.
-    world.insert_resource(nav);
+            for (p, hold) in pending.into_iter().zip(holds) {
+                let stops = match nav.group_layer(p.unit.class) {
+                    Some((grid, _)) => p
+                        .route
+                        .blockers
+                        .iter()
+                        .map(|&i| {
+                            let node = grid.node_at(*p.route.waypoints.get(i as usize + 1)?)?;
+                            grid.stop_tag(node)
+                        })
+                        .collect::<Vec<_>>(),
+                    // Only a lost goal reaches here without a layer: it has no blockers.
+                    None => Vec::new(),
+                };
+                if p.planned {
+                    nav.count_group_plan();
+                }
+                if p.refined {
+                    nav.count_group_window();
+                }
+                let stops = stops
+                    .into_iter()
+                    .map(|tag| nav.blocker_entity(p.unit.class, tag?))
+                    .collect();
+                let goal_span = nav
+                    .group_layer(p.unit.class)
+                    .and_then(|(grid, coarse)| goal_span(grid, coarse, &p.route));
+                let mut walk = walk_of(&p.unit, p.route, stops, now, ticks, ctx.game_dt);
+                walk.hold = hold;
+                walk.goal_span = goal_span;
+                walks.push(walk);
+            }
+            walks.sort_unstable_by_key(|w| w.unit);
+            fail_point("nav_group_step");
+            (walks, strands, lost)
+        }))
+    });
+    let Some((walks, strands, lost)) = planned else {
+        return;
+    };
 
     let nav = world.resource::<Nav>();
     let walked: Vec<NavGroupRoute> = par::par_map_chunks(&walks, GROUP_CHUNK, |_, chunk| {

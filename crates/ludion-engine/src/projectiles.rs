@@ -12,6 +12,7 @@
 //! after the game's), and its events are valid until the next [`projectiles_step`]. Projectiles stay
 //! out of the target index: only entities carrying a `SpatialVolume` can be hit by a piercing shot.
 
+use crate::unwind::fail_point;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::TickRate;
@@ -233,8 +234,8 @@ pub fn spawn_projectile(world: &mut World, desc: ProjectileDesc) -> Option<Proje
 /// physics colliders and the `spatial3d` index, then each hit's response.
 ///
 /// The crate's step allocates nothing at one thread; this system takes the [`Projectiles`] resource
-/// out of the world and puts it back each tick, which re-boxes it (the ECS has no scoped take, and
-/// the step needs the physics world and index while it mutates the pool).
+/// out of the world with [`World::resource_scope`] each tick, which re-boxes it when it goes back
+/// (the step needs the physics world and index while it mutates the pool).
 ///
 /// **Schedule it after `spatial3d_rebuild`.** It reads the physics state of the last completed step
 /// (the physics systems run after the game's), and the events it leaves in
@@ -253,11 +254,20 @@ pub fn spawn_projectile(world: &mut World, desc: ProjectileDesc) -> Option<Proje
 ///     .unwrap();
 /// # let _ = engine;
 /// ```
+///
+/// A panic inside leaves the pool in the world: the shots are kept, and that step, with its hits
+/// and expiries, comes one tick late.
 pub fn projectiles_step(world: &mut World, ctx: &SystemCtx) {
-    let Some(mut res) = world.remove_resource::<Projectiles>() else {
-        return;
-    };
+    world.resource_scope(|world, res: &mut Option<Projectiles>| {
+        if let Some(res) = res {
+            step_pool(world, ctx, res);
+        }
+    });
+}
+
+fn step_pool(world: &mut World, ctx: &SystemCtx, res: &mut Projectiles) {
     res.stepped = true;
+    fail_point("projectiles_step");
     let Projectiles {
         config,
         pool,
@@ -266,7 +276,7 @@ pub fn projectiles_step(world: &mut World, ctx: &SystemCtx) {
         fallback_physics,
         fallback_index,
         ..
-    } = &mut res;
+    } = res;
     if world.resource::<PhysicsWorld>().is_none() && fallback_physics.is_none() {
         *fallback_physics = Some(PhysicsWorld::new(TickRate::DEFAULT));
     }
@@ -297,12 +307,9 @@ pub fn projectiles_step(world: &mut World, ctx: &SystemCtx) {
             )
             .with_path("/ignore_layers")
             .with_help("name layers declared in the scene's `physics.layers`");
-            world.insert_resource(res);
             report_full(world, "ignore_layers", diagnostic);
-            return;
         }
     }
-    world.insert_resource(res);
 }
 
 /// Reports a live pool whose `projectiles_step` never ran, once (`L4030`). A bare host's empty
