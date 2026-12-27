@@ -283,7 +283,8 @@
 //! - **Quitting** — [`Shutdown`]: the resource a system sets with `request()` to end the process, the
 //!   [`SceneSwitch`] mold one frame shorter. The engine honors it at the frame boundary through the
 //!   same path the wire `engine.shutdown` takes, so a title screen's back binding closes a `--window`
-//!   session exactly as the window button does.
+//!   session exactly as the window button does. [`closing()`](Shutdown::closing) is true in the last
+//!   tick of a session a person or a lost device ends: save there.
 //! - **Probe refreeze** — [`ProbeRefreeze`]: the resource a system sets with `request()` on the tick
 //!   it swaps a room, so probes spawned at runtime capture the world that holds them from the next tick.
 //!   `EngineBuilder::probe_bake_worlds` bakes those rooms; `Engine::probe_coverage` returns a

@@ -40,6 +40,7 @@
 #[derive(Default, Debug)]
 pub struct Shutdown {
     requested: bool,
+    closing: bool,
 }
 
 impl Shutdown {
@@ -56,6 +57,41 @@ impl Shutdown {
     /// [`Engine::shutdown_requested`](crate::Engine::shutdown_requested) for the state after that).
     pub fn is_pending(&self) -> bool {
         self.requested
+    }
+
+    /// Whether this is the last tick: the session is being closed by a person or a lost device.
+    /// Save now.
+    ///
+    /// True only in that tick, and [`is_pending`](Shutdown::is_pending) is true in it too. A scene
+    /// switch, a checkpoint load and a resume asked for in it are dropped.
+    ///
+    /// Guard a [`suspend`](crate::RunSave::suspend) with "a run is being played": from a title
+    /// screen it replaces the player's suspended run. The engine keeps a run this session never
+    /// resumed as a `.bak` beside the save, which the game does not offer.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::{RunSave, Shutdown};
+    ///
+    /// fn save_on_close(world: &mut ludion_ecs::World, _ctx: &ludion_ecs::SystemCtx) {
+    ///     let closing = world.resource::<Shutdown>().is_some_and(Shutdown::closing);
+    ///     let playing = true; // the game's own "a run is being played"
+    ///     if closing
+    ///         && playing
+    ///         && let Some(run) = world.resource_mut::<RunSave>()
+    ///     {
+    ///         run.suspend();
+    ///     }
+    /// }
+    /// ```
+    pub fn closing(&self) -> bool {
+        self.closing
+    }
+
+    /// Starts the last tick, with the quit already asked for.
+    pub(crate) fn begin_closing(&mut self) {
+        self.closing = true;
+        self.requested = true;
     }
 
     /// Takes the pending request, leaving none (the engine's drain path).

@@ -348,6 +348,8 @@ pub(crate) struct RunSaveState {
     /// The file read at boot, until something looks at it again: the first write or discard over
     /// it checks that it could still load, and backs it up if not.
     pub(crate) unchecked: bool,
+    /// The file is a run an earlier session left, which this one neither resumed nor wrote.
+    pub(crate) earlier: bool,
     /// The content hash of the `suspend.json` bytes this session last read as good or wrote: a
     /// file holding anything else is backed up before it is replaced or deleted.
     pub(crate) known: Option<u64>,
@@ -993,6 +995,7 @@ mod tests {
             },
             unsaved_backup: None,
             unchecked: false,
+            earlier: false,
             known: None,
         };
         assert_eq!(RunSave::mirror(&state, false).last_migration().len(), 1);

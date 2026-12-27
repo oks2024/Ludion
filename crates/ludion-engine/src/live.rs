@@ -49,12 +49,12 @@
 //! ```
 
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use ludion_core::codes::code;
 use ludion_core::console;
 use ludion_core::diagnostics::Diagnostic;
@@ -186,36 +186,161 @@ impl StampedCommand {
     }
 }
 
+/// Why a stop was asked for. A person or a lost device gives the game one last tick
+/// ([`Engine::closing_tick`](crate::Engine::closing_tick)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// The person at the machine ended the session.
+    Person,
+    /// The GPU or the window surface is gone.
+    LostDevice,
+    /// Anything else: a transport's teardown, a test.
+    Other,
+}
+
+impl StopReason {
+    fn code(self) -> u32 {
+        match self {
+            StopReason::Person => 1,
+            StopReason::LostDevice => 2,
+            StopReason::Other => 3,
+        }
+    }
+
+    fn decode(code: u32) -> Option<StopReason> {
+        match code {
+            1 => Some(StopReason::Person),
+            2 => Some(StopReason::LostDevice),
+            3 => Some(StopReason::Other),
+            _ => None,
+        }
+    }
+}
+
+/// What became of the sim loop a stop was sent to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StopOutcome {
+    /// The loop ran its ending, last tick included; the value is what [`run_live`] returns.
+    Finished(Result<(), Diagnostic>),
+    /// The loop is gone without a result: it panicked, or never ran.
+    Ended,
+    /// No result yet.
+    Running,
+}
+
+/// What the two halves of a stop share.
+struct HostStop {
+    activity: AtomicU32,
+    /// A [`StopReason::code`], 0 while there is none. The first one stays.
+    reason: AtomicU32,
+    result: OnceLock<Result<(), Diagnostic>>,
+}
+
+impl HostStop {
+    fn give_reason(&self, reason: StopReason) {
+        let _ = self
+            .reason
+            .compare_exchange(0, reason.code(), Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
 /// Signals the [`run_live`] loop to stop. Cloneable and safe to drop; either dropping every clone
 /// or calling [`ShutdownSignal::signal`] stops the loop.
 #[derive(Clone)]
-pub struct ShutdownSignal(Sender<()>, Arc<AtomicU32>);
+pub struct ShutdownSignal {
+    stop: Sender<()>,
+    /// Carries no message: it disconnects when the loop publishes its result or is gone.
+    done: Receiver<()>,
+    state: Arc<HostStop>,
+}
 
 impl ShutdownSignal {
     /// Tells the sim loop to finish its current drain-and-tick pass and return.
     pub fn signal(&self) {
+        self.stop(StopReason::Other);
+    }
+
+    /// Like [`signal`](ShutdownSignal::signal), saying why. The first reason given stays.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::live::{StopReason, shutdown_channel};
+    ///
+    /// let (stop, _receiver) = shutdown_channel();
+    /// stop.stop(StopReason::Person);
+    /// stop.signal();
+    /// assert_eq!(stop.reason(), Some(StopReason::Person));
+    /// ```
+    pub fn stop(&self, reason: StopReason) {
+        // The reason first: the loop reads it once it has seen the signal.
+        self.state.give_reason(reason);
         // A capacity-1 channel; the loop only ever needs to observe one signal.
-        let _ = self.0.try_send(());
+        let _ = self.stop.try_send(());
+    }
+
+    /// The reason in force, `None` before any stop.
+    pub fn reason(&self) -> Option<StopReason> {
+        StopReason::decode(self.state.reason.load(Ordering::SeqCst))
+    }
+
+    /// Waits at most `limit` for the loop's ending. The result is there before the engine drops.
+    ///
+    /// # Example
+    /// ```
+    /// use std::time::Duration;
+    /// use ludion_engine::live::{StopOutcome, shutdown_channel};
+    ///
+    /// let (stop, receiver) = shutdown_channel();
+    /// assert_eq!(stop.wait_outcome(Duration::ZERO), StopOutcome::Running);
+    /// drop(receiver);
+    /// assert_eq!(stop.wait_outcome(Duration::ZERO), StopOutcome::Ended);
+    /// ```
+    pub fn wait_outcome(&self, limit: Duration) -> StopOutcome {
+        match self.done.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => StopOutcome::Running,
+            _ => self
+                .state
+                .result
+                .get()
+                .cloned()
+                .map_or(StopOutcome::Ended, StopOutcome::Finished),
+        }
     }
 
     /// What the sim loop is doing right now — what a host that gave up waiting for it reports.
     pub fn activity(&self) -> Activity {
-        Activity::decode(self.1.load(Ordering::Relaxed))
+        Activity::decode(self.state.activity.load(Ordering::Relaxed))
     }
 }
 
 /// The receiving half of a [`ShutdownSignal`], handed to [`run_live`].
-pub struct ShutdownReceiver(Receiver<()>, Arc<AtomicU32>);
+pub struct ShutdownReceiver {
+    stop: Receiver<()>,
+    /// Dropped to wake every [`ShutdownSignal::wait_outcome`].
+    done: Option<Sender<()>>,
+    state: Arc<HostStop>,
+}
 
 impl ShutdownReceiver {
+    /// Gives `reason` if there is none, and returns the one in force.
+    fn settle(&self, reason: StopReason) -> StopReason {
+        self.state.give_reason(reason);
+        StopReason::decode(self.state.reason.load(Ordering::SeqCst)).unwrap_or(reason)
+    }
+
+    fn publish(&mut self, result: Result<(), Diagnostic>) {
+        let _ = self.state.result.set(result);
+        self.done = None;
+    }
+
     /// Whether a stop has been signalled. The signal stays for [`run_live`] to take.
     pub fn is_signalled(&self) -> bool {
-        !self.0.is_empty()
+        !self.stop.is_empty()
     }
 
     /// Reports a boot that ends without reaching [`run_live`] as winding down.
     pub fn set_stopping(&self) {
-        self.1.store(ACTIVITY_STOPPING, Ordering::Relaxed);
+        self.set_activity(ACTIVITY_STOPPING);
     }
 
     /// Reports the boot, not yet in [`run_live`], as running a mode from the host's arguments
@@ -226,17 +351,34 @@ impl ShutdownReceiver {
         } else {
             ACTIVITY_BOOTING
         };
-        self.1.store(activity, Ordering::Relaxed);
+        self.set_activity(activity);
+    }
+
+    fn set_activity(&self, activity: u32) {
+        self.state.activity.store(activity, Ordering::Relaxed);
     }
 }
 
 /// Creates a linked [`ShutdownSignal`] / [`ShutdownReceiver`] pair for a [`run_live`] loop.
 pub fn shutdown_channel() -> (ShutdownSignal, ShutdownReceiver) {
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    let activity = Arc::new(AtomicU32::new(ACTIVITY_BOOTING));
+    let (stop, stopped) = crossbeam_channel::bounded(1);
+    let (done, finished) = crossbeam_channel::bounded(0);
+    let state = Arc::new(HostStop {
+        activity: AtomicU32::new(ACTIVITY_BOOTING),
+        reason: AtomicU32::new(0),
+        result: OnceLock::new(),
+    });
     (
-        ShutdownSignal(tx, activity.clone()),
-        ShutdownReceiver(rx, activity),
+        ShutdownSignal {
+            stop,
+            done: finished,
+            state: state.clone(),
+        },
+        ShutdownReceiver {
+            stop: stopped,
+            done: Some(done),
+            state,
+        },
     )
 }
 
@@ -334,9 +476,13 @@ const PAUSED_POLL: Duration = Duration::from_millis(20);
 /// frame sender gives the intended latest-wins-at-source behavior; the event sender should be unbounded
 /// so a burst of events is never dropped at this seam.
 ///
-/// The loop returns when [`ShutdownSignal::signal`] fires (or its every clone is dropped), or when
-/// the intake channel disconnects (every producer gone). It then stops an armed recording, so the
-/// file is complete before the host reports a clean exit.
+/// The loop ends when a stop arrives (or every [`ShutdownSignal`] clone is dropped), when the intake
+/// channel disconnects (every producer gone), or on `engine.shutdown` or a game's own quit. It has
+/// one ending: an armed recording is stopped, so the file is complete; after a stop by
+/// [`StopReason::Person`] or [`StopReason::LostDevice`] the game gets
+/// [`closing_tick`](Engine::closing_tick), which no recording holds; the result is published for
+/// [`ShutdownSignal::wait_outcome`]; the engine drops. A game's own quit and `engine.shutdown` count
+/// as [`StopReason::Other`], even when a person closes a moment later.
 ///
 /// # Errors
 /// The armed recording's failure, either `L3042` (it died mid-session) or the error of its final
@@ -346,10 +492,10 @@ const PAUSED_POLL: Duration = Duration::from_millis(20);
 pub fn run_live(
     mut engine: Engine,
     intake: Receiver<StampedCommand>,
-    shutdown: ShutdownReceiver,
+    mut shutdown: ShutdownReceiver,
     egress: Option<EgressChannels>,
 ) -> Result<(), Diagnostic> {
-    shutdown.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
+    shutdown.set_activity(ACTIVITY_IDLE);
     engine.set_live_host();
     let mut egress_state = EgressState::new(engine.subscriptions().frames_opened());
     live_loop(&mut engine, intake, &shutdown, egress, &mut egress_state);
@@ -358,10 +504,18 @@ pub fn run_live(
     if let Some(fault) = engine.take_queued_render_fault() {
         print_render_failure(&mut engine, &mut egress_state, &fault);
     }
-    // The engine (wgpu, a recording's flush) drops after this store, so a stop that hangs there is
-    // reported as winding down rather than as "between steps".
-    shutdown.1.store(ACTIVITY_STOPPING, Ordering::Relaxed);
-    engine.stop_recording()
+    let reason = shutdown.settle(StopReason::Other);
+    // What follows (a recording's flush, wgpu) is reported as winding down, not "between steps".
+    shutdown.set_activity(ACTIVITY_STOPPING);
+    let recording = engine.stop_recording();
+    if reason != StopReason::Other {
+        shutdown.set_activity(ACTIVITY_TICK);
+        engine.closing_tick();
+        shutdown.set_activity(ACTIVITY_STOPPING);
+    }
+    shutdown.publish(recording.clone());
+    drop(engine);
+    recording
 }
 
 /// The most commands one boundary applies. A client pipelining faster than `reply` executes would
@@ -456,7 +610,7 @@ fn live_loop(
             &intake,
             &mut pending_capture,
             egress_state,
-            &shutdown.1,
+            &shutdown.state.activity,
             &mut pending_input,
             &mut consumed_motion,
         )
@@ -473,7 +627,7 @@ fn live_loop(
         //    `engine.shutdown` command drained just above. In the command case the reply (Ack) has
         //    already been sent on that command's one-shot channel in the drain, so returning now lets
         //    the host flush it and run the same graceful teardown Ctrl-C triggers.
-        match shutdown.0.try_recv() {
+        match shutdown.stop.try_recv() {
             Ok(()) | Err(TryRecvError::Disconnected) => return,
             Err(TryRecvError::Empty) => {}
         }
@@ -501,9 +655,9 @@ fn live_loop(
                     trace.record(now, next_tick);
                 }
                 let period = tick_period(engine);
-                shutdown.1.store(ACTIVITY_TICK, Ordering::Relaxed);
+                shutdown.set_activity(ACTIVITY_TICK);
                 engine.advance_live();
-                shutdown.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
+                shutdown.set_activity(ACTIVITY_IDLE);
                 // Schedule the next tick one period on. If we fell more than a whole period behind
                 // (a long drain, a scheduler hiccup), reset the baseline to *now* instead of firing
                 // a burst of catch-up ticks — a live view paces by the clock, it does not owe the
@@ -528,7 +682,7 @@ fn live_loop(
         //    channel, or with no matching subscribers), and present into an attached window even with
         //    no transport at all. Any performance window that closed this pass joins the event outbox
         //    first, so it rides the ordinary ordered event lane.
-        shutdown.1.store(ACTIVITY_EMIT, Ordering::Relaxed);
+        shutdown.set_activity(ACTIVITY_EMIT);
         if egress.is_some() {
             publish_perf_windows(engine);
         }
@@ -539,7 +693,7 @@ fn live_loop(
             emit_egress(engine, egress.as_ref(), egress_state, latest_tick);
         }
         discard_undeliverable_events(engine, egress.is_some());
-        shutdown.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
+        shutdown.set_activity(ACTIVITY_IDLE);
 
         // 5. Answer a `profile.capture` whose window has now closed (see `PendingCapture`).
         flush_pending_capture(engine, &mut pending_capture);
@@ -560,12 +714,12 @@ fn live_loop(
                     // Folded after this boundary's tick, so it belongs to the next one.
                     fold_motion(&mut consumed_motion, stamped.motion_total);
                     let dirty = stamped.command.may_change_frame();
-                    pending_capture = pending_capture.or(reply(engine, stamped, &shutdown.1));
+                    pending_capture = pending_capture.or(reply(engine, stamped, &shutdown.state.activity));
                     egress_state.frame_dirty |= dirty;
                 }
                 Err(_) => return, // disconnected
             },
-            recv(shutdown.0) -> _ => return,
+            recv(shutdown.stop) -> _ => return,
             default(timeout) => {}
         }
     }
@@ -1393,14 +1547,61 @@ mod tests {
     fn activity_round_trips_through_the_slot() {
         let (signal, rx) = shutdown_channel();
         assert_eq!(signal.activity(), Activity::Booting);
-        rx.1.store(ACTIVITY_IDLE, Ordering::Relaxed);
+        rx.state.activity.store(ACTIVITY_IDLE, Ordering::Relaxed);
         assert_eq!(signal.activity(), Activity::Idle);
-        rx.1.store(Activity::command_code("sim.step"), Ordering::Relaxed);
+        rx.state
+            .activity
+            .store(Activity::command_code("sim.step"), Ordering::Relaxed);
         assert_eq!(signal.activity(), Activity::Command("sim.step"));
-        rx.1.store(ACTIVITY_TICK, Ordering::Relaxed);
+        rx.state.activity.store(ACTIVITY_TICK, Ordering::Relaxed);
         assert_eq!(signal.activity(), Activity::Tick);
-        rx.1.store(ACTIVITY_STOPPING, Ordering::Relaxed);
+        rx.state
+            .activity
+            .store(ACTIVITY_STOPPING, Ordering::Relaxed);
         assert_eq!(signal.activity(), Activity::Stopping);
+    }
+
+    #[test]
+    fn the_first_reason_stays() {
+        let (signal, receiver) = shutdown_channel();
+        assert_eq!(signal.reason(), None);
+        signal.stop(StopReason::LostDevice);
+        signal.stop(StopReason::Person);
+        assert_eq!(signal.reason(), Some(StopReason::LostDevice));
+        assert_eq!(receiver.settle(StopReason::Other), StopReason::LostDevice);
+        let (_signal, receiver) = shutdown_channel();
+        assert_eq!(receiver.settle(StopReason::Other), StopReason::Other);
+    }
+
+    #[test]
+    fn every_waiter_gets_the_published_result() {
+        let (signal, mut receiver) = shutdown_channel();
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                let signal = signal.clone();
+                std::thread::spawn(move || signal.wait_outcome(Duration::from_secs(10)))
+            })
+            .collect();
+        receiver.publish(Ok(()));
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), StopOutcome::Finished(Ok(())));
+        }
+        drop(receiver);
+        assert_eq!(
+            signal.wait_outcome(Duration::ZERO),
+            StopOutcome::Finished(Ok(()))
+        );
+    }
+
+    #[test]
+    fn a_loop_gone_without_a_result_has_ended_and_a_silent_one_runs() {
+        let (signal, receiver) = shutdown_channel();
+        assert_eq!(
+            signal.wait_outcome(Duration::from_millis(10)),
+            StopOutcome::Running
+        );
+        drop(receiver);
+        assert_eq!(signal.wait_outcome(Duration::ZERO), StopOutcome::Ended);
     }
 
     #[test]
@@ -1438,7 +1639,7 @@ mod tests {
             &intake,
             &mut pending,
             &mut egress_state,
-            &receiver.1,
+            &receiver.state.activity,
             &mut None,
             &mut None,
         );
@@ -1454,7 +1655,7 @@ mod tests {
             &intake,
             &mut pending,
             &mut egress_state,
-            &receiver.1,
+            &receiver.state.activity,
             &mut None,
             &mut None,
         );
@@ -1468,7 +1669,7 @@ mod tests {
                 &intake,
                 &mut pending,
                 &mut egress_state,
-                &receiver.1,
+                &receiver.state.activity,
                 &mut None,
                 &mut None
             ),
@@ -1501,7 +1702,7 @@ mod tests {
             &intake,
             &mut pending,
             &mut egress_state,
-            &receiver.1,
+            &receiver.state.activity,
             &mut pending_input,
             &mut None,
         );
@@ -1531,7 +1732,7 @@ mod tests {
                 &intake,
                 &mut pending,
                 &mut egress_state,
-                &receiver.1,
+                &receiver.state.activity,
                 &mut None,
                 consumed,
             );

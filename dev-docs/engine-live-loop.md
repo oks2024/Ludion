@@ -34,6 +34,12 @@ pair, pushes the command into the intake channel, and blocks on the returned one
 3. **emit** — only when a transport supplied an `egress` sender.
 4. **park** on `select!` until the next command, shutdown, or tick deadline. Never a busy-spin.
 
+**One ending.** However the loop stops, `run_live` settles the `StopReason` (the first given
+stays), stops the recording, gives `Person` and `LostDevice` one `Engine::closing_tick` (after the
+recording, so no replay holds it), publishes the recording's result to
+`ShutdownSignal::wait_outcome`, and drops the engine. A game's own quit and `engine.shutdown` are
+`Other`.
+
 **Rendering for `frames` subscribers is a pure read of the world**, so an attached viewer cannot
 perturb determinism — the property `ludion-server`'s `tests/phase4.rs` replay criterion actually
 proves. It happens only when the world may have changed; the dirty-flag and latest-wins staging

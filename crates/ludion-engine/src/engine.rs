@@ -638,6 +638,9 @@ pub struct Engine {
     /// Set for good by [`run_live`](crate::live::run_live): the one host whose system panics the
     /// engine prints.
     live_host: bool,
+    /// A live tick ran since the live loop took the engine: what
+    /// [`closing_tick`](Engine::closing_tick) asks before adding one.
+    ticked: bool,
     /// An optional one-directional sender to the playback sink, wired by a host
     /// ([`set_audio_sender`](Engine::set_audio_sender)). Each drained message is forwarded here for
     /// playback; `None` for a headless/test engine, which still fills the [`audio_log`](Engine::audio_log).
@@ -1180,6 +1183,7 @@ impl Engine {
             render_fault_notify: None,
             queued_render_fault: None,
             live_host: false,
+            ticked: false,
             audio_sender: None,
             audible_emitters: StableMap::new(),
             audio_zones: ZoneState::default(),
@@ -2270,6 +2274,47 @@ impl Engine {
         ran
     }
 
+    /// Runs the game once more so it can save: the tick in which
+    /// [`Shutdown::closing`](crate::Shutdown::closing) is true. [`run_live`](crate::live::run_live)
+    /// takes it after a stop by a person or a lost device; a game tests its closing code with it.
+    /// Nothing is sent to the host's audio, rumble, cursor or window. A paused game steps once.
+    ///
+    /// Returns false, and runs nothing, before the first tick, under a playback, after a system
+    /// panic (until a load or restore), and on a second call. The engine is finished afterwards:
+    /// drop it.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::{Engine, Shutdown};
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
+    /// engine.advance_live();
+    /// assert!(engine.closing_tick());
+    /// assert!(engine.world().resource::<Shutdown>().unwrap().closing());
+    /// assert!(!engine.closing_tick());
+    /// ```
+    pub fn closing_tick(&mut self) -> bool {
+        let closing = self
+            .world()
+            .resource::<crate::Shutdown>()
+            .is_some_and(crate::Shutdown::closing);
+        if self.session.world_unsound || self.is_playback() || !self.ticked || closing {
+            return false;
+        }
+        // The host is ending: nothing is sent to it.
+        self.audio_sender = None;
+        self.rumble_sender = None;
+        self.cursor_lock_sender = None;
+        self.window_mode_sender = None;
+        if let Some(shutdown) = self.driver.world_mut().resource_mut::<crate::Shutdown>() {
+            shutdown.begin_closing();
+        }
+        self.driver.step(1);
+        self.advance_live();
+        true
+    }
+
     /// Installs a read-only per-tick [`TickObserver`], replacing any previous one. The observer is
     /// host state: not in the world, not hashed, not snapshotted — a restore or scene load leaves it
     /// in place.
@@ -2357,6 +2402,7 @@ impl Engine {
     /// The frame-boundary work a *live* tick performs once the driver has advanced: the shared
     /// drains, then batching the tick into an active recording.
     fn finish_live_tick(&mut self, frame: FrameIndex, was_running: bool) {
+        self.ticked = true;
         if self.drain_frame_boundary(frame) {
             // The panicking tick counts (the frame advanced), so a replay must run it: batch it, but
             // write no keyframe of the half-written world. The batch is flushed here with the
@@ -2561,6 +2607,7 @@ impl Engine {
     /// drives ticks takes the panic instead ([`take_system_panic`](Engine::take_system_panic)).
     pub(crate) fn set_live_host(&mut self) {
         self.live_host = true;
+        self.ticked = false;
     }
 
     /// Takes the reported list and the latch out of the session, for a restore that rewinds the
@@ -3745,12 +3792,16 @@ impl Engine {
         let Some(state) = self.run_save.as_ref() else {
             return;
         };
+        let closing = self
+            .world()
+            .resource::<crate::Shutdown>()
+            .is_some_and(crate::Shutdown::closing);
         let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() else {
             return;
         };
         let discard = std::mem::take(&mut resource.discard);
         let suspend = std::mem::take(&mut resource.suspend);
-        let resume = std::mem::take(&mut resource.resume);
+        let resume = std::mem::take(&mut resource.resume) && !closing;
         let replayed = playback.then(|| resource.pending().cloned());
         if !discard && !suspend && !resume {
             return;
@@ -3888,6 +3939,15 @@ impl Engine {
         let before = (*mark, *known);
         let mut wanted = crate::run_save::backup_due(path, *mark, *known);
         wanted = wanted.or_else(|| self.backup_after_panic(path));
+        // A last tick may suspend from a title: the run an earlier session left is copied first.
+        let closing = self
+            .world()
+            .resource::<crate::Shutdown>()
+            .is_some_and(crate::Shutdown::closing);
+        if wanted.is_none() && closing && self.run_save.as_ref().is_some_and(|state| state.earlier)
+        {
+            wanted = Some(BackupMode::Copy);
+        }
         let backup = match settle_backup(path, &mut wanted, BackupAt::Write) {
             Ok(backup) => backup,
             Err(error) => {
@@ -3915,6 +3975,9 @@ impl Engine {
             Ok(()) => {
                 *pending = Some(info);
                 *known = Some(hash);
+                if let Some(state) = self.run_save.as_mut() {
+                    state.earlier = false;
+                }
                 self.wrote_after_panic(path);
                 return true;
             }
@@ -4197,6 +4260,7 @@ impl Engine {
         if let Some(state) = self.run_save.as_mut() {
             state.unsaved_backup = None;
             state.unchecked = false;
+            state.earlier = false;
         }
         let (run_state, speed) = host_state;
         match run_state {
@@ -4595,6 +4659,7 @@ impl Engine {
             unsaved_backup,
             known,
             unchecked,
+            earlier: unchecked,
         });
         self.install_run_save();
     }
