@@ -22,7 +22,7 @@ pub(crate) fn library(root: PathBuf) -> ColliderMeshes {
 
 /// Reads and validates the mesh at `rel`. A document with several faults returns the first as the
 /// diagnostic, the rest attached as its `related`.
-fn load(root: AssetRoot<'_>, rel: &str) -> Result<TriangleMesh, Diagnostic> {
+pub(crate) fn load(root: AssetRoot<'_>, rel: &str) -> Result<TriangleMesh, Diagnostic> {
     let (document, hash) = crate::mesh_asset::with_mesh_source(root, rel, ludion_scene::check_mesh)
         .map_err(|diagnostics| {
             let mut faults = diagnostics.into_iter();

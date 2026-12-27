@@ -208,7 +208,7 @@ pub enum RefusalKind {
     NoHost,
     /// A replay recording is open.
     Recording,
-    /// Files the saved world needs are not there; the save is kept.
+    /// Files the saved world needs are not there or do not read; the save is kept.
     MissingFiles,
     /// Any other refusal, such as an unknown slot or full slots.
     #[default]
@@ -274,6 +274,8 @@ enum Filed {
         reason: String,
         loses: bool,
     },
+    /// A load from disk failed on content that does not read: the file is sound and kept.
+    Unusable(String),
 }
 
 /// What a world rebuild does to the checkpoint store.
@@ -1747,7 +1749,7 @@ impl Engine {
         let read = read_slot(self.save_root(), target, &stamp, drift, &mut wait);
         self.keep_lock_wait(wait);
         let lost = match read {
-            Ok(Some(found)) => self.missing_from(&found).is_some(),
+            Ok(Some(found)) => self.unusable_content(&found).is_some(),
             Ok(None) => false,
             Err(_) => true,
         };
@@ -2355,7 +2357,7 @@ impl Engine {
             self.report_checkpoint(key, diagnostic.clone());
             return Err(diagnostic);
         };
-        self.restore_slot(name, &slot, frame, DriftPolicy::Refuse)
+        self.restore_slot(name, &slot, frame, DriftPolicy::Refuse, false)
             .map_err(|(diagnostic, _)| diagnostic)?;
         if let Some(state) = self.checkpoints.as_mut() {
             state.last_migration = Migration::default();
@@ -2375,6 +2377,7 @@ impl Engine {
         slot: &Slot,
         frame: FrameIndex,
         policy: DriftPolicy,
+        from_disk: bool,
     ) -> Result<Migration, (Diagnostic, bool)> {
         let key = format!("{name}@{}", frame.as_u64());
         let switch_pending = self
@@ -2391,6 +2394,12 @@ impl Engine {
         let (report, kept) = match crate::snapshot::restore_checkpoint(self, slot, policy) {
             Ok(report) => report,
             Err(error) => {
+                // The restore read the documents: a broken one is what failed it, and the load
+                // says that in place of the `L4204`.
+                if from_disk && let Some(reason) = self.broken_documents() {
+                    self.refuse_restore(name, RefusalKind::MissingFiles, reason);
+                    return Err((error, false));
+                }
                 let diagnostic = Diagnostic::new(
                     code::CHECKPOINT_RESTORE_FAILED,
                     format!(
@@ -2493,7 +2502,7 @@ impl Engine {
                 return false;
             }
         };
-        let missing = self.missing_from(&found);
+        let unusable = self.unusable_content(&found);
         let DiskSlot {
             slot,
             migrates,
@@ -2503,7 +2512,7 @@ impl Engine {
         let name = slot.info.name.clone();
         let info = slot.info.clone();
         let offered = slot.info.clone();
-        if let Some(reason) = missing {
+        if let Some(reason) = unusable {
             if let Some(state) = self.checkpoints.as_mut() {
                 state.disk = Some(offered);
             }
@@ -2526,6 +2535,13 @@ impl Engine {
                 true
             }
             Filed::Full => false,
+            Filed::Unusable(reason) => {
+                if let Some(state) = self.checkpoints.as_mut() {
+                    state.disk = Some(offered);
+                }
+                self.refuse_disk(RefusalKind::MissingFiles, reason, DiskBackup::Lossy);
+                false
+            }
             // Otherwise a file that reads but no longer restores is damaged, unlike an in-memory
             // slot.
             Filed::Failed { reason, loses } => {
@@ -2551,6 +2567,14 @@ impl Engine {
             }
             SlotBody::Structured(_) => None,
         }
+    }
+
+    /// Why a load cannot take a disk file's world, for what the game's files are now.
+    fn unusable_content(&self, found: &DiskSlot) -> Option<String> {
+        self.missing_from(found).or_else(|| match &found.slot.body {
+            SlotBody::Document(document) => self.broken_ground(document),
+            SlotBody::Structured(_) => None,
+        })
     }
 
     /// Loads a named file: [`load_disk_slot`](Engine::load_disk_slot)'s order and refusals, except
@@ -2592,7 +2616,7 @@ impl Engine {
                 return false;
             }
         };
-        if let Some(reason) = self.missing_from(&found) {
+        if let Some(reason) = self.unusable_content(&found) {
             // A file that arrived after the boot has no row to keep its header.
             self.set_file_row(CheckpointFileInfo {
                 name: file.clone(),
@@ -2604,12 +2628,9 @@ impl Engine {
         }
         let (policy, failed_kind) = load_rules(found.migrates);
         let outcome = if found.live {
-            match self.restore_slot(file.clone(), &found.slot, frame, policy) {
+            match self.restore_slot(file.clone(), &found.slot, frame, policy, true) {
                 Ok(migration) => Filed::Restored(migration),
-                Err((_, loses)) => Filed::Failed {
-                    reason: self.restore_refusal_reason(),
-                    loses,
-                },
+                Err((_, loses)) => self.failed_restore(loses),
             }
         } else {
             self.file_and_restore(&file, &target.label(), found.slot, frame, policy)
@@ -2632,6 +2653,15 @@ impl Engine {
                 true
             }
             Filed::Full => false,
+            Filed::Unusable(reason) => {
+                self.set_file_row(CheckpointFileInfo {
+                    name: file.clone(),
+                    refusal: None,
+                    header: Some(found.header),
+                });
+                self.refuse_file(file, RefusalKind::MissingFiles, reason, DiskBackup::Lossy);
+                false
+            }
             Filed::Failed { reason, loses } => {
                 let backup = if loses {
                     // A file that arrived after the boot has no row to keep its header.
@@ -2680,7 +2710,7 @@ impl Engine {
             return Filed::Full;
         }
         let replaced = state.slots.insert(name.clone(), slot.clone());
-        let loses = match self.restore_slot(outcome_name.to_string(), &slot, frame, policy) {
+        let loses = match self.restore_slot(outcome_name.to_string(), &slot, frame, policy, true) {
             Ok(migration) => {
                 self.rewrite_migrated_slot(&name, &slot, &migration.entries);
                 return Filed::Restored(migration);
@@ -2694,9 +2724,25 @@ impl Engine {
                 None => state.slots.remove(&name),
             };
         }
-        Filed::Failed {
-            reason: self.restore_refusal_reason(),
-            loses,
+        self.failed_restore(loses)
+    }
+
+    /// What a load from disk makes of the restore that was just refused.
+    fn failed_restore(&self, loses: bool) -> Filed {
+        let outcome = self
+            .checkpoints
+            .as_ref()
+            .and_then(|s| s.last_restore.as_ref());
+        match outcome {
+            Some(RestoreOutcome::Refused {
+                kind: RefusalKind::MissingFiles,
+                reason,
+                ..
+            }) => Filed::Unusable(reason.clone()),
+            _ => Filed::Failed {
+                reason: self.restore_refusal_reason(),
+                loses,
+            },
         }
     }
 
@@ -2858,8 +2904,8 @@ impl Engine {
                     DiskTarget::File(_) => "load_file()",
                 };
                 format!(
-                    "put the named files back (reinstall or repair the game), then `{load}` \
-                     again; the file is kept"
+                    "put the named files back or repair them (reinstall or repair the game), \
+                     then `{load}` again; the file is kept"
                 )
             }
             (None, ..) if deferred => {

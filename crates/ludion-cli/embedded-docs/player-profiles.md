@@ -258,12 +258,17 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   name. It is refused (`MissingFiles`, the files named) without a mesh a collider needs, a terrain,
   a playing sequence or a path something is moving along right now, or a texture, model or other
   drawn file that was there at the suspend. A path a later key of the sequence names counts as
-  drawn. `missing_files` in the envelope lists the drawn files already absent; a save from an
-  older build has no list, so a missing drawn file does not refuse it. The run keeps its name and
-  stays on offer: put the files back and `resume()` again. A run nobody tried to load since the
-  boot is checked once, before the first `suspend()` or `discard()` over it, and backed up if it
-  would not load. Not checked: sounds, a mesh document's texture maps, fonts, and files only
-  objects remembered from another scene need.
+  drawn. `missing_files` in the envelope lists the drawn files already absent; a save from an older
+  build has no list, so a missing drawn file does not refuse it. The run keeps its name and stays on
+  offer: put the files back and `resume()` again. A run nobody tried to load since the boot is
+  checked once, before the first `suspend()` or `discard()` over it, and backed up if it would not
+  load. It is refused the same way, the file and its error named, when a registered document, or a
+  mesh or terrain the world stands on, does not read; a collider mesh already broken at the suspend
+  makes the run wait for its repair. A run nobody tried to load gets no backup for a broken
+  document. A load from disk reads each collider mesh the world stands on twice, so a large one
+  makes it longer: roughly 0.4 to 0.8 s more per 10 MB (release build, 16-core desktop); the check
+  before the first write over an unloaded run reads them once. Not checked: sounds, a mesh
+  document's texture maps, fonts, and files only objects remembered from another scene need.
 - **What happens to a refused file:** another engine version's, a garbled or a damaged one is
   renamed to `suspend.json.bak.<hash>`. Another game build's, a newer format or a file that cannot
   be read stays under its name. The boot reads it too: `L1401`, nothing moved, and

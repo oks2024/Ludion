@@ -7,10 +7,12 @@ use super::checkpoints::{
     fresh_dir, full_hash, game, newer_format, not_json, persisting, refused_kind, reported, script,
     snapshot_of, trace, unknown_newer_format,
 };
+use super::checkpoints::{BROKEN_CONTENT, floor_game};
 use super::player_profile::{
     age, backup_contents, block_backup, block_temps, keeps_one_replaced_file, temp_files,
     unblock_temps,
 };
+use super::run_save::write_needed;
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
 use ludion_ecs::{SystemCtx, World};
@@ -1420,5 +1422,40 @@ fn a_restart_after_a_disk_load_rebuilds_the_level_as_its_file_is_now() {
         engine.advance_live();
         assert!(engine.last_transition_error().is_none(), "{label}");
         assert_eq!(engine.world().entities().count(), 3, "{label}");
+    }
+}
+
+#[test]
+fn a_named_file_beside_broken_content_is_refused_and_kept_until_it_is_repaired() {
+    for (file, broken, says) in BROKEN_CONTENT {
+        let dir = fresh_dir(&format!("file-broken-{}", broken.len()));
+        let mut engine = floor_game(&dir);
+        ask(&mut engine, |c| c.persist_file("one", "one"));
+        let path = file_path(&dir, "one");
+        let old = std::fs::read(&path).unwrap();
+
+        std::fs::write(dir.join(file), broken).unwrap();
+        ask(&mut engine, |c| c.load_file("one"));
+        assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+        let Some(RestoreOutcome::Refused { reason, .. }) = checkpoints(&engine).last_restore()
+        else {
+            panic!("refused");
+        };
+        assert!(reason.contains(file) && reason.contains(says), "{reason}");
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+        assert_eq!(listing(&dir), ["one.json"]);
+        assert_eq!(row(&engine, "one").refusal, Some(RefusalKind::MissingFiles));
+
+        write_needed(&dir, file);
+        ask(&mut engine, |c| c.load_file("one"));
+        assert!(matches!(
+            checkpoints(&engine).last_restore(),
+            Some(RestoreOutcome::Restored { .. })
+        ));
+
+        std::fs::write(dir.join(file), broken).unwrap();
+        ask(&mut engine, |c| c.load_file("one"));
+        ask(&mut engine, |c| c.persist_file("one", "one"));
+        assert_eq!(backup_contents(&path), [old]);
     }
 }

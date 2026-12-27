@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Serialize, Deserialize, JsonSchema, Default, Clone, Debug, PartialEq)]
 struct Save {
@@ -335,7 +337,9 @@ fn a_suspend_does_not_move_the_world_hash() {
 
 use ludion_core::rng::DeterministicRng;
 use ludion_engine::ResumeOutcome;
-use ludion_protocol::command::{CheckpointNameParams, InputInjectParams, SceneLoadParams};
+use ludion_protocol::command::{
+    AssetReloadParams, CheckpointNameParams, InputInjectParams, SceneLoadParams,
+};
 use ludion_sim::{InputState, Key};
 use serde_json::json;
 
@@ -896,8 +900,10 @@ fn a_resume_in_the_tick_of_a_failed_suspend_is_refused() {
 
 // --- refused, unreadable and damaged files ----------------------------------------------------
 
-use super::checkpoints::{Edit, change_a_digit, change_text, change_the_digit_after};
-use super::player_profile::{backups_of, block_backup, block_temps, temp_files, unblock_temps};
+use super::checkpoints::{Edit, change_a_digit, change_text, change_the_digit_after, edit_file};
+use super::player_profile::{
+    backup_contents, backups_of, block_backup, block_temps, temp_files, unblock_temps,
+};
 use ludion_engine::RefusalKind;
 
 fn suspend_file(dir: &Path) -> PathBuf {
@@ -1029,16 +1035,16 @@ fn a_suspend_after_a_recording_refusal_backs_the_run_up() {
 
 // The files a saved world names.
 
-const FLOOR: &str = "meshes/floor.mesh.yaml";
+pub(super) const FLOOR: &str = "meshes/floor.mesh.yaml";
 pub(super) const HERO: &str = "art/hero.png";
-const INTRO: &str = "cuts/intro.yaml";
+pub(super) const INTRO: &str = "cuts/intro.yaml";
 
-const MESH_FLOOR: &str = "  - name: floor\n    components:\n      Transform: {}\n      Collider:\n        shape:\n          mesh:\n            path: meshes/floor.mesh.yaml\n        body: static\n";
+pub(super) const MESH_FLOOR: &str = "  - name: floor\n    components:\n      Transform: {}\n      Collider:\n        shape:\n          mesh:\n            path: meshes/floor.mesh.yaml\n        body: static\n";
 pub(super) const SPRITE: &str = "  - name: hero\n    components:\n      Transform: {}\n      Sprite:\n        texture: art/hero.png\n";
 const PLAYING: &str =
     "  - name: cut\n    components:\n      SequencePlayer:\n        sequence: cuts/intro.yaml\n";
 
-fn write_needed(dir: &Path, file: &str) {
+pub(super) fn write_needed(dir: &Path, file: &str) {
     if file == FLOOR {
         let floor = ludion_scene::MeshDocument {
             positions: vec![-5.0, 0.0, -5.0, 5.0, 0.0, -5.0, -5.0, 0.0, 5.0],
@@ -2393,4 +2399,236 @@ fn a_path_outside_the_project_in_a_checkpoint_file_is_never_read() {
     restart(&mut engine);
     assert_eq!(entities(&engine), 1);
     assert_eq!(unresolved(&engine), 0);
+}
+
+// Content that does not read: the save is whole, so it is kept for the repaired game.
+
+/// A text that is no mesh, and what its parser's message says.
+pub(super) const BROKEN_MESH: &str = "format: 1\nkind: mesh\npositions: nope\n";
+pub(super) const MESH_SAYS: &str = "positions";
+/// A text that is no sequence, and what its parser's message says.
+pub(super) const BROKEN_SEQUENCE: &str =
+    "format: 1\nkind: sequence\nlength_ticks: nope\ntracks: {}\n";
+pub(super) const SEQUENCE_SAYS: &str = "length_ticks";
+
+/// A sequence no save names.
+const UNNAMED: &str = "cuts/other.yaml";
+
+/// The resume is refused naming `file` and why, and the run keeps its name and bytes.
+fn refused_and_kept(engine: &mut Engine, dir: &Path, file: &str, says: &str) {
+    let before = std::fs::read(suspend_file(dir)).unwrap();
+    let reason = needing_refused(engine, RefusalKind::MissingFiles);
+    assert!(reason.contains(file) && reason.contains(says), "{reason}");
+    assert_eq!(std::fs::read(suspend_file(dir)).unwrap(), before);
+    assert_eq!(backups(dir), 0);
+    assert!(!dir.join("save/suspend.json.resuming").exists());
+    assert_eq!(
+        pending(engine).expect("still offered").refusal,
+        Some(RefusalKind::MissingFiles)
+    );
+}
+
+#[test]
+fn a_broken_collider_mesh_refuses_the_resume_until_it_is_repaired() {
+    let dir = suspended_needing("broken-mesh", MESH_FLOOR, &[FLOOR]);
+    write(&dir, FLOOR, BROKEN_MESH);
+    for _ in ["this start", "a new start"] {
+        refused_and_kept(&mut boot_needing(&dir), &dir, FLOOR, MESH_SAYS);
+    }
+    write_needed(&dir, FLOOR);
+    resumed(&mut boot_needing(&dir));
+}
+
+#[test]
+fn a_document_broken_while_the_game_runs_keeps_the_run_until_it_is_repaired() {
+    for (label, file) in [("named", INTRO), ("unnamed", UNNAMED)] {
+        let dir = suspended_needing(&format!("broken-{label}"), PLAYING, &[INTRO]);
+        let mut engine = boot_needing(&dir);
+        write(&dir, file, BROKEN_SEQUENCE);
+        refused_and_kept(&mut engine, &dir, file, SEQUENCE_SAYS);
+        write(
+            &dir,
+            file,
+            &std::fs::read_to_string(dir.join(INTRO)).unwrap(),
+        );
+        write_needed(&dir, INTRO);
+        resumed(&mut engine);
+    }
+}
+
+#[test]
+fn a_mesh_only_a_held_checkpoint_needs_refuses_the_resume_when_broken() {
+    let dir = fresh_dir("broken-held");
+    write_needed(&dir, FLOOR);
+    let holding = || tally_game(&dir, true).checkpoints(CheckpointConfig::default());
+    suspend_world(
+        holding().system("checkpoint", capture_then_drop_the_floor),
+        MESH_FLOOR,
+    );
+    write(&dir, FLOOR, BROKEN_MESH);
+    refused_and_kept(&mut boot_tally(holding()), &dir, FLOOR, MESH_SAYS);
+}
+
+#[test]
+fn a_suspend_after_a_refusal_for_broken_content_backs_the_run_up() {
+    let dir = suspended_needing("broken-overwrite", MESH_FLOOR, &[FLOOR]);
+    let old = std::fs::read(suspend_file(&dir)).unwrap();
+    write(&dir, FLOOR, BROKEN_MESH);
+    let mut engine = boot_needing(&dir);
+    refused_and_kept(&mut engine, &dir, FLOOR, MESH_SAYS);
+    request_suspend(&mut engine);
+    assert_eq!(backups_of(&suspend_file(&dir)).len(), 1);
+    assert_eq!(backup_contents(&suspend_file(&dir)), [old]);
+}
+
+/// A guard: the save's own damage is still the save's.
+#[test]
+fn a_cut_run_beside_a_broken_mesh_is_unreadable() {
+    let dir = suspended_needing("broken-cut", MESH_FLOOR, &[FLOOR]);
+    let text = std::fs::read(suspend_file(&dir)).unwrap();
+    std::fs::write(suspend_file(&dir), &text[..text.len() / 2]).unwrap();
+    write(&dir, FLOOR, BROKEN_MESH);
+    assert_refused(&dir, "unreadable", boot_needing(&dir));
+}
+
+/// The floor breaks before the first write over a run nobody tried to load, after it, or never.
+/// Only the first keeps a copy, and the write after it keeps nothing more.
+#[test]
+fn a_suspend_over_an_unloaded_run_beside_a_broken_mesh_backs_it_up_once() {
+    for breaks in [Some(0), Some(1), None] {
+        let label = format!("broken-unloaded-{breaks:?}");
+        let dir = suspended_needing(&label, MESH_FLOOR, &[FLOOR]);
+        let old = std::fs::read(suspend_file(&dir)).unwrap();
+        let mut engine = boot_needing(&dir);
+        for write_number in 0..2 {
+            if breaks == Some(write_number) {
+                write(&dir, FLOOR, BROKEN_MESH);
+            }
+            request_suspend(&mut engine);
+        }
+        let kept = backup_contents(&suspend_file(&dir));
+        if breaks == Some(0) {
+            assert_eq!(kept, std::slice::from_ref(&old), "{label}");
+        } else {
+            assert!(kept.is_empty(), "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_discard_of_an_unloaded_run_beside_a_broken_mesh_backs_it_up_once() {
+    for broken in [true, false] {
+        let label = format!("broken-discard-{broken}");
+        let dir = suspended_needing(&label, MESH_FLOOR, &[FLOOR]);
+        let old = std::fs::read(suspend_file(&dir)).unwrap();
+        let mut engine = boot_needing(&dir);
+        if broken {
+            write(&dir, FLOOR, BROKEN_MESH);
+        }
+        request_discard(&mut engine);
+        assert!(!suspend_file(&dir).exists(), "{label}");
+        request_suspend(&mut engine);
+        let kept = backup_contents(&suspend_file(&dir));
+        if broken {
+            assert_eq!(kept, [old], "{label}");
+        } else {
+            assert!(kept.is_empty(), "{label}");
+        }
+    }
+}
+
+/// A guard: only what the world cannot stand without is parsed.
+#[test]
+fn a_broken_picture_or_sound_still_resumes() {
+    let scene = format!(
+        "{SPRITE}  - name: hum\n    components:\n      Transform: {{}}\n      AudioEmitter:\n        \
+         sound: art/hum.wav\n"
+    );
+    let dir = suspended_needing("broken-drawn", &scene, &[HERO, "art/hum.wav"]);
+    write(&dir, HERO, "not a picture");
+    write(&dir, "art/hum.wav", "not a sound");
+    resumed(&mut boot_needing(&dir));
+}
+
+/// `builder`, counting the walks of the documents: a validator runs once in each.
+pub(super) fn counting_walks(builder: EngineBuilder, walks: &Arc<AtomicUsize>) -> EngineBuilder {
+    let walks = walks.clone();
+    builder.validate_docs(move |_| {
+        walks.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    })
+}
+
+#[test]
+fn a_good_resume_reads_the_documents_once() {
+    let dir = suspended_needing("walks-resume", PLAYING, &[INTRO]);
+    let walks = Arc::new(AtomicUsize::new(0));
+    let mut engine = boot_tally(counting_walks(needing_game(&dir), &walks));
+    let at_boot = walks.load(Ordering::SeqCst);
+    resumed(&mut engine);
+    assert_eq!(walks.load(Ordering::SeqCst) - at_boot, 1);
+}
+
+/// The second try finds what the first left: the file, one copy of a profile it would cost, and
+/// the world.
+#[test]
+fn two_resumes_against_a_broken_document_leave_one_profile_copy() {
+    let dir = suspended_needing("broken-twice", PLAYING, &[INTRO]);
+    edit_file(&suspend_file(&dir), |file| {
+        let profile = file["snapshot"]["profile"].as_str().unwrap();
+        file["snapshot"]["profile"] = json!(format!("{profile}gone: 1\n"));
+        file.as_object_mut().unwrap().remove("body_hash");
+    });
+    let before = std::fs::read(suspend_file(&dir)).unwrap();
+    let mut engine = boot_needing(&dir);
+    write(&dir, INTRO, BROKEN_SEQUENCE);
+    for _ in 0..2 {
+        let twin_dir = fresh_dir("broken-twice-twin");
+        let mut twin = boot_tally(tally_game(&twin_dir, false).sequences());
+        while twin.frame() < engine.frame() {
+            twin.advance_live();
+        }
+        request_resume(&mut engine);
+        engine.advance_live();
+        twin.advance_live();
+        assert_eq!(engine.world_hash().unwrap(), twin.world_hash().unwrap());
+        assert!(matches!(
+            last_resume(&engine),
+            Some(ResumeOutcome::Refused {
+                kind: RefusalKind::MissingFiles,
+                ..
+            })
+        ));
+        assert_eq!(std::fs::read(suspend_file(&dir)).unwrap(), before);
+        assert!(!dir.join("save/suspend.json.resuming").exists());
+        assert_eq!(backups_of(&suspend_file(&dir)).len(), 1);
+    }
+    let frame = engine.frame();
+    engine.advance_live();
+    assert!(engine.frame() > frame, "the game goes on");
+}
+
+/// A reload held in the save does not stand in for a broken file: the walk reads the file first.
+#[test]
+fn a_reloaded_text_does_not_load_beside_its_broken_file() {
+    let dir = fresh_dir("broken-reloaded");
+    write_needed(&dir, INTRO);
+    let mut a = needing_game(&dir)
+        .system("suspend", suspend_at_five)
+        .build()
+        .expect("boots");
+    a.load_inline_scene(&physical_scene(PLAYING)).unwrap();
+    a.execute(Command::AssetReload(AssetReloadParams {
+        path: Some(INTRO.to_string()),
+    }))
+    .unwrap();
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+    drop(a);
+    let reloads = &read_envelope(&dir)["snapshot"]["doc_reloads"];
+    assert_eq!(reloads.as_array().map(Vec::len), Some(1), "{reloads}");
+    let mut engine = boot_needing(&dir);
+    write(&dir, INTRO, BROKEN_SEQUENCE);
+    refused_and_kept(&mut engine, &dir, INTRO, SEQUENCE_SAYS);
 }

@@ -10,6 +10,10 @@
 //! same requests.
 
 use super::player_profile::{backup_contents, block_backup, keeps_one_replaced_file};
+use super::run_save::{
+    BROKEN_MESH, BROKEN_SEQUENCE, FLOOR, INTRO, MESH_FLOOR, MESH_SAYS, SEQUENCE_SAYS,
+    counting_walks, write_needed,
+};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
@@ -38,6 +42,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Trace = Vec<(FrameIndex, WorldHash)>;
@@ -2633,4 +2638,201 @@ fn only_a_keyframe_carries_the_level_path() {
     assert!(snapshot.get("scene_path").is_none());
     let slot = &snapshot["checkpoints"]["slots"][0]["slot"];
     assert!(slot.get("entities").is_some() && slot.get("scene_path").is_none());
+}
+
+/// Content broken after the boot: a collider's mesh, and a document the save does not name.
+pub(super) const BROKEN_CONTENT: [(&str, &str, &str); 2] = [
+    (FLOOR, BROKEN_MESH, MESH_SAYS),
+    (INTRO, BROKEN_SEQUENCE, SEQUENCE_SAYS),
+];
+
+/// A persisting boot of a world that stands on [`FLOOR`], with sequences registered.
+pub(super) fn floor_game(dir: &Path) -> Engine {
+    write_needed(dir, FLOOR);
+    write_needed(dir, INTRO);
+    let mut engine = persisting(dir, script(&[]))
+        .sequences()
+        .build()
+        .expect("boots");
+    engine
+        .load_inline_scene(&format!(
+            "format: 1\nname: hub\nseed: 5\nphysics:\n  space: free\nentities:\n{MESH_FLOOR}"
+        ))
+        .unwrap();
+    engine
+}
+
+#[test]
+fn a_continue_slot_beside_broken_content_is_refused_and_kept_until_it_is_repaired() {
+    for (file, broken, says) in BROKEN_CONTENT {
+        let dir = fresh_dir(&format!("disk-broken-{}", broken.len()));
+        let mut engine = floor_game(&dir);
+        ask(&mut engine, |c| c.capture("a"));
+        ask(&mut engine, |c| c.persist("a"));
+        let old = std::fs::read(checkpoint_file(&dir)).unwrap();
+
+        std::fs::write(dir.join(file), broken).unwrap();
+        ask(&mut engine, |c| c.load_disk());
+        assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+        let reason = refused_reason(&engine);
+        assert!(reason.contains(file) && reason.contains(says), "{reason}");
+        assert!(checkpoints(&engine).disk().is_some(), "still on offer");
+        assert_eq!(std::fs::read(checkpoint_file(&dir)).unwrap(), old);
+        assert!(backups(&dir).is_empty());
+
+        write_needed(&dir, file);
+        ask(&mut engine, |c| c.load_disk());
+        assert!(matches!(
+            checkpoints(&engine).last_restore(),
+            Some(RestoreOutcome::Restored { .. })
+        ));
+
+        std::fs::write(dir.join(file), broken).unwrap();
+        ask(&mut engine, |c| c.load_disk());
+        persist_again(&mut engine);
+        let kept = backups(&dir);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(dir.join("save").join(&kept[0])).unwrap(), old);
+    }
+}
+
+/// The floor breaks before the first write over a file nobody tried to load, after it, or never.
+/// Only the first keeps a copy, and the write after it keeps nothing more.
+#[test]
+fn a_write_over_an_unloaded_continue_slot_beside_a_broken_mesh_backs_it_up_once() {
+    for breaks in [Some(0), Some(1), None] {
+        let dir = fresh_dir(&format!("disk-unloaded-mesh-{breaks:?}"));
+        let mut first = floor_game(&dir);
+        ask(&mut first, |c| c.capture("a"));
+        ask(&mut first, |c| c.persist("a"));
+        drop(first);
+        let old = std::fs::read(checkpoint_file(&dir)).unwrap();
+
+        let mut engine = floor_game(&dir);
+        for write_number in 0..2 {
+            if breaks == Some(write_number) {
+                std::fs::write(dir.join(FLOOR), BROKEN_MESH).unwrap();
+            }
+            ask(&mut engine, |c| c.capture("a"));
+            persist_again(&mut engine);
+        }
+        assert!(checkpoints(&engine).disk_error().is_none());
+        let kept = backups(&dir);
+        if breaks == Some(0) {
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(std::fs::read(dir.join("save").join(&kept[0])).unwrap(), old);
+        } else {
+            assert!(kept.is_empty(), "{breaks:?}: {kept:?}");
+        }
+    }
+}
+
+#[test]
+fn a_write_over_an_unloaded_named_file_beside_a_broken_mesh_backs_it_up_once() {
+    for breaks in [Some(0), Some(1), None] {
+        let dir = fresh_dir(&format!("named-unloaded-mesh-{breaks:?}"));
+        let file = dir.join("save/checkpoints/one.json");
+        let mut first = floor_game(&dir);
+        ask(&mut first, |c| c.persist_file("one", "one"));
+        drop(first);
+        let old = std::fs::read(&file).unwrap();
+
+        let mut engine = floor_game(&dir);
+        for write_number in 0..2 {
+            if breaks == Some(write_number) {
+                std::fs::write(dir.join(FLOOR), BROKEN_MESH).unwrap();
+            }
+            engine.advance_live();
+            ask(&mut engine, |c| c.persist_file("one", "one"));
+        }
+        assert!(checkpoints(&engine).disk_error().is_none());
+        let kept: Vec<_> = std::fs::read_dir(dir.join("save/checkpoints"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("one.json.bak."))
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        if breaks == Some(0) {
+            assert_eq!(kept, [old], "one copy");
+        } else {
+            assert!(kept.is_empty(), "{breaks:?}");
+        }
+    }
+}
+
+/// A guard: restoring from memory reads no content.
+#[test]
+fn a_held_slot_restores_beside_a_broken_mesh() {
+    let dir = fresh_dir("disk-broken-held");
+    let mut engine = floor_game(&dir);
+    ask(&mut engine, |c| c.capture("held"));
+    std::fs::write(dir.join(FLOOR), BROKEN_MESH).unwrap();
+    ask(&mut engine, |c| c.restore("held"));
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+}
+
+#[test]
+fn a_good_load_from_disk_reads_the_documents_once() {
+    let dir = fresh_dir("disk-walks");
+    let walks = Arc::new(AtomicUsize::new(0));
+    let mut engine = boot(counting_walks(
+        persisting(&dir, script(&[])).sequences(),
+        &walks,
+    ));
+    ask(&mut engine, |c| c.capture("a"));
+    ask(&mut engine, |c| c.persist("a"));
+    ask(&mut engine, |c| c.persist_file("one", "one"));
+    for load in [Checkpoints::load_disk as fn(&mut Checkpoints), |c| {
+        c.load_file("one")
+    }] {
+        let before = walks.load(Ordering::SeqCst);
+        ask(&mut engine, load);
+        assert!(matches!(
+            checkpoints(&engine).last_restore(),
+            Some(RestoreOutcome::Restored { .. })
+        ));
+        assert_eq!(walks.load(Ordering::SeqCst) - before, 1);
+    }
+}
+
+/// A load from disk that a broken document stops says so alone; a damaged save and a restore from
+/// memory report the failed restore as before.
+#[test]
+fn only_a_load_from_disk_blames_the_content() {
+    let dir = fresh_dir("disk-blame");
+    let mut engine = floor_game(&dir);
+    ask(&mut engine, |c| c.capture("a"));
+    ask(&mut engine, |c| c.persist("a"));
+    std::fs::write(dir.join(INTRO), BROKEN_SEQUENCE).unwrap();
+    ask(&mut engine, |c| c.load_disk());
+    assert_eq!(refused_kind(&engine), RefusalKind::MissingFiles);
+    assert_eq!(reported(&engine, code::CHECKPOINT_RESTORE_FAILED), 0);
+    assert_eq!(
+        checkpoints(&engine).disk_error().map(|d| d.code),
+        Some(code::CHECKPOINT_DISK_LOAD_REFUSED)
+    );
+
+    let dir = fresh_dir("memory-blame");
+    let mut engine = floor_game(&dir);
+    ask(&mut engine, |c| c.capture("a"));
+    std::fs::write(dir.join(INTRO), BROKEN_SEQUENCE).unwrap();
+    ask(&mut engine, |c| c.restore("a"));
+    assert_eq!(refused_kind(&engine), RefusalKind::Other);
+    assert_eq!(reported(&engine, code::CHECKPOINT_RESTORE_FAILED), 1);
+
+    let dir = fresh_dir("damaged-blame");
+    let mut engine = floor_game(&dir);
+    ask(&mut engine, |c| c.capture("a"));
+    ask(&mut engine, |c| c.persist("a"));
+    edit_slot(&checkpoint_file(&dir), |slot| slot["format"] = json!(99));
+    ask(&mut engine, |c| c.load_disk());
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    assert_eq!(reported(&engine, code::CHECKPOINT_RESTORE_FAILED), 1);
+    assert_eq!(
+        checkpoints(&engine).disk_error().map(|d| d.code),
+        Some(code::CHECKPOINT_DISK_LOAD_REFUSED)
+    );
 }

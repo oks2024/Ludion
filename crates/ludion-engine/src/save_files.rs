@@ -2,20 +2,20 @@
 //!
 //! A required file is one the world cannot stand without: its absence refuses every load. A drawn
 //! file refuses only when it was there at the save. Sounds are neither: a missing one costs a
-//! sound, a refusal costs the run.
+//! sound, a refusal costs the run. A load also refuses content that is there and does not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 
 use ludion_assets::AssetRoot;
 use ludion_camera::RigMode;
-use ludion_ecs::Registry;
+use ludion_ecs::{Registry, World};
 use ludion_scene::KindSniff;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::Engine;
 use crate::sequences::{SEQUENCE_KIND, SequenceDoc};
+use crate::{Engine, collider_mesh, terrain};
 
 /// The paths of components whose schema marks none.
 const UNMARKED: [(&str, &str); 3] = [
@@ -39,6 +39,9 @@ const NAMED: usize = 5;
 struct Needed {
     required: BTreeSet<String>,
     drawn: BTreeSet<String>,
+    /// The `required` paths a restore parses.
+    meshes: BTreeSet<String>,
+    terrains: BTreeSet<String>,
     /// The sequences playing, by path and by the text its world had reloaded for it, if any, each
     /// with the tick its players furthest behind have passed.
     sequences: BTreeMap<(String, Option<String>), Option<u32>>,
@@ -141,13 +144,20 @@ fn collect_world(registry: &Registry, world: &Value, held: &BTreeSet<String>, ne
                 "Collider" if !physics => {}
                 "PrefabInstance" if !plays_prefab(entity, components) => {}
                 name => {
-                    let required = matches!(name, "Collider" | "Terrain");
-                    let into = if required {
-                        &mut needed.required
-                    } else {
-                        &mut needed.drawn
+                    let mut paths = BTreeSet::new();
+                    collect_component(registry, name, value, &held, &mut paths);
+                    let parsed = match name {
+                        "Collider" => Some(&mut needed.meshes),
+                        "Terrain" => Some(&mut needed.terrains),
+                        _ => None,
                     };
-                    collect_component(registry, name, value, &held, into);
+                    match parsed {
+                        Some(parsed) => {
+                            parsed.extend(paths.iter().cloned());
+                            needed.required.extend(paths);
+                        }
+                        None => needed.drawn.extend(paths),
+                    }
                 }
             }
         }
@@ -306,14 +316,24 @@ pub(crate) fn lenient_list<'de, D: Deserializer<'de>>(
     Ok(Vec::<String>::deserialize(value).ok())
 }
 
+/// The first [`NAMED`] of `clauses`, and how many more there are.
+fn named(clauses: &[String], separator: &str) -> String {
+    let named = clauses[..clauses.len().min(NAMED)].join(separator);
+    match clauses.len().saturating_sub(NAMED) {
+        0 => named,
+        more => format!("{named}{separator}and {more} more"),
+    }
+}
+
+/// The reason a load gives for content that does not read, `None` without a fault.
+fn unreadable(faults: &[String]) -> Option<String> {
+    (!faults.is_empty()).then(|| format!("the game's files do not read: {}", named(faults, "; ")))
+}
+
 /// The reason a load gives for `misses`, one clause per file.
 fn reason(misses: &[String]) -> String {
-    let named = misses[..misses.len().min(NAMED)].join(", ");
-    let more = match misses.len().saturating_sub(NAMED) {
-        0 => String::new(),
-        more => format!(", and {more} more"),
-    };
-    format!("files the saved world needs are not there: {named}{more}")
+    let named = named(misses, ", ");
+    format!("files the saved world needs are not there: {named}")
 }
 
 impl Engine {
@@ -383,6 +403,43 @@ impl Engine {
             .map(|path| format!("`{path}` is missing"));
         let misses: Vec<String> = required.chain(drawn).collect();
         (!misses.is_empty()).then(|| reason(&misses))
+    }
+
+    /// Why the registered documents do not read, `None` when they do. A restore reads them itself
+    /// and fails on a broken one, so this is asked only after a failed one, to tell the content's
+    /// fault from the save's. Nothing of the save is parsed.
+    pub(crate) fn broken_documents(&self) -> Option<String> {
+        // A world of its own, as at the build: a validator sees the documents and nothing else.
+        let errors = self.prepare_docs_for(&mut World::new(), &Default::default());
+        let faults: Vec<String> = errors
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|diagnostic| match diagnostic.path {
+                Some(path) if !diagnostic.message.contains(&path) => {
+                    format!("`{path}`: {}", diagnostic.message)
+                }
+                _ => diagnostic.message,
+            })
+            .collect();
+        unreadable(&faults)
+    }
+
+    /// Why the meshes and terrains `document` stands on do not read, `None` when they do. A restore
+    /// does not fail on them: the ground is gone a tick later. So a load asks first.
+    pub(crate) fn broken_ground(&self, document: &Value) -> Option<String> {
+        let mut faults = Vec::new();
+        let needed = self.needed_files(document);
+        let root = AssetRoot::content(self.project_root());
+        faults.extend(needed.meshes.iter().filter_map(|path| {
+            let fault = collider_mesh::load(root, path).err()?;
+            Some(format!("`{path}`: {}", fault.message))
+        }));
+        faults.extend(needed.terrains.iter().filter_map(|path| {
+            let fault = terrain::recipe(self.project_root(), path).err()?;
+            Some(format!("`{path}`: {}", fault.message))
+        }));
+        unreadable(&faults)
     }
 }
 
@@ -768,5 +825,47 @@ mod tests {
             "{reason}"
         );
         assert!(!reason.contains("5.png"), "{reason}");
+    }
+
+    #[test]
+    fn a_broken_mesh_is_read_only_where_physics_stands_on_it() {
+        let dir = ScratchDir::new("save-files-broken-mesh");
+        write(&dir, "floor.yaml", "no mesh");
+        let mut document = world(json!({ "Collider": { "shape": { "mesh": {
+            "path": "floor.yaml" } } } }));
+        let fault = engine(&dir).broken_ground(&document).unwrap();
+        assert!(
+            fault.starts_with("the game's files do not read: `floor.yaml`: "),
+            "{fault}"
+        );
+        document["scene_physics"] = Value::Null;
+        assert_eq!(engine(&dir).broken_ground(&document), None);
+    }
+
+    #[test]
+    fn a_broken_terrain_is_named() {
+        let dir = ScratchDir::new("save-files-broken-terrain");
+        write(&dir, "hills.yaml", "no terrain");
+        let document = world(json!({ "Terrain": { "source": "hills.yaml" } }));
+        let fault = engine(&dir).broken_ground(&document).unwrap();
+        assert!(fault.contains("`hills.yaml`: "), "{fault}");
+    }
+
+    #[test]
+    fn broken_content_names_five_files_and_counts_the_rest() {
+        let dir = ScratchDir::new("save-files-broken-many");
+        let entities: Vec<Value> = (0..7)
+            .map(|i| {
+                write(&dir, &format!("{i}.yaml"), "no mesh");
+                json!({ "components": { "Collider": { "shape": { "mesh": {
+                    "path": format!("{i}.yaml") } } } } })
+            })
+            .collect();
+        let fault = engine(&dir)
+            .broken_ground(&json!({ "scene_physics": {}, "entities": entities }))
+            .unwrap();
+        assert!(fault.contains("`4.yaml`: "), "{fault}");
+        assert!(fault.ends_with("; and 2 more"), "{fault}");
+        assert!(!fault.contains("`5.yaml`"), "{fault}");
     }
 }

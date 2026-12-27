@@ -4029,6 +4029,7 @@ impl Engine {
         let lost = match read {
             Ok(Some(saved)) => self
                 .missing_files(&saved.snapshot, saved.missing_files.as_deref())
+                .or_else(|| self.broken_ground(&saved.snapshot))
                 .is_some(),
             Ok(None) => false,
             Err(_) => true,
@@ -4143,6 +4144,7 @@ impl Engine {
         let mut wait = LockWait::default();
         let missing = |saved: &crate::run_save::SavedRun| {
             self.missing_files(&saved.snapshot, saved.missing_files.as_deref())
+                .or_else(|| self.broken_ground(&saved.snapshot))
         };
         let drift = self
             .run_save
@@ -4239,6 +4241,12 @@ impl Engine {
             }
             Ok(_) => {}
             Err(diagnostic) => {
+                // The restore read the documents: a broken one is what failed it, and the run is
+                // as sound as before.
+                if let Some(reason) = self.broken_documents() {
+                    self.refuse_resume_for_content(path, &parked, reason, saved.info, saved.hash);
+                    return;
+                }
                 let mut reason = diagnostic.message;
                 let kept = saved.migrates.then(|| {
                     if let Some(pointer) = &diagnostic.path {
@@ -4349,8 +4357,8 @@ impl Engine {
         let known = self.run_save_kept().and_then(|(pending, _)| pending);
         let help = match refusal.kind {
             RefusalKind::MissingFiles => {
-                "put the named files back (reinstall or repair the game), then `resume()` again; \
-                 the suspended run is kept"
+                "put the named files back or repair them (reinstall or repair the game), then \
+                 `resume()` again; the suspended run is kept"
             }
             _ => {
                 "start a new run; the suspended run file was left in place, and the next \
@@ -4364,6 +4372,31 @@ impl Engine {
             refusal.info.or(known),
             Some(BackupMode::Move),
         );
+    }
+
+    /// Puts the parked run back and refuses it as a load that found its files unusable.
+    fn refuse_resume_for_content(
+        &mut self,
+        path: &Path,
+        parked: &Path,
+        reason: String,
+        info: SuspendInfo,
+        hash: u64,
+    ) {
+        if !self.put_back_run(path, parked, &reason) {
+            return;
+        }
+        self.set_known_run(Some(hash));
+        let refusal = crate::run_save::Refusal {
+            info: Some(SuspendInfo {
+                refusal: Some(RefusalKind::MissingFiles),
+                ..info
+            }),
+            kind: RefusalKind::MissingFiles,
+            reason,
+            keep_in_place: true,
+        };
+        self.refuse_resume_read(path, refusal);
     }
 
     /// Refuses a resume whose file could not be set aside, or was not the one read.
