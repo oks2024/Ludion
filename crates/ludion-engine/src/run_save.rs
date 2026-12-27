@@ -17,12 +17,13 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::Registry;
 use ludion_protocol::hash::WireHash;
+use ludion_protocol::restore::RestoreEntry;
 use ludion_protocol::schema;
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
-use crate::checkpoints::RefusalKind;
+use crate::checkpoints::{DiskDrift, RefusalKind};
 use crate::docs::DocKind;
 use crate::player_profile::{
     BackupAt, BackupError, BackupMode, LockWait, PlayerFile, backup_file, pause, read_player_file,
@@ -36,7 +37,9 @@ pub(crate) const RUN_SAVE_PATH: &str = "save/suspend.json";
 const RUN_SAVE_FORMAT: u32 = 1;
 
 /// What built the run that was saved: the engine version and a hash of the registered component and
-/// data-doc schemas, engine built-ins included (prose stripped). A saved run is only offered back to the build that wrote it.
+/// data-doc schemas, engine built-ins included (prose stripped). A saved run is offered back to the
+/// build that wrote it, and under [`DiskDrift::Migrate`] to another game build of the same engine
+/// version that loses nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildStamp {
     /// The engine version that wrote the file.
@@ -258,6 +261,22 @@ pub(crate) fn stamp_mismatch(saved: &BuildStamp, current: &BuildStamp) -> Option
     None
 }
 
+/// Whether `current` takes a file written by `file`'s build, and whether the two differ. The one
+/// place a leniency rule belongs.
+pub(crate) fn accept_build(
+    file: &BuildStamp,
+    current: &BuildStamp,
+    drift: DiskDrift,
+) -> Result<bool, (RefusalKind, String)> {
+    let Some(reason) = crate::run_save::stamp_mismatch(file, current) else {
+        return Ok(false);
+    };
+    if drift == DiskDrift::Migrate && file.engine_version == current.engine_version {
+        return Ok(true);
+    }
+    Err((RefusalKind::OtherBuild, reason))
+}
+
 /// A suspended run found on disk (or just written): enough for a menu to offer it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuspendInfo {
@@ -317,8 +336,12 @@ pub struct RunSaveEntry {
 /// resource is a mirror of it reinstalled after each one.
 pub(crate) struct RunSaveState {
     pub(crate) stamp: BuildStamp,
+    /// What a run another game build wrote is met with.
+    pub(crate) drift: DiskDrift,
     pub(crate) pending: Option<SuspendInfo>,
     pub(crate) last_resume: Option<ResumeOutcome>,
+    /// What the last resume migrated; empty after any other one.
+    pub(crate) last_migration: Vec<RestoreEntry>,
     /// `Some` while the file at `suspend.json` is refused or unread and has no backup: the next
     /// write or discard backs it up first. Here because a scene load resets the session.
     pub(crate) unsaved_backup: Option<BackupMode>,
@@ -372,6 +395,7 @@ pub(crate) fn backup_due(
 pub struct RunSave {
     pending: Option<SuspendInfo>,
     last_resume: Option<ResumeOutcome>,
+    last_migration: Vec<RestoreEntry>,
     pub(crate) suspend: bool,
     pub(crate) discard: bool,
     pub(crate) resume: bool,
@@ -420,11 +444,21 @@ impl RunSave {
         self.last_resume.as_ref()
     }
 
+    /// What the last [`resume`](RunSave::resume) changed in a run another build of the game
+    /// wrote: fields filled with defaults. Empty after any other resume, and in a replay.
+    pub fn last_migration(&self) -> &[RestoreEntry] {
+        &self.last_migration
+    }
+
     /// `replayed`: the world a replay runs in sees no disk state, as under `--replay-verify`.
     pub(crate) fn mirror(state: &RunSaveState, replayed: bool) -> Self {
         RunSave {
             pending: state.pending.clone().filter(|_| !replayed),
             last_resume: state.last_resume.clone().filter(|_| !replayed),
+            last_migration: match replayed {
+                true => Vec::new(),
+                false => state.last_migration.clone(),
+            },
             suspend: false,
             discard: false,
             resume: false,
@@ -434,6 +468,11 @@ impl RunSave {
     /// Updates the mirrored pending run in place.
     pub(crate) fn set_pending(&mut self, pending: Option<SuspendInfo>) {
         self.pending = pending;
+    }
+
+    /// Updates the mirrored migration report in place.
+    pub(crate) fn set_last_migration(&mut self, entries: Vec<RestoreEntry>) {
+        self.last_migration = entries;
     }
 
     /// Updates the mirrored resume outcome in place.
@@ -638,12 +677,13 @@ pub(crate) struct Changed {
 pub(crate) fn claim(
     path: &Path,
     stamp: &BuildStamp,
+    drift: DiskDrift,
     wait: &mut LockWait,
     missing: impl FnOnce(&SavedRun) -> Option<String>,
     between: impl FnOnce(),
 ) -> Result<Option<(SavedRun, PathBuf)>, ClaimError> {
     // Read and checked first, so a file that is not resumed is not moved to find that out.
-    let Some(saved) = read(path, stamp, wait).map_err(ClaimError::Read)? else {
+    let Some(saved) = read(path, stamp, drift, wait).map_err(ClaimError::Read)? else {
         return Ok(None);
     };
     if let Some(reason) = missing(&saved) {
@@ -747,6 +787,8 @@ pub(crate) struct SavedRun {
     pub scene_path: Option<String>,
     /// The drawn files the run was already without when it was written, if the file says.
     pub missing_files: Option<Vec<String>>,
+    /// Another game build wrote it, so it loads through the migration.
+    pub migrates: bool,
 }
 
 /// Why a suspended run is not offered or resumed.
@@ -767,6 +809,7 @@ pub(crate) struct Refusal {
 pub(crate) fn read(
     path: &Path,
     current: &BuildStamp,
+    drift: DiskDrift,
     wait: &mut LockWait,
 ) -> Result<Option<SavedRun>, Box<Refusal>> {
     let refusal = |kind, reason: String, keep_in_place| {
@@ -819,21 +862,28 @@ pub(crate) fn read(
         saved_at_build: file.build,
         refusal: None,
     };
+    // Another engine's run is not looked into; a sound run of another game build stays for a
+    // build that can load it.
+    let same_engine = info.saved_at_build.engine_version == current.engine_version;
     let checked = if file.format > RUN_SAVE_FORMAT {
         Err(newer())
-    } else if let Some(reason) = stamp_mismatch(&info.saved_at_build, current) {
-        Err(refusal(RefusalKind::OtherBuild, reason, false))
-    } else if damaged {
+    } else if same_engine && damaged {
         Err(refusal(
             RefusalKind::Unreadable,
             "the suspended run file is damaged: its contents do not match its checksum".to_string(),
             false,
         ))
     } else {
-        parse_snapshot(&file.snapshot).map_err(|e| unreadable(&e, false))
+        match accept_build(&info.saved_at_build, current, drift) {
+            Err((kind, reason)) => Err(refusal(kind, reason, same_engine)),
+            Ok(migrates) => parse_snapshot(&file.snapshot)
+                .map(|parsed| (parsed, migrates))
+                .map_err(|e| unreadable(&e, false)),
+        }
     };
     match checked {
-        Ok((frame, snapshot)) => Ok(Some(SavedRun {
+        Ok(((frame, snapshot), migrates)) => Ok(Some(SavedRun {
+            migrates,
             info,
             frame,
             snapshot,
@@ -885,6 +935,24 @@ mod tests {
             projectiles: None,
             components: None,
         }
+    }
+
+    #[test]
+    fn a_replayed_world_sees_no_migration() {
+        let state = RunSaveState {
+            stamp: stamp("0.1.0", 1),
+            drift: DiskDrift::Migrate,
+            pending: None,
+            last_resume: None,
+            last_migration: vec![RestoreEntry::SnapshotFieldUnknown {
+                field: "bogus".into(),
+            }],
+            unsaved_backup: None,
+            unchecked: false,
+            known: None,
+        };
+        assert_eq!(RunSave::mirror(&state, false).last_migration().len(), 1);
+        assert!(RunSave::mirror(&state, true).last_migration().is_empty());
     }
 
     #[test]
@@ -996,10 +1064,11 @@ mod tests {
         let path = dir.join("suspend.json");
         let _ = std::fs::remove_file(&path);
         let here = stamp("0.1.0", 1);
-        let refused =
-            |current: &BuildStamp| *read(&path, current, &mut LockWait::default()).unwrap_err();
+        let refused = |current: &BuildStamp| {
+            *read(&path, current, DiskDrift::Refuse, &mut LockWait::default()).unwrap_err()
+        };
         assert!(matches!(
-            read(&path, &here, &mut LockWait::default()),
+            read(&path, &here, DiskDrift::Refuse, &mut LockWait::default()),
             Ok(None)
         ));
 
@@ -1017,7 +1086,7 @@ mod tests {
         };
         let snapshot = json!({ "frame": 8, "input": {"held": 1}, "pending_input": [1], "rng": 3 });
         std::fs::write(&path, encode(&info, None, Vec::new(), snapshot.clone())).unwrap();
-        let saved = read(&path, &here, &mut LockWait::default())
+        let saved = read(&path, &here, DiskDrift::Refuse, &mut LockWait::default())
             .unwrap()
             .unwrap();
         assert_eq!(saved.info, info);
@@ -1563,13 +1632,19 @@ mod tests {
         let path = dir.join(RUN_SAVE_PATH);
         let mut engine = live(&dir);
         let stamp = engine.build_stamp();
-        let saved = read(&path, &stamp, &mut LockWait::default())
+        let saved = read(&path, &stamp, DiskDrift::Refuse, &mut LockWait::default())
             .unwrap()
             .unwrap();
         let parked = consume(&path, &mut LockWait::default()).unwrap().unwrap();
         std::fs::write(&path, "newer").unwrap();
 
-        engine.refuse_restored_run(&path, &parked, "it would not restore".into(), saved.info);
+        engine.refuse_restored_run(
+            &path,
+            &parked,
+            "it would not restore".into(),
+            saved.info,
+            None,
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"newer");
         assert_eq!(std::fs::read(&parked).unwrap(), first);
         assert!(backups(&dir).is_empty());
@@ -1627,13 +1702,19 @@ mod tests {
         let path = dir.join(RUN_SAVE_PATH);
         let mut engine = live(&dir);
         let stamp = engine.build_stamp();
-        let saved = read(&path, &stamp, &mut LockWait::default())
+        let saved = read(&path, &stamp, DiskDrift::Refuse, &mut LockWait::default())
             .unwrap()
             .unwrap();
         let parked = consume(&path, &mut LockWait::default()).unwrap().unwrap();
         backup_stale_resuming(&path).unwrap().unwrap();
 
-        engine.refuse_restored_run(&path, &parked, "it would not restore".into(), saved.info);
+        engine.refuse_restored_run(
+            &path,
+            &parked,
+            "it would not restore".into(),
+            saved.info,
+            None,
+        );
         let error = engine.run_save_error().unwrap();
         assert_eq!(error.code.as_str(), "L1401");
         let said = format!("{} {}", error.message, error.help.clone().unwrap());

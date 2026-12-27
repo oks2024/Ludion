@@ -217,6 +217,7 @@ mod root_motion_models;
 mod rumble;
 mod run_recording;
 mod run_save;
+mod run_save_drift;
 mod save_dir_walk;
 mod scatter_bench;
 mod scene_base;

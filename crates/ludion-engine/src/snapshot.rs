@@ -1294,6 +1294,12 @@ pub(crate) enum DriftPolicy {
     Lossless,
 }
 
+/// The help of a [`DriftPolicy::Lossless`] refusal for a missing key or a changed value: what a
+/// developer who meant to keep old saves loading has to know.
+pub(crate) const FIELD_RULE: &str = "a renamed field counts as lost even with a serde alias, and \
+    an integer turned into a float counts as changed; keep the old field, or its type, beside the \
+    new one";
+
 /// Whether `policy` refuses a restore that would drop state outside the components: solver state
 /// without settings, or the projectiles in flight.
 fn refuses_loss(policy: DriftPolicy) -> bool {
@@ -1421,22 +1427,27 @@ pub(crate) fn restore_into(
 }
 
 /// Restores a run-save snapshot into the live session ([`Session`](RestoreMode::Session) under
-/// [`DriftPolicy::Refuse`], keeping the engine's own settings and input overrides).
+/// `policy`, keeping the engine's own settings and input overrides).
 ///
 /// # Errors
 /// The same document errors as [`restore_into`], plus `L1401` for drift.
-pub(crate) fn resume_into(engine: &mut Engine, value: &Value) -> Result<RestoreReport, Diagnostic> {
-    restore_with(engine, value, RestoreMode::Resume)
+pub(crate) fn resume_into(
+    engine: &mut Engine,
+    value: &Value,
+    policy: DriftPolicy,
+) -> Result<RestoreReport, Diagnostic> {
+    restore_with(engine, value, RestoreMode::Resume(policy))
 }
 
 /// How [`restore_with`] installs the world it decoded.
 enum RestoreMode<'a> {
     /// An exact continuation of a snapshotted session ([`restore_into`]).
     Session(DriftPolicy),
-    /// A run-save resume: a strict [`Session`](RestoreMode::Session) that keeps the engine's own
+    /// A run-save resume: a [`Session`](RestoreMode::Session) that keeps the engine's own
     /// settings and input overrides — player preferences are per machine and may have changed since
     /// the suspend — so the snapshot's `settings` and `input_bindings` are never read.
-    Resume,
+    /// The policy is strict except for a run another game build wrote.
+    Resume(DriftPolicy),
     /// A checkpoint slot inside the live session: the driver is built at the engine's own frame, run
     /// state and speed, and the world goes in through [`Engine::install_checkpoint`]. The slot's
     /// frame, input, gesture state, input overrides, settings, profile and render extent are never read.
@@ -1500,8 +1511,9 @@ fn restore_decoded(
 ) -> Result<RestoreReport, Diagnostic> {
     engine.restore_begin(RestorePhase::Decode);
     let policy = match &mode {
-        RestoreMode::Session(policy) | RestoreMode::Checkpoint(_, policy) => *policy,
-        RestoreMode::Resume => DriftPolicy::Refuse,
+        RestoreMode::Session(policy)
+        | RestoreMode::Resume(policy)
+        | RestoreMode::Checkpoint(_, policy) => *policy,
     };
 
     if doc.format != SNAPSHOT_FORMAT {
@@ -1649,7 +1661,9 @@ fn restore_decoded(
             }),
         },
         // A resume keeps the machine's own, which the rebuild carries across.
-        RestoreMode::Resume | RestoreMode::Checkpoint(..) => crate::engine::Preferences::default(),
+        RestoreMode::Resume(_) | RestoreMode::Checkpoint(..) => {
+            crate::engine::Preferences::default()
+        }
     };
     let mut configs = engine.builder_configs();
     restore_setting(
@@ -1675,11 +1689,11 @@ fn restore_decoded(
     )?;
     let actions = match &mode {
         RestoreMode::Session(_) => Some(std::mem::take(&mut doc.actions)),
-        RestoreMode::Resume | RestoreMode::Checkpoint(..) => None,
+        RestoreMode::Resume(_) | RestoreMode::Checkpoint(..) => None,
     };
     let input_capture = match &mode {
         // A resumed run's holds only the end of one that was open.
-        RestoreMode::Session(_) | RestoreMode::Resume => doc.input_capture.take(),
+        RestoreMode::Session(_) | RestoreMode::Resume(_) => doc.input_capture.take(),
         RestoreMode::Checkpoint(..) => None,
     };
     let listed = doc
@@ -1719,14 +1733,25 @@ fn restore_decoded(
     }
     engine.restore_end(RestorePhase::Columns);
     check_residue_numbers(engine.registry(), &doc.residue)?;
+    // Whether a value was read and came back another: the case the field rule is about.
+    let mut changed = !lost.is_empty();
     if lossless {
-        check_residue(engine.registry(), &doc.residue, &mut lost);
+        changed |= check_residue(engine.registry(), &doc.residue, &mut lost);
     }
     let mut blocking = entries.iter().filter(|entry| match policy {
         DriftPolicy::Migrate => false,
         DriftPolicy::Refuse => true,
         DriftPolicy::Lossless => is_lossy(entry),
     });
+    // A field that is gone, as a renamed one is.
+    let gone = lossless
+        && entries.iter().any(|entry| {
+            matches!(entry, RestoreEntry::ComponentMigrated { removed, .. } if !removed.is_empty())
+        });
+    let by_rule = |refusal: Diagnostic, holds: bool| match holds {
+        true => refusal.with_help(FIELD_RULE),
+        false => refusal,
+    };
     if let Some(first) = blocking.next() {
         let first = match first {
             RestoreEntry::SnapshotFieldUnknown { field } => {
@@ -1734,22 +1759,24 @@ fn restore_decoded(
             }
             other => format!("{other:?}"),
         };
-        return Err(Diagnostic::new(
+        let refusal = Diagnostic::new(
             code::RUN_SAVE_RESUME_REFUSED,
             format!(
                 "restoring would change the run: {} schema drift(s), first: {first}",
                 1 + blocking.count()
             ),
-        ));
+        );
+        return Err(by_rule(refusal, gone));
     }
     if let Some(first) = lost.first() {
-        return Err(Diagnostic::new(
+        let refusal = Diagnostic::new(
             code::RUN_SAVE_RESUME_REFUSED,
             format!(
                 "restoring would lose state: {} component value(s) changed, first: {first}",
                 lost.len()
             ),
-        ));
+        );
+        return Err(by_rule(refusal, changed));
     }
 
     // The tick rate the restored driver will run at, bound once so the solver's integration step and
@@ -1827,7 +1854,7 @@ fn restore_decoded(
     // schedule is engine configuration that must survive it (the same fix as `scene.load`).
     let schedule = engine.build_schedule(scene_physics.as_ref());
     let (driver_frame, driver_run_state, driver_speed) = match &mode {
-        RestoreMode::Session(_) | RestoreMode::Resume => {
+        RestoreMode::Session(_) | RestoreMode::Resume(_) => {
             (FrameIndex::new(doc.frame), doc.run_state, speed)
         }
         // A disk slot can be ahead of a fresh boot; the frame never moves back.
@@ -1893,8 +1920,8 @@ fn restore_decoded(
 
     // A slot's own document has no store; only a session restore installs one.
     let checkpoints = match (&mode, doc.checkpoints.take()) {
-        (RestoreMode::Session(_) | RestoreMode::Resume, Some(store)) => {
-            let from_save = matches!(mode, RestoreMode::Resume);
+        (RestoreMode::Session(_) | RestoreMode::Resume(_), Some(store)) => {
+            let from_save = matches!(mode, RestoreMode::Resume(_));
             Some(store.into_store(from_save).map_err(|reason| {
                 Diagnostic::new(
                     code::PROTOCOL_SNAPSHOT_INVALID,
@@ -1906,7 +1933,7 @@ fn restore_decoded(
     };
 
     let sequence_seek = match (&mode, doc.sequence_seek.take()) {
-        (RestoreMode::Session(_) | RestoreMode::Resume, Some(stash)) => {
+        (RestoreMode::Session(_) | RestoreMode::Resume(_), Some(stash)) => {
             Some(crate::sequences::wire::SequenceSeek {
                 player: stash.player,
                 snapshot: std::sync::Arc::new(stash.snapshot),
@@ -1916,7 +1943,7 @@ fn restore_decoded(
     };
 
     let frame = doc.frame;
-    if matches!(mode, RestoreMode::Resume) {
+    if matches!(mode, RestoreMode::Resume(_)) {
         // The save's device facts are another session's.
         doc.input.set_devices(engine.device_facts());
     }
@@ -1943,7 +1970,7 @@ fn restore_decoded(
     };
     engine.restore_end(RestorePhase::Schedule);
     match mode {
-        RestoreMode::Session(_) | RestoreMode::Resume => engine.install_restored(restored),
+        RestoreMode::Session(_) | RestoreMode::Resume(_) => engine.install_restored(restored),
         RestoreMode::Checkpoint(slot, _) => engine.install_checkpoint(restored, slot),
     }
     .map_err(crate::commands::collapse)?;
@@ -1972,30 +1999,35 @@ fn restore_decoded(
 }
 
 /// Names in `lost` each residue component this build would not give back value for value. They are
-/// tried in a throwaway world: the restored one's ids and resources stay as they are.
+/// tried in a throwaway world: the restored one's ids and resources stay as they are. Says whether
+/// one of them was read and came back another value.
 fn check_residue(
     registry: &ludion_ecs::Registry,
     residue: &[SceneResidueDoc],
     lost: &mut Vec<String>,
-) {
+) -> bool {
+    let mut changed = false;
     let mut probe = ludion_ecs::World::new();
     for scene in residue {
         for record in &scene.records {
             let entity = probe.spawn();
             for (name, value) in &record.bag {
-                let kept = registry
+                let read = registry
                     .deserialize_insert(name, value, &mut probe, entity)
-                    .is_ok()
+                    .is_ok();
+                let kept = read
                     && matches!(
                         registry.serialize(name, &probe, entity),
                         Ok(Some(after)) if crate::field_diff::contains_cleared(&after, value)
                     );
                 if !kept {
+                    changed |= read;
                     lost.push(format!("{name} kept by scene `{}`", scene.scene));
                 }
             }
         }
     }
+    changed
 }
 
 /// The JSON pointer, below `document`, of the first number of it that `written`, the value it came

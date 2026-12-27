@@ -11,13 +11,12 @@ use serde_json::Value;
 /// present only in `after` (filled from serde defaults) and present only in `before` (dropped from
 /// the type). A nested key is `inner.b`; a key of a list element is `items[].b`, listed once however
 /// many elements have it. Lists of one length are compared element by element; a list that lost
-/// elements is itself dropped, and one that gained some is not reported. Both sorted. A non-object
-/// root (e.g. a newtype that serializes to a scalar or a list) has no fields, so both lists come back
-/// empty.
+/// elements is itself dropped, and one that gained some is not reported. Both sorted. A list at the
+/// root is walked the same way (`[].b`); a scalar root has no fields, so both lists come back empty.
 pub(crate) fn diff_fields(before: &Value, after: &Value) -> (Vec<String>, Vec<String>) {
     let mut filled = Vec::new();
     let mut dropped = Vec::new();
-    if before.is_object() {
+    if before.is_object() || before.is_array() {
         collect(before, after, "", &mut filled, &mut dropped);
     }
     for paths in [&mut filled, &mut dropped] {
@@ -186,5 +185,12 @@ mod tests {
     fn scalar_root_is_empty() {
         let (filled, dropped) = diff(json!(1), json!(2));
         assert!(filled.is_empty() && dropped.is_empty());
+    }
+
+    #[test]
+    fn a_list_root_reports_what_its_elements_gained() {
+        let (filled, dropped) = diff(json!([{"a": 1}]), json!([{"a": 1, "b": 2}]));
+        assert_eq!(filled, ["[].b"]);
+        assert!(dropped.is_empty());
     }
 }

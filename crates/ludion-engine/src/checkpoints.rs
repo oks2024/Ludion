@@ -35,7 +35,7 @@ use crate::player_profile::{
     remove_after_backup,
 };
 use crate::restore_observer::RestorePhase;
-use crate::run_save::{BuildStamp, FormatProbe, head_hash};
+use crate::run_save::{BuildStamp, FormatProbe, accept_build, head_hash};
 use crate::snapshot::{DriftPolicy, StructuredSnapshot};
 
 /// The disk slot's path under the save root.
@@ -67,12 +67,14 @@ pub struct CheckpointConfig {
     pub max_slots: u32,
 }
 
-/// What [`load_disk`](Checkpoints::load_disk) and [`load_file`](Checkpoints::load_file) do with a
-/// file whose game schema or projectile config differs from this build's. An engine version or
-/// format difference is refused either way. The boot reads apply the same switch.
+/// What [`load_disk`](Checkpoints::load_disk), [`load_file`](Checkpoints::load_file) and
+/// [`RunSave::resume`](crate::RunSave::resume) do with a file whose game schema or projectile
+/// config differs from this build's. An engine version or format difference is refused either way.
+/// The boot reads apply the same switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiskDrift {
-    /// Refuse the file as [`RefusalKind::OtherBuild`] and back it up.
+    /// Refuse the file as [`RefusalKind::OtherBuild`]. A checkpoint file is backed up; a suspended
+    /// run keeps its name until the next write.
     #[default]
     Refuse,
     /// Load it through the snapshot migration: added fields fill from their serde defaults and
@@ -81,7 +83,8 @@ pub enum DiskDrift {
     /// gone or unreadable, in a live entity or in what another scene left behind, a list entry, enum
     /// value or number that would change, a projectile pool gone or too small) is refused as
     /// [`RefusalKind::OtherBuild`], which only the load can find out. It keeps its name and stays on
-    /// offer, and the next write to it backs it up.
+    /// offer, and the next write to it backs it up. A suspended run that holds checkpoint slots is
+    /// refused too.
     Migrate,
 }
 
@@ -736,22 +739,6 @@ fn remove_file(save_root: &Path, target: &DiskTarget, backup: Option<&str>) -> R
             path.display()
         )
     })
-}
-
-/// Whether `current` takes a file written by `file`'s build, and whether the two differ. The one
-/// place a leniency rule belongs.
-fn accept_build(
-    file: &BuildStamp,
-    current: &BuildStamp,
-    drift: DiskDrift,
-) -> Result<bool, (RefusalKind, String)> {
-    let Some(reason) = crate::run_save::stamp_mismatch(file, current) else {
-        return Ok(false);
-    };
-    if drift == DiskDrift::Migrate && file.engine_version == current.engine_version {
-        return Ok(true);
-    }
-    Err((RefusalKind::OtherBuild, reason))
 }
 
 /// How a disk file's slot restores, and what a failure to restore says about the file.
@@ -2259,9 +2246,19 @@ impl Engine {
                         error.code, error.message
                     ),
                 )
-                .with_help("the world is untouched");
-                let loses =
-                    policy == DriftPolicy::Lossless && error.code == code::RUN_SAVE_RESUME_REFUSED;
+                .with_help(match error.help.as_deref() {
+                    Some(rule) if rule == crate::snapshot::FIELD_RULE => {
+                        format!("the world is untouched; {rule}")
+                    }
+                    _ => "the world is untouched".to_string(),
+                });
+                // A number this build's field cannot hold is a loss too: another build reads it.
+                let loses = policy == DriftPolicy::Lossless
+                    && [
+                        code::RUN_SAVE_RESUME_REFUSED,
+                        code::SCENE_COMPONENT_MISMATCH,
+                    ]
+                    .contains(&error.code);
                 self.refuse_restore(name, RefusalKind::Other, error.message);
                 self.report_checkpoint(key, diagnostic.clone());
                 return Err((diagnostic, loses));

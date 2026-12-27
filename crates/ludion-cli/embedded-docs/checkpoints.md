@@ -173,7 +173,7 @@ fn save_menu_logic(world: &mut World, _ctx: &SystemCtx) {
 
 ### Across a game update
 
-`EngineBuilder::checkpoint_disk_drift` says what a disk load does with a file whose **game schema** or **projectile config** differs from this build's, for the Continue file and named files alike.
+`EngineBuilder::checkpoint_disk_drift` says what a disk load does with a file whose **game schema** or **projectile config** differs from this build's, for the Continue file, named files and the suspended run (`ludion docs player-profiles`) alike.
 
 An engine update alone can change the game schema, which holds the engine's built-in components too:
 by default it can refuse checkpoint files (and run saves) your game did not change. The `reason`

@@ -3805,9 +3805,9 @@ impl Engine {
         if !std::mem::take(&mut state.unchecked) || mark.is_some() {
             return;
         }
-        let stamp = state.stamp.clone();
+        let (stamp, drift) = (state.stamp.clone(), state.drift);
         let mut wait = self.lock_wait();
-        let read = crate::run_save::read(path, &stamp, &mut wait);
+        let read = crate::run_save::read(path, &stamp, drift, &mut wait);
         self.keep_lock_wait(wait);
         let lost = match read {
             Ok(Some(saved)) => self
@@ -3877,11 +3877,13 @@ impl Engine {
         self.refuse_resume_kept(RefusalKind::Other, reason, &help);
     }
 
-    /// Refuses a resume without touching anything: `pending` and the file stay as they are.
+    /// Refuses a resume without touching anything: `pending` and the file stay as they are. The game
+    /// asked for that file and did not get it, so the next write or discard backs it up.
     fn refuse_resume_kept(&mut self, kind: RefusalKind, reason: String, help: &str) {
         let Some((pending, mark)) = self.run_save_kept() else {
             return;
         };
+        let mark = mark.or(Some(BackupMode::Move));
         self.report_resume_refusal(kind, reason, help, pending, mark);
     }
 
@@ -3923,7 +3925,11 @@ impl Engine {
         let missing = |saved: &crate::run_save::SavedRun| {
             self.missing_files(&saved.snapshot, saved.missing_files.as_deref())
         };
-        let claimed = crate::run_save::claim(path, stamp, &mut wait, missing, between);
+        let drift = self
+            .run_save
+            .as_ref()
+            .map_or_else(Default::default, |state| state.drift);
+        let claimed = crate::run_save::claim(path, stamp, drift, &mut wait, missing, between);
         let (saved, parked) = match claimed {
             Ok(Some(claimed)) => claimed,
             Ok(None) => return self.refuse_resume_gone(),
@@ -3966,10 +3972,48 @@ impl Engine {
         if let Some(state) = self.run_save.as_mut() {
             state.pending = None;
             state.last_resume = Some(ResumeOutcome::Resumed { frame: saved.frame });
+            state.last_migration.clear();
         }
-        if let Err(diagnostic) = crate::snapshot::resume_into(self, &saved.snapshot) {
-            self.refuse_restored_run(path, &parked, diagnostic.message, saved.info);
-            return;
+        let policy = if saved.migrates {
+            crate::snapshot::DriftPolicy::Lossless
+        } else {
+            crate::snapshot::DriftPolicy::Refuse
+        };
+        // A held slot is restored under `Refuse` later, so it is not taken across builds.
+        let holds_checkpoints = saved
+            .snapshot
+            .pointer("/checkpoints/slots")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|slots| !slots.is_empty());
+        let restored = if saved.migrates && holds_checkpoints {
+            Err(Diagnostic::new(
+                ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
+                "the run holds checkpoints of another version of the game",
+            ))
+        } else {
+            crate::snapshot::resume_into(self, &saved.snapshot, policy)
+        };
+        match restored {
+            Ok(report) if saved.migrates => self.set_run_migration(report.entries),
+            Ok(_) => {}
+            Err(diagnostic) => {
+                let mut reason = diagnostic.message;
+                let kept = saved.migrates.then(|| {
+                    if let Some(pointer) = &diagnostic.path {
+                        reason = format!("{reason} (at {pointer})");
+                    }
+                    let mut help =
+                        "the run is kept; a later version of the game may load it; the next \
+                                `suspend()` or `discard()` moves it aside first"
+                            .to_string();
+                    if diagnostic.help.as_deref() == Some(crate::snapshot::FIELD_RULE) {
+                        help = format!("{help}; {}", crate::snapshot::FIELD_RULE);
+                    }
+                    help
+                });
+                self.refuse_restored_run(path, &parked, reason, saved.info, kept);
+                return;
+            }
         }
         if let Some(state) = self.run_save.as_mut() {
             state.unsaved_backup = None;
@@ -4007,6 +4051,16 @@ impl Engine {
                 "the run resumed; a stale `suspend.json.resuming` remains and the next \
                  persisting boot backs it up",
             ),
+        }
+    }
+
+    /// The restore built its world before the report was there, so both copies are set.
+    fn set_run_migration(&mut self, entries: Vec<ludion_protocol::restore::RestoreEntry>) {
+        if let Some(state) = self.run_save.as_mut() {
+            state.last_migration.clone_from(&entries);
+        }
+        if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
+            resource.set_last_migration(entries);
         }
     }
 
@@ -4066,13 +4120,15 @@ impl Engine {
         );
     }
 
-    /// Puts the parked file of a failed restore back under its name and backs it up.
+    /// Puts the parked file of a failed restore back under its name. It stays there when `kept`,
+    /// the help of a refusal another version of the game may not repeat, and is backed up without.
     pub(crate) fn refuse_restored_run(
         &mut self,
         path: &Path,
         parked: &Path,
         reason: String,
         info: SuspendInfo,
+        kept: Option<String>,
     ) {
         if let Err(error) = crate::run_save::put_back(parked, path) {
             if std::fs::symlink_metadata(parked)
@@ -4103,11 +4159,21 @@ impl Engine {
             );
             return;
         }
+        let kind = match &kept {
+            Some(_) => RefusalKind::OtherBuild,
+            None => RefusalKind::Unreadable,
+        };
         let info = SuspendInfo {
-            refusal: Some(RefusalKind::Unreadable),
+            refusal: Some(kind),
             ..info
         };
-        self.back_up_refused_run(path, RefusalKind::Unreadable, reason, Some(info));
+        match kept {
+            Some(help) => {
+                let mark = Some(BackupMode::Move);
+                self.report_resume_refusal(kind, reason, &help, Some(info), mark);
+            }
+            None => self.back_up_refused_run(path, kind, reason, Some(info)),
+        }
     }
 
     /// Backs up a refused run and reports it; a run whose backup fails stays, still pending.
@@ -4173,8 +4239,10 @@ impl Engine {
             state.pending.clone_from(&pending);
             state.unsaved_backup = mark;
             state.last_resume = Some(outcome.clone());
+            state.last_migration.clear();
         }
         if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
+            resource.set_last_migration(Vec::new());
             resource.set_pending(pending);
             resource.set_last_resume(Some(outcome));
         }
@@ -4231,7 +4299,7 @@ impl Engine {
 
     /// Computes the build stamp, reads the suspended run (persisting hosts only) and sweeps foreign
     /// temps beside it; called once at build when [`run_save`](crate::EngineBuilder::run_save) is on.
-    pub(crate) fn init_run_save(&mut self) {
+    pub(crate) fn init_run_save(&mut self, drift: crate::DiskDrift) {
         let stamp = self.build_stamp();
         let mut pending = None;
         let mut unsaved_backup = None;
@@ -4262,11 +4330,19 @@ impl Engine {
             };
             let mut refused = None;
             let mut wait = self.lock_wait();
-            let read = crate::run_save::read(&path, &stamp, &mut wait);
+            let read = crate::run_save::read(&path, &stamp, drift, &mut wait);
             self.keep_lock_wait(wait);
             match read {
                 Ok(saved) => {
-                    known = saved.as_ref().map(|saved| saved.hash);
+                    // A migrating run is not proven to load: the first write or discard over it
+                    // backs it up unless a resume took it.
+                    if saved.as_ref().is_some_and(|saved| saved.migrates) {
+                        unsaved_backup = Some(BackupMode::Move);
+                    }
+                    known = saved
+                        .as_ref()
+                        .filter(|saved| !saved.migrates)
+                        .map(|saved| saved.hash);
                     unchecked = saved.is_some();
                     pending = saved.map(|saved| saved.info);
                 }
@@ -4299,8 +4375,10 @@ impl Engine {
         }
         self.run_save = Some(RunSaveState {
             stamp,
+            drift,
             pending,
             last_resume: None,
+            last_migration: Vec::new(),
             unsaved_backup,
             known,
             unchecked,

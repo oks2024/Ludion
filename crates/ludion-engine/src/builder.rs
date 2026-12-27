@@ -314,7 +314,9 @@ impl EngineBuilder {
     /// The file is read at boot (`RunSave::pending`) and written or deleted only when
     /// [`persist_profile`](EngineBuilder::persist_profile) is on, so a test or replay never touches
     /// disk; the [log](Engine::run_save_log) fills either way. `resume()` restores the file in place
-    /// (strictly: a changed build or schema is refused with `L1401`).
+    /// (another game build is refused with `L1401`, the file kept, unless
+    /// [`checkpoint_disk_drift`](EngineBuilder::checkpoint_disk_drift) says `Migrate` and nothing
+    /// would be lost).
     #[must_use]
     pub fn run_save(mut self) -> Self {
         self.run_save = true;
@@ -347,11 +349,13 @@ impl EngineBuilder {
         self
     }
 
-    /// Says what a disk load does with a file another game build wrote, for the Continue file and
-    /// named files alike; [`DiskDrift::Refuse`](crate::DiskDrift::Refuse) without this call. See
+    /// Says what a disk load does with a file another game build wrote, for the Continue file,
+    /// named files and the suspended run alike;
+    /// [`DiskDrift::Refuse`](crate::DiskDrift::Refuse) without this call. See
     /// `ludion docs checkpoints`.
     ///
-    /// `build` fails with `L1560` without [`checkpoints`](EngineBuilder::checkpoints).
+    /// `build` fails with `L1560` without [`checkpoints`](EngineBuilder::checkpoints) or
+    /// [`run_save`](EngineBuilder::run_save).
     #[must_use]
     pub fn checkpoint_disk_drift(mut self, drift: crate::DiskDrift) -> Self {
         self.checkpoint_disk_drift = Some(drift);
@@ -1748,14 +1752,16 @@ impl EngineBuilder {
         // build — an unloadable save is backed up and defaulted, reported via `profile_migration`.
         engine.install_profile();
         if self.run_save {
-            engine.init_run_save();
+            engine.init_run_save(self.checkpoint_disk_drift.unwrap_or_default());
         }
-        if self.checkpoint_disk_drift.is_some() && self.checkpoints.is_none() {
+        if self.checkpoint_disk_drift.is_some() && self.checkpoints.is_none() && !self.run_save {
             return Err(Diagnostic::new(
                 code::CHECKPOINT_CONFIG_INVALID,
-                "`checkpoint_disk_drift` needs `.checkpoints(..)`",
+                "`checkpoint_disk_drift` needs `.checkpoints(..)` or `.run_save()`",
             )
-            .with_help("add `.checkpoints(CheckpointConfig::default())`, or drop the call"));
+            .with_help(
+                "add `.checkpoints(CheckpointConfig::default())` or `.run_save()`, or drop the call",
+            ));
         }
         if let Some(config) = self.checkpoints {
             config.validate()?;

@@ -241,6 +241,15 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   `Recording` or `Other` (the file could not be set aside, changed while it was being resumed, or a
   suspend just failed). While the session is recorded (`--record` or a `RunRecording`) a resume is
   refused (`Recording`).
+- **Across a game update:** the run of another game build of the same engine version is `OtherBuild`
+  and keeps its name; the next `suspend()` or `discard()` backs it up first. With
+  `.checkpoint_disk_drift(DiskDrift::Migrate)` (no `checkpoints` needed) it resumes when nothing is
+  lost, by the rules of checkpoint files (`ludion docs checkpoints`), and `last_migration()` names
+  the filled fields. A loss is found at the resume, not at boot: a later build is offered the file
+  again. A renamed field counts as lost even with a serde alias, and an integer turned into a float
+  as changed. A run holding checkpoint slots is refused. A game version from before this change
+  moves a newer version's run to a `.bak` file when it resumes, suspends or discards. A resume takes
+  the file, so a crash before the next suspend loses the run.
 - **Missing files:** `resume()` first checks the files the saved world and its held checkpoints
   name. It is refused (`MissingFiles`, the files named) without a mesh a collider needs, a terrain,
   a playing sequence or a path something is moving along right now, or a texture, model or other
@@ -251,10 +260,11 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   boot is checked once, before the first `suspend()` or `discard()` over it, and backed up if it
   would not load. Not checked: sounds, a mesh document's texture maps, fonts, and files only
   objects remembered from another scene need.
-- **What happens to a refused file:** another build's, a garbled or a damaged one is renamed to
-  `suspend.json.bak.<hash>`. A newer format or a file that cannot be read stays under its name. The
-  boot reads it too: `L1401`, nothing moved, and `pending().refusal` says why (`pending()` is `None`
-  when the envelope does not parse), so a menu can tell the player before offering to resume.
+- **What happens to a refused file:** another engine version's, a garbled or a damaged one is
+  renamed to `suspend.json.bak.<hash>`. Another game build's, a newer format or a file that cannot
+  be read stays under its name. The boot reads it too: `L1401`, nothing moved, and
+  `pending().refusal` says why (`pending()` is `None` when the envelope does not parse), so a menu
+  can tell the player before offering to resume.
 - **Never written over unkept:** `suspend()` and `discard()` first back up a file that is refused,
   unread, or changed since this session read or wrote it (a synced folder can bring one in). If the backup
   fails, nothing is written or deleted (`L1400`, naming the path to move away).

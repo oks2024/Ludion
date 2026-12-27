@@ -202,7 +202,7 @@ fn shove_the_floor(world: &mut World, _ctx: &SystemCtx) {
 
 /// The `log`-channel lines observed after `ticks` steps of a live engine — the public seam onto
 /// `Diagnostics`. Mirrors `physics_scene.rs`'s `log_lines_after`.
-fn log_lines_after(engine: Scratched<Engine>, ticks: u32) -> Vec<LogEvent> {
+pub(super) fn log_lines_after(engine: Scratched<Engine>, ticks: u32) -> Vec<LogEvent> {
     let (mut engine, _dir) = engine.into_parts();
     engine
         .execute(Command::SimPause)

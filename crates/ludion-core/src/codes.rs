@@ -6855,7 +6855,8 @@ Fix: make sure the save location is writable and has free space.",
 The engine refused the suspended run (`save/suspend.json`), at boot or when a game system called
 `RunSave::resume()`. Causes:
 
-  - it was written by another engine build or a changed game schema (the build stamp differs);
+  - it was written by another engine version, or by another game build (the build stamp differs)
+    and `checkpoint_disk_drift` does not say `Migrate`, or loading it would lose something;
   - its envelope `format` is newer than this build reads;
   - the file is unreadable or unparsable, or its contents do not match its `body_hash` or `head_hash` checksum;
   - restoring it would only work with drift (dropped or migrated components, an unknown field);
@@ -6873,8 +6874,9 @@ The engine refused the suspended run (`save/suspend.json`), at boot or when a ga
 
 This is a **warning**: nothing is restored and the run continues. At boot a refused file stays where
 it is and `RunSave::pending()` carries the refusal. After a `resume()`, `RunSave::last_resume()` is
-`Refused { kind, reason }`; a file from another build, garbled or damaged is renamed to
-`suspend.json.bak.<hash>`, while a newer format or a file that cannot be read stays. A file left in
+`Refused { kind, reason }`; a file from another engine version, garbled or damaged is renamed to
+`suspend.json.bak.<hash>`, while another game build's, a newer format or a file that cannot be read
+stays. A file left in
 place is backed up before the next `suspend()` or `discard()` replaces or deletes it. The help says
 where the file is.
 
@@ -6910,10 +6912,10 @@ writable with free space.",
         title: "checkpoint config is invalid",
         explanation: "\
 `EngineBuilder::checkpoints` was given a `CheckpointConfig` whose `max_slots` is 0 or above 64, or
-`EngineBuilder::checkpoint_disk_drift` was called on a builder without `checkpoints`.
+`EngineBuilder::checkpoint_disk_drift` was called on a builder without `checkpoints` or `run_save`.
 
 Fix: choose a `max_slots` from 1 to 64 (the default is 4). For the drift call, add
-`.checkpoints(CheckpointConfig::default())`, or drop the call.",
+`.checkpoints(CheckpointConfig::default())` or `.run_save()`, or drop the call.",
     },
     CodeEntry {
         code: code::CHECKPOINT_NO_SLOT,

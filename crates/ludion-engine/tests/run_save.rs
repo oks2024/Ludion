@@ -388,7 +388,7 @@ fn tally_game(dir: &Path, persist: bool) -> EngineBuilder {
         .system("tally", tally)
 }
 
-fn boot_tally(builder: EngineBuilder) -> Engine {
+pub(super) fn boot_tally(builder: EngineBuilder) -> Engine {
     let mut engine = builder.build().expect("boots");
     engine.load_inline_scene(TALLY_HUB).unwrap();
     engine
@@ -578,7 +578,7 @@ fn assert_refused(dir: &Path, reason_has: &str, mut b: Engine) {
 }
 
 #[test]
-fn a_changed_component_schema_refuses_with_l1401_and_a_backup() {
+fn a_changed_component_schema_refuses_with_l1401_and_keeps_the_file() {
     #[derive(Serialize, Deserialize, JsonSchema, Clone)]
     struct Gear {
         hp: u32,
@@ -601,13 +601,37 @@ fn a_changed_component_schema_refuses_with_l1401_and_a_backup() {
     for _ in 0..=SUSPEND_FRAME {
         a.advance_live();
     }
-    assert!(dir.join("save/suspend.json").exists());
+    let kept = std::fs::read(dir.join("save/suspend.json")).unwrap();
 
-    let b = boot_tally(tally_game(&dir, true).components(|registry| {
+    let mut b = boot_tally(tally_game(&dir, true).components(|registry| {
         registry.register::<WiderGear>("Gear")?;
         Ok(())
     }));
-    assert_refused(&dir, "the game's `Gear` changed since", b);
+    for _ in 0..3 {
+        b.advance_live();
+    }
+    request_resume(&mut b);
+    b.advance_live();
+
+    let Some(ResumeOutcome::Refused { reason, .. }) = last_resume(&b) else {
+        panic!("expected a refusal, got {:?}", last_resume(&b));
+    };
+    assert!(
+        reason.contains("the game's `Gear` changed since"),
+        "{reason}"
+    );
+    assert_eq!(b.run_save_error().unwrap().code.as_str(), "L1401");
+    assert_eq!(std::fs::read(dir.join("save/suspend.json")).unwrap(), kept);
+    assert_eq!(backups(&dir), 0);
+    assert!(pending(&b).is_some());
+
+    b.world_mut().resource_mut::<RunSave>().unwrap().suspend();
+    b.advance_live();
+    assert_eq!(
+        backups(&dir),
+        1,
+        "the run no build loaded is moved aside first"
+    );
 }
 
 #[test]
@@ -987,11 +1011,11 @@ fn a_suspend_after_a_recording_refusal_backs_the_run_up() {
 // The files a saved world names.
 
 const FLOOR: &str = "meshes/floor.mesh.yaml";
-const HERO: &str = "art/hero.png";
+pub(super) const HERO: &str = "art/hero.png";
 const INTRO: &str = "cuts/intro.yaml";
 
 const MESH_FLOOR: &str = "  - name: floor\n    components:\n      Transform: {}\n      Collider:\n        shape:\n          mesh:\n            path: meshes/floor.mesh.yaml\n        body: static\n";
-const SPRITE: &str = "  - name: hero\n    components:\n      Transform: {}\n      Sprite:\n        texture: art/hero.png\n";
+pub(super) const SPRITE: &str = "  - name: hero\n    components:\n      Transform: {}\n      Sprite:\n        texture: art/hero.png\n";
 const PLAYING: &str =
     "  - name: cut\n    components:\n      SequencePlayer:\n        sequence: cuts/intro.yaml\n";
 
@@ -1028,7 +1052,7 @@ fn suspend_world(builder: EngineBuilder, entities: &str) {
 }
 
 /// [`tally_game`] with sequences, so a scene can hold a playing one.
-fn needing_game(dir: &Path) -> EngineBuilder {
+pub(super) fn needing_game(dir: &Path) -> EngineBuilder {
     tally_game(dir, true).sequences()
 }
 
@@ -1042,7 +1066,7 @@ fn needing_refused(engine: &mut Engine, kind: RefusalKind) -> String {
     resume_refused_beside(engine, twin, kind)
 }
 
-fn suspended_needing(label: &str, entities: &str, files: &[&str]) -> ScratchDir {
+pub(super) fn suspended_needing(label: &str, entities: &str, files: &[&str]) -> ScratchDir {
     let dir = fresh_dir(label);
     for file in files {
         write_needed(&dir, file);
@@ -1053,7 +1077,7 @@ fn suspended_needing(label: &str, entities: &str, files: &[&str]) -> ScratchDir 
 
 /// The refusal keeps the run under its name with nothing beside it, this boot and the next; the
 /// run resumes once `file` is back.
-fn refused_until_back(dir: &Path, file: &str, boot_b: &dyn Fn() -> Engine) {
+pub(super) fn refused_until_back(dir: &Path, file: &str, boot_b: &dyn Fn() -> Engine) {
     std::fs::remove_file(dir.join(file)).unwrap();
     let before = std::fs::read(suspend_file(dir)).unwrap();
     for start in ["this start", "a new start"] {
