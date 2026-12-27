@@ -165,7 +165,7 @@ fn continue_logic(world: &mut World, _ctx: &SystemCtx) {
 - `disk()` is **disk input**, like `RunSave::pending()`: a replay and a playback see `None`, and a playback leaves `disk()` as it was. Read it on the title screen, before a recording starts. A continued run cannot be recorded from the loaded state (a recording starts from scene text).
 - A write is crash-durable, so a quit mid-write keeps the previous file. A failed write or delete is `L4208`; the next request retries. A `checkpoint.json` that appears after the start is moved to `.bak.<hash>` before the first `persist` or `discard_disk`. So is a `checkpoint.json` or named file another program replaced after this session read or wrote it, before it is overwritten or discarded, once per session and file: with two running copies the last writer wins, and each keeps at most one replaced file.
 
-**Continue policy:** offer `RunSave::pending()` first (the exact quit moment); fall back to `disk()` (the last threshold). Quit versus suspend: a quit that wants the exact moment suspends; a game that only wants a threshold persists at the capture and needs nothing at quit.
+**Continue policy:** offer `RunSave::pending()` first (the exact quit moment) if its `refusal` is `None`; otherwise tell the player why and offer `disk()` (the last threshold); with `MissingFiles` the run can be tried again once the files are back. A resume can still refuse: read `last_resume()`, then offer `disk()`. Quit versus suspend: a quit that wants the exact moment suspends; a game that only wants a threshold persists at the capture and needs nothing at quit.
 
 ## Checkpoint files
 

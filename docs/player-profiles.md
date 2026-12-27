@@ -277,6 +277,10 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   be read stays under its name. The boot reads it too: `L1401`, nothing moved, and
   `pending().refusal` says why (`pending()` is `None` when the envelope does not parse), so a menu
   can tell the player before offering to resume.
+- **Trying a backup again:** close the game, move any `suspend.json` away, rename the backup to
+  `suspend.json`, start the game. It loads only in a build that can read it, and a damaged file stays
+  refused. The engine never deletes a backup, so they add up, each as large as the run: deleting old
+  ones is up to the player or the game.
 - **Never written over unkept:** `suspend()` and `discard()` first back up a file that is refused,
   unread, or changed since this session read or wrote it (a synced folder can bring one in). If the backup
   fails, nothing is written or deleted (`L1400`, naming the path to move away).

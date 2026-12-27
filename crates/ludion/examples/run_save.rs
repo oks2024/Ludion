@@ -83,6 +83,11 @@ const TITLE: &str = concat!(
     "      Progress: {}\n",
 );
 
+/// The suspended run a title screen offers to resume: not one the boot read refused.
+fn offered(run: &RunSave) -> Option<&SuspendInfo> {
+    run.pending().filter(|info| info.refusal.is_none())
+}
+
 // --- Headless demo `main` ------------------------------------------------------------------------
 
 fn steps(engine: &Engine) -> u32 {
@@ -134,11 +139,7 @@ fn main() -> ExitCode {
 
     // Run 3: resume it.
     let mut engine = boot(&root, TITLE);
-    let info = engine
-        .world()
-        .resource::<RunSave>()
-        .unwrap()
-        .pending()
+    let info = offered(engine.world().resource::<RunSave>().unwrap())
         .cloned()
         .expect("run 1 left a suspended run");
     println!("run 3: pending run from frame {}", info.frame.as_u64());
