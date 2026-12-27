@@ -1474,6 +1474,47 @@ fn run_records_project_relative_paths_for_a_dot_slash_recipe() {
 }
 
 #[test]
+fn accept_through_dot_slash_of_an_image_run_writes_under_the_project() {
+    let mock = Mock::start(MockConfig::default());
+    let root = mock_image_project("spell-accept");
+    let output = ludion_in(
+        &root,
+        &[
+            "gen",
+            "run",
+            "./generation/recipes/idol.gen.yaml",
+            "--url",
+            &mock.url,
+            "--json",
+        ],
+    );
+    let run = one_object(&output);
+    assert!(output.status.success(), "{run:#}");
+
+    // A printed `dir` is relative to the cwd the verb ran in.
+    let run_dir = format!("./{}", dir_of(&run).trim_start_matches("./"));
+    let output = ludion_in(
+        &root,
+        &[
+            "gen",
+            "accept",
+            &run_dir,
+            "0",
+            "--out",
+            "assets/idol.png",
+            "--json",
+        ],
+    );
+    let value = one_object(&output);
+    assert!(output.status.success(), "{value:#}");
+    let image = "generation/references/subject.png";
+    assert_eq!(value["origin"]["images"][0]["path"], image);
+    assert!(root.join("assets/idol.png").is_file());
+    let sidecar = std::fs::read_to_string(root.join("assets/idol.png.origin.yaml")).unwrap();
+    assert!(sidecar.contains(image), "{sidecar}");
+}
+
+#[test]
 fn status_of_a_finalized_run_asks_the_server_nothing() {
     let fixture = build_run("status-finalized", 1);
     let dir = fixture.run_dir.to_str().unwrap().to_string();
