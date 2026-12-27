@@ -15,6 +15,7 @@
 //! ([`crate::graph`], [`schedule`](mod@crate::schedule)) stays backend-free.
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -200,10 +201,25 @@ fn cook_targets_for(features: wgpu::Features) -> Vec<CookTarget> {
         .collect()
 }
 
-fn instance_with(backends: wgpu::Backends) -> wgpu::Instance {
+/// `vulkan_sdk` is the value of `VULKAN_SDK`.
+fn instance_descriptor(
+    backends: wgpu::Backends,
+    vulkan_sdk: Option<&OsStr>,
+) -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
-    wgpu::Instance::new(descriptor.with_env())
+    // With `DEBUG`, naga finds the source line of every shader statement: on Vulkan, a second or
+    // more of each dev start. It stays where the Vulkan SDK's validation layer can load: with no
+    // messenger, which only `DEBUG` registers, that layer prints to stdout, inside `--json`.
+    if vulkan_sdk.is_none_or(OsStr::is_empty) {
+        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+    }
+    descriptor.with_env()
+}
+
+fn instance_with(backends: wgpu::Backends) -> wgpu::Instance {
+    let vulkan_sdk = std::env::var_os("VULKAN_SDK");
+    wgpu::Instance::new(instance_descriptor(backends, vulkan_sdk.as_deref()))
 }
 
 /// `(backends, allow_software_fallback)`, tried in order; a `WGPU_BACKEND` pin is the only tier.
@@ -1543,6 +1559,65 @@ mod tests {
         assert_eq!(
             headless_tiers(Some(wgpu::Backends::DX12)),
             vec![(wgpu::Backends::DX12, true)]
+        );
+    }
+
+    /// wgpu reads the flags' variables from the process environment, so each case is a child of
+    /// this test binary with its own.
+    #[test]
+    fn instance_flags_leave_debug_to_the_environment() {
+        const CHILD: &str = "LUDION_TEST_PRINT_INSTANCE_FLAGS";
+        // The child's `VULKAN_SDK` comes as a value here: `+` and the value, or `-` for unset.
+        if let Ok(sdk) = std::env::var(CHILD) {
+            let sdk = sdk.strip_prefix('+').map(OsStr::new);
+            let flags = instance_descriptor(wgpu::Backends::PRIMARY, sdk).flags;
+            println!("flags={}", flags.bits());
+            return;
+        }
+        let flags_with_sdk = |sdk: &str, set: &[(&str, &str)]| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("WGPU_") {
+                    child.env_remove(key);
+                }
+            }
+            let output = child
+                .args([
+                    "--exact",
+                    "execute::tests::instance_flags_leave_debug_to_the_environment",
+                    "--nocapture",
+                ])
+                .env(CHILD, sdk)
+                .envs(set.iter().copied())
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            let bits = text
+                .split("flags=")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .unwrap_or_else(|| panic!("no flags in: {text}"));
+            wgpu::InstanceFlags::from_bits_retain(bits.parse().unwrap())
+        };
+        let flags_under = |set: &[(&str, &str)]| flags_with_sdk("-", set);
+        let wgpus = wgpu::InstanceFlags::from_build_config();
+        let ours = wgpus - wgpu::InstanceFlags::DEBUG;
+        assert_eq!(flags_with_sdk("+", &[]), ours, "an empty VULKAN_SDK");
+        assert_eq!(flags_with_sdk("+/sdk", &[]), wgpus);
+        assert_eq!(flags_with_sdk("+/sdk", &[("WGPU_DEBUG", "0")]), ours);
+        assert_eq!(flags_under(&[]), ours);
+        assert_eq!(
+            flags_under(&[("WGPU_DEBUG", "1")]),
+            ours | wgpu::InstanceFlags::DEBUG
+        );
+        assert_eq!(flags_under(&[("WGPU_DEBUG", "0")]), ours);
+        assert_eq!(
+            flags_under(&[("WGPU_VALIDATION", "0")]),
+            ours - wgpu::InstanceFlags::VALIDATION
+        );
+        assert_eq!(
+            flags_under(&[("WGPU_VALIDATION", "1")]),
+            ours | wgpu::InstanceFlags::VALIDATION
         );
     }
 

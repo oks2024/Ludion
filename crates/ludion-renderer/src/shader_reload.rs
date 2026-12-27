@@ -259,4 +259,22 @@ mod tests {
         assert!(is_renderer_shader("C:\\x\\gi_rays.wgsl"));
         assert!(!is_renderer_shader("notes.wgsl"));
     }
+
+    /// naga is asked here, so the text has the line whatever the GPU instance's flags are.
+    #[test]
+    fn a_broken_shader_is_named_with_its_line() {
+        for (broken, stage) in [
+            ("fn f() {\n    let x = ;\n}\n", "failed to parse"),
+            ("fn f() -> f32 {\n    return 1u;\n}\n", "failed validation"),
+        ] {
+            let error = validate_wgsl("broken.wgsl", broken).expect_err(stage);
+            assert_eq!(error.code, code::SHADER_RELOAD_INVALID);
+            let text = error.message;
+            assert!(
+                text.starts_with("broken.wgsl: ") && text.contains(stage),
+                "{text}"
+            );
+            assert!(text.contains("2 │"), "{text}");
+        }
+    }
 }

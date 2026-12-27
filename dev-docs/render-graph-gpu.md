@@ -21,6 +21,15 @@ end with the fault printed. `ludion-window`'s viewer requests its device through
 `Gpu::request_for_surface` and takes that device's faults after each submit: a fault is fatal and
 ends the viewer. Both presenters cap the swapchain at `MAX_TEXTURE_DIMENSION_2D`
 (`blit::surface_extent`, aspect kept).
+
+wgpu's `DEBUG` flag is off unless `VULKAN_SDK` is set, which keeps a debug build's default. For a
+RenderDoc capture, run with `WGPU_DEBUG=1`: it brings back object names and shader source, and on
+Vulkan slows each dev start by a second or more (Metal does not take this path). Vulkan's driver
+and validation messages go to the `log` crate, so they show only in a program that installs a
+logger; the engine installs none, so after a driver reset do not wait for that text. Where the
+validation layer is installed without `VULKAN_SDK`, it may print to stdout, inside `--json`: set
+`WGPU_DEBUG=1`.
+
 ## Gotchas
 - `RecordedPass` timing contract: a recorder that opens its own `RenderPassDescriptor` must pass `pass.timestamp_writes()` in it or its pass reports ~0 ms; a recorder that opens several render passes for one graph pass must attach the pair to exactly one (wgpu forbids writing a query index twice). **`RecordedPass::begin_compute()` attaches the timestamp pair for you** — it is the compute counterpart of `begin()`/`begin_clear()` and is almost always the right call; a recorder that instead builds its own `ComputePassDescriptor` (e.g. to pass extra options wgpu's descriptor needs) must pass `pass.compute_timestamp_writes()` in it, or the pass silently reports ~0 ms exactly like the render-pass case.
 - **`PassTimingRing` drops samples on purpose.** With all `DEPTH` (3) slots in flight it skips the frame's timing rather than blocking for a slot — the opposite of `StreamReadback`, because a profiler that stalls the render loop falsifies its own numbers. A graph above `PassTimingRing::MAX_PASSES` files a sample naming its passes with no times, and `try_collect_timings` returns no `Result`: a failed map costs one sample, never a frame — "no sample this frame" is normal, not an error.
