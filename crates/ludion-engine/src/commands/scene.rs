@@ -391,6 +391,14 @@ struct Destination<'a> {
     based: bool,
 }
 
+/// Whether the world is the plain scene at `resolved`, which may then be written though another
+/// scene is built on it.
+fn is_plain_scene(engine: &Engine, resolved: &Path) -> bool {
+    engine
+        .plain_scene()
+        .is_some_and(|key| base_key(&engine.project_root().join(key)) == base_key(resolved))
+}
+
 /// The refusals of an unforced save whose world has no base record: `L3060` where writing would
 /// flatten a derived scene or replace a base, `L1015` while a file that could tell is unreadable.
 /// `chain` is the current scene's, when there is a current scene.
@@ -450,7 +458,7 @@ fn refuse_lost_base(
              those made before a restart; `force: true` here writes the flattened scene (also \
              skips the changed-on-disk check)",
         ),
-        None if chain.names(resolved) => (
+        None if chain.names(resolved) && !is_plain_scene(engine, resolved) => (
             format!(
                 "`{path}` is the base of a scene this session loaded, which holds no record of what \
                  the world came from; saving would replace that base with the whole world"

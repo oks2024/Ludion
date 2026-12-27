@@ -258,8 +258,8 @@ pub(crate) struct Slot {
     pub(crate) from_save: bool,
     /// [`Engine::base_unedited_mark`] when the slot was captured. In memory only.
     pub(crate) base_unedited: Option<String>,
-    /// The key of the `base:` record held when the slot was captured, `None` without one. In
-    /// memory only.
+    /// The key of the scene file the world came from when the slot was captured: that of its
+    /// `base:` record, else a plain scene's. In memory only.
     pub(crate) base_scene: Option<String>,
 }
 
@@ -2186,7 +2186,7 @@ impl Engine {
             authored_names: self.authored_names().into_owned(),
             from_save: self.scene_from_save(),
             base_unedited: self.base_unedited_mark(),
-            base_scene: self.base_provenance().map(|held| held.key.clone()),
+            base_scene: self.named_scene(),
         })
     }
 

@@ -1021,6 +1021,14 @@ fn a_residue_free_snapshot_omits_the_field_and_round_trips_byte_identically() {
         .expect("boots");
     restore(&mut restored, snapshot.clone());
     let recaptured = snapshot_of(&mut restored);
+    // An engine that never read the scene file cannot check the name, so it does not pass it on.
+    let mut snapshot = snapshot;
+    assert_eq!(snapshot["base_scene"], "b.yaml");
+    assert!(recaptured.get("base_scene").is_none());
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| key != "base_scene");
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
         serde_json::to_string(&recaptured).unwrap(),

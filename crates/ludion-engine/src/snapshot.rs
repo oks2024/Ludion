@@ -280,8 +280,8 @@ struct SnapshotDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     base_unedited: Option<Value>,
-    /// The scene the session holds its `base:` record of, under the same terms as
-    /// `base_unedited`.
+    /// The scene file the world came from: the one the session holds its `base:` record of, else
+    /// a plain scene's. Under the same terms as `base_unedited`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     base_scene: Option<Value>,
@@ -574,13 +574,11 @@ pub(crate) fn capture(engine: &Engine) -> Result<Value, Diagnostic> {
 }
 
 /// [`capture`] for `engine.snapshot`, which also carries the own-edits mark and names the scene
-/// of the `base:` record.
+/// the world came from.
 pub(crate) fn capture_for_client(engine: &Engine) -> Result<Value, Diagnostic> {
     let mut doc = engine_doc(engine)?;
     doc.base_unedited = engine.base_unedited_mark().map(Value::String);
-    doc.base_scene = engine
-        .base_provenance()
-        .map(|held| Value::String(held.key.clone()));
+    doc.base_scene = engine.named_scene().map(Value::String);
     snapshot_value(&doc)
 }
 

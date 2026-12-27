@@ -1613,7 +1613,18 @@ fn only_a_snapshot_of_a_based_scene_carries_the_mark() {
     assert!(keyframe.get("base_scene").is_none());
     assert!(keyframe.get("loaded").is_none());
     load(&mut engine, "main.yaml").unwrap();
-    assert!(snapshot(&mut engine).get("base_unedited").is_none());
+    let taken = snapshot(&mut engine);
+    assert!(taken.get("base_unedited").is_none());
+    assert_eq!(taken["base_scene"], "main.yaml");
+    let sink = SharedSink::default();
+    engine.set_recording(sink.clone()).unwrap();
+    step(&mut engine, 1);
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+    let reader = ludion_protocol::replay::ReplayReader::new(&bytes).unwrap();
+    let keyframe = reader.seek(engine.frame()).unwrap().keyframe.unwrap().1;
+    assert!(keyframe.get("entities").is_some() && keyframe.get("base_unedited").is_none());
+    assert!(keyframe.get("base_scene").is_none());
 }
 
 fn filing(root: &Path, drift: ludion_engine::DiskDrift) -> Engine {
@@ -1660,13 +1671,19 @@ fn player_files(engine: &mut Engine, root: &Path) -> Vec<String> {
 fn the_mark_reaches_no_player_file() {
     use ludion_engine::{DiskDrift, RestoreOutcome};
     for (tag, restored) in [("mark-files", false), ("mark-files-restored", true)] {
-        for drift in [DiskDrift::Refuse, DiskDrift::Migrate] {
-            let root = save_root(&format!("{tag}-{drift:?}"));
+        for (drift, scene) in [
+            (DiskDrift::Refuse, "svariant.yaml"),
+            (DiskDrift::Migrate, "svariant.yaml"),
+            (DiskDrift::Refuse, "flat.yaml"),
+            (DiskDrift::Migrate, "flat.yaml"),
+        ] {
+            let root = flat_root(&format!("{tag}-{drift:?}-{scene}"));
             let mut engine = filing(&root, drift);
-            load(&mut engine, "svariant.yaml").unwrap();
+            load(&mut engine, scene).unwrap();
             if restored {
                 let taken = snapshot(&mut engine);
-                assert!(taken["base_unedited"].is_string());
+                assert_eq!(taken["base_unedited"].is_string(), scene == "svariant.yaml");
+                assert_eq!(taken["base_scene"], scene);
                 restore(&mut engine, taken);
             }
             for text in player_files(&mut engine, &root) {
@@ -2168,16 +2185,188 @@ fn switch_to(engine: &mut Engine, path: &str, anchor: &str) {
 
 #[test]
 fn a_plain_scene_loaded_over_a_based_one_of_its_text_holds_no_record() {
-    let root = save_root("plain-over-based");
-    let flat = loaded(&root, &["svariant.yaml"]).scene_text().unwrap();
-    std::fs::write(root.join("flat.yaml"), &flat).unwrap();
+    let root = flat_root("plain-over-based");
+    let mut engine = loaded(&root, &BOTH);
+    save(&mut engine, "flat.yaml").unwrap();
+}
+
+/// [`save_root`] with `flat.yaml`, what `svariant.yaml` flattens to, and `over.yaml`, which adds
+/// nothing to it: one world under a plain name and a based one.
+fn flat_root(tag: &str) -> ScratchDir {
+    let dir = save_root(tag);
+    let flat = loaded(&dir, &["svariant.yaml"]).scene_text().unwrap();
+    std::fs::write(dir.join("flat.yaml"), &flat).unwrap();
     std::fs::write(
-        root.join("over.yaml"),
+        dir.join("over.yaml"),
         "format: 1\nbase: flat.yaml\nentities: []\n",
     )
     .unwrap();
-    let mut engine = loaded(&root, &["over.yaml", "flat.yaml"]);
+    dir
+}
+
+/// The loads that leave `flat.yaml` the base of a scene the session loaded.
+const BOTH: [&str; 2] = ["over.yaml", "flat.yaml"];
+
+fn round_trip(engine: &mut Engine) {
+    let taken = snapshot(engine);
+    restore(engine, taken);
+}
+
+#[track_caller]
+fn flat_refused(engine: &mut Engine, root: &Path, path: &str, code: &str) {
+    let files = || ["flat.yaml", "over.yaml"].map(|file| read(root, file));
+    let before = files();
+    let written = save(engine, path).map_err(|d| d.code.to_string());
+    assert_eq!(written, Err(code.to_owned()), "{path}");
+    assert_eq!(files(), before, "{path}");
+}
+
+#[test]
+fn a_restored_plain_scene_is_saved_onto_its_own_file() {
+    let root = flat_root("plain-restored");
+    let mut engine = loaded(&root, &BOTH);
+    round_trip(&mut engine);
     save(&mut engine, "flat.yaml").unwrap();
+}
+
+#[test]
+fn a_restored_plain_scene_saves_the_edit_its_snapshot_held() {
+    let root = flat_root("plain-edited");
+    let mut engine = loaded(&root, &BOTH);
+    let crate_id = id_of(&mut engine, "crate");
+    set_component(&mut engine, crate_id, "Transform", moved());
+    round_trip(&mut engine);
+    save(&mut engine, "flat.yaml").unwrap();
+    assert!(read(&root, "flat.yaml").contains("- 9.0"));
+}
+
+#[test]
+fn a_plain_scene_keeps_its_name_over_two_restores() {
+    let root = flat_root("plain-twice");
+    let mut engine = loaded(&root, &BOTH);
+    round_trip(&mut engine);
+    round_trip(&mut engine);
+    save(&mut engine, "flat.yaml").unwrap();
+}
+
+#[test]
+fn a_session_that_knows_a_plain_scene_recaptures_its_snapshot_byte_for_byte() {
+    let root = flat_root("plain-bytes");
+    let mut engine = loaded(&root, &BOTH);
+    let taken = snapshot(&mut engine);
+    assert_eq!(taken["base_scene"], "flat.yaml");
+    restore(&mut engine, taken.clone());
+    assert_eq!(snapshot(&mut engine).to_string(), taken.to_string());
+}
+
+#[test]
+fn a_slot_of_a_restored_plain_scene_keeps_its_name() {
+    let root = flat_root("plain-slot");
+    let mut engine = slotted(&root);
+    for scene in BOTH {
+        load(&mut engine, scene).unwrap();
+    }
+    round_trip(&mut engine);
+    capture_slot(&mut engine);
+    switch_to(&mut engine, "sub/target.yaml", "gate");
+    restore_slot(&mut engine);
+    save(&mut engine, "flat.yaml").unwrap();
+}
+
+#[test]
+fn a_restarted_plain_scene_is_saved_onto_its_own_file() {
+    let root = flat_root("plain-restart");
+    let mut engine = restarted(&root, &BOTH);
+    save(&mut engine, "flat.yaml").unwrap();
+}
+
+/// Restores the flat world with `name` for its `base_scene`, after loading `main.yaml` and a scene
+/// built on it too.
+fn restored_as(root: &Path, name: Option<serde_json::Value>) -> Engine {
+    let mut engine = loaded(
+        root,
+        &["variant.yaml", "main.yaml", "over.yaml", "flat.yaml"],
+    );
+    let mut taken = snapshot(&mut engine);
+    let document = taken.as_object_mut().unwrap();
+    match name {
+        Some(name) => document.insert("base_scene".to_owned(), name),
+        None => document.remove("base_scene"),
+    };
+    restore(&mut engine, taken);
+    engine
+}
+
+#[test]
+fn a_restored_world_with_no_name_for_a_plain_scene_saves_no_base() {
+    let root = flat_root("plain-shut");
+    for name in [
+        None,
+        Some(serde_json::json!("nowhere.yaml")),
+        Some(serde_json::json!("../flat.yaml")),
+        Some(serde_json::json!(5)),
+        // Another plain scene.
+        Some(serde_json::json!("main.yaml")),
+    ] {
+        let mut engine = restored_as(&root, name);
+        flat_refused(&mut engine, &root, "flat.yaml", BASE_LOST);
+    }
+    // A name whose text is not the world's opens that file no more than another.
+    let mut engine = restored_as(&root, Some(serde_json::json!("main.yaml")));
+    let before = read(&root, "main.yaml");
+    flat_refused(&mut engine, &root, "main.yaml", BASE_LOST);
+    assert_eq!(read(&root, "main.yaml"), before);
+    // The based scene of the same world is not plain: its record is rebuilt, as for any based name.
+    let mut engine = restored_as(&root, Some(serde_json::json!("over.yaml")));
+    flat_refused(&mut engine, &root, "flat.yaml", CYCLE);
+}
+
+#[test]
+fn a_plain_name_lets_no_other_file_through() {
+    let root = flat_root("plain-other");
+    let mut engine = loaded(&root, &["svariant.yaml", "over.yaml", "flat.yaml"]);
+    round_trip(&mut engine);
+    let before = read(&root, "sbase.yaml");
+    flat_refused(&mut engine, &root, "sbase.yaml", BASE_LOST);
+    assert_eq!(read(&root, "sbase.yaml"), before);
+    flat_refused(&mut engine, &root, "over.yaml", BASE_LOST);
+    round_trip(&mut engine);
+    flat_refused(&mut engine, &root, "over.yaml", BASE_LOST);
+}
+
+#[test]
+fn an_inline_scene_of_a_plain_scenes_text_has_no_name() {
+    let root = flat_root("plain-inline");
+    let mut engine = loaded(&root, &BOTH);
+    round_trip(&mut engine);
+    engine.load_inline_scene(&read(&root, "flat.yaml")).unwrap();
+    flat_refused(&mut engine, &root, "flat.yaml", BASE_LOST);
+    round_trip(&mut engine);
+    flat_refused(&mut engine, &root, "flat.yaml", BASE_LOST);
+}
+
+#[test]
+fn a_restored_plain_scene_saves_over_no_change_made_on_disk() {
+    let root = flat_root("plain-disk");
+    let mut engine = loaded(&root, &BOTH);
+    let taken = snapshot(&mut engine);
+    let changed = format!("# changed\n{}", read(&root, "flat.yaml"));
+    std::fs::write(root.join("flat.yaml"), changed).unwrap();
+    restore(&mut engine, taken);
+    flat_refused(&mut engine, &root, "flat.yaml", "L3058");
+}
+
+#[test]
+fn a_restored_plain_scene_saves_over_what_this_session_saved_since() {
+    let root = flat_root("plain-saved-since");
+    let mut engine = loaded(&root, &BOTH);
+    let taken = snapshot(&mut engine);
+    let crate_id = id_of(&mut engine, "crate");
+    set_component(&mut engine, crate_id, "Transform", moved());
+    save(&mut engine, "flat.yaml").unwrap();
+    restore(&mut engine, taken);
+    save(&mut engine, "flat.yaml").unwrap();
+    assert!(!read(&root, "flat.yaml").contains("- 9.0"));
 }
 
 #[test]

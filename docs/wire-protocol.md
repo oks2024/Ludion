@@ -47,8 +47,8 @@ checker's findings over what it wrote in `diagnostics`; they never block the wri
 refuses (`L1014`) a number above the range of the `f32` field it belongs to, before anything changes, as
 do `component.set`, `entity.spawn` and a `prefab.spawn` or `map.spawn` placement. `engine.restore`
 forgets the current scene path, so a later restart's `scene.changed` names none, except for a recording's
-keyframe, which names it. An `engine.snapshot` of a based scene also remembers that scene's name and
-whether it held unsaved own edits (`base_scene`, `base_unedited`); an older build reports these fields as
+keyframe, which names it. An `engine.snapshot` of a scene loaded from a file also remembers that scene's name,
+and of a based one whether it held unsaved own edits (`base_scene`, `base_unedited`); an older build reports these fields as
 unknown and restores. `scene.check` runs everything `ludion check-scene` does, and returns warnings
 beside `valid: true`.
 

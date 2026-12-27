@@ -7835,12 +7835,8 @@ impl Engine {
             .base_provenance()
             .map(|held| base_key(&self.project_root.join(&held.key)));
         let path = self.current_scene_path.as_deref();
-        let file = path
-            .map(str::to_string)
-            .or_else(|| {
-                let name = self.restored_base_scene.as_ref()?.as_str()?;
-                crate::snapshot::project_path(name)
-            })
+        let file = self
+            .world_scene_name()
             .map(|scene| base_key(&self.project_root.join(scene)));
         if file.is_some() && held == file {
             return;
@@ -7863,6 +7859,43 @@ impl Engine {
         if saved_since && let Some(held) = self.base_provenance.as_mut() {
             held.own_edited = true;
         }
+    }
+
+    /// The scene the world is named after: the session's scene path, else the name a snapshot or
+    /// a checkpoint slot carried.
+    fn world_scene_name(&self) -> Option<String> {
+        self.current_scene_path.clone().or_else(|| {
+            let name = self.restored_base_scene.as_ref()?.as_str()?;
+            crate::snapshot::project_path(name)
+        })
+    }
+
+    /// The content-root key of the scene the world is named after, when it has no `base:` and a
+    /// text the session knows for it is the world's. A replay names none.
+    pub(crate) fn plain_scene(&self) -> Option<String> {
+        if self.replaying_scenes() || self.base_provenance().is_some() {
+            return None;
+        }
+        let Some(SceneRef::Inline { document }) = &self.scene else {
+            return None;
+        };
+        let wanted = ludion_assets::content_hash(document.as_bytes());
+        let root = &self.project_root;
+        let file = base_key(&root.join(self.world_scene_name()?));
+        let is_world = |text: &String| {
+            !names_a_base(text) && ludion_assets::content_hash(text.as_bytes()) == wanted
+        };
+        [&self.scene_bases, &self.scene_loads]
+            .iter()
+            .any(|texts| texts.get(&file).is_some_and(is_world))
+            .then(|| crate::docs::doc_key(root, &file))
+            .flatten()
+    }
+
+    /// The `base_scene` a capture carries: the scene of the `base:` record, else the plain one.
+    pub(crate) fn named_scene(&self) -> Option<String> {
+        let held = self.base_provenance().map(|held| held.key.clone());
+        held.or_else(|| self.plain_scene())
     }
 
     /// The record of the scene at `file` when a text the session knows for it flattens to
