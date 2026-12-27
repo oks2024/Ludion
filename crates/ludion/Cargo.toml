@@ -103,6 +103,11 @@ ludion-scene = { path = "../ludion-scene", version = "0.1.0" }
 serde = { workspace = true }
 schemars = { workspace = true }
 
+# The one example that reads `ludion_assets`, which only `wire` brings in.
+[[example]]
+name = "font_text"
+required-features = ["wire"]
+
 [dev-dependencies]
 # `ScratchDir` for tests. Path only, so it is no part of a published manifest.
 ludion-testkit = { path = "../ludion-testkit" }
