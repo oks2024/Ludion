@@ -247,8 +247,9 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   lost, by the rules of checkpoint files (`ludion docs checkpoints`), and `last_migration()` names
   the filled fields. A loss is found at the resume, not at boot: a later build is offered the file
   again. A renamed field counts as lost even with a serde alias, and an integer turned into a float
-  as changed. A run holding checkpoint slots is refused. A game version from before this change
-  moves a newer version's run to a `.bak` file when it resumes, suspends or discards. A resume takes
+  as changed. Checkpoints inside a run are
+  converted with it, and one that cannot be refuses the run by name. A game version from before
+  this change moves a newer version's run to a `.bak` file when it resumes, suspends or discards. A resume takes
   the file, so a crash before the next suspend loses the run.
 - **Missing files:** `resume()` first checks the files the saved world and its held checkpoints
   name. It is refused (`MissingFiles`, the files named) without a mesh a collider needs, a terrain,

@@ -248,7 +248,7 @@ pub use character::{
 };
 pub use checkpoints::{
     CheckpointConfig, CheckpointFileHeader, CheckpointFileInfo, CheckpointInfo, Checkpoints,
-    DiskDrift, RefusalKind, RestoreOutcome,
+    DiskDrift, KeptMigration, KeptPlace, RefusalKind, RestoreOutcome,
 };
 pub use commands::sim::step_in_batches;
 pub use components::PairedAction;

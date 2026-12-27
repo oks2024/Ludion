@@ -59,6 +59,44 @@ const MAX_NAME_LEN: usize = 64;
 /// The most UTF-8 bytes a named file's summary may hold: the boot scan keeps every one in memory.
 const MAX_SUMMARY_BYTES: usize = 256;
 
+/// Where a [`KeptMigration`] was filled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeptPlace {
+    /// What the scene of this name left behind.
+    Scene(String),
+    /// A checkpoint held inside a suspended run.
+    Checkpoint {
+        /// The checkpoint's name.
+        name: String,
+        /// The scene, for a record the checkpoint keeps for one; `None` for an entity it holds.
+        scene: Option<String>,
+    },
+}
+
+/// A component a disk load filled with defaults where there is no live entity to name. A live
+/// entity's is a [`RestoreEntry`] in `last_migration()`; this is `last_kept_migration()`, on
+/// [`Checkpoints`] and [`RunSave`](crate::RunSave).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeptMigration {
+    /// Where it is kept.
+    pub place: KeptPlace,
+    /// The `Name` of the entity or record, if it has one.
+    pub name: Option<String>,
+    /// The component's registry name.
+    pub component: String,
+    /// The fields filled from their defaults.
+    pub filled: Vec<String>,
+}
+
+/// What one disk load migrated: the live world's entries, then what is kept outside it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Migration {
+    pub(crate) entries: Vec<RestoreEntry>,
+    pub(crate) kept: Vec<KeptMigration>,
+}
+
 /// What [`EngineBuilder::checkpoints`](crate::EngineBuilder::checkpoints) configures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckpointConfig {
@@ -83,8 +121,8 @@ pub enum DiskDrift {
     /// gone or unreadable, in a live entity or in what another scene left behind, a list entry, enum
     /// value or number that would change, a projectile pool gone or too small) is refused as
     /// [`RefusalKind::OtherBuild`], which only the load can find out. It keeps its name and stays on
-    /// offer, and the next write to it backs it up. A suspended run that holds checkpoint slots is
-    /// refused too.
+    /// offer, and the next write to it backs it up. The checkpoints a suspended run holds are
+    /// converted with it, and one that would lose something refuses the whole run.
     Migrate,
 }
 
@@ -226,7 +264,7 @@ pub(crate) struct Slot {
 
 /// How filing a disk file's slot went.
 enum Filed {
-    Restored(Vec<RestoreEntry>),
+    Restored(Migration),
     /// Every slot is held; already reported, the file is kept.
     Full,
     /// The restore refused, with its reason. `loses` says the file is sound and this build would
@@ -267,7 +305,7 @@ pub(crate) struct CheckpointState {
     /// What was read or written at each disk file.
     seen: BTreeMap<PathBuf, Seen>,
     /// What the last disk load migrated.
-    last_migration: Vec<RestoreEntry>,
+    last_migration: Migration,
     /// What a disk load does with another build's file.
     disk_drift: DiskDrift,
     /// The named files read at a persisting boot or since, by name.
@@ -383,7 +421,7 @@ pub struct Checkpoints {
     pub(crate) file_writes: Vec<FileWrite>,
     pub(crate) file_discards: Vec<String>,
     files: Vec<CheckpointFileInfo>,
-    last_migration: Vec<RestoreEntry>,
+    last_migration: Migration,
     /// The `WorldHash` term of the held slots' metadata, `None` for an empty store.
     pub(crate) digest: Option<u64>,
 }
@@ -523,7 +561,13 @@ impl Checkpoints {
     /// What the last successful disk load migrated over under [`DiskDrift::Migrate`]: empty for a
     /// file of this build, after an in-memory restore, and in a replay or playback.
     pub fn last_migration(&self) -> &[RestoreEntry] {
-        &self.last_migration
+        &self.last_migration.entries
+    }
+
+    /// What the same load filled outside the live world: in what other scenes left behind. Set and
+    /// emptied with [`last_migration`](Checkpoints::last_migration).
+    pub fn last_kept_migration(&self) -> &[KeptMigration] {
+        &self.last_migration.kept
     }
 
     /// Requests that slot `name` be dropped at the frame boundary, before any capture. An unknown
@@ -570,7 +614,7 @@ impl Checkpoints {
                 state.files.values().cloned().collect()
             },
             last_migration: if replayed || off_disk {
-                Vec::new()
+                Migration::default()
             } else {
                 state.last_migration.clone()
             },
@@ -974,6 +1018,47 @@ fn read_slot(
     }
 }
 
+/// `document` with each component `migration` filled written as `world` holds it; `None` when it
+/// filled none. An accepted component holds everything the file's value does, so nothing else
+/// differs.
+pub(crate) fn rewrite_document(
+    registry: &ludion_ecs::Registry,
+    world: &ludion_ecs::World,
+    document: &Value,
+    migration: &[RestoreEntry],
+) -> Option<Value> {
+    const RANGES: [&str; 2] = ["entities", "presentation"];
+    // Where each entity is listed: every filled component looks its own up.
+    let mut at = BTreeMap::new();
+    for range in RANGES {
+        for (position, listed) in document[range].as_array().into_iter().flatten().enumerate() {
+            let id = (listed["index"].as_u64(), listed["generation"].as_u64());
+            at.entry(id).or_insert((range, position));
+        }
+    }
+    let mut rewritten = None;
+    for entry in migration {
+        let RestoreEntry::ComponentMigrated {
+            entity, component, ..
+        } = entry
+        else {
+            continue;
+        };
+        let Ok(Some(value)) = registry.serialize(component, world, *entity) else {
+            continue;
+        };
+        let id = (
+            Some(entity.index().into()),
+            Some(entity.generation().into()),
+        );
+        if let Some(&(range, position)) = at.get(&id) {
+            let document = rewritten.get_or_insert_with(|| document.clone());
+            document[range][position]["components"][component.as_str()] = value;
+        }
+    }
+    rewritten
+}
+
 /// The fields a slot is rebuilt from, whether read off the disk envelope or a snapshot.
 struct SlotParts {
     name: String,
@@ -1187,7 +1272,7 @@ impl Engine {
             disk_refusal: None,
             disk_backup: None,
             seen: BTreeMap::new(),
-            last_migration: Vec::new(),
+            last_migration: Migration::default(),
             disk_drift: drift,
             files: BTreeMap::new(),
             unproven: BTreeSet::new(),
@@ -1307,12 +1392,12 @@ impl Engine {
             StoreRow::Clear => {
                 state.slots.clear();
                 state.last_restore = None;
-                state.last_migration.clear();
+                state.last_migration = Migration::default();
                 stashed = state.pending_restore.take();
             }
             StoreRow::Replace(store) => {
                 (state.slots, state.last_restore) = store.unwrap_or_default();
-                state.last_migration.clear();
+                state.last_migration = Migration::default();
                 stashed = state.pending_restore.take();
             }
         }
@@ -2206,7 +2291,7 @@ impl Engine {
         self.restore_slot(name, &slot, frame, DriftPolicy::Refuse)
             .map_err(|(diagnostic, _)| diagnostic)?;
         if let Some(state) = self.checkpoints.as_mut() {
-            state.last_migration.clear();
+            state.last_migration = Migration::default();
         }
         self.refresh_checkpoints_mirror();
         Ok(())
@@ -2223,7 +2308,7 @@ impl Engine {
         slot: &Slot,
         frame: FrameIndex,
         policy: DriftPolicy,
-    ) -> Result<Vec<RestoreEntry>, (Diagnostic, bool)> {
+    ) -> Result<Migration, (Diagnostic, bool)> {
         let key = format!("{name}@{}", frame.as_u64());
         let switch_pending = self
             .world()
@@ -2236,7 +2321,7 @@ impl Engine {
                 frame: slot.info.frame,
             });
         }
-        let report = match crate::snapshot::restore_checkpoint(self, slot, policy) {
+        let (report, kept) = match crate::snapshot::restore_checkpoint(self, slot, policy) {
             Ok(report) => report,
             Err(error) => {
                 let diagnostic = Diagnostic::new(
@@ -2284,7 +2369,10 @@ impl Engine {
             .with_help("request the switch on a later frame, or restore without switching");
             self.report_checkpoint(key, diagnostic);
         }
-        Ok(report.entries)
+        Ok(Migration {
+            entries: report.entries,
+            kept,
+        })
     }
 
     /// Loads the disk slot: reads it strictly, files it in the store and restores it. Every refusal
@@ -2527,7 +2615,7 @@ impl Engine {
         let replaced = state.slots.insert(name.clone(), slot.clone());
         let loses = match self.restore_slot(outcome_name.to_string(), &slot, frame, policy) {
             Ok(migration) => {
-                self.rewrite_migrated_slot(&name, &slot, &migration);
+                self.rewrite_migrated_slot(&name, &slot, &migration.entries);
                 return Filed::Restored(migration);
             }
             Err((_, loses)) => loses,
@@ -2555,33 +2643,10 @@ impl Engine {
         let SlotBody::Document(document) = &slot.body else {
             return;
         };
-        if migration.is_empty() {
+        let Some(document) = rewrite_document(self.registry(), self.world(), document, migration)
+        else {
             return;
-        }
-        let mut document = Value::clone(document);
-        for entry in migration {
-            let RestoreEntry::ComponentMigrated {
-                entity, component, ..
-            } = entry
-            else {
-                continue;
-            };
-            let Ok(Some(value)) = self.registry().serialize(component, self.world(), *entity)
-            else {
-                continue;
-            };
-            for range in ["entities", "presentation"] {
-                let Some(listed) = document.get_mut(range).and_then(Value::as_array_mut) else {
-                    continue;
-                };
-                let found = listed.iter_mut().find(|e| {
-                    e["index"] == entity.index() && e["generation"] == entity.generation()
-                });
-                if let Some(found) = found {
-                    found["components"][component.as_str()] = value.clone();
-                }
-            }
-        }
+        };
         if let Some(held) = self
             .checkpoints
             .as_mut()
@@ -3382,5 +3447,22 @@ entities:
         ask(&mut engine, |c| c.persist("a"));
 
         assert_eq!(backups(&path), [b"arrived".to_vec(), b"synced in".to_vec()]);
+    }
+
+    #[test]
+    fn a_rewritten_slot_body_moves_no_digest() {
+        let slot = |hp: u32| {
+            let parts = SlotParts {
+                name: "a".into(),
+                frame: 7,
+                scene: Some("hub".into()),
+                scene_path: Some("hub.yaml".into()),
+                authored_names: vec!["door".into()],
+                document: serde_json::json!({ "entities": [{ "hp": hp }] }),
+                from_save: true,
+            };
+            BTreeMap::from([("a".to_string(), slot_from_parts(parts).unwrap())])
+        };
+        assert_eq!(slots_digest(&slot(1)), slots_digest(&slot(2)));
     }
 }

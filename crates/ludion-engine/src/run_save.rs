@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
-use crate::checkpoints::{DiskDrift, RefusalKind};
+use crate::checkpoints::{DiskDrift, KeptMigration, Migration, RefusalKind};
 use crate::docs::DocKind;
 use crate::player_profile::{
     BackupAt, BackupError, BackupMode, LockWait, PlayerFile, backup_file, pause, read_player_file,
@@ -341,7 +341,7 @@ pub(crate) struct RunSaveState {
     pub(crate) pending: Option<SuspendInfo>,
     pub(crate) last_resume: Option<ResumeOutcome>,
     /// What the last resume migrated; empty after any other one.
-    pub(crate) last_migration: Vec<RestoreEntry>,
+    pub(crate) last_migration: Migration,
     /// `Some` while the file at `suspend.json` is refused or unread and has no backup: the next
     /// write or discard backs it up first. Here because a scene load resets the session.
     pub(crate) unsaved_backup: Option<BackupMode>,
@@ -395,7 +395,7 @@ pub(crate) fn backup_due(
 pub struct RunSave {
     pending: Option<SuspendInfo>,
     last_resume: Option<ResumeOutcome>,
-    last_migration: Vec<RestoreEntry>,
+    last_migration: Migration,
     pub(crate) suspend: bool,
     pub(crate) discard: bool,
     pub(crate) resume: bool,
@@ -447,7 +447,14 @@ impl RunSave {
     /// What the last [`resume`](RunSave::resume) changed in a run another build of the game
     /// wrote: fields filled with defaults. Empty after any other resume, and in a replay.
     pub fn last_migration(&self) -> &[RestoreEntry] {
-        &self.last_migration
+        &self.last_migration.entries
+    }
+
+    /// What the same resume filled outside the live world: in what other scenes left behind and in
+    /// the checkpoints the run holds. Set and emptied with
+    /// [`last_migration`](RunSave::last_migration).
+    pub fn last_kept_migration(&self) -> &[KeptMigration] {
+        &self.last_migration.kept
     }
 
     /// `replayed`: the world a replay runs in sees no disk state, as under `--replay-verify`.
@@ -456,7 +463,7 @@ impl RunSave {
             pending: state.pending.clone().filter(|_| !replayed),
             last_resume: state.last_resume.clone().filter(|_| !replayed),
             last_migration: match replayed {
-                true => Vec::new(),
+                true => Migration::default(),
                 false => state.last_migration.clone(),
             },
             suspend: false,
@@ -471,8 +478,8 @@ impl RunSave {
     }
 
     /// Updates the mirrored migration report in place.
-    pub(crate) fn set_last_migration(&mut self, entries: Vec<RestoreEntry>) {
-        self.last_migration = entries;
+    pub(crate) fn set_last_migration(&mut self, migration: Migration) {
+        self.last_migration = migration;
     }
 
     /// Updates the mirrored resume outcome in place.
@@ -926,6 +933,7 @@ fn parse_snapshot(raw: &RawValue) -> Result<(FrameIndex, Value), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkpoints::KeptPlace;
     use schemars::JsonSchema;
 
     fn stamp(version: &str, schema: u64) -> BuildStamp {
@@ -944,15 +952,32 @@ mod tests {
             drift: DiskDrift::Migrate,
             pending: None,
             last_resume: None,
-            last_migration: vec![RestoreEntry::SnapshotFieldUnknown {
-                field: "bogus".into(),
-            }],
+            last_migration: Migration {
+                entries: vec![RestoreEntry::SnapshotFieldUnknown {
+                    field: "bogus".into(),
+                }],
+                kept: vec![KeptMigration {
+                    place: KeptPlace::Scene("hub".into()),
+                    name: None,
+                    component: "Gear".into(),
+                    filled: vec!["mana".into()],
+                }],
+            },
             unsaved_backup: None,
             unchecked: false,
             known: None,
         };
         assert_eq!(RunSave::mirror(&state, false).last_migration().len(), 1);
         assert!(RunSave::mirror(&state, true).last_migration().is_empty());
+        assert_eq!(
+            RunSave::mirror(&state, false).last_kept_migration().len(),
+            1
+        );
+        assert!(
+            RunSave::mirror(&state, true)
+                .last_kept_migration()
+                .is_empty()
+        );
     }
 
     #[test]

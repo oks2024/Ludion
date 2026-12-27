@@ -3965,6 +3965,14 @@ impl Engine {
                 return self.refuse_resume_parking(changed.reason, &help);
             }
         };
+        // For every build stamp, which does not say whether a game keeps checkpoints.
+        if let Some(reason) = self.checkpoints_without_a_store(&saved.snapshot) {
+            self.set_known_run(None);
+            let help = "the run is kept; keep `.checkpoints(..)` in the engine builder to resume \
+                        it; the next `suspend()` or `discard()` moves it aside first";
+            self.refuse_restored_run(path, &parked, reason, saved.info, Some(help.to_string()));
+            return;
+        }
         self.set_known_run(None);
         // The host's pacing outlives the resume: a paused or stepping host stays so.
         let host_state = (self.driver.run_state(), self.driver.speed());
@@ -3972,29 +3980,20 @@ impl Engine {
         if let Some(state) = self.run_save.as_mut() {
             state.pending = None;
             state.last_resume = Some(ResumeOutcome::Resumed { frame: saved.frame });
-            state.last_migration.clear();
+            state.last_migration = Default::default();
         }
         let policy = if saved.migrates {
             crate::snapshot::DriftPolicy::Lossless
         } else {
             crate::snapshot::DriftPolicy::Refuse
         };
-        // A held slot is restored under `Refuse` later, so it is not taken across builds.
-        let holds_checkpoints = saved
-            .snapshot
-            .pointer("/checkpoints/slots")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|slots| !slots.is_empty());
-        let restored = if saved.migrates && holds_checkpoints {
-            Err(Diagnostic::new(
-                ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
-                "the run holds checkpoints of another version of the game",
-            ))
-        } else {
-            crate::snapshot::resume_into(self, &saved.snapshot, policy)
-        };
-        match restored {
-            Ok(report) if saved.migrates => self.set_run_migration(report.entries),
+        match crate::snapshot::resume_into(self, &saved.snapshot, policy) {
+            Ok((report, kept)) if saved.migrates => {
+                self.set_run_migration(crate::checkpoints::Migration {
+                    entries: report.entries,
+                    kept,
+                });
+            }
             Ok(_) => {}
             Err(diagnostic) => {
                 let mut reason = diagnostic.message;
@@ -4055,12 +4054,12 @@ impl Engine {
     }
 
     /// The restore built its world before the report was there, so both copies are set.
-    fn set_run_migration(&mut self, entries: Vec<ludion_protocol::restore::RestoreEntry>) {
+    fn set_run_migration(&mut self, migration: crate::checkpoints::Migration) {
         if let Some(state) = self.run_save.as_mut() {
-            state.last_migration.clone_from(&entries);
+            state.last_migration.clone_from(&migration);
         }
         if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
-            resource.set_last_migration(entries);
+            resource.set_last_migration(migration);
         }
     }
 
@@ -4118,6 +4117,16 @@ impl Engine {
             known,
             Some(BackupMode::Move),
         );
+    }
+
+    /// Why this engine cannot take the checkpoints a run holds: a restore without a store drops
+    /// them.
+    fn checkpoints_without_a_store(&self, snapshot: &serde_json::Value) -> Option<String> {
+        if self.checkpoints.is_some() {
+            return None;
+        }
+        let held = snapshot.pointer("/checkpoints/slots")?.as_array()?.len();
+        (held > 0).then(|| format!("the run holds {held} checkpoint(s), and this game keeps none"))
     }
 
     /// Puts the parked file of a failed restore back under its name. It stays there when `kept`,
@@ -4239,10 +4248,10 @@ impl Engine {
             state.pending.clone_from(&pending);
             state.unsaved_backup = mark;
             state.last_resume = Some(outcome.clone());
-            state.last_migration.clear();
+            state.last_migration = Default::default();
         }
         if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
-            resource.set_last_migration(Vec::new());
+            resource.set_last_migration(Default::default());
             resource.set_pending(pending);
             resource.set_last_resume(Some(outcome));
         }
@@ -4378,7 +4387,7 @@ impl Engine {
             drift,
             pending,
             last_resume: None,
-            last_migration: Vec::new(),
+            last_migration: Default::default(),
             unsaved_backup,
             known,
             unchecked,

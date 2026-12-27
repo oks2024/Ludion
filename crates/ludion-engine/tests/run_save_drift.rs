@@ -1,7 +1,7 @@
 //! A suspended run across a game update: `checkpoint_disk_drift` covers `save/suspend.json` too.
 //! A "build" here is the set of component shapes an engine registers.
 
-use super::checkpoints::{checkpoints, edit_file, snapshot_of};
+use super::checkpoints::{checkpoints, edit_file, refused_kind, snapshot_of};
 use super::impulse::log_lines_after;
 use super::player_profile::{block_backup, block_temps, unblock_temps};
 use super::run_save::{
@@ -11,12 +11,13 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{EntityRefSchema, Registry, SystemCtx, World};
 use ludion_engine::{
-    CheckpointConfig, Checkpoints, DiskDrift, Engine, ProjectileConfig, RefusalKind, RestoreEntry,
-    RestoreOutcome, ResumeOutcome, RunSave, SceneSwitch, spawn_projectile,
+    CheckpointConfig, CheckpointInfo, Checkpoints, DiskDrift, Engine, KeptMigration, KeptPlace,
+    ProjectileConfig, RefusalKind, RestoreEntry, RestoreOutcome, ResumeOutcome, RunRecording,
+    RunRecordingConfig, RunSave, SceneSwitch, spawn_projectile,
 };
 use ludion_projectiles::ProjectileDesc;
 use ludion_protocol::Command;
-use ludion_protocol::command::AssetReloadParams;
+use ludion_protocol::command::{AssetReloadParams, EngineRestoreParams};
 use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -381,7 +382,7 @@ macro_rules! hero {
 
         #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
         pub(super) struct Hero {
-            $($(#[$meta])* $field: $ty,)+
+            $($(#[$meta])* pub(super) $field: $ty,)+
             pack: Vec<Item>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[schemars(with = "Option<EntityRefSchema>")]
@@ -760,6 +761,7 @@ enum Doors {
     Renamed,
     Retyped,
     Gone,
+    Added,
 }
 
 const DISTRICT_A: &str = "format: 1\nname: district-a\nseed: 1\nentities:\n  - name: door\n    \
@@ -770,18 +772,27 @@ const DISTRICT_B: &str = "format: 1\nname: district-b\nseed: 2\nentities:\n  - n
 
 /// The writer opens the door in A, then leaves for B, which keeps it as a record.
 fn district(dir: &Path, doors: Doors, writer: bool) -> Engine {
+    district_with(dir, doors, writer, false)
+}
+
+fn district_with(dir: &Path, doors: Doors, writer: bool, holding: bool) -> Engine {
     std::fs::write(dir.join("a.yaml"), DISTRICT_A).unwrap();
     std::fs::write(dir.join("b.yaml"), DISTRICT_B).unwrap();
-    let mut engine = Engine::builder()
+    let mut builder = Engine::builder()
         .project_root(dir)
         .persist_profile()
         .run_save()
-        .checkpoint_disk_drift(DiskDrift::Migrate)
+        .checkpoint_disk_drift(DiskDrift::Migrate);
+    if holding {
+        builder = builder.checkpoints(CheckpointConfig { max_slots: 4 });
+    }
+    let mut engine = builder
         .components(move |registry| match doors {
             Doors::V1 => registry.register::<DoorV1>("Door"),
             Doors::Renamed => registry.register::<DoorRenamed>("Door"),
             Doors::Retyped => registry.register::<DoorRetyped>("Door"),
             Doors::Gone => Ok(()),
+            Doors::Added => registry.register::<DoorAdded>("Door"),
         })
         .system("travel", move |world: &mut World, ctx: &SystemCtx| {
             if writer && ctx.frame.as_u64() == 2 {
@@ -939,29 +950,19 @@ fn ask(engine: &mut Engine, ask: impl FnOnce(&mut Checkpoints)) {
     engine.advance_live();
 }
 
-#[test]
-fn a_run_holding_checkpoints_of_another_build_is_kept() {
-    let dir = ScratchDir::new("run-drift-held");
-    let mut engine = boot_holding(&dir, v1, DiskDrift::Refuse, SAVED);
-    ask(&mut engine, |c| c.capture("a"));
-    suspend(&mut engine);
-    let says = &["the run holds checkpoints of another version of the game"];
-    resume_keeps(&dir, "held", says, false, &|dir| {
-        boot_holding(dir, with_spare, DiskDrift::Migrate, FRESH)
-    });
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Run,
     Named,
     Continue,
+    /// A checkpoint held inside `suspend.json`.
+    Held,
 }
 
 impl Kind {
     fn file(self) -> &'static str {
         match self {
-            Kind::Run => RUN,
+            Kind::Run | Kind::Held => RUN,
             Kind::Named => NAMED,
             Kind::Continue => CONTINUE,
         }
@@ -969,7 +970,7 @@ impl Kind {
 
     fn load(self, engine: &mut Engine) {
         match self {
-            Kind::Run => engine
+            Kind::Run | Kind::Held => engine
                 .world_mut()
                 .resource_mut::<RunSave>()
                 .unwrap()
@@ -994,6 +995,18 @@ fn written_as(kind: Kind, row: Row) -> (ScratchDir, Value) {
         let mut engine = boot(&dir, old_hero, DiskDrift::Refuse, &scene);
         engine.advance_live();
         let saved = snapshot_of(&mut engine)["entities"].clone();
+        suspend(&mut engine);
+        saved
+    } else if kind == Kind::Held {
+        let mut engine = boot_holding(&dir, old_hero, DiskDrift::Refuse, &scene);
+        engine.advance_live();
+        let saved = snapshot_of(&mut engine)["entities"].clone();
+        ask(&mut engine, |c| c.capture("a"));
+        // The run itself holds nothing, so only the checkpoint can be at fault.
+        let held: Vec<EntityId> = engine.world().entities().collect();
+        for id in held {
+            engine.world_mut().despawn(id).unwrap();
+        }
         suspend(&mut engine);
         saved
     } else {
@@ -1037,7 +1050,8 @@ fn real_game_shapes() {
         NARROWED_RANGE,
     ];
     for row in rows {
-        for kind in [Kind::Run, Kind::Named, Kind::Continue] {
+        for kind in [Kind::Run, Kind::Named, Kind::Continue, Kind::Held] {
+            let in_run = matches!(kind, Kind::Run | Kind::Held);
             let label = format!("{kind:?} {}", row.label);
             let (dir, saved) = written_as(kind, row);
             let path = dir.join(kind.file());
@@ -1046,11 +1060,14 @@ fn real_game_shapes() {
             kind.load(&mut engine);
             engine.advance_live();
             let Outcome::Kept { says, rule } = row.outcome else {
+                if kind == Kind::Held {
+                    ask(&mut engine, |c| c.restore("a"));
+                }
                 holds_saved(&snapshot_of(&mut engine)["entities"], &saved, &label);
                 continue;
             };
             assert_eq!(std::fs::read(&path).expect(&label), before, "{label}");
-            let reason = if kind == Kind::Run {
+            let reason = if in_run {
                 let resume = engine.world().resource::<RunSave>().unwrap().last_resume();
                 refused(resume.unwrap()).1.to_string()
             } else {
@@ -1060,13 +1077,16 @@ fn real_game_shapes() {
                 }
             };
             // A checkpoint refusal's reason carries no JSON pointer.
-            for said in says
-                .iter()
-                .filter(|said| kind == Kind::Run || !said.starts_with('/'))
-            {
+            for said in says.iter().filter(|said| in_run || !said.starts_with('/')) {
                 assert!(reason.contains(said), "{label}: {said} in {reason}");
             }
-            if kind == Kind::Run {
+            if kind == Kind::Held {
+                assert!(
+                    reason.contains("checkpoint `a` held in the run"),
+                    "{reason}"
+                );
+            }
+            if in_run {
                 let help = engine.run_save_error().unwrap().help.clone().unwrap();
                 assert_eq!(help.contains(FIELD_RULE), rule, "{label}: {help}");
             } else {
@@ -1354,4 +1374,616 @@ fn a_refusal_with_no_run_on_disk_does_not_trouble_the_next_suspend() {
         engine.run_save_error()
     );
     assert_eq!(run_files(&dir), ["suspend.json"]);
+}
+
+// ───────────────────────────── checkpoints held inside a run ───────────────────────────────────
+
+/// What [`holding`] captured: the slot's facts and the entities it holds.
+struct Held {
+    dir: ScratchDir,
+    info: CheckpointInfo,
+    entities: Value,
+}
+
+/// `v1` captures slot `a`, suspends and quits.
+fn holding(label: &str) -> Held {
+    let dir = ScratchDir::new(&format!("run-drift-slot-{label}"));
+    let mut engine = boot_holding(&dir, v1, DiskDrift::Refuse, SAVED);
+    engine.advance_live();
+    let entities = snapshot_of(&mut engine)["entities"].clone();
+    ask(&mut engine, |c| c.capture("a"));
+    let info = checkpoints(&engine).slots()[0].clone();
+    suspend(&mut engine);
+    Held {
+        dir,
+        info,
+        entities,
+    }
+}
+
+#[track_caller]
+fn resumes(engine: &mut Engine) {
+    let outcome = resume(engine);
+    assert!(
+        matches!(outcome, ResumeOutcome::Resumed { .. }),
+        "{outcome:?}"
+    );
+}
+
+/// Restores slot `a` and checks that it holds `entities`, the added `mana` apart.
+#[track_caller]
+fn slot_restores(engine: &mut Engine, entities: &Value) {
+    ask(engine, |c| c.restore("a"));
+    let outcome = checkpoints(engine).last_restore().cloned();
+    assert!(
+        matches!(outcome, Some(RestoreOutcome::Restored { .. })),
+        "{outcome:?}"
+    );
+    let mut expected = entities.clone();
+    for entity in expected.as_array_mut().unwrap() {
+        entity["components"]["Gear"]["mana"] = json!(0);
+    }
+    assert_eq!(snapshot_of(engine)["entities"], expected);
+}
+
+#[test]
+fn a_held_checkpoint_restores_after_a_migrating_resume() {
+    let held = holding("restore");
+    let mut engine = boot_holding(&held.dir, v2, DiskDrift::Migrate, FRESH);
+    resumes(&mut engine);
+    assert_eq!(checkpoints(&engine).slots(), [held.info]);
+    slot_restores(&mut engine, &held.entities);
+}
+
+/// The first held slot of the run in `dir`, its components apart.
+fn slot_facts(dir: &Path) -> Value {
+    let file: Value = serde_json::from_slice(&bytes(dir)).unwrap();
+    let mut slot = file["snapshot"]["checkpoints"]["slots"][0].clone();
+    for range in ["entities", "presentation"] {
+        if let Some(listed) = slot["slot"][range].as_array_mut() {
+            for entity in listed {
+                entity.as_object_mut().unwrap().remove("components");
+            }
+        }
+    }
+    slot
+}
+
+#[test]
+fn a_converted_checkpoint_keeps_everything_but_its_components() {
+    let held = holding("facts");
+    let before = slot_facts(&held.dir);
+    let mut engine = boot_holding(&held.dir, v2, DiskDrift::Migrate, FRESH);
+    resumes(&mut engine);
+    suspend(&mut engine);
+    assert_eq!(slot_facts(&held.dir), before);
+}
+
+#[test]
+fn a_converted_checkpoint_survives_another_suspend_and_a_persist() {
+    let held = holding("again");
+    let mut engine = boot_holding(&held.dir, v2, DiskDrift::Migrate, FRESH);
+    resumes(&mut engine);
+    suspend(&mut engine);
+    drop(engine);
+    // The same build from here on, so nothing migrates.
+    let mut engine = boot_holding(&held.dir, v2, DiskDrift::Refuse, FRESH);
+    resumes(&mut engine);
+    slot_restores(&mut engine, &held.entities);
+    ask(&mut engine, |c| c.persist("a"));
+    drop(engine);
+    let mut engine = boot_holding(&held.dir, v2, DiskDrift::Refuse, FRESH);
+    ask(&mut engine, |c| c.load_disk());
+    let outcome = checkpoints(&engine).last_restore().cloned();
+    assert!(
+        matches!(outcome, Some(RestoreOutcome::Restored { .. })),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn an_older_build_keeps_a_run_the_newer_one_converted() {
+    for drift in [DiskDrift::Refuse, DiskDrift::Migrate] {
+        let held = holding(&format!("older-{drift:?}"));
+        let dir = &held.dir;
+        let mut engine = boot_holding(dir, v2, DiskDrift::Migrate, FRESH);
+        resumes(&mut engine);
+        suspend(&mut engine);
+        drop(engine);
+        let before = bytes(dir);
+        let mut engine = boot_holding(dir, v1, drift, FRESH);
+        let outcome = resume(&mut engine);
+        assert_eq!(refused(&outcome).0, RefusalKind::OtherBuild, "{drift:?}");
+        assert_eq!(bytes(dir), before, "{drift:?}");
+        assert!(backups(dir).is_empty(), "{drift:?}");
+        suspend(&mut engine);
+        assert_eq!(backups(dir), [before], "{drift:?}");
+    }
+}
+
+fn set_speed(engine: &mut Engine, speed: f64) {
+    for (hero,) in engine.world_mut().query::<(&mut hero_v1::Hero,)>() {
+        hero.speed = speed;
+    }
+}
+
+/// A game of `shape` without `.checkpoints(..)` refuses a run holding one and keeps the file for a
+/// build that has them.
+#[track_caller]
+fn kept_without_a_store(label: &str, shape: Shape) {
+    let held = holding(label);
+    let dir = &held.dir;
+    let before = bytes(dir);
+    let twin_dir = ScratchDir::new(&format!("run-drift-{label}-twin"));
+    let mut twin = boot(&twin_dir, shape, DiskDrift::Migrate, FRESH);
+    let mut engine = boot(dir, shape, DiskDrift::Migrate, FRESH);
+    let outcome = resume(&mut engine);
+    twin.advance_live();
+    let (kind, reason) = refused(&outcome);
+    assert_eq!(kind, RefusalKind::OtherBuild, "{reason}");
+    assert!(reason.contains("holds 1 checkpoint"), "{reason}");
+    assert!(reason.contains("keeps none"), "{reason}");
+    assert_eq!(pending_refusal(&engine), Some(RefusalKind::OtherBuild));
+    assert_eq!(bytes(dir), before);
+    assert_eq!(run_files(dir), ["suspend.json"]);
+    assert_eq!(engine.frame(), twin.frame());
+    assert_eq!(engine.world_hash().unwrap(), twin.world_hash().unwrap());
+    suspend(&mut engine);
+    assert_eq!(
+        backups(dir),
+        std::slice::from_ref(&before),
+        "the next write keeps it"
+    );
+    drop(engine);
+
+    // The refused bytes, on a build that keeps checkpoints.
+    std::fs::write(dir.join(RUN), before).unwrap();
+    let mut engine = boot_holding(dir, shape, DiskDrift::Migrate, FRESH);
+    resumes(&mut engine);
+    assert_eq!(checkpoints(&engine).slots(), [held.info]);
+}
+
+#[test]
+fn another_builds_run_with_checkpoints_is_kept_by_a_game_that_keeps_none() {
+    kept_without_a_store("no-store-other", v2);
+}
+
+#[test]
+fn a_run_of_this_build_with_checkpoints_is_kept_by_a_game_that_keeps_none() {
+    kept_without_a_store("no-store-same", v1);
+}
+
+#[test]
+fn a_run_holding_no_checkpoint_resumes_on_a_game_that_keeps_none() {
+    let dir = ScratchDir::new("run-drift-no-slot");
+    let mut engine = boot_holding(&dir, v1, DiskDrift::Refuse, SAVED);
+    engine.advance_live();
+    // Leaves a last restore in the store, and no slot.
+    ask(&mut engine, |c| c.restore("missing"));
+    suspend(&mut engine);
+    drop(engine);
+    let file: Value = serde_json::from_slice(&bytes(&dir)).unwrap();
+    assert_eq!(file["snapshot"]["checkpoints"]["slots"], json!([]));
+    resumes(&mut boot(&dir, v1, DiskDrift::Refuse, FRESH));
+}
+
+/// A run refused for a checkpoint it holds: nothing changes, then the next write keeps it.
+#[track_caller]
+fn held_keeps(dir: &Path, label: &str, says: &[&str], boot_on: &dyn Fn(&Path) -> Engine) {
+    let before = bytes(dir);
+    let twin_dir = ScratchDir::new(&format!("run-drift-{label}-twin"));
+    let mut twin = boot_on(&twin_dir);
+    let mut engine = boot_on(dir);
+    let slots = checkpoints(&engine).slots().to_vec();
+    let outcome = resume(&mut engine);
+    twin.advance_live();
+    let (kind, reason) = refused(&outcome);
+    assert_eq!(kind, RefusalKind::OtherBuild, "{label}: {reason}");
+    for said in says {
+        assert!(reason.contains(said), "{label}: {said} in {reason}");
+    }
+    assert_eq!(bytes(dir), before, "{label}");
+    assert_eq!(run_files(dir), ["suspend.json"], "{label}");
+    assert_eq!(checkpoints(&engine).slots(), slots, "{label}");
+    assert_eq!(engine.frame(), twin.frame(), "{label}");
+    assert_eq!(
+        engine.world_hash().unwrap(),
+        twin.world_hash().unwrap(),
+        "{label}"
+    );
+    suspend(&mut engine);
+    assert_eq!(backups(dir), [before], "{label}: the next write keeps it");
+}
+
+#[test]
+fn a_checkpoint_that_would_lose_something_keeps_the_whole_run() {
+    for (lossy, label) in ["a", "b", "c"].into_iter().zip(["first", "middle", "last"]) {
+        let dir = ScratchDir::new(&format!("run-drift-slot-{label}"));
+        let scene = hero_scene(ADDED_COMPONENT);
+        let mut engine = boot_holding(&dir, old_hero, DiskDrift::Refuse, &scene);
+        for name in ["a", "b", "c"] {
+            // `0.1` does not survive the narrowing of this update; `0.5` does.
+            set_speed(&mut engine, if name == lossy { 0.1 } else { 0.5 });
+            ask(&mut engine, |c| c.capture(name));
+        }
+        set_speed(&mut engine, 0.5);
+        suspend(&mut engine);
+        let named = format!("checkpoint `{lossy}` held in the run");
+        held_keeps(&dir, label, &[&named, "Hero"], &|dir| {
+            boot_holding(dir, narrow_hero, DiskDrift::Migrate, FRESH)
+        });
+    }
+}
+
+#[test]
+fn a_record_only_a_checkpoint_holds_keeps_the_whole_run() {
+    let dir = ScratchDir::new("run-drift-slot-residue");
+    let boot_on = |dir: &Path, doors: Doors, writer: bool| {
+        std::fs::write(dir.join("a.yaml"), DISTRICT_A).unwrap();
+        std::fs::write(dir.join("b.yaml"), DISTRICT_B).unwrap();
+        district_with(dir, doors, writer, true)
+    };
+    let mut engine = boot_on(&dir, Doors::V1, true);
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    // Captured in B, which keeps A's door as a record.
+    ask(&mut engine, |c| c.capture("a"));
+    let switch = engine.world_mut().resource_mut::<SceneSwitch>().unwrap();
+    switch.request("a.yaml", "gate-from-b", Vec::new());
+    for _ in 0..3 {
+        engine.advance_live();
+    }
+    // Left again without its door, so the run itself keeps none.
+    let doors: Vec<EntityId> = engine
+        .world()
+        .entities()
+        .filter(|&id| matches!(engine.world().get::<DoorV1>(id), Ok(Some(_))))
+        .collect();
+    assert!(!doors.is_empty());
+    for id in doors {
+        engine.world_mut().remove::<DoorV1>(id).unwrap();
+    }
+    let switch = engine.world_mut().resource_mut::<SceneSwitch>().unwrap();
+    switch.request("b.yaml", "gate-from-a", Vec::new());
+    for _ in 0..3 {
+        engine.advance_live();
+    }
+    suspend(&mut engine);
+    let says = ["checkpoint `a` held in the run", "Door", "district-a"];
+    held_keeps(&dir, "slot-residue", &says, &|dir| {
+        boot_on(dir, Doors::Renamed, false)
+    });
+}
+
+#[test]
+fn a_run_of_this_build_tries_no_checkpoint_at_the_resume() {
+    let held = holding("same-build");
+    edit_file(&held.dir.join(RUN), |file| {
+        file["snapshot"]["checkpoints"]["slots"][0]["slot"]["entities"][0]["components"]["Bogus"] =
+            json!({});
+        let file = file.as_object_mut().unwrap();
+        file.remove("body_hash");
+        file.remove("head_hash");
+    });
+    let mut engine = boot_holding(&held.dir, v1, DiskDrift::Migrate, FRESH);
+    resumes(&mut engine);
+    ask(&mut engine, |c| c.restore("a"));
+    assert_eq!(refused_kind(&engine), RefusalKind::Other);
+}
+
+// A recording starts from a reloaded scene and holds no checkpoint, so the converted slot travels
+// by snapshot. Should the store ever survive the start, a recording needs its own test.
+#[test]
+fn a_snapshot_after_a_migrating_resume_carries_the_converted_checkpoint() {
+    let held = holding("snapshot");
+    let game = |dir: &Path| {
+        let mut engine = Engine::builder()
+            .project_root(dir)
+            .persist_profile()
+            .run_save()
+            .checkpoints(CheckpointConfig { max_slots: 4 })
+            .checkpoint_disk_drift(DiskDrift::Migrate)
+            .run_recordings(RunRecordingConfig::default())
+            .components(v2)
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(FRESH).unwrap();
+        engine
+    };
+    let mut engine = game(&held.dir);
+    resumes(&mut engine);
+    let taken = snapshot_of(&mut engine);
+    let elsewhere = ScratchDir::new("run-drift-slot-snapshot-restored");
+    let mut other = game(&elsewhere);
+    other
+        .execute(Command::EngineRestore(EngineRestoreParams {
+            snapshot: taken,
+        }))
+        .unwrap();
+    slot_restores(&mut engine, &held.entities);
+    slot_restores(&mut other, &held.entities);
+    assert_eq!(other.world_hash().unwrap(), engine.world_hash().unwrap());
+
+    let recording = engine.world_mut().resource_mut::<RunRecording>().unwrap();
+    recording.start("p");
+    engine.advance_live();
+    assert_eq!(engine.run_recording_error(), None);
+    assert_eq!(checkpoints(&engine).slots(), []);
+}
+
+/// [`Weapon`] after an update narrowed its number.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct WeaponLight {
+    damage: u8,
+}
+
+fn light(dir: &Path, narrow: bool) -> Engine {
+    std::fs::create_dir_all(dir.join("weapons")).unwrap();
+    std::fs::write(dir.join(WEAPON), "format: 1\nkind: weapon\ndamage: 1\n").unwrap();
+    let builder = Engine::builder()
+        .project_root(dir)
+        .persist_profile()
+        .run_save()
+        .checkpoints(CheckpointConfig { max_slots: 4 })
+        .checkpoint_disk_drift(DiskDrift::Migrate)
+        .components(v1);
+    let builder = match narrow {
+        true => builder.doc_kind::<WeaponLight>("weapon"),
+        false => builder.doc_kind::<Weapon>("weapon"),
+    };
+    let mut engine = builder.build().expect("boots");
+    engine.load_inline_scene(FRESH).unwrap();
+    engine
+}
+
+#[test]
+fn a_document_only_a_checkpoint_holds_keeps_the_whole_run() {
+    let dir = ScratchDir::new("run-drift-slot-document");
+    let mut engine = light(&dir, false);
+    let reload = |engine: &mut Engine, damage: u32| {
+        let text = format!("format: 1\nkind: weapon\ndamage: {damage}\n");
+        std::fs::write(dir.join(WEAPON), text).unwrap();
+        engine
+            .execute(Command::AssetReload(AssetReloadParams {
+                path: Some(WEAPON.to_owned()),
+            }))
+            .unwrap();
+        engine.advance_live();
+    };
+    reload(&mut engine, 1000);
+    ask(&mut engine, |c| c.capture("a"));
+    reload(&mut engine, 9);
+    suspend(&mut engine);
+    let says = ["checkpoint `a` held in the run"];
+    held_keeps(&dir, "slot-document", &says, &|dir| light(dir, true));
+}
+
+/// Writes `wear` one higher than it holds and leaves a `1` out, so a second round trip loses the key.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct GearLopsided {
+    hp: u32,
+    #[serde(default, skip_serializing_if = "is_one", serialize_with = "one_higher")]
+    wear: u32,
+}
+
+fn is_one(wear: &u32) -> bool {
+    *wear == 1
+}
+
+fn one_higher<S: serde::Serializer>(wear: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u32(wear + 1)
+}
+
+fn lopsided(registry: &mut Registry) -> Result<(), Diagnostic> {
+    registry.register::<Label>("Label")?;
+    registry.register::<GearLopsided>("Gear")
+}
+
+#[test]
+fn a_checkpoint_this_build_cannot_write_exactly_keeps_the_whole_run() {
+    let held = holding("lopsided");
+    let says = ["checkpoint `a` held in the run", "Gear"];
+    held_keeps(&held.dir, "lopsided", &says, &|dir| {
+        boot_holding(dir, lopsided, DiskDrift::Migrate, FRESH)
+    });
+}
+
+/// The cost of a resume over 10 000 entities. Printed, not gated.
+#[test]
+#[ignore = "a measurement"]
+#[allow(clippy::disallowed_methods)]
+fn held_slot_cost() {
+    for slots in [0, 2, 8] {
+        let dir = ScratchDir::new(&format!("run-drift-cost-{slots}"));
+        let mut engine = boot_holding(&dir, v1, DiskDrift::Refuse, SAVED);
+        for _ in 0..10_000 {
+            let world = engine.world_mut();
+            let id = world.spawn();
+            world.insert(id, GearV1 { hp: 1 }).unwrap();
+        }
+        engine.advance_live();
+        for slot in 0..slots {
+            ask(&mut engine, |c| c.capture(format!("s{slot}")));
+        }
+        suspend(&mut engine);
+        drop(engine);
+        let file = bytes(&dir);
+        type Registrar = fn(&mut Registry) -> Result<(), Diagnostic>;
+        let builds: [(&str, Registrar); 2] = [("same", v1), ("other", v2)];
+        for (build, shape) in builds {
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                std::fs::write(dir.join(RUN), &file).unwrap();
+                let mut engine = boot_holding(&dir, shape, DiskDrift::Migrate, FRESH);
+                engine
+                    .world_mut()
+                    .resource_mut::<RunSave>()
+                    .unwrap()
+                    .resume();
+                let start = std::time::Instant::now();
+                engine.advance_live();
+                times.push(start.elapsed());
+                let outcome = engine.world().resource::<RunSave>().unwrap().last_resume();
+                if !matches!(outcome, Some(ResumeOutcome::Resumed { .. })) {
+                    println!("{slots} slots, {build} build: {outcome:?}");
+                    break;
+                }
+            }
+            times.sort();
+            println!("{slots} slots, {build} build: {:?}", times[times.len() / 2]);
+        }
+    }
+}
+
+// ───────────────────────────── filled outside the live world ───────────────────────────────────
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+struct DoorAdded {
+    open: bool,
+    #[serde(default)]
+    creaks: u32,
+}
+
+/// The kept list as `(place, record name, component, filled)`.
+fn rows(kept: &[KeptMigration]) -> Vec<(KeptPlace, Option<&str>, &str, Vec<&str>)> {
+    kept.iter()
+        .map(|entry| {
+            let filled = entry.filled.iter().map(String::as_str).collect();
+            let name = entry.name.as_deref();
+            (entry.place.clone(), name, entry.component.as_str(), filled)
+        })
+        .collect()
+}
+
+fn run_kept(engine: &Engine) -> &[KeptMigration] {
+    engine
+        .world()
+        .resource::<RunSave>()
+        .unwrap()
+        .last_kept_migration()
+}
+
+fn in_checkpoint(name: &str, scene: Option<&str>) -> KeptPlace {
+    KeptPlace::Checkpoint {
+        name: name.to_owned(),
+        scene: scene.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_default_filled_in_a_record_of_another_scene_is_reported() {
+    let dir = ScratchDir::new("run-drift-residue-filled");
+    let mut engine = district(&dir, Doors::V1, true);
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    suspend(&mut engine);
+    let mut engine = district(&dir, Doors::Added, false);
+    resumes(&mut engine);
+    let scene = KeptPlace::Scene("district-a".to_owned());
+    assert_eq!(
+        rows(run_kept(&engine)),
+        [(scene, Some("door"), "Door", vec!["creaks"])]
+    );
+    assert!(migration(&engine).is_empty());
+}
+
+#[test]
+fn a_default_filled_in_a_held_checkpoint_is_reported() {
+    let held = holding("kept");
+    let mut engine = boot_holding(&held.dir, v2, DiskDrift::Migrate, FRESH);
+    resumes(&mut engine);
+    let expected = [
+        (in_checkpoint("a", None), Some("a"), "Gear", vec!["mana"]),
+        (in_checkpoint("a", None), Some("b"), "Gear", vec!["mana"]),
+    ];
+    assert_eq!(rows(run_kept(&engine)), expected);
+    // Restoring the slot is no load from disk.
+    ask(&mut engine, |c| c.restore("a"));
+    assert_eq!(rows(run_kept(&engine)), expected);
+    // The next resume, of a run this build wrote, empties it.
+    suspend(&mut engine);
+    resumes(&mut engine);
+    assert!(run_kept(&engine).is_empty());
+}
+
+#[test]
+fn a_record_a_held_checkpoint_keeps_is_reported_under_its_name() {
+    let dir = ScratchDir::new("run-drift-slot-kept-record");
+    let mut engine = district_with(&dir, Doors::V1, true, true);
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    ask(&mut engine, |c| c.capture("a"));
+    suspend(&mut engine);
+    let mut engine = district_with(&dir, Doors::Added, false, true);
+    resumes(&mut engine);
+    let scene = KeptPlace::Scene("district-a".to_owned());
+    assert_eq!(
+        rows(run_kept(&engine)),
+        [
+            (scene, Some("door"), "Door", vec!["creaks"]),
+            (
+                in_checkpoint("a", Some("district-a")),
+                Some("door"),
+                "Door",
+                vec!["creaks"]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_checkpoint_load_reports_what_it_filled_in_another_scene() {
+    let dir = ScratchDir::new("run-drift-disk-kept-record");
+    let mut engine = district_with(&dir, Doors::V1, true, true);
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    ask(&mut engine, |c| c.capture("a"));
+    ask(&mut engine, |c| c.persist("a"));
+    drop(engine);
+    let mut engine = district_with(&dir, Doors::Added, false, true);
+    ask(&mut engine, |c| c.load_disk());
+    let scene = KeptPlace::Scene("district-a".to_owned());
+    assert_eq!(
+        rows(checkpoints(&engine).last_kept_migration()),
+        [(scene, Some("door"), "Door", vec!["creaks"])]
+    );
+}
+
+#[test]
+fn a_load_that_lists_nothing_leaves_every_value_as_saved() {
+    let dir = ScratchDir::new("run-drift-nothing-filled");
+    let mut engine = district_with(&dir, Doors::V1, true, true);
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    ask(&mut engine, |c| c.capture("a"));
+    suspend(&mut engine);
+    let saved: Value = serde_json::from_slice(&bytes(&dir)).unwrap();
+    // Another build, by a component no entity has.
+    let mut engine = Engine::builder()
+        .project_root(dir.path())
+        .persist_profile()
+        .run_save()
+        .checkpoints(CheckpointConfig { max_slots: 4 })
+        .checkpoint_disk_drift(DiskDrift::Migrate)
+        .components(|registry| {
+            registry.register::<DoorV1>("Door")?;
+            registry.register::<Spare>("Spare")
+        })
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(DISTRICT_B).unwrap();
+    resumes(&mut engine);
+    assert!(migration(&engine).is_empty());
+    assert!(run_kept(&engine).is_empty());
+    suspend(&mut engine);
+    let again: Value = serde_json::from_slice(&bytes(&dir)).unwrap();
+    for part in ["entities", "presentation", "residue", "checkpoints"] {
+        let pointer = format!("/snapshot/{part}");
+        assert_eq!(again.pointer(&pointer), saved.pointer(&pointer), "{part}");
+    }
 }

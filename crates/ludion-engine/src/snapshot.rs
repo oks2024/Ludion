@@ -122,6 +122,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::animation_events::AnimationWalk;
+use crate::checkpoints::{KeptMigration, KeptPlace, Slot, SlotBody};
 use crate::engine::{Engine, RestoredWorld};
 use crate::path_follow::{FollowerMotionEntry, FollowerMotions};
 use crate::restore_observer::RestorePhase;
@@ -1423,7 +1424,8 @@ pub(crate) fn restore_into(
     value: &Value,
     policy: DriftPolicy,
 ) -> Result<RestoreReport, Diagnostic> {
-    restore_with(engine, value, RestoreMode::Session(policy))
+    let (report, _) = restore_with(engine, value, RestoreMode::Session(policy))?;
+    Ok(report)
 }
 
 /// Restores a run-save snapshot into the live session ([`Session`](RestoreMode::Session) under
@@ -1435,7 +1437,7 @@ pub(crate) fn resume_into(
     engine: &mut Engine,
     value: &Value,
     policy: DriftPolicy,
-) -> Result<RestoreReport, Diagnostic> {
+) -> Result<(RestoreReport, Vec<KeptMigration>), Diagnostic> {
     restore_with(engine, value, RestoreMode::Resume(policy))
 }
 
@@ -1463,12 +1465,12 @@ pub(crate) fn restore_checkpoint(
     engine: &mut Engine,
     slot: &crate::checkpoints::Slot,
     policy: DriftPolicy,
-) -> Result<RestoreReport, Diagnostic> {
+) -> Result<(RestoreReport, Vec<KeptMigration>), Diagnostic> {
     match &slot.body {
-        crate::checkpoints::SlotBody::Document(value) => {
+        SlotBody::Document(value) => {
             restore_with(engine, value, RestoreMode::Checkpoint(slot, policy))
         }
-        crate::checkpoints::SlotBody::Structured(s) => {
+        SlotBody::Structured(s) => {
             engine.restore_begin(RestorePhase::DocClone);
             let doc = s.doc.clone();
             engine.restore_end(RestorePhase::DocClone);
@@ -1487,30 +1489,151 @@ fn restore_with(
     engine: &mut Engine,
     value: &Value,
     mode: RestoreMode<'_>,
-) -> Result<RestoreReport, Diagnostic> {
-    let doc: SnapshotDoc = serde_json::from_value(value.clone()).map_err(|error| {
+) -> Result<(RestoreReport, Vec<KeptMigration>), Diagnostic> {
+    restore_decoded(engine, parse_document(value)?, None, None, mode)
+}
+
+fn parse_document(value: &Value) -> Result<SnapshotDoc, Diagnostic> {
+    serde_json::from_value(value.clone()).map_err(|error| {
         Diagnostic::new(
             code::PROTOCOL_SNAPSHOT_INVALID,
             format!("snapshot document is not a valid engine snapshot: {error}"),
         )
         .with_help("restore only from a document produced by this engine build's engine.snapshot")
-    })?;
-    restore_decoded(engine, doc, None, None, mode)
+    })
 }
 
-/// Installs a decoded snapshot. `columns` carries the component values of a structured slot
-/// (installed in bulk after the entities are rebuilt); `None` restores them from the document's
-/// per-entity maps. `physics_bytes` is a structured slot's solver state, taking the place of the
-/// document's `physics` field. Everything is checked before the engine is touched.
+/// A snapshot turned into the world it describes, with the engine not yet touched.
+struct Decoded {
+    restored: RestoredWorld,
+    entries: Vec<RestoreEntry>,
+    invalid: Vec<Diagnostic>,
+    missing_settings: bool,
+    frame: u64,
+    kept: Vec<KeptMigration>,
+}
+
+/// Installs a decoded snapshot: [`decode`], then [`install`]. Everything is checked before the
+/// engine is touched.
 fn restore_decoded(
+    engine: &mut Engine,
+    doc: SnapshotDoc,
+    columns: Option<&[Option<ColumnCopy>]>,
+    physics_bytes: Option<&[u8]>,
+    mode: RestoreMode<'_>,
+) -> Result<(RestoreReport, Vec<KeptMigration>), Diagnostic> {
+    let mut decoded = decode(engine, doc, columns, physics_bytes, &mode)?;
+    // A run of another game build: its checkpoints are converted with it.
+    if matches!(mode, RestoreMode::Resume(DriftPolicy::Lossless)) {
+        convert_held(engine, &mut decoded)?;
+    }
+    install(engine, decoded, mode)
+}
+
+/// Tries each checkpoint the run holds and writes it in this build's component shapes, which its
+/// strict restore later asks for. One that would lose something refuses the whole run.
+fn convert_held(engine: &mut Engine, decoded: &mut Decoded) -> Result<(), Diagnostic> {
+    let Some((slots, _)) = &mut decoded.restored.checkpoints else {
+        return Ok(());
+    };
+    for (name, slot) in slots {
+        convert_slot(engine, name, slot, &mut decoded.kept).map_err(|mut refusal| {
+            refusal.message = format!("checkpoint `{name}` held in the run: {}", refusal.message);
+            refusal
+        })?;
+    }
+    Ok(())
+}
+
+fn convert_slot(
+    engine: &mut Engine,
+    name: &str,
+    slot: &mut Slot,
+    kept: &mut Vec<KeptMigration>,
+) -> Result<(), Diagnostic> {
+    let SlotBody::Document(document) = slot.body.clone() else {
+        return Ok(());
+    };
+    let mut tried = try_slot(engine, slot, &document, DriftPolicy::Lossless)?;
+    // A restore of the slot reads its reloaded documents again.
+    let reloads = &tried.restored.doc_reloads;
+    engine
+        .prepare_docs_for(tried.restored.driver.world_mut(), reloads)
+        .map_err(crate::commands::collapse)?;
+    let world = tried.restored.driver.world();
+    for entry in &tried.entries {
+        if let RestoreEntry::ComponentMigrated {
+            entity,
+            component,
+            filled,
+            ..
+        } = entry
+            && !filled.is_empty()
+        {
+            let named = engine.registry().serialize("Name", world, *entity);
+            kept.push(KeptMigration {
+                place: KeptPlace::Checkpoint {
+                    name: name.to_string(),
+                    scene: None,
+                },
+                name: named
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.as_str().map(str::to_string)),
+                component: component.clone(),
+                filled: filled.clone(),
+            });
+        }
+    }
+    kept.extend(tried.kept.into_iter().map(|mut held| {
+        if let KeptPlace::Scene(scene) = held.place {
+            held.place = KeptPlace::Checkpoint {
+                name: name.to_string(),
+                scene: Some(scene),
+            };
+        }
+        held
+    }));
+    if let Some(rewritten) =
+        crate::checkpoints::rewrite_document(engine.registry(), world, &document, &tried.entries)
+    {
+        // Any drift left means this build cannot write the slot exactly.
+        try_slot(engine, slot, &rewritten, DriftPolicy::Refuse)?;
+        slot.body = SlotBody::Document(Arc::new(rewritten));
+    }
+    Ok(())
+}
+
+/// [`decode`] of a held slot's document, as its restore would.
+fn try_slot(
+    engine: &mut Engine,
+    slot: &Slot,
+    document: &Value,
+    policy: DriftPolicy,
+) -> Result<Decoded, Diagnostic> {
+    let doc = parse_document(document)?;
+    decode(
+        engine,
+        doc,
+        None,
+        None,
+        &RestoreMode::Checkpoint(slot, policy),
+    )
+}
+
+/// Builds the world a snapshot describes. `columns` carries the component values of a structured
+/// slot (installed in bulk after the entities are rebuilt); `None` restores them from the
+/// document's per-entity maps. `physics_bytes` is a structured slot's solver state, taking the
+/// place of the document's `physics` field.
+fn decode(
     engine: &mut Engine,
     mut doc: SnapshotDoc,
     columns: Option<&[Option<ColumnCopy>]>,
     physics_bytes: Option<&[u8]>,
-    mode: RestoreMode<'_>,
-) -> Result<RestoreReport, Diagnostic> {
+    mode: &RestoreMode<'_>,
+) -> Result<Decoded, Diagnostic> {
     engine.restore_begin(RestorePhase::Decode);
-    let policy = match &mode {
+    let policy = match mode {
         RestoreMode::Session(policy)
         | RestoreMode::Resume(policy)
         | RestoreMode::Checkpoint(_, policy) => *policy,
@@ -1644,7 +1767,7 @@ fn restore_decoded(
     }
     let mut invalid: Vec<Diagnostic> = Vec::new();
     // A preference never refuses a snapshot: what cannot be honored defaults and is reported.
-    let preferences = match &mode {
+    let preferences = match mode {
         RestoreMode::Session(_) => crate::engine::Preferences {
             input_bindings: doc.input_bindings.take().map(|text| {
                 let (parsed, warnings) = crate::input_bindings::parse_text(&text);
@@ -1687,11 +1810,11 @@ fn restore_decoded(
         policy,
         &mut invalid,
     )?;
-    let actions = match &mode {
+    let actions = match mode {
         RestoreMode::Session(_) => Some(std::mem::take(&mut doc.actions)),
         RestoreMode::Resume(_) | RestoreMode::Checkpoint(..) => None,
     };
-    let input_capture = match &mode {
+    let input_capture = match mode {
         // A resumed run's holds only the end of one that was open.
         RestoreMode::Session(_) | RestoreMode::Resume(_) => doc.input_capture.take(),
         RestoreMode::Checkpoint(..) => None,
@@ -1735,8 +1858,9 @@ fn restore_decoded(
     check_residue_numbers(engine.registry(), &doc.residue)?;
     // Whether a value was read and came back another: the case the field rule is about.
     let mut changed = !lost.is_empty();
+    let mut kept = Vec::new();
     if lossless {
-        changed |= check_residue(engine.registry(), &doc.residue, &mut lost);
+        changed |= check_residue(engine.registry(), &doc.residue, &mut lost, &mut kept);
     }
     let mut blocking = entries.iter().filter(|entry| match policy {
         DriftPolicy::Migrate => false,
@@ -1853,7 +1977,7 @@ fn restore_decoded(
     // Rebuilt so a restored engine keeps running its systems — restore resets the world, but the
     // schedule is engine configuration that must survive it (the same fix as `scene.load`).
     let schedule = engine.build_schedule(scene_physics.as_ref());
-    let (driver_frame, driver_run_state, driver_speed) = match &mode {
+    let (driver_frame, driver_run_state, driver_speed) = match mode {
         RestoreMode::Session(_) | RestoreMode::Resume(_) => {
             (FrameIndex::new(doc.frame), doc.run_state, speed)
         }
@@ -1919,7 +2043,7 @@ fn restore_decoded(
         .collect();
 
     // A slot's own document has no store; only a session restore installs one.
-    let checkpoints = match (&mode, doc.checkpoints.take()) {
+    let checkpoints = match (mode, doc.checkpoints.take()) {
         (RestoreMode::Session(_) | RestoreMode::Resume(_), Some(store)) => {
             let from_save = matches!(mode, RestoreMode::Resume(_));
             Some(store.into_store(from_save).map_err(|reason| {
@@ -1932,7 +2056,7 @@ fn restore_decoded(
         _ => None,
     };
 
-    let sequence_seek = match (&mode, doc.sequence_seek.take()) {
+    let sequence_seek = match (mode, doc.sequence_seek.take()) {
         (RestoreMode::Session(_) | RestoreMode::Resume(_), Some(stash)) => {
             Some(crate::sequences::wire::SequenceSeek {
                 player: stash.player,
@@ -1969,6 +2093,29 @@ fn restore_decoded(
         sequence_seek,
     };
     engine.restore_end(RestorePhase::Schedule);
+    Ok(Decoded {
+        restored,
+        entries,
+        invalid,
+        missing_settings,
+        frame,
+        kept,
+    })
+}
+
+fn install(
+    engine: &mut Engine,
+    decoded: Decoded,
+    mode: RestoreMode<'_>,
+) -> Result<(RestoreReport, Vec<KeptMigration>), Diagnostic> {
+    let Decoded {
+        restored,
+        entries,
+        invalid,
+        missing_settings,
+        frame,
+        kept,
+    } = decoded;
     match mode {
         RestoreMode::Session(_) | RestoreMode::Resume(_) => engine.install_restored(restored),
         RestoreMode::Checkpoint(slot, _) => engine.install_checkpoint(restored, slot),
@@ -1995,7 +2142,7 @@ fn restore_decoded(
         );
     }
 
-    Ok(RestoreReport { entries })
+    Ok((RestoreReport { entries }, kept))
 }
 
 /// Names in `lost` each residue component this build would not give back value for value. They are
@@ -2005,6 +2152,7 @@ fn check_residue(
     registry: &ludion_ecs::Registry,
     residue: &[SceneResidueDoc],
     lost: &mut Vec<String>,
+    filled_in: &mut Vec<KeptMigration>,
 ) -> bool {
     let mut changed = false;
     let mut probe = ludion_ecs::World::new();
@@ -2015,11 +2163,23 @@ fn check_residue(
                 let read = registry
                     .deserialize_insert(name, value, &mut probe, entity)
                     .is_ok();
-                let kept = read
-                    && matches!(
-                        registry.serialize(name, &probe, entity),
-                        Ok(Some(after)) if crate::field_diff::contains_cleared(&after, value)
-                    );
+                let after = read
+                    .then(|| registry.serialize(name, &probe, entity).ok().flatten())
+                    .flatten();
+                let kept = after
+                    .as_ref()
+                    .is_some_and(|after| crate::field_diff::contains_cleared(after, value));
+                if let Some(after) = after.filter(|_| kept) {
+                    let (filled, _) = crate::field_diff::diff_fields(value, &after);
+                    if !filled.is_empty() {
+                        filled_in.push(KeptMigration {
+                            place: KeptPlace::Scene(scene.scene.clone()),
+                            name: record.name.clone(),
+                            component: name.clone(),
+                            filled,
+                        });
+                    }
+                }
                 if !kept {
                     changed |= read;
                     lost.push(format!("{name} kept by scene `{}`", scene.scene));
