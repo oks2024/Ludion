@@ -20,6 +20,7 @@ import { findScriptWrites, findWrites, runGate as atomicGate } from './atomic-wr
 import { writeFileAtomic } from '../../scripts/atomic-write.mjs';
 import { findPrefixedPrints, findUncodedFailurePrints, runBarePrintGate, scanFiles } from './diagnostic-prints.mjs';
 import { findScheduleText, scanFiles as scheduleFiles, unallowedHits, ALLOWLIST as SCHEDULE_ALLOWLIST } from './schedule-comments.mjs';
+import { checkTauriVersions } from '../../scripts/tauri-versions.mjs';
 import { BEGIN as CG_BEGIN, END as CG_END, checkCrateGraph, renderEdges, spliceEdges } from '../../scripts/crate-graph-edges.mjs';
 import { checkDocCitations } from '../../scripts/doc-citations.mjs';
 import { render as renderDenylist } from '../../scripts/clippy-denylist.mjs';
@@ -1038,4 +1039,34 @@ test('clippy: the game tier bans what the sim tier bans, spelled through the fac
   assert.doesNotMatch(game, /ludion_core/);
   const paths = (text) => [...text.matchAll(/path = "([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(paths(game), paths(renderDenylist('sim')));
+});
+
+test('tauri-versions: major.minor must agree, and a missing file, package or partner is an error', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'tauri-versions-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tauri = path.join(root, 'editor/app/src-tauri');
+  mkdirSync(tauri, { recursive: true });
+  const npm = (versions) =>
+    writeFileSync(
+      path.join(root, 'editor/app/package-lock.json'),
+      JSON.stringify({ packages: Object.fromEntries(Object.entries(versions).map(([n, version]) => [`node_modules/@tauri-apps/${n}`, { version }])) }),
+    );
+  const cargo = (versions) =>
+    writeFileSync(path.join(tauri, 'Cargo.lock'), Object.entries(versions).map(([n, v]) => `[[package]]\nname = "${n}"\nversion = "${v}"\n`).join('\n'));
+  const errors = () => checkTauriVersions(root).errors;
+
+  assert.equal(errors().length, 2, 'both lock files are missing');
+  npm({ api: '2.11.3', 'plugin-dialog': '2.7.1', cli: '9.0.0' });
+  cargo({ tauri: '2.11.5', 'tauri-plugin-dialog': '2.7.3', 'tauri-plugin-log': '1.0.0' });
+  assert.deepEqual(checkTauriVersions(root), { errors: [], count: 2 });
+
+  npm({ api: '2.12.0', 'plugin-dialog': '2.7.1' });
+  assert.equal(errors().length, 1);
+  for (const part of ['@tauri-apps/api', '2.12.0', 'package-lock.json', '`tauri` 2.11.5', 'Cargo.lock', '~2.11']) {
+    assert.ok(errors()[0].includes(part), `${part} in: ${errors()[0]}`);
+  }
+  npm({ 'plugin-dialog': '2.7.1' });
+  assert.match(errors().join(), /has no `@tauri-apps\/api`/);
+  npm({ api: '2.11.3', 'plugin-fs': '2.0.0' });
+  assert.match(errors().join(), /has no `tauri-plugin-fs`/);
 });

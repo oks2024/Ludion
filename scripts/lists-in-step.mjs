@@ -50,6 +50,9 @@
 //   scratch   no file under `crates/ludion-engine/tests/` takes the system temp folder itself, so
 //             that what a test makes there is removed (`ludion_testkit::ScratchDir`). `SCRATCH_EXEMPT`
 //             names the exceptions; an entry that no longer needs naming fails too, so it only shrinks.
+//   tauri-versions  the editor's `@tauri-apps/api` and `plugin-*` npm packages match the `tauri` and
+//             `tauri-plugin-*` crates on major.minor in the two lock files; `scripts/tauri-versions.mjs`
+//             holds it.
 //
 // Every violation is reported, not just the first.
 //
@@ -64,6 +67,7 @@ import { CRATES, checkClippyLists, workspaceDirs } from './clippy-denylist.mjs';
 import { checkCrateGraph } from './crate-graph-edges.mjs';
 import { checkDocCitations } from './doc-citations.mjs';
 import { checkManifests } from './manifest-rules.mjs';
+import { checkTauriVersions } from './tauri-versions.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NEXTEST = path.join(REPO_ROOT, '.config/nextest.toml');
@@ -655,10 +659,11 @@ const bless = checkBless();
 const crateAllow = checkCrateAllows();
 const proptest = checkProptest();
 const scratch = checkScratch();
-const errors = [...workspace.orphans, ...nextest.errors, ...requireGpu.errors, ...bless.errors, ...crateAllow.errors, ...proptest.errors, ...scratch.errors, ...header.errors, ...clippy.errors, ...crateGraph.errors, ...manifests.errors, ...docCitations.errors];
+const tauriVersions = checkTauriVersions(REPO_ROOT);
+const errors = [...workspace.orphans, ...nextest.errors, ...requireGpu.errors, ...bless.errors, ...crateAllow.errors, ...proptest.errors, ...scratch.errors, ...header.errors, ...clippy.errors, ...crateGraph.errors, ...manifests.errors, ...docCitations.errors, ...tauriVersions.errors];
 
 if (errors.length === 0) {
-  console.log(`lists-in-step: OK (nextest ${nextest.count} tests scanned, c-header ${header.count} items, clippy ${clippy.count} files, crate-graph ${crateGraph.count} packages, manifests ${manifests.count} files, doc-citations ${docCitations.count} citations, require-gpu ${requireGpu.count} files, bless ${bless.count} files, crate-allow ${crateAllow.count} files, proptest ${proptest.count} blocks, scratch ${scratch.count} files)`);
+  console.log(`lists-in-step: OK (nextest ${nextest.count} tests scanned, c-header ${header.count} items, clippy ${clippy.count} files, crate-graph ${crateGraph.count} packages, manifests ${manifests.count} files, doc-citations ${docCitations.count} citations, require-gpu ${requireGpu.count} files, bless ${bless.count} files, crate-allow ${crateAllow.count} files, proptest ${proptest.count} blocks, scratch ${scratch.count} files, tauri-versions ${tauriVersions.count} packages)`);
   process.exit(0);
 }
 console.error(`lists-in-step: ${errors.length} list(s) out of step`);
