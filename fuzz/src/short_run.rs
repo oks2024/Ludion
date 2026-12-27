@@ -140,5 +140,5 @@ short_runs! {
     commands: 300, 120, 1,
     run_save: 200, 25, 2,
     checkpoint_file: 200, 25, 2,
-    player_files: 300, 17, 2,
+    player_files: 400, 17, 2,
 }

@@ -1,8 +1,7 @@
 //! Targets 17 to 19: the files the engine writes for a player, read back damaged. The readers are
 //! private, so each input is planted in a scratch project and met the way a game meets it: an engine
 //! boots on the folder, loads the file and writes over it. Not reached: a file that cannot be read
-//! (locked), a `suspend.json.resuming` an earlier run left, and a refused named file that is
-//! discarded.
+//! (locked), and a `suspend.json.resuming` an earlier run left.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -316,6 +315,17 @@ fn snapshot_of(engine: &mut Engine) -> Value {
     }
 }
 
+/// What a write left: an envelope of this build, holding the world the engine is in.
+fn assert_written(engine: &mut Engine, written: &[u8], body: &str) {
+    assert_envelope(written, body);
+    // Against the running world: a reload of the file cannot miss what the file lacks.
+    assert_eq!(
+        entities(&saved_world(written, body)),
+        entities(&snapshot_of(engine)),
+        "the written world is not the running one"
+    );
+}
+
 /// A refusal of a damaged file says what kind it is and why.
 fn assert_refusal(kind: RefusalKind, reason: Option<&str>, data: &[u8]) {
     assert!(
@@ -490,7 +500,7 @@ fn run_save_on(data: &[u8], plan: Plan) -> bool {
         scratch.assert_kept(&planted);
     }
     let written = scratch.written("save/suspend.json", &planted);
-    assert_envelope(&written, "snapshot");
+    assert_written(&mut engine, &written, "snapshot");
     if again {
         drop(engine);
         let mut engine = suspending(&scratch.root);
@@ -582,7 +592,7 @@ fn checkpoint_on(data: &[u8], plan: Plan) -> bool {
         scratch.assert_kept(&planted);
     }
     let written = scratch.written(rel, &planted);
-    assert_envelope(&written, "slot");
+    assert_written(&mut engine, &written, "slot");
     if again {
         drop(engine);
         let mut engine = checkpointing(&scratch.root);
@@ -654,6 +664,17 @@ enum Change {
     Volume(f32),
     /// `None` when a loaded override leaves no room for another key.
     Key(Option<Key>),
+}
+
+impl Change {
+    /// Where the file holds what the game changed.
+    fn pointer(&self) -> &'static str {
+        match self {
+            Change::Runs(_) => "/runs",
+            Change::Volume(_) => "/audio/master",
+            Change::Key(_) => "/actions/scan/0",
+        }
+    }
 }
 
 fn scan_key(engine: &mut Engine) -> Option<Key> {
@@ -762,9 +783,17 @@ fn holds_nothing(value: &Value, at: &str, ignored: &[String]) -> bool {
         })
 }
 
-/// Every key of `planted` is in `saved`, unless it holds nothing; what is at or under a pointer of
-/// `ignored` is not compared.
-fn assert_keys_kept(planted: &Value, saved: &Value, at: &str, ignored: &[String]) {
+/// Whether the field at this pointer is an `f32`: its text may state more digits than it keeps.
+fn holds_f32(at: &str) -> bool {
+    at == "/scale"
+        || at.starts_with("/audio/")
+        || at == "/display/brightness"
+        || at == "/input/rumble"
+}
+
+/// Every value of `planted` is in `saved` and every list is as long, unless it holds nothing; what
+/// is at or under a pointer of `ignored` is not compared.
+fn assert_fields_kept(planted: &Value, saved: &Value, at: &str, ignored: &[String]) {
     if ignored.iter().any(|pointer| pointer == at) {
         return;
     }
@@ -773,23 +802,32 @@ fn assert_keys_kept(planted: &Value, saved: &Value, at: &str, ignored: &[String]
             for (key, value) in planted {
                 let at = format!("{at}/{key}");
                 match saved.get(key) {
-                    Some(kept) => assert_keys_kept(value, kept, &at, ignored),
+                    Some(kept) => assert_fields_kept(value, kept, &at, ignored),
                     None => assert!(holds_nothing(value, &at, ignored), "the save drops {at}"),
                 }
             }
         }
         (Value::Array(planted), Value::Array(saved)) => {
+            assert_eq!(planted.len(), saved.len(), "the save resizes {at}");
             for (index, (value, kept)) in planted.iter().zip(saved).enumerate() {
-                assert_keys_kept(value, kept, &format!("{at}/{index}"), ignored);
+                assert_fields_kept(value, kept, &format!("{at}/{index}"), ignored);
             }
         }
-        _ => {}
+        _ if holds_nothing(planted, at, ignored) => {}
+        _ => {
+            #[allow(clippy::cast_possible_truncation, reason = "what the field holds")]
+            let same = match (planted.as_f64(), saved.as_f64()) {
+                (Some(planted), Some(saved)) if holds_f32(at) => planted as f32 == saved as f32,
+                _ => planted == saved,
+            };
+            assert!(same, "the save changes {at} from {planted} to {saved}");
+        }
     }
 }
 
 /// Target 19 — a damaged profile, settings or key bindings file, named by the input's first line, is
 /// loaded at boot, changed and saved: never a panic, what did not load is not lost, and what did
-/// keeps its keys. Whether it was loaded whole.
+/// keeps its values. Whether it was loaded whole.
 pub fn player_files(data: &[u8]) -> bool {
     let plan = Plan::of(data);
     player_file_on(data, plan)
@@ -820,7 +858,7 @@ fn player_file_on(data: &[u8], plan: Plan) -> bool {
     scratch.plant(doc.rel(), file);
     let mut engine = playing(&scratch.root);
     let good = !lost_something(&engine, doc) && wrong_checksum(file) != Some(true);
-    let ignored = ignored_values(&engine);
+    let mut ignored = ignored_values(&engine);
     let change = change_and_save(&mut engine, doc);
     if !good {
         scratch.assert_kept(file);
@@ -836,12 +874,8 @@ fn player_file_on(data: &[u8], plan: Plan) -> bool {
         .keys()
         .any(|path| path.to_string_lossy().contains(".bak."));
     if good && !backed_up {
-        let mut planted = doc.fields(file);
-        // The binding the game replaced.
-        if let Some(first) = planted.pointer_mut("/actions/scan/0") {
-            *first = Value::Null;
-        }
-        assert_keys_kept(&planted, &doc.fields(&written), "", &ignored);
+        ignored.push(change.pointer().to_string());
+        assert_fields_kept(&doc.fields(file), &doc.fields(&written), "", &ignored);
     }
     if plan.again {
         drop(engine);

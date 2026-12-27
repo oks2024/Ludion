@@ -124,6 +124,18 @@ fn each_save_seed_loads_its_own_values() {
     scratch.finish();
 }
 
+#[test]
+fn a_profile_that_gives_up_a_value_at_load_is_backed_up_by_the_save() {
+    let data = seed("player_files", "profile-overflow.yaml");
+    let (_, file) = split_line(&data);
+    let scratch = Scratch::new("given-up");
+    scratch.plant(Doc::Profile.rel(), file);
+    change_and_save(&mut playing(&scratch.root), Doc::Profile);
+    scratch.written(Doc::Profile.rel(), file);
+    scratch.assert_kept(file);
+    scratch.finish();
+}
+
 /// The containers of a saved world: the target, the seed, where it goes and what runs it.
 type Container = (
     &'static str,
@@ -226,6 +238,25 @@ fn a_component_of_another_game_build_refuses_the_load_and_keeps_the_file() {
         }
         frame(&mut engine);
         scratch.assert_kept(&file);
+        scratch.finish();
+
+        // Deleted instead: a named file is the game's to delete, the others are kept.
+        let (scratch, mut engine, refused) = load_planted(rel, &file);
+        assert_eq!(refused, Some(RefusalKind::OtherBuild), "{name}");
+        if rel == "save/suspend.json" {
+            resource::<RunSave>(&mut engine).discard();
+        } else if rel == "save/checkpoint.json" {
+            resource::<Checkpoints>(&mut engine).discard_disk();
+        } else {
+            resource::<Checkpoints>(&mut engine).discard_file("one");
+        }
+        frame(&mut engine);
+        assert!(!scratch.root.join(rel).exists(), "{name} is not discarded");
+        if rel == "save/checkpoints/one.json" {
+            assert!(!scratch.saves().values().any(|held| *held == file));
+        } else {
+            scratch.assert_kept(&file);
+        }
         scratch.finish();
     }
 }

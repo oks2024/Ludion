@@ -772,9 +772,8 @@ pub mod code {
     /// `save/profile.yaml`, so a whole save stays on disk — this diagnostic means that staged write,
     /// rename or directory sync failed (a missing/unwritable save directory, a permissions error, a
     /// full disk). A **warning**, never a hard failure — the sim keeps running and the next `profile.save()`
-    /// retries. Also
-    /// a value that the type does not read back from its own save: a save is not written, and a
-    /// recording or suspend that cannot keep it warns. Raised by the engine.
+    /// retries. Also a value that the type does not read back from its own save: a save is not
+    /// written, and a recording or suspend that cannot keep it warns. Raised by the engine.
     pub const PROFILE_SAVE_FAILED: DiagnosticCode = DiagnosticCode::new("L1122");
 
     /// `L1123` — a `DirectionalLight` cannot form a shadow frustum: its `direction` is zero-length
