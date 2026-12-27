@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Trace = Vec<(FrameIndex, WorldHash)>;
 
@@ -193,10 +193,10 @@ fn playback_reaches_the_replay_hashes_of_the_file() {
 }
 
 /// Panics once armed, which the recording of the replay never saw.
-static DOOMED: AtomicBool = AtomicBool::new(false);
+struct Doomed;
 
-fn doom(_: &mut World, _: &SystemCtx) {
-    assert!(!DOOMED.load(Ordering::SeqCst), "doomed");
+fn doom(world: &mut World, _: &SystemCtx) {
+    assert!(world.resource::<Doomed>().is_none(), "doomed");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn a_failed_playback_leaves_its_cause_in_the_list() {
 
     let mut engine = boot(doomed());
     start(&mut engine, "run");
-    DOOMED.store(true, Ordering::SeqCst);
+    engine.world_mut().insert_resource(Doomed);
     for _ in 0..10 {
         if engine.playing().is_none() {
             break;
@@ -267,7 +267,7 @@ fn fail_twice(dir: &Path, scene: bool) -> Engine {
     playback(&mut engine).play("run", "back.yaml");
     engine.advance_live();
     assert_eq!(engine.playing(), Some("run"), "{:?}", outcome(&engine));
-    DOOMED.store(true, Ordering::SeqCst);
+    engine.world_mut().insert_resource(Doomed);
     for _ in 0..10 {
         if engine.playing().is_none() {
             break;
