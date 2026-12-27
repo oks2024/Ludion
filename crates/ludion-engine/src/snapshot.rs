@@ -2213,11 +2213,16 @@ fn lost_number(document: &Value, written: &Value) -> Option<String> {
     }
 }
 
+/// [`refuse_infinity`]'s help for a number read from a saved document.
+const WIDE_IN_DOCUMENT: &str =
+    "correct the number in the document; the running world was not replaced";
+
 /// Refuses component `name` of `entity` when a number of `document`, the value it was read from,
 /// is held as infinity: every later snapshot of the session would fail. `written` is the component
 /// serialized again. Only a document holding a number an `f32` cannot is looked at further, so a
 /// restore of any other costs one scan of it. `at` is the pointer of `document`.
-fn refuse_infinity(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refuse_infinity(
     registry: &ludion_ecs::Registry,
     world: &ludion_ecs::World,
     entity: EntityId,
@@ -2225,6 +2230,7 @@ fn refuse_infinity(
     document: &Value,
     written: &Value,
     at: &str,
+    help: &str,
 ) -> Result<(), Diagnostic> {
     if !holds_a_wide_number(document) {
         return Ok(());
@@ -2246,11 +2252,11 @@ fn refuse_infinity(
         format!("component `{name}` holds a number outside the f32 range (±3.4e38)"),
     )
     .with_path(format!("{at}{below}"))
-    .with_help("correct the number in the document; the running world was not replaced"))
+    .with_help(help))
 }
 
 /// Whether `value` holds a number an `f32` cannot.
-fn holds_a_wide_number(value: &Value) -> bool {
+pub(crate) fn holds_a_wide_number(value: &Value) -> bool {
     match value {
         Value::Number(number) => number
             .as_f64()
@@ -2281,7 +2287,16 @@ fn check_residue_numbers(
                     && let Ok(Some(written)) = registry.serialize(name, &probe, entity)
                 {
                     let at = format!("/residue/{i}/records/{j}/bag/{k}/1");
-                    refuse_infinity(registry, &probe, entity, name, value, &written, &at)?;
+                    refuse_infinity(
+                        registry,
+                        &probe,
+                        entity,
+                        name,
+                        value,
+                        &written,
+                        &at,
+                        WIDE_IN_DOCUMENT,
+                    )?;
                 }
             }
         }
@@ -2365,6 +2380,7 @@ fn migrate_component(
             snapshot_value,
             reserialized,
             &at,
+            WIDE_IN_DOCUMENT,
         )?;
     }
     if let Ok(Some(reserialized)) = written {

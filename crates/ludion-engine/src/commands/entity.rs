@@ -31,6 +31,7 @@ use ludion_spatial::Collider;
 
 use crate::engine::Engine;
 use crate::hierarchy::ParentCandidate;
+use crate::snapshot::{holds_a_wide_number, refuse_infinity};
 
 /// `entity.spawn` — create an entity carrying the given components (all-or-nothing: a failure
 /// mutates nothing, not even the entity allocator).
@@ -57,6 +58,8 @@ pub(crate) fn spawn(
     if params.name.is_some() && params.components.contains_key("Name") {
         return Err(spawn_name_conflict());
     }
+    // A replay runs what its recording applied.
+    let replaying = engine.replaying_scenes();
     let (registry, world) = engine.parts_mut();
     for (name, value) in &params.components {
         check_value(registry, name, value)?;
@@ -67,6 +70,11 @@ pub(crate) fn spawn(
     let at = probe.spawn();
     for (name, value) in &params.components {
         registry.deserialize_insert(name, value, &mut probe, at)?;
+    }
+    if !replaying {
+        for (name, value) in &params.components {
+            refuse_wide(registry, &probe, at, name, value)?;
+        }
     }
     for (name, value) in &params.components {
         let collider = probe.get::<Collider>(at).ok().flatten();
@@ -122,6 +130,25 @@ fn check_value(
         Some(diagnostic) => Err(diagnostic),
         None => Ok(()),
     }
+}
+
+/// `L1014` for a number of `value` above the `f32` range of the field that holds it in `probe`. A
+/// game component's schema need not say a field is one, so [`check_value`] can pass it.
+fn refuse_wide(
+    registry: &Registry,
+    probe: &World,
+    at: EntityId,
+    name: &str,
+    value: &serde_json::Value,
+) -> Result<(), Diagnostic> {
+    if !holds_a_wide_number(value) {
+        return Ok(());
+    }
+    let Some(written) = registry.serialize(name, probe, at)? else {
+        return Ok(());
+    };
+    let help = "send a number within ±3.4e38; nothing was changed";
+    refuse_infinity(registry, probe, at, name, value, &written, "", help)
 }
 
 /// The entity-reference checks of one wire value, after its schema and serialization are clean:
@@ -245,6 +272,7 @@ pub(crate) fn set(
     engine: &mut Engine,
     params: ComponentSetParams,
 ) -> Result<ResponseBody, Diagnostic> {
+    let replaying = engine.replaying_scenes();
     let (registry, world) = engine.parts_mut();
     check_value(registry, &params.component, &params.value)?;
     let previous = registry.serialize(&params.component, world, params.entity)?;
@@ -255,6 +283,13 @@ pub(crate) fn set(
         &params.value,
         ParentCandidate::Live(params.entity),
     )?;
+    if !replaying && holds_a_wide_number(&params.value) {
+        // In a world of its own first: the live one must not hold the infinity.
+        let mut probe = World::new();
+        let at = probe.spawn();
+        registry.deserialize_insert(&params.component, &params.value, &mut probe, at)?;
+        refuse_wide(registry, &probe, at, &params.component, &params.value)?;
+    }
     registry.deserialize_insert(&params.component, &params.value, world, params.entity)?;
     Ok(ResponseBody::ComponentSet { previous })
 }

@@ -8,8 +8,9 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::paths::relative_refusal;
 use ludion_protocol::ResponseBody;
 use ludion_protocol::command::{
-    MapMirror, MapSpawnParams, PrefabApplyParams, PrefabCreateParams, PrefabDespawnParams,
-    PrefabOverridesParams, PrefabRevertParams, PrefabSpawnParams, PrefabUnpackParams,
+    MapMirror, MapSpawnParams, Placement, PrefabApplyParams, PrefabCreateParams,
+    PrefabDespawnParams, PrefabOverridesParams, PrefabRevertParams, PrefabSpawnParams,
+    PrefabUnpackParams,
 };
 use ludion_protocol::response::PrefabInstanceOverrides;
 
@@ -33,6 +34,29 @@ fn refuse_path(what: &str, path: &str) -> Result<(), Diagnostic> {
     }
 }
 
+/// `L1014` for a number of `placement` that is not finite: a wire number above the `f32` range
+/// reads as infinity. No replay holds one, as infinity is recorded as `null`, which does not read.
+fn check_placement(placement: Option<&Placement>, at: &str) -> Result<(), Diagnostic> {
+    let Some(placement) = placement else {
+        return Ok(());
+    };
+    for (field, numbers) in [
+        ("translation", placement.translation),
+        ("rotation", placement.rotation),
+        ("scale", placement.scale),
+    ] {
+        if let Some(i) = numbers.iter().position(|number| !number.is_finite()) {
+            return Err(Diagnostic::new(
+                code::SCENE_COMPONENT_MISMATCH,
+                format!("the placement's `{field}` holds a number outside the f32 range (±3.4e38)"),
+            )
+            .with_path(format!("{at}/{field}/{i}"))
+            .with_help("send a number within ±3.4e38; nothing was spawned"));
+        }
+    }
+    Ok(())
+}
+
 /// `prefab.spawn` — instantiate the prefab at `path` (relative to the content root), all-or-nothing.
 /// Replies with the new ids in the prefab's part order. A wire client may not name a path outside
 /// the root (`L3040`), though the in-system `spawn_prefab` trusts game code.
@@ -41,6 +65,7 @@ pub(crate) fn spawn(
     params: PrefabSpawnParams,
 ) -> Result<ResponseBody, Diagnostic> {
     refuse_path("prefab path", &params.path)?;
+    check_placement(params.transform.as_ref(), "/params/transform")?;
     let placement = params.transform.map(|placement| Transform {
         translation: placement.translation,
         rotation: placement.rotation,
@@ -70,6 +95,7 @@ pub(crate) fn spawn_map(
     if let Some(kit) = &params.kit {
         refuse_path("kit path", kit)?;
     }
+    check_placement(params.placement.as_ref(), "/params/placement")?;
     let spawn = crate::MapSpawn {
         kit: params.kit.as_deref(),
         seed: params.seed,

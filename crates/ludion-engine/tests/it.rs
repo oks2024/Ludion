@@ -45,6 +45,7 @@ mod checkpoint_drift;
 mod checkpoint_files;
 mod checkpoints;
 mod collision_plane;
+mod command_numbers;
 mod command_panic;
 mod cooked_textures;
 mod cover;

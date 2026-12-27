@@ -44,7 +44,8 @@ restored world whose base changed since, or that names no scene), an unforced sa
 derived scene or replace a base is `L3060`, and one that cannot read a file of the chain is `L1015`;
 `force` skips both, never the refusal to write onto the current scene's base (`L1852`). It returns the
 checker's findings over what it wrote in `diagnostics`; they never block the write. `engine.restore`
-refuses (`L1014`) a number above the range of the `f32` field it belongs to, before anything changes. It
+refuses (`L1014`) a number above the range of the `f32` field it belongs to, before anything changes, as
+do `component.set`, `entity.spawn` and a `prefab.spawn` or `map.spawn` placement. `engine.restore`
 forgets the current scene path, so a later restart's `scene.changed` names none, except for a recording's
 keyframe, which names it. An `engine.snapshot` of a based scene also remembers that scene's name and
 whether it held unsaved own edits (`base_scene`, `base_unedited`); an older build reports these fields as
