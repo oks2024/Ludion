@@ -14613,12 +14613,23 @@ outright. If you are seeing L3023, nothing panicked; look for a loop, not an unw
 
 The auto-pause is deliberate and is what keeps this to one diagnostic instead of an endless stream:
 a half-completed system can leave the world in a shape that makes the next frame panic in the same
-place, so the sim stops at the failure rather than ticking into it again. The world is left exactly
-as the panic left it — that shape is the evidence — and every non-ticking command still works, so
+place, so the sim stops at the failure rather than ticking into it again. The world is left as the
+panic left it — that shape is the evidence — and every non-ticking command still works, so
 `entity.query`, `component.get`, `sim.hash`, and `render.screenshot` all inspect the failing state
 directly. The systems after the panicking one did not run this tick, so their effects are absent by
 design, not by corruption. The pause lands after frame N's tick (the frame the message names), so
 `sim.hash` and the frame counter report N+1.
+
+The exception is what the engine can build again, physics above all: after a panic inside a physics
+system the half-changed solver is thrown away, and the next tick builds one from the components. Until
+a tick has run, physics queries find nothing and `engine.snapshot` and `checkpoint.capture` hold no
+solver state, without saying so. Bodies then go on from their components, without sleep, warm starts
+or queued impulses, and contacts start again, so the run need not match the run before the panic. To
+go on from a sound state, restore a snapshot or checkpoint taken before the panic, or load the scene
+again. A save or checkpoint the game asked for on the panicking tick is written after the next tick:
+to keep the previous one, restore or reload before resuming or stepping. Navigation grids and cover
+places, too, are thrown away after a panic while they are being built, and built again by the next
+tick.
 
 The same code covers a system that removed the `InputState` resource: the engine restores an empty
 one and pauses, so held input is lost. Reset it in place instead of removing it.

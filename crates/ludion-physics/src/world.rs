@@ -1866,6 +1866,8 @@ impl PhysicsWorld {
         // An older site here must not pass for this job's.
         drop(panic_capture::take_site());
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| job(&mut self.rapier))) {
+            // Sites are collected once: a background BVH optimize not started yet can panic later
+            // and go unprinted, an extra line after the first panic, in a world that is thrown away.
             if let Some(pool) = self.rapier.physics_pipeline.thread_pool() {
                 let sites = pool.broadcast(|_| panic_capture::take_site());
                 panic_capture::hand_over(sites, payload.as_ref());
@@ -4214,6 +4216,24 @@ mod tests {
         assert_eq!(entity_from_bits(owned), body);
         assert!(owned_by(owned, motor) && !owned_by(bare, motor));
         assert!(!owned_by(owned, body));
+    }
+
+    #[test]
+    fn a_jobs_panic_does_not_keep_an_older_site() {
+        let mut world = PhysicsWorld::new(TickRate::DEFAULT);
+        panic_capture::scoped(true, || {
+            panic_capture::put_site(Some(panic_capture::PanicSite {
+                location: Some("an earlier panic".to_string()),
+                backtrace: None,
+                message: None,
+            }));
+            // `resume_unwind` runs no panic hook, so this job records no site of its own.
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                world.on_solver_pool(|_| resume_unwind(Box::new("the job failed")));
+            }));
+            assert!(caught.is_err());
+            assert_eq!(panic_capture::take_site().map(|site| site.location), None);
+        });
     }
 
     fn tagged_blob() -> Vec<u8> {

@@ -58,12 +58,20 @@ unwind boundary that leaves a `SystemPanic` resource in the world; this crate ow
 `file:line:column`, frame, payload), pushes an `Error` `log` event, stores it for
 `take_system_panic`, and pauses the driver — then **skips the other frame-boundary drains
 deliberately**, because those read a world the panic left half-written, `drain_scene_switch` would
-rebuild it outright, and the recorder would keyframe it. The world is left exactly as the panic left
-it, because that shape is the evidence. What systems had already reported goes out ahead of the panic,
+rebuild it outright, and the recorder would keyframe it. The world is left as the panic left it,
+because that shape is the evidence (what the engine can build again is the exception, below). What
+systems had already reported goes out ahead of the panic,
 since it is the likely cause; nothing else is read from the world. Four discovery paths, one report:
 `sim.step` answers with the diagnostic rather than an Ack (`take_system_panic` is single-taker, so a
 later step never re-reports a stale panic), a `log` subscriber gets the event, stderr gets the line,
 and the frame stamp stops advancing. Everything that does not tick still answers.
+
+The exception is state the engine can build again, which `reset_on_unwind` or the system's own cleanup
+drops on the way out: the navigation grids in `nav_update` and the cover places in `cover_update`, both
+built again by the next tick, and above all physics. A panic in a physics system removes the
+`PhysicsWorld`, and the next tick builds one from the components. Meanwhile `engine.snapshot` and
+`checkpoint.capture` omit the solver, silently. Requests a game made on that tick (`Checkpoints`,
+`RunSave`) stay queued and are served after the next tick, from the rebuilt solver.
 
 Only `run_live` prints the panic, and not while a replay plays in place (a recorded panic is no
 failure; an unexpected one ends the playback as `L1405`, which quotes it). Code that drives ticks
