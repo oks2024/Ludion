@@ -4625,7 +4625,9 @@ impl Engine {
                 Ok(None) => None,
                 Ok(Some(name)) => Some((
                     format!("a `.resuming` file was there and is kept as `{name}`: {EITHER}"),
-                    "the backup is beside `suspend.json` and can be inspected by hand".to_string(),
+                    "the backup is beside `suspend.json`: to try it again, close the game and \
+                     rename it to `suspend.json`, moving a file of that name away first"
+                        .to_string(),
                 )),
                 Err(error) => Some((
                     format!(

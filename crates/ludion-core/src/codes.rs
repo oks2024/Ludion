@@ -6712,9 +6712,10 @@ stays. A file left in
 place is backed up before the next `suspend()` or `discard()` replaces or deletes it. The help says
 where the file is.
 
-Fix: start a new run. The backup can be inspected by hand; a file edited by hand loads after
-removing `body_hash` and `head_hash`. For a changed file, `resume()` again. For an open recording, call
-`RunRecording::stop()`, then `resume()` again.",
+Fix: start a new run. To try a backup again, close the game and rename it to `suspend.json` (move a
+file of that name away first); it loads only in a build that can read it; a file edited by hand loads
+after removing `body_hash` and `head_hash`. For a changed file, `resume()` again. For an open
+recording, call `RunRecording::stop()`, then `resume()` again.",
     },
     CodeEntry {
         code: code::RUN_RECORDING_FAILED,
