@@ -314,9 +314,9 @@ impl EngineBuilder {
     /// The file is read at boot (`RunSave::pending`) and written or deleted only when
     /// [`persist_profile`](EngineBuilder::persist_profile) is on, so a test or replay never touches
     /// disk; the [log](Engine::run_save_log) fills either way. `resume()` restores the file in place
-    /// (another game build is refused with `L1401`, the file kept, unless
-    /// [`checkpoint_disk_drift`](EngineBuilder::checkpoint_disk_drift) says `Migrate` and nothing
-    /// would be lost).
+    /// (another game build's run is refused with `L1401`, the file kept, when something in it would
+    /// be lost, or when [`checkpoint_disk_drift`](EngineBuilder::checkpoint_disk_drift) says
+    /// `Refuse`).
     #[must_use]
     pub fn run_save(mut self) -> Self {
         self.run_save = true;
@@ -350,9 +350,10 @@ impl EngineBuilder {
     }
 
     /// Says what a disk load does with a file another game build wrote, for the Continue file,
-    /// named files and the suspended run alike;
-    /// [`DiskDrift::Refuse`](crate::DiskDrift::Refuse) without this call. See
-    /// `ludion docs checkpoints`.
+    /// named files and the suspended run alike. Without this call it is
+    /// [`DiskDrift::Migrate`](crate::DiskDrift::Migrate): such a file loads when nothing in it is
+    /// lost. [`DiskDrift::Refuse`](crate::DiskDrift::Refuse) keeps every other build's file out.
+    /// See `ludion docs checkpoints`.
     ///
     /// `build` fails with `L1560` without [`checkpoints`](EngineBuilder::checkpoints) or
     /// [`run_save`](EngineBuilder::run_save).

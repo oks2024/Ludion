@@ -59,6 +59,7 @@ pub fn game() -> EngineBuilder {
 /// `_` arm covers kinds added later.
 fn refusal_line(kind: RefusalKind) -> &'static str {
     match kind {
+        // Another engine version, or a change this version would lose something of.
         RefusalKind::OtherBuild => "This save is from another version of the game.",
         RefusalKind::Unreadable => "This save is damaged or missing.",
         RefusalKind::NoHost => "Saving is not available here.",

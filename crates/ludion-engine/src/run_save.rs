@@ -38,8 +38,8 @@ const RUN_SAVE_FORMAT: u32 = 1;
 
 /// What built the run that was saved: the engine version and a hash of the registered component and
 /// data-doc schemas, engine built-ins included (prose stripped). A saved run is offered back to the
-/// build that wrote it, and under [`DiskDrift::Migrate`] to another game build of the same engine
-/// version that loses nothing.
+/// build that wrote it, and to another game build of the same engine version that loses nothing
+/// ([`DiskDrift::Refuse`] keeps those out).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildStamp {
     /// The engine version that wrote the file.

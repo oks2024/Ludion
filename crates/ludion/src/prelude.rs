@@ -16,12 +16,13 @@
 //! - **Checkpoints** — [`Checkpoints`] (`EngineBuilder::checkpoints`): `capture`/`restore`/`discard`
 //!   a named in-memory slot at the frame boundary; the frame, input, profile and recording continue.
 //!   `persist_file`/`load_file` keep several named worlds on disk, listed as
-//!   [`CheckpointFileInfo`]. [`DiskDrift::Migrate`] loads another game build's file, reporting
-//!   [`RestoreEntry`] rows.
+//!   [`CheckpointFileInfo`]. Another game build's file loads when nothing is lost, reporting
+//!   [`RestoreEntry`] rows; [`DiskDrift::Refuse`] keeps it out.
 //! - **Suspended run** — [`RunSave`] (`EngineBuilder::run_save`): `suspend()` writes the running
 //!   game to `save/suspend.json`; `pending()` reports [`SuspendInfo`] read at boot, stamped with a
 //!   [`BuildStamp`] and carrying the [`RefusalKind`] of a refused file; `resume()` restores it in
-//!   place (strict, held input cleared) and [`ResumeOutcome`] reports the result.
+//!   place (held input cleared) and [`ResumeOutcome`] reports the result. A run of another game
+//!   build resumes by the same rule as a checkpoint file.
 //! - **Run recording** — [`RunRecording`] (`EngineBuilder::run_recordings`): `start(name)` restarts
 //!   the run from the scene's text and records it to `<dir>/<name>.lrp`; `stop()` publishes it.
 //! - **Replay playback** — [`ReplayPlayback`] (`EngineBuilder::replay_playback`): `play(name, return_to)`

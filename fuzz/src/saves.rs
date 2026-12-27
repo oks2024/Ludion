@@ -14,9 +14,8 @@ use ludion_core::codes::code;
 use ludion_core::rng::DeterministicRng;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Bus, CheckpointConfig, Checkpoints, DiskDrift, Engine, EngineBuilder, Profile,
-    ProfileMigrationEntry, RefusalKind, RestoreOutcome, ResumeOutcome, RunSave, Settings,
-    SettingsView,
+    Bus, CheckpointConfig, Checkpoints, Engine, EngineBuilder, Profile, ProfileMigrationEntry,
+    RefusalKind, RestoreOutcome, ResumeOutcome, RunSave, Settings, SettingsView,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::EngineRestoreParams;
@@ -91,9 +90,7 @@ fn with_run_save(root: &Path) -> EngineBuilder {
 }
 
 fn with_checkpoints(root: &Path) -> EngineBuilder {
-    game(root)
-        .checkpoints(CheckpointConfig::default())
-        .checkpoint_disk_drift(DiskDrift::Refuse)
+    game(root).checkpoints(CheckpointConfig::default())
 }
 
 fn suspending(root: &Path) -> Engine {
@@ -213,6 +210,11 @@ fn repairs(data: &[u8]) -> bool {
     !(choice(data) >> 8).is_multiple_of(8)
 }
 
+/// One repaired input in four says another build of the game wrote it.
+fn other_game_build(data: &[u8]) -> bool {
+    (choice(data) >> 24).is_multiple_of(4)
+}
+
 /// The build stamp this binary writes.
 fn running_build() -> &'static Value {
     static BUILD: OnceLock<Value> = OnceLock::new();
@@ -236,6 +238,17 @@ fn repaired_envelope(data: &[u8]) -> Vec<u8> {
     envelope.insert("build".to_string(), running_build().clone());
     envelope.remove("body_hash");
     envelope.remove("head_hash");
+    serde_json::to_vec(&envelope).expect("JSON writes")
+}
+
+/// What [`repaired_envelope`] gives, under the stamp of another game build of this engine.
+fn other_build_envelope(data: &[u8]) -> Vec<u8> {
+    let repaired = repaired_envelope(data);
+    let Ok(Value::Object(mut envelope)) = serde_json::from_slice(&repaired) else {
+        return repaired;
+    };
+    let schema = WireHash::of_bytes(b"another game build").to_string();
+    envelope["build"]["game_schema"] = json!(schema);
     serde_json::to_vec(&envelope).expect("JSON writes")
 }
 
@@ -394,15 +407,26 @@ impl Op {
 struct Plan {
     /// The running build's stamp goes in and the checksums are dropped.
     repair: bool,
+    /// The stamp that goes in is another game build's.
+    other_build: bool,
     op: Op,
     /// A second boot reads what was written: it costs as much as the first, so not for every input.
     again: bool,
 }
 
 impl Plan {
+    fn planted(self, data: &[u8]) -> Vec<u8> {
+        match (self.repair, self.other_build) {
+            (false, _) => data.to_vec(),
+            (true, false) => repaired_envelope(data),
+            (true, true) => other_build_envelope(data),
+        }
+    }
+
     fn of(data: &[u8]) -> Plan {
         Plan {
             repair: repairs(data),
+            other_build: other_game_build(data),
             op: Op::of(data),
             again: (choice(data) >> 16).is_multiple_of(4),
         }
@@ -416,12 +440,8 @@ pub fn run_save(data: &[u8]) -> bool {
 }
 
 fn run_save_on(data: &[u8], plan: Plan) -> bool {
-    let Plan { repair, op, again } = plan;
-    let planted = if repair {
-        repaired_envelope(data)
-    } else {
-        data.to_vec()
-    };
+    let Plan { op, again, .. } = plan;
+    let planted = plan.planted(data);
     let scratch = Scratch::new("run_save");
     scratch.plant("save/suspend.json", &planted);
     let mut engine = suspending(&scratch.root);
@@ -492,12 +512,8 @@ pub fn checkpoint_file(data: &[u8]) -> bool {
 }
 
 fn checkpoint_on(data: &[u8], plan: Plan) -> bool {
-    let Plan { repair, op, again } = plan;
-    let planted = if repair {
-        repaired_envelope(data)
-    } else {
-        data.to_vec()
-    };
+    let Plan { op, again, .. } = plan;
+    let planted = plan.planted(data);
     let named = data.windows(9).any(|at| at == b"\"summary\"");
     let scratch = Scratch::new("checkpoint_file");
     let rel = if named {

@@ -78,12 +78,13 @@ const BARE: &str = "format: 1\nname: menu\nseed: 1\nentities:\n  - name: menu\n"
 
 const RUN: &str = "save/suspend.json";
 
-fn boot(dir: &Path, shape: Shape, drift: DiskDrift, scene: &str) -> Engine {
+/// `drift` of `None` never tells the builder.
+fn boot(dir: &Path, shape: Shape, drift: impl Into<Option<DiskDrift>>, scene: &str) -> Engine {
     let mut builder = Engine::builder()
         .project_root(dir)
         .persist_profile()
         .run_save();
-    if drift == DiskDrift::Migrate {
+    if let Some(drift) = drift.into() {
         builder = builder.checkpoint_disk_drift(drift);
     }
     let mut engine = builder.components(shape).build().expect("boots");
@@ -931,16 +932,21 @@ fn a_later_build_or_the_first_one_loads_a_refused_run() {
 const CONTINUE: &str = "save/checkpoint.json";
 const NAMED: &str = "save/checkpoints/one.json";
 
-fn boot_holding(dir: &Path, shape: Shape, drift: DiskDrift, scene: &str) -> Engine {
-    let mut engine = Engine::builder()
+fn boot_holding(
+    dir: &Path,
+    shape: Shape,
+    drift: impl Into<Option<DiskDrift>>,
+    scene: &str,
+) -> Engine {
+    let mut builder = Engine::builder()
         .project_root(dir)
         .persist_profile()
         .run_save()
-        .checkpoints(CheckpointConfig { max_slots: 4 })
-        .checkpoint_disk_drift(drift)
-        .components(shape)
-        .build()
-        .expect("boots");
+        .checkpoints(CheckpointConfig { max_slots: 4 });
+    if let Some(drift) = drift.into() {
+        builder = builder.checkpoint_disk_drift(drift);
+    }
+    let mut engine = builder.components(shape).build().expect("boots");
     engine.load_inline_scene(scene).unwrap();
     engine
 }
@@ -1022,20 +1028,29 @@ fn written_as(kind: Kind, row: Row) -> (ScratchDir, Value) {
     (dir, saved)
 }
 
-fn boot_for(kind: Kind, dir: &Path, row: Row) -> Engine {
+fn boot_for(kind: Kind, dir: &Path, row: Row, drift: Option<DiskDrift>) -> Engine {
     let fresh = match row.outcome {
         Outcome::Kept { says, .. } if says == ["Label"] => BARE,
         _ => FRESH,
     };
     if kind == Kind::Run {
-        boot(dir, row.shape, DiskDrift::Migrate, fresh)
+        boot(dir, row.shape, drift, fresh)
     } else {
-        boot_holding(dir, row.shape, DiskDrift::Migrate, fresh)
+        boot_holding(dir, row.shape, drift, fresh)
     }
 }
 
 #[test]
 fn real_game_shapes() {
+    real_game_shapes_under(Some(DiskDrift::Migrate));
+}
+
+#[test]
+fn real_game_shapes_of_a_game_that_says_nothing() {
+    real_game_shapes_under(None);
+}
+
+fn real_game_shapes_under(drift: Option<DiskDrift>) {
     let rows = [
         ADDED_COMPONENT,
         ADDED_DEFAULT,
@@ -1056,7 +1071,7 @@ fn real_game_shapes() {
             let (dir, saved) = written_as(kind, row);
             let path = dir.join(kind.file());
             let before = std::fs::read(&path).unwrap();
-            let mut engine = boot_for(kind, &dir, row);
+            let mut engine = boot_for(kind, &dir, row, drift);
             kind.load(&mut engine);
             engine.advance_live();
             let Outcome::Kept { says, rule } = row.outcome else {
@@ -1091,7 +1106,7 @@ fn real_game_shapes() {
                 assert_eq!(help.contains(FIELD_RULE), rule, "{label}: {help}");
             } else {
                 // A checkpoint refusal's help reaches the log only.
-                let mut engine = boot_for(kind, &dir, row);
+                let mut engine = boot_for(kind, &dir, row, drift);
                 kind.load(&mut engine);
                 let holder = ScratchDir::new(&format!("run-drift-log-{kind:?}-{}", row.label));
                 let lines = log_lines_after(holder.holding(engine), 2);
@@ -1107,7 +1122,7 @@ fn real_game_shapes() {
                     "{label}: {helps:?}"
                 );
                 // The next write over the refused file keeps its bytes.
-                let mut engine = boot_for(kind, &dir, row);
+                let mut engine = boot_for(kind, &dir, row, drift);
                 kind.load(&mut engine);
                 engine.advance_live();
                 ask(&mut engine, |c| c.capture("b"));
@@ -1985,5 +2000,140 @@ fn a_load_that_lists_nothing_leaves_every_value_as_saved() {
     for part in ["entities", "presentation", "residue", "checkpoints"] {
         let pointer = format!("/snapshot/{part}");
         assert_eq!(again.pointer(&pointer), saved.pointer(&pointer), "{part}");
+    }
+}
+
+// ───────────────────────────── what a game that says nothing gets ──────────────────────────────
+
+const CONTAINERS: [Kind; 3] = [Kind::Run, Kind::Named, Kind::Continue];
+
+/// The refusal a load of `kind`'s file answers, `None` when it restored the world.
+fn load_answer(kind: Kind, engine: &mut Engine) -> Option<RefusalKind> {
+    kind.load(engine);
+    engine.advance_live();
+    if kind == Kind::Run {
+        let resume = engine.world().resource::<RunSave>().unwrap().last_resume();
+        return match resume {
+            Some(ResumeOutcome::Refused { kind, .. }) => Some(*kind),
+            Some(ResumeOutcome::Resumed { .. }) => None,
+            other => panic!("{other:?}"),
+        };
+    }
+    match checkpoints(engine).last_restore() {
+        Some(RestoreOutcome::Refused { kind, .. }) => Some(*kind),
+        Some(RestoreOutcome::Restored { .. }) => None,
+        other => panic!("{kind:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_game_that_says_nothing_loads_another_builds_files() {
+    for kind in CONTAINERS {
+        let (dir, saved) = written_as(kind, ADDED_DEFAULT);
+        let mut engine = boot_for(kind, &dir, ADDED_DEFAULT, None);
+        assert_eq!(load_answer(kind, &mut engine), None, "{kind:?}");
+        holds_saved(
+            &snapshot_of(&mut engine)["entities"],
+            &saved,
+            "says nothing",
+        );
+    }
+}
+
+#[test]
+fn refuse_said_refuses_all_three() {
+    for kind in CONTAINERS {
+        let (dir, _) = written_as(kind, ADDED_DEFAULT);
+        let mut engine = boot_for(kind, &dir, ADDED_DEFAULT, Some(DiskDrift::Refuse));
+        // The disk slot is moved aside at the boot: `the_disk_slot_a_boot_refuses_is_moved_aside`.
+        if kind != Kind::Continue {
+            assert_eq!(
+                load_answer(kind, &mut engine),
+                Some(RefusalKind::OtherBuild),
+                "{kind:?}"
+            );
+        } else {
+            assert_eq!(
+                checkpoints(&engine).disk_refusal(),
+                Some(RefusalKind::OtherBuild)
+            );
+        }
+    }
+}
+
+#[test]
+fn another_engine_version_refuses_all_three_of_a_game_that_says_nothing() {
+    for kind in CONTAINERS {
+        let (dir, _) = written_as(kind, ADDED_DEFAULT);
+        edit_file(&dir.join(kind.file()), |file| {
+            file["build"]["engine_version"] = json!("0.0.0-other");
+        });
+        let mut engine = boot_for(kind, &dir, ADDED_DEFAULT, None);
+        if kind != Kind::Continue {
+            assert_eq!(
+                load_answer(kind, &mut engine),
+                Some(RefusalKind::OtherBuild),
+                "{kind:?}"
+            );
+        } else {
+            assert_eq!(
+                checkpoints(&engine).disk_refusal(),
+                Some(RefusalKind::OtherBuild)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_disk_slot_of_another_game_build_stays_and_says_what_a_load_would_lose() {
+    let (dir, _) = written_as(Kind::Continue, RENAMED);
+    let before = std::fs::read(dir.join(CONTINUE)).unwrap();
+    let mut engine = boot_for(Kind::Continue, &dir, RENAMED, None);
+    assert!(checkpoints(&engine).disk().is_some());
+    assert_eq!(checkpoints(&engine).disk_refusal(), None);
+    ask(&mut engine, |c| c.load_disk());
+    let Some(RestoreOutcome::Refused { kind, reason, .. }) = checkpoints(&engine).last_restore()
+    else {
+        panic!("{:?}", checkpoints(&engine).last_restore());
+    };
+    assert_eq!(*kind, RefusalKind::OtherBuild, "{reason}");
+    assert!(reason.contains("Hero"), "{reason}");
+    assert_eq!(std::fs::read(dir.join(CONTINUE)).unwrap(), before);
+    assert!(checkpoints(&engine).disk().is_some());
+}
+
+#[test]
+fn the_disk_slot_a_boot_refuses_is_moved_aside() {
+    for (drift, other_engine) in [(Some(DiskDrift::Refuse), false), (None, true)] {
+        let (dir, _) = written_as(Kind::Continue, ADDED_DEFAULT);
+        if other_engine {
+            edit_file(&dir.join(CONTINUE), |file| {
+                file["build"]["engine_version"] = json!("0.0.0-other");
+            });
+        }
+        let before = std::fs::read(dir.join(CONTINUE)).unwrap();
+        let mut engine = boot_for(Kind::Continue, &dir, ADDED_DEFAULT, drift);
+        let held = checkpoints(&engine);
+        assert_eq!(held.disk_refusal(), Some(RefusalKind::OtherBuild));
+        assert!(held.disk().is_none());
+        assert!(!dir.join(CONTINUE).exists());
+        let kept: Vec<_> = std::fs::read_dir(dir.join("save"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("checkpoint.json.bak.")
+            })
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), before);
+        ask(&mut engine, |c| c.load_disk());
+        let Some(RestoreOutcome::Refused { kind, reason, .. }) =
+            checkpoints(&engine).last_restore()
+        else {
+            panic!("{:?}", checkpoints(&engine).last_restore());
+        };
+        assert_eq!(*kind, RefusalKind::Unreadable, "{reason}");
+        assert_eq!(reason, "there is no disk checkpoint");
     }
 }

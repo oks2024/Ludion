@@ -16,6 +16,7 @@ fn seed(target: &str, name: &str) -> Vec<u8> {
 /// Every check, the second boot among them.
 const WHOLE: Plan = Plan {
     repair: true,
+    other_build: false,
     op: Op::Load,
     again: true,
 };
@@ -121,6 +122,112 @@ fn each_save_seed_loads_its_own_values() {
         assert_eq!(bindings[0].key, Some(key), "{action}");
     }
     scratch.finish();
+}
+
+/// The containers of a saved world: the target, the seed, where it goes and what runs it.
+type Container = (
+    &'static str,
+    &'static str,
+    &'static str,
+    fn(&[u8], Plan) -> bool,
+);
+
+const CONTAINERS: [Container; 3] = [
+    ("run_save", "suspend.json", "save/suspend.json", run_save_on),
+    (
+        "checkpoint_file",
+        "disk.json",
+        "save/checkpoint.json",
+        checkpoint_on,
+    ),
+    (
+        "checkpoint_file",
+        "named.json",
+        "save/checkpoints/one.json",
+        checkpoint_on,
+    ),
+];
+
+const OTHER_BUILD: Plan = Plan {
+    other_build: true,
+    ..WHOLE
+};
+
+/// An engine on `file`, planted under `rel`, and what a load of it answered.
+fn load_planted(rel: &str, file: &[u8]) -> (Scratch, Engine, Option<RefusalKind>) {
+    let scratch = Scratch::new("other-build");
+    scratch.plant(rel, file);
+    let run = rel == "save/suspend.json";
+    let mut engine = if run {
+        suspending(&scratch.root)
+    } else {
+        checkpointing(&scratch.root)
+    };
+    if run {
+        resource::<RunSave>(&mut engine).resume();
+    } else if rel == "save/checkpoint.json" {
+        resource::<Checkpoints>(&mut engine).load_disk();
+    } else {
+        resource::<Checkpoints>(&mut engine).load_file("one");
+    }
+    frame(&mut engine);
+    let refused = if run {
+        match resource::<RunSave>(&mut engine).last_resume() {
+            Some(ResumeOutcome::Resumed { .. }) => None,
+            Some(ResumeOutcome::Refused { kind, .. }) => Some(*kind),
+            outcome => panic!("{rel}: {outcome:?}"),
+        }
+    } else {
+        match resource::<Checkpoints>(&mut engine).last_restore() {
+            Some(RestoreOutcome::Restored { .. }) => None,
+            Some(RestoreOutcome::Refused { kind, .. }) => Some(*kind),
+            outcome => panic!("{rel}: {outcome:?}"),
+        }
+    };
+    (scratch, engine, refused)
+}
+
+#[test]
+fn a_seed_of_another_game_build_loads_its_own_values() {
+    for (target, name, rel, taken) in CONTAINERS {
+        let data = seed(target, name);
+        assert!(taken(&data, OTHER_BUILD), "{name} is refused");
+        let file = other_build_envelope(&data);
+        let (scratch, mut engine, refused) = load_planted(rel, &file);
+        assert_eq!(refused, None, "{name}");
+        assert_world_of(&mut engine, &saved_world(&file, body_of_bytes(&file)));
+        scratch.finish();
+    }
+}
+
+fn body_of_bytes(file: &[u8]) -> &'static str {
+    body_of(&serde_json::from_slice(file).expect("an envelope"))
+}
+
+#[test]
+fn a_component_of_another_game_build_refuses_the_load_and_keeps_the_file() {
+    for (target, name, rel, taken) in CONTAINERS {
+        let mut file: Value =
+            serde_json::from_slice(&seed(target, name)).expect("a seed is an envelope");
+        let body = body_of(&file);
+        file[body]["entities"][0]["components"]["Unbuilt"] = json!({});
+        let data = serde_json::to_vec(&file).expect("JSON writes");
+        assert!(!taken(&data, OTHER_BUILD), "{name} is taken");
+        let file = other_build_envelope(&data);
+        let (scratch, mut engine, refused) = load_planted(rel, &file);
+        assert_eq!(refused, Some(RefusalKind::OtherBuild), "{name}");
+        if rel == "save/suspend.json" {
+            resource::<RunSave>(&mut engine).suspend();
+        } else if rel == "save/checkpoint.json" {
+            resource::<Checkpoints>(&mut engine).capture("held");
+            resource::<Checkpoints>(&mut engine).persist("held");
+        } else {
+            resource::<Checkpoints>(&mut engine).persist_file("one", "after");
+        }
+        frame(&mut engine);
+        scratch.assert_kept(&file);
+        scratch.finish();
+    }
 }
 
 /// What the profile seed holds.

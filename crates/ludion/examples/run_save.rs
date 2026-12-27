@@ -3,7 +3,8 @@
 //!
 //! A game system calls [`RunSave::suspend`]; a live host (one that enabled persistence) writes
 //! `save/suspend.json` at the frame boundary. The next boot reads it back as [`RunSave::pending`], and
-//! `resume()` restores the world in place, strictly: a changed build or schema is refused with `L1401`.
+//! `resume()` restores the world in place. A run of another game build loads when nothing in it is
+//! lost; otherwise, as for another engine version, it is refused with `L1401`.
 //!
 //! Everything above the `main` divider is copyable. Run it headless (writes only under a temp dir):
 //!

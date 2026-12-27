@@ -111,18 +111,19 @@ pub struct CheckpointConfig {
 /// The boot reads apply the same switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiskDrift {
-    /// Refuse the file as [`RefusalKind::OtherBuild`]. A checkpoint file is backed up; a suspended
-    /// run keeps its name until the next write.
-    #[default]
+    /// Refuse the file as [`RefusalKind::OtherBuild`], even when nothing in it would be lost. A
+    /// checkpoint file is backed up; a suspended run keeps its name until the next write.
     Refuse,
-    /// Load it through the snapshot migration: added fields fill from their serde defaults and
-    /// [`last_migration`](Checkpoints::last_migration) reports them. A component must restore value
-    /// for value apart from those fields. A file that would lose anything (a component or field
-    /// gone or unreadable, in a live entity or in what another scene left behind, a list entry, enum
-    /// value or number that would change, a projectile pool gone or too small) is refused as
-    /// [`RefusalKind::OtherBuild`], which only the load can find out. It keeps its name and stays on
-    /// offer, and the next write to it backs it up. The checkpoints a suspended run holds are
-    /// converted with it, and one that would lose something refuses the whole run.
+    /// The default: load it through the snapshot migration: added fields fill from their serde
+    /// defaults and [`last_migration`](Checkpoints::last_migration) reports them. A component must
+    /// restore value for value apart from those fields. A file that would lose anything (a
+    /// component or field gone or unreadable, in a live entity or in what another scene left
+    /// behind, a list entry, enum value or number that would change, a projectile pool gone or too
+    /// small) is refused as [`RefusalKind::OtherBuild`], which only the load can find out. It keeps
+    /// its name and stays on offer, and the next write to it backs it up. The checkpoints a
+    /// suspended run holds are converted with it, and one that would lose something refuses the
+    /// whole run.
+    #[default]
     Migrate,
 }
 
@@ -169,7 +170,7 @@ pub struct CheckpointInfo {
 pub struct CheckpointFileInfo {
     /// The file's name, without directory or `.json`.
     pub name: String,
-    /// Why the file is refused, or `None` when it passed the strict read; a load can still refuse.
+    /// Why the file is refused, or `None` when it passed the boot read; a load can still refuse.
     pub refusal: Option<RefusalKind>,
     /// What the file says about itself; `None` when its envelope did not parse.
     pub header: Option<CheckpointFileHeader>,

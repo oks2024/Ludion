@@ -6856,7 +6856,7 @@ The engine refused the suspended run (`save/suspend.json`), at boot or when a ga
 `RunSave::resume()`. Causes:
 
   - it was written by another engine version, or by another game build (the build stamp differs)
-    and `checkpoint_disk_drift` does not say `Migrate`, or loading it would lose something;
+    and loading it would lose something, or `checkpoint_disk_drift` says `Refuse`;
   - its envelope `format` is newer than this build reads;
   - the file is unreadable or unparsable, or its contents do not match its `body_hash` or `head_hash` checksum;
   - restoring it would only work with drift (dropped or migrated components, an unknown field);
@@ -7024,16 +7024,16 @@ Fix: check the save root is writable and has free space.",
         title: "disk checkpoint or checkpoint file not loaded",
         explanation: "\
 At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the file is garbled, was
-written by a newer format or a different build (engine version, component or data schemas, projectile
-pool), does not match its `body_hash` or `head_hash` checksum, holds an invalid name, or no longer restores
-cleanly (`load_disk` only). The file is renamed to
-`checkpoint.json.bak.<hash>` (a file of a newer format keeps its name, and the next write or discard
-moves it there first) and `disk()` reads `None`, so a menu stops offering it; the world is
-untouched. Under `DiskDrift::Migrate`, a file that would lose something on load is not damaged: it
-keeps its name, `disk()` still offers it, and the next write or discard moves it aside first. A file
-that cannot be read is left where it is, and the next write or discard moves it aside first
-(`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in place, and the
-next write retries it and writes nothing until it succeeds.
+written by a newer format, another engine version or, under `DiskDrift::Refuse`, a different game
+build (component or data schemas, projectile pool), does not match its `body_hash` or `head_hash`
+checksum, holds an invalid name, or no longer restores cleanly (`load_disk` only). The file is
+renamed to `checkpoint.json.bak.<hash>` (a file of a newer format keeps its name, and the next write
+or discard moves it there first) and `disk()` reads `None`, so a menu stops offering it; the world
+is untouched. Another game build's file that would lose something on load is not damaged: it keeps
+its name, `disk()` still offers it, and the next write or discard moves it aside first. A file that
+cannot be read is left where it is, and the next write or discard moves it aside first
+(`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in place, and
+the next write retries it and writes nothing until it succeeds.
 
 A load is refused too when files the saved world names are not there (`MissingFiles`): the file
 keeps its name and stays on offer, and the next write over it backs it up first. Put the files back

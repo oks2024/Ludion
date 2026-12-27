@@ -66,6 +66,7 @@ fn menu_line(file: &CheckpointFileInfo) -> String {
         .map_or("(unknown save)", |header| header.summary.as_str());
     let note = match file.refusal {
         None => "ready",
+        // Another engine version, or a change this version would lose something of.
         Some(RefusalKind::OtherBuild) => "from another version of the game",
         Some(RefusalKind::Unreadable) => "damaged",
         Some(RefusalKind::MissingFiles) => "game files are missing",

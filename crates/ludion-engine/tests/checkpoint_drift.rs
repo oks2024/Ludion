@@ -113,13 +113,19 @@ fn director(script: Script, shots: u64) -> impl Fn(&mut World, &SystemCtx) + Sen
     }
 }
 
-fn boot(dir: &Path, build: Build, disk_drift: DiskDrift, acts: &[(u64, Act)]) -> Engine {
+/// `disk_drift` of `None` never tells the builder.
+fn boot(
+    dir: &Path,
+    build: Build,
+    disk_drift: impl Into<Option<DiskDrift>>,
+    acts: &[(u64, Act)],
+) -> Engine {
     let mut builder = Engine::builder()
         .project_root(dir)
         .persist_profile()
         .checkpoints(CheckpointConfig { max_slots: 4 });
-    if disk_drift == DiskDrift::Migrate {
-        builder = builder.checkpoint_disk_drift(disk_drift);
+    if let Some(drift) = disk_drift.into() {
+        builder = builder.checkpoint_disk_drift(drift);
     }
     let mut engine = builder
         .projectiles(ProjectileConfig {
@@ -294,21 +300,30 @@ fn checkpoint_disk_drift_without_checkpoints_is_refused_at_build() {
 }
 
 #[test]
-fn an_explicit_refuse_is_the_default() {
+fn refuse_is_a_choice_and_migrate_the_default() {
     let written = write_saves("drift-explicit", V1);
     let dir = fresh_dir("drift-explicit-load");
     std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
     std::fs::copy(written.join(NAMED), dir.join(NAMED)).unwrap();
-    let engine = Engine::builder()
-        .project_root(dir.path())
-        .persist_profile()
-        .checkpoints(CheckpointConfig { max_slots: 4 })
-        .checkpoint_disk_drift(DiskDrift::Refuse)
-        .components(|registry| registry.register::<GearV2>("Gear"))
-        .build()
-        .expect("boots");
-    let row = checkpoints(&engine).file("one").expect("listed");
-    assert_eq!(row.refusal, Some(RefusalKind::OtherBuild));
+    let refusal = |drift: Option<DiskDrift>| {
+        let mut builder = Engine::builder()
+            .project_root(dir.path())
+            .persist_profile()
+            .checkpoints(CheckpointConfig { max_slots: 4 });
+        if let Some(drift) = drift {
+            builder = builder.checkpoint_disk_drift(drift);
+        }
+        let engine = builder
+            .components(|registry| registry.register::<GearV2>("Gear"))
+            .build()
+            .expect("boots");
+        checkpoints(&engine).file("one").expect("listed").refusal
+    };
+    assert_eq!(
+        refusal(Some(DiskDrift::Refuse)),
+        Some(RefusalKind::OtherBuild)
+    );
+    assert_eq!(refusal(None), None);
 }
 
 #[test]

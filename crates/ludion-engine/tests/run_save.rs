@@ -7,8 +7,8 @@ use super::checkpoints::SharedSink;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    CheckpointConfig, Checkpoints, Engine, EngineBuilder, Profile, RunSave, RunSaveRequest,
-    SceneSwitch, SuspendInfo, replay_with,
+    CheckpointConfig, Checkpoints, DiskDrift, Engine, EngineBuilder, Profile, RunSave,
+    RunSaveRequest, SceneSwitch, SuspendInfo, replay_with,
 };
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::Collider;
@@ -603,10 +603,17 @@ fn a_changed_component_schema_refuses_with_l1401_and_keeps_the_file() {
     }
     let kept = std::fs::read(dir.join("save/suspend.json")).unwrap();
 
-    let mut b = boot_tally(tally_game(&dir, true).components(|registry| {
-        registry.register::<WiderGear>("Gear")?;
-        Ok(())
-    }));
+    let wider = |drift: Option<DiskDrift>| {
+        let mut builder = tally_game(&dir, true).components(|registry| {
+            registry.register::<WiderGear>("Gear")?;
+            Ok(())
+        });
+        if let Some(drift) = drift {
+            builder = builder.checkpoint_disk_drift(drift);
+        }
+        boot_tally(builder)
+    };
+    let mut b = wider(Some(DiskDrift::Refuse));
     for _ in 0..3 {
         b.advance_live();
     }
@@ -631,6 +638,18 @@ fn a_changed_component_schema_refuses_with_l1401_and_keeps_the_file() {
         backups(&dir),
         1,
         "the run no build loaded is moved aside first"
+    );
+
+    // The scene holds no `Gear`, so a game that says nothing loses nothing and resumes.
+    drop(b);
+    std::fs::write(dir.join("save/suspend.json"), &kept).unwrap();
+    let mut c = wider(None);
+    request_resume(&mut c);
+    c.advance_live();
+    assert!(
+        matches!(last_resume(&c), Some(ResumeOutcome::Resumed { .. })),
+        "{:?}",
+        last_resume(&c)
     );
 }
 

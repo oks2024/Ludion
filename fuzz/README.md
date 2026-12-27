@@ -89,7 +89,8 @@ instead.
 
 The save targets repair seven inputs in eight before they plant them, since a committed seed goes stale
 with the next component change and a damaged file would otherwise stop at its checksum: the running
-build's stamp goes in and the checksums are dropped. After such a change the seeds can be written again
+build's stamp goes in and the checksums are dropped. One of those in four names another build of the
+game instead, so that the load which migrates is run too. After such a change the seeds can be written again
 with `cargo test --manifest-path fuzz/Cargo.toml --lib --locked write_the_save_seeds -- --ignored`.
 They leave physics out of their game, for the reason below.
 

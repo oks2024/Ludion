@@ -232,25 +232,23 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   engine components only one build uses (a feature switched on or off) without blaming either (a
   file that holds no component hashes, or a change to a data doc or a default value, names none). A menu picks
   its words from `SuspendInfo::refusal` or `ResumeOutcome::Refused { kind, .. }`, not from `reason`.
-- **Strict resume:** a stamp mismatch, a newer envelope format, a damaged or unreadable file, a
-  snapshot that would restore only with drift (dropped or migrated components), or no file refuses
-  with `L1401`. Every loss refuses: a projectile pool the build cannot hold (none configured, or
+- **Refused resume:** another engine version, a newer envelope format, a damaged or unreadable
+  file, a run of another build that would lose something (under `DiskDrift::Refuse`, any), or no
+  file refuses with `L1401`. Every loss refuses: a projectile pool the build cannot hold (none configured, or
   capacity below the snapshot's high-water mark) and solver state without physics settings
   included. Nothing is restored, the run continues, and `last_resume()` is `Refused { kind, reason }`.
   `kind` is `OtherBuild` (another build or a newer format), `Unreadable`, `MissingFiles`,
   `Recording` or `Other` (the file could not be set aside, changed while it was being resumed, or a
   suspend just failed). While the session is recorded (`--record` or a `RunRecording`) a resume is
   refused (`Recording`).
-- **Across a game update:** the run of another game build of the same engine version is `OtherBuild`
-  and keeps its name; the next `suspend()` or `discard()` backs it up first. With
-  `.checkpoint_disk_drift(DiskDrift::Migrate)` (no `checkpoints` needed) it resumes when nothing is
-  lost, by the rules of checkpoint files (`ludion docs checkpoints`), and `last_migration()` names
-  the filled fields. A loss is found at the resume, not at boot: a later build is offered the file
-  again. A renamed field counts as lost even with a serde alias, and an integer turned into a float
-  as changed. Checkpoints inside a run are
-  converted with it, and one that cannot be refuses the run by name. A game version from before
-  this change moves a newer version's run to a `.bak` file when it resumes, suspends or discards. A resume takes
-  the file, so a crash before the next suspend loses the run.
+- **Across a game update:** the run of another game build of the same engine version resumes when
+  nothing is lost, by the rules of checkpoint files (`ludion docs checkpoints` § Across a game
+  update), and `last_migration()` names the filled fields. Checkpoints inside a run are converted
+  with it, and one that cannot be refuses the run by name. A refused run is `OtherBuild` and keeps
+  its name; the next `suspend()` or `discard()` backs it up first. A loss is found at the resume,
+  not at boot: a later build is offered the file again. A game version from before this change
+  moves a newer version's run to a `.bak` file when it resumes, suspends or discards. A resume
+  takes the file, so a crash before the next suspend loses the run.
 - **Missing files:** `resume()` first checks the files the saved world and its held checkpoints
   name. It is refused (`MissingFiles`, the files named) without a mesh a collider needs, a terrain,
   a playing sequence or a path something is moving along right now, or a texture, model or other
