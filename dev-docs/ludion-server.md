@@ -129,7 +129,7 @@ join cannot hang. `shutdown()` returns `Some(L4017)` when the sim thread's `join
 panic outside any command or system boundary), and `Some(L4022)` when the sim thread was still busy
 after the grace (a `sim.step` that never ends, a system that loops): the message names what it was
 doing — `run_live` keeps that in an atomic slot carried by the shutdown pair — the thread and the pump are left detached. The hosts exit
-non-zero on either, `Drop` ignores them. A second Ctrl-C exits the process at once. `Embedded::stop` (`ludion devdocs ludion-embedding`) bounds its boot-thread join too, in `join_boot`: `SIM_STOP_GRACE` while loading, and for a listener host `LISTENER_STOP_LIMIT` (past the teardown above) once it is running; a host still busy is reported `L4022` with a failure exit.
+non-zero on either, `Drop` ignores them. A second Ctrl-C (or SIGTERM, SIGHUP), 500 ms or more after the first, exits the process at once. `Embedded::stop` (`ludion devdocs ludion-embedding`) bounds its boot-thread join too, in `join_boot`: `SIM_STOP_GRACE` while loading, and for a listener host `LISTENER_STOP_LIMIT` (past the teardown above) once it is running; a host still busy is reported `L4022` with a failure exit.
 
 A new socket has one `HANDSHAKE_TIMEOUT` (10 s) for the WebSocket upgrade and the `Hello`; both are
 selected against the shutdown watch, so a silent socket neither outlives the deadline nor holds

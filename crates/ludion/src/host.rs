@@ -21,8 +21,7 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(any(feature = "wire", not(feature = "window"), test))]
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(all(feature = "wire", not(feature = "window")))]
 use ludion_core::codes::code;
@@ -133,7 +132,7 @@ pub fn host_scene(engine: Engine, addr: &str, opts: HostOptions) -> ExitCode {
     }
 }
 
-/// Blocks until Ctrl-C (or platform equivalent, e.g. a Windows console control event) or the host
+/// Blocks until Ctrl-C (or a Windows console control event; SIGTERM or SIGHUP elsewhere) or the host
 /// ending on its own — a failed boot, a wire or in-process `engine.shutdown` — then stops it and
 /// returns its exit code. The one wait every headless shell shares; it installs the process's Ctrl-C
 /// handler, so a host calls it at most once. A `supervisor` message ([`stdin_closed`], or a channel
@@ -261,28 +260,40 @@ pub(crate) fn window_feature_off() -> Diagnostic {
 }
 
 /// Installs the process's one Ctrl-C handler. `ctrlc` allows one handler per process, so every shell
-/// — each facade host and `ludion dev` — installs exactly one, through here. The first press
-/// `try_send`s a stop request to every target; a second exits the process (status 130) after at
-/// most [`SECOND_PRESS_MESSAGE_WAIT`], so a host that will not stop never needs a kill from outside.
+/// — each facade host and `ludion dev` — installs exactly one, through here. It takes Ctrl-C, and on
+/// macOS and Linux SIGTERM and SIGHUP too (a closed terminal), even under `nohup`; it cannot tell
+/// them apart. The first `try_send`s a stop request to every target. One that comes
+/// [`SECOND_PRESS_AFTER`] the first or later exits the process (status 130) after at most
+/// [`SECOND_PRESS_MESSAGE_WAIT`], so a host that will not stop never needs a kill from outside; a
+/// held Ctrl-C does that too. An earlier one is ignored.
 ///
 /// # Panics
 ///
 /// When a handler is already installed.
 pub fn ctrl_c_fan_out(targets: Vec<crossbeam_channel::Sender<()>>) {
-    let pressed = AtomicBool::new(false);
+    let mut first = None;
     ctrlc::set_handler(move || {
-        if second_press(&pressed) {
+        // A host's wall clock: the sim never sees it.
+        #[allow(clippy::disallowed_methods)]
+        let now = Instant::now();
+        let is_first = first.is_none();
+        if second_press(&mut first, now) {
             // From a thread of its own: stderr may be a full pipe nobody reads.
             let (said, printed) = crossbeam_channel::bounded::<()>(1);
             std::thread::spawn(move || {
-                console::error_line("Ctrl-C again: exiting without waiting for the host to stop");
+                console::error_line(
+                    "asked to stop again: exiting without waiting for the host to stop",
+                );
                 let _ = said.send(());
             });
             let _ = printed.recv_timeout(SECOND_PRESS_MESSAGE_WAIT);
             std::process::exit(130);
         }
-        for target in &targets {
-            let _ = target.try_send(());
+        // An ignored signal sends nothing.
+        if is_first {
+            for target in &targets {
+                let _ = target.try_send(());
+            }
         }
     })
     .expect("installing the Ctrl-C handler");
@@ -298,9 +309,12 @@ pub(crate) fn ctrl_c_stop() -> crossbeam_channel::Receiver<()> {
     rx
 }
 
-/// Records a Ctrl-C press; `true` when an earlier one already happened.
-fn second_press(pressed: &AtomicBool) -> bool {
-    pressed.swap(true, Ordering::Relaxed)
+/// Closing a terminal can send two signals at once; only a later one is a person who insists.
+const SECOND_PRESS_AFTER: Duration = Duration::from_millis(500);
+
+/// Records a stop signal at `now`; `true` when it comes long enough after the first.
+fn second_press(first: &mut Option<Instant>, now: Instant) -> bool {
+    now.duration_since(*first.get_or_insert(now)) >= SECOND_PRESS_AFTER
 }
 
 /// How long a stopping host waits for its audio session to end. Well inside `SIM_STOP_GRACE`,
@@ -403,12 +417,43 @@ pub(crate) fn check_default_scene(
 mod tests {
     use super::*;
 
+    /// What each of a run of signals is told, `at` milliseconds after the first of the run.
+    #[allow(clippy::disallowed_methods)]
+    fn pressed_at(at: &[u64]) -> Vec<bool> {
+        let start = Instant::now();
+        let mut first = None;
+        at.iter()
+            .map(|&ms| second_press(&mut first, start + Duration::from_millis(ms)))
+            .collect()
+    }
+
     #[test]
     fn only_a_later_ctrl_c_press_is_a_second() {
-        let pressed = AtomicBool::new(false);
-        assert!(!second_press(&pressed));
-        assert!(second_press(&pressed));
-        assert!(second_press(&pressed));
+        assert_eq!(
+            pressed_at(&[0, 20, 499, 500, 900]),
+            [false, false, false, true, true]
+        );
+    }
+
+    /// An ignored signal does not restart the wait: a third one gets out.
+    #[test]
+    fn a_third_press_counts_from_the_first() {
+        assert_eq!(pressed_at(&[0, 300, 600]), [false, false, true]);
+    }
+
+    /// A held Ctrl-C repeats every few tens of milliseconds: the first stop has its half second,
+    /// then the key ends the process.
+    #[test]
+    fn a_held_key_is_a_second_press_after_half_a_second() {
+        for every in [30, 40, 50] {
+            let at: Vec<u64> = (0..)
+                .map(|i| i * every)
+                .take_while(|&ms| ms < 700)
+                .collect();
+            let told = pressed_at(&at);
+            let out = told.iter().position(|&second| second).expect("it gets out");
+            assert_eq!(out as u64, 500_u64.div_ceil(every), "every {every} ms");
+        }
     }
 
     fn project(name: &str, manifest: Option<&str>) -> PathBuf {

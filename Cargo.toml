@@ -30,11 +30,12 @@ crossbeam-channel = "0.5"
 # 2-worker multi-thread runtime; `net` for the TCP listener, `sync` for the shutdown watch, and
 # `rt-multi-thread` + `macros` + `time` for the accept loop and its `select!`s.
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
-# Cross-platform Ctrl-C / console-control-event handling. Only the `ludion` facade uses it
+# Cross-platform Ctrl-C / console-control-event handling; `termination` adds SIGTERM and SIGHUP on
+# Unix. Only the `ludion` facade uses it
 # (`ctrl_c_fan_out` in `crates/ludion/src/host.rs`; `ludion-cli` reaches it through that), to block
 # until interrupted and then shut the wire host down cleanly (so an armed recording flushes instead
 # of a killed process corrupting the `.lrp`).
-ctrlc = "3"
+ctrlc = { version = "3", features = ["termination"] }
 # WebSocket transport. `ludion-server` uses the tokio-async binding (it re-exports `tungstenite`,
 # so the server needs no direct tungstenite dep); `ludion-client` uses the sync `tungstenite` for a
 # blocking SDK. Default features only — the `handshake` feature gives plain `ws://` connect with no

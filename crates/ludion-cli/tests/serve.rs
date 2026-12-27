@@ -511,3 +511,78 @@ fn missing_scene_fails_with_scene_io_diagnostic() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("error[L1015]"), "stderr was: {stderr}");
 }
+
+/// SIGTERM and SIGHUP stop a host as Ctrl-C does: exit 0 and a whole recording.
+#[cfg(unix)]
+mod signals {
+    use std::process::Command;
+    use std::time::Duration;
+
+    use ludion_testkit::ScratchDir;
+
+    use super::{fixture, read_listening_url, run_ludion, spawn_serve, wait_for_exit};
+
+    /// Sends `signals` (`kill`'s own spellings), `gap` apart, to a serving, recording host.
+    fn stops_cleanly(signals: &[&str], gap: Duration) {
+        let dir = ScratchDir::new("serve-signal");
+        let session = dir.join("session.lrp");
+        let scene = fixture("good.yaml");
+        let mut child = spawn_serve(&[
+            "--scene",
+            scene.to_str().unwrap(),
+            "--addr",
+            "127.0.0.1:0",
+            "--record",
+            session.to_str().unwrap(),
+            "--paused",
+        ]);
+        let (url, _stdout) = read_listening_url(&mut child);
+        let mut client = ludion_client::Client::connect(&url).expect("client connects");
+        // Answered by a host long past installing its handler.
+        client.sim_step(3, false).expect("sim.step succeeds");
+
+        let pid = child.id().to_string();
+        for (sent, signal) in signals.iter().enumerate() {
+            if sent > 0 {
+                std::thread::sleep(gap);
+            }
+            let kill = Command::new("kill")
+                .args([signal, pid.as_str()])
+                .status()
+                .expect("`kill` runs");
+            // A later signal may find the host gone.
+            assert!(sent > 0 || kill.success(), "`kill {signal}` failed");
+        }
+        drop(client);
+
+        let status = wait_for_exit(child, 600);
+        assert_eq!(status.code(), Some(0), "{signals:?}: {status:?}");
+        let replay = run_ludion(&["replay", session.to_str().unwrap(), "--hashes"]);
+        assert!(
+            replay.status.success(),
+            "{signals:?}: the recording must replay, stderr: {}",
+            String::from_utf8_lossy(&replay.stderr),
+        );
+    }
+
+    #[test]
+    fn sigterm_finishes_the_recording() {
+        stops_cleanly(&["-TERM"], Duration::ZERO);
+    }
+
+    #[test]
+    fn sighup_finishes_the_recording() {
+        stops_cleanly(&["-HUP"], Duration::ZERO);
+    }
+
+    #[test]
+    fn sigint_finishes_the_recording() {
+        stops_cleanly(&["-INT"], Duration::ZERO);
+    }
+
+    /// Closing a terminal can send two signals at once.
+    #[test]
+    fn two_signals_of_one_closing_do_not_cut_the_stop() {
+        stops_cleanly(&["-TERM", "-TERM"], Duration::from_millis(20));
+    }
+}

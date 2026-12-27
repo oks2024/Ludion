@@ -3620,6 +3620,102 @@ mod tests {
             }
         }
 
+        #[cfg(unix)]
+        const SIGNALLED_CHILD: &str = "LUDION_SIGNALLED_HOST_CHILD";
+        #[cfg(unix)]
+        const SIGNALLED_ROOT: &str = "LUDION_SIGNALLED_HOST_ROOT";
+
+        /// A headless host behind the process's real signal handler. It makes `ticked` once the
+        /// handler has had half a second to be installed.
+        #[cfg(unix)]
+        #[test]
+        #[ignore = "the child process of the signal tests"]
+        fn signalled_host_child() {
+            let (Ok(how), Ok(root)) = (
+                std::env::var(SIGNALLED_CHILD),
+                std::env::var(SIGNALLED_ROOT),
+            ) else {
+                return;
+            };
+            let content = PathBuf::from(root);
+            let (game, _release) = if how == "stuck" {
+                let (game, release) = stuck_at_the_end();
+                (game, Some(release))
+            } else {
+                (saving(), None)
+            };
+            let marker = content.join("ticked");
+            let game = game.system("ticked", move |_, ctx| {
+                if ctx.frame.as_u64() == 30 {
+                    std::fs::write(&marker, "").unwrap();
+                }
+            });
+            let host = host(&content, game, StartOptions::default());
+            let code = crate::host::host_until_stopped(host, never());
+            std::process::exit(i32::from(code != ExitCode::SUCCESS));
+        }
+
+        /// Sends a `how` child `terms` SIGTERMs, 700 ms apart: its folder and exit code.
+        #[cfg(unix)]
+        fn signalled(how: &str, terms: usize) -> (ScratchDir, Option<i32>) {
+            use std::process::{Command, Stdio};
+
+            let content = folder(&format!("sigterm-{how}"));
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "embed::tests::closing::signalled_host_child",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(SIGNALLED_CHILD, how)
+                .env(SIGNALLED_ROOT, &*content)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let marker = content.join("ticked");
+            for _ in 0..2400 {
+                if marker.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let pid = child.id().to_string();
+            for sent in 0..terms {
+                if sent > 0 {
+                    std::thread::sleep(Duration::from_millis(700));
+                }
+                let kill = Command::new("kill").args(["-TERM", pid.as_str()]).status();
+                assert!(kill.expect("`kill` runs").success());
+            }
+            for _ in 0..2400 {
+                if let Some(status) = child.try_wait().unwrap() {
+                    return (content, status.code());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{how}: the signalled host did not exit");
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_sigterm_saves() {
+            let (content, code) = signalled("save", 1);
+            assert_eq!(code, Some(0));
+            assert!(run_file(&content).exists());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_later_second_sigterm_leaves_a_host_that_cannot_stop() {
+            let (_content, code) = signalled("stuck", 2);
+            assert_eq!(code, Some(130));
+        }
+
         #[test]
         fn a_last_tick_that_never_ends_fails_the_stop_and_keeps_the_old_run() {
             let content = folder("stuck-tick");

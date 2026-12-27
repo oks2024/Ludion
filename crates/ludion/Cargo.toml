@@ -68,7 +68,8 @@ ludion-protocol = { path = "../ludion-protocol", version = "0.1.0" }
 # `ludion::run`'s fixed argument set (`--scene`/`--addr`/`--record`/`--paused`/`--window`), mirroring
 # `ludion serve`. Optional behind `wire`: `run` is the argv shell, and it is compiled out with it.
 clap = { workspace = true, optional = true }
-# `ludion::run` blocks until Ctrl-C, then shuts the host down cleanly so an armed recording flushes.
+# `ludion::run` blocks until Ctrl-C (on macOS and Linux also SIGTERM or SIGHUP), then shuts the host
+# down cleanly so an armed recording flushes.
 ctrlc.workspace = true
 # The stop and intake channels every host tail waits on (`host_headless`'s liveness channel,
 # `--window`'s stop channel and its device-event queue).
