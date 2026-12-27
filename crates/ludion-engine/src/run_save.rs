@@ -1397,6 +1397,72 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    enum Probe {
+        Root,
+    }
+
+    impl ludion_ai::Machine for Probe {
+        type Blackboard = ();
+        type Event = ();
+        const NAME: &'static str = "Probe";
+        const ROOT: Self = Probe::Root;
+        const ALL: &'static [Self] = &[Probe::Root];
+        fn parent(_: Self) -> Option<Self> {
+            None
+        }
+        fn initial(_: Self) -> Option<Self> {
+            None
+        }
+    }
+
+    type Register = fn(&mut Registry) -> Result<(), Diagnostic>;
+
+    /// The engine modules a game opts into by their `register` function.
+    const OPT_IN: &[(&str, Register)] = &[
+        ("ai_levels", crate::ai_levels::register),
+        ("attack_places", crate::attack_places::register),
+        ("formation", crate::formation::register),
+        ("surface_ribbon", crate::surface_ribbon::register),
+        ("target_assist", crate::target_assist::register),
+        ("trail", crate::trail::register),
+    ];
+
+    #[test]
+    fn every_optional_engine_component_is_the_engines() {
+        let mut builder = crate::Engine::builder()
+            .dialogue(Default::default())
+            .sequences()
+            .components(ludion_ai::register_machine::<Probe>);
+        for (_, register) in OPT_IN {
+            builder = builder.components(*register);
+        }
+        let engine = builder.build().unwrap();
+        let split = component_hashes(engine.registry());
+        let game: Vec<&str> = split.game.keys().map(String::as_str).collect();
+        assert_eq!(game, ["ProbeMind"]);
+
+        // Split so that this file does not match itself.
+        let declaration = concat!("pub fn register(", "registry: &mut Registry)");
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in std::fs::read_dir(sources).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "rs")
+                || !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains(declaration)
+            {
+                continue;
+            }
+            let stem = path.file_stem().unwrap().to_string_lossy();
+            assert!(
+                OPT_IN.iter().any(|(name, _)| *name == stem),
+                "{}: add its `register` to `OPT_IN` here and to `register_optional_components`",
+                path.display()
+            );
+        }
+    }
+
     /// A restore under `Refuse` into `target` fails with `L1401` and leaves the engine as it was.
     fn assert_refused_untouched(target: &mut crate::Engine, snapshot: &Value, why: &str) {
         use crate::snapshot::{DriftPolicy, restore_into};
