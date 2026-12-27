@@ -2632,3 +2632,321 @@ fn a_reloaded_text_does_not_load_beside_its_broken_file() {
     write(&dir, INTRO, BROKEN_SEQUENCE);
     refused_and_kept(&mut engine, &dir, INTRO, SEQUENCE_SAYS);
 }
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub(super) struct Held {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<u32>,
+}
+
+pub(super) fn held(name: &str, level: Option<u32>) -> Held {
+    Held {
+        name: name.to_string(),
+        level,
+    }
+}
+
+/// A scene that leaves the list to its default, so no loader runs on it.
+const RACK_HUB: &str =
+    "format: 1\nname: hub\nseed: 5\nentities:\n  - name: r\n    components:\n      Rack: {}\n";
+
+/// Boots a game with component `R` and gives its one `Rack` entity `value`.
+pub(super) fn boot_rack<R>(builder: EngineBuilder, value: R) -> Engine
+where
+    R: ludion_ecs::Component + Serialize + serde::de::DeserializeOwned + JsonSchema + Clone,
+{
+    let mut engine = builder
+        .components(|registry| {
+            registry.register::<R>("Rack")?;
+            Ok(())
+        })
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(RACK_HUB).unwrap();
+    let ids: Vec<_> = engine.world().entities().collect();
+    for id in ids {
+        if let Ok(Some(rack)) = engine.world_mut().get_mut::<R>(id) {
+            *rack = value.clone();
+        }
+    }
+    engine
+}
+
+pub(super) fn rack<R: ludion_ecs::Component + Clone>(engine: &Engine) -> R {
+    let world = engine.world();
+    world
+        .entities()
+        .find_map(|id| world.get::<R>(id).ok().flatten())
+        .expect("the scene has a Rack")
+        .clone()
+}
+
+fn longer_without_level<'de, D: serde::Deserializer<'de>>(
+    source: D,
+) -> Result<Vec<Held>, D::Error> {
+    let mut weapons = Vec::<Held>::deserialize(source)?;
+    for weapon in &mut weapons {
+        weapon.level = None;
+    }
+    weapons.push(held("extra", None));
+    Ok(weapons)
+}
+
+/// A list whose loader adds an element and drops every level.
+#[derive(Serialize, Deserialize, JsonSchema, Default, Clone)]
+#[serde(default)]
+pub(super) struct LosingRack {
+    #[serde(deserialize_with = "longer_without_level")]
+    pub(super) weapons: Vec<Held>,
+}
+
+#[test]
+fn a_run_whose_list_comes_back_in_another_order_resumes() {
+    fn reversed<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<Held>, D::Error> {
+        let mut weapons = Vec::<Held>::deserialize(source)?;
+        weapons.reverse();
+        Ok(weapons)
+    }
+    #[derive(Serialize, Deserialize, JsonSchema, Default, Clone)]
+    #[serde(default)]
+    struct Rack {
+        #[serde(deserialize_with = "reversed")]
+        weapons: Vec<Held>,
+    }
+
+    let dir = fresh_dir("resume-reordered");
+    let saved = vec![held("bow", Some(1)), held("axe", None)];
+    let mut a = boot_rack(
+        game(&dir, true).system("suspend", suspend_on_two),
+        Rack {
+            weapons: saved.clone(),
+        },
+    );
+    for _ in 0..3 {
+        a.advance_live();
+    }
+
+    let mut b = boot_rack(game(&dir, true), Rack::default());
+    request_resume(&mut b);
+    b.advance_live();
+
+    assert!(
+        matches!(last_resume(&b), Some(ResumeOutcome::Resumed { .. })),
+        "{:?}",
+        last_resume(&b)
+    );
+    let loaded = rack::<Rack>(&b).weapons;
+    assert_eq!(loaded, [held("axe", None), held("bow", Some(1))]);
+    assert!(!dir.join("save/suspend.json").exists());
+    assert_eq!(backups(&dir), 0);
+}
+
+#[test]
+fn a_run_whose_empty_slot_moves_behind_a_full_one_resumes() {
+    #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+    struct Slot {
+        items: Vec<u32>,
+    }
+    fn reversed<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<Slot>, D::Error> {
+        let mut slots = Vec::<Slot>::deserialize(source)?;
+        slots.reverse();
+        Ok(slots)
+    }
+    #[derive(Serialize, Deserialize, JsonSchema, Default, Clone)]
+    #[serde(default)]
+    struct Rack {
+        #[serde(deserialize_with = "reversed")]
+        slots: Vec<Slot>,
+    }
+
+    let dir = fresh_dir("resume-empty-slot");
+    let (empty, full) = (Slot { items: vec![] }, Slot { items: vec![1] });
+    let mut a = boot_rack(
+        game(&dir, true).system("suspend", suspend_on_two),
+        Rack {
+            slots: vec![empty.clone(), full.clone()],
+        },
+    );
+    for _ in 0..3 {
+        a.advance_live();
+    }
+
+    let mut b = boot_rack(game(&dir, true), Rack::default());
+    request_resume(&mut b);
+    b.advance_live();
+
+    assert!(
+        matches!(last_resume(&b), Some(ResumeOutcome::Resumed { .. })),
+        "{:?}",
+        last_resume(&b)
+    );
+    assert_eq!(rack::<Rack>(&b).slots, [full, empty]);
+    assert!(!dir.join("save/suspend.json").exists());
+    assert_eq!(backups(&dir), 0);
+}
+
+#[test]
+fn a_run_whose_object_loads_as_nothing_is_refused_and_kept() {
+    #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+    struct Grip {
+        q: u32,
+    }
+    fn no_grip<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Grip>, D::Error> {
+        Option::<Grip>::deserialize(source)?;
+        Ok(None)
+    }
+    #[derive(Serialize, Deserialize, JsonSchema, Default, Clone)]
+    #[serde(default)]
+    struct Rack {
+        #[serde(deserialize_with = "no_grip")]
+        grip: Option<Grip>,
+    }
+
+    let dir = fresh_dir("resume-lost-grip");
+    let mut a = boot_rack(
+        game(&dir, true).system("suspend", suspend_on_two),
+        Rack {
+            grip: Some(Grip { q: 1 }),
+        },
+    );
+    for _ in 0..3 {
+        a.advance_live();
+    }
+    let file = dir.join("save/suspend.json");
+    let written = std::fs::read(&file).unwrap();
+
+    let mut b = boot_rack(game(&dir, true), Rack::default());
+    request_resume(&mut b);
+    b.advance_live();
+
+    let Some(ResumeOutcome::Refused { kind, reason, .. }) = last_resume(&b) else {
+        panic!("{:?}", last_resume(&b));
+    };
+    assert_eq!(kind, ludion_engine::RefusalKind::Unreadable);
+    assert!(
+        reason.contains("Rack") && reason.contains("grip"),
+        "{reason}"
+    );
+    assert!(!file.exists());
+    assert_eq!(backups(&dir), 1);
+    let backup = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("suspend.json.bak."))
+        .unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), written);
+}
+
+#[test]
+fn a_run_with_both_forms_of_a_body_resumes() {
+    let collider = |body: &str| {
+        format!(
+            "    components:\n      Transform: {{}}\n      Collider:\n        shape:\n          box:\n            half_extents:\n              - 1\n              - 1\n              - 1\n{body}"
+        )
+    };
+    let entities = [
+        "        body: static\n",
+        "        body:\n          static:\n            restitution: 0.3\n",
+        "        body:\n          kinematic: {}\n",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, body)| format!("  - name: c{i}\n{}", collider(body)))
+    .collect::<String>();
+    let bodies = |engine: &Engine| {
+        let world = engine.world();
+        let mut bodies: Vec<_> = world
+            .entities()
+            .filter_map(|id| world.get::<Collider>(id).ok().flatten())
+            .map(|collider| format!("{:?}", collider.body))
+            .collect();
+        bodies.sort();
+        bodies
+    };
+
+    let dir = fresh_dir("resume-body-forms");
+    let mut a = boot(game(&dir, true).system("suspend", suspend_on_two));
+    a.load_inline_scene(&physical_scene(&entities)).unwrap();
+    for _ in 0..3 {
+        a.advance_live();
+    }
+    let saved = bodies(&a);
+    assert_eq!(saved.len(), 3, "{saved:?}");
+
+    let mut b = boot(game(&dir, true));
+    request_resume(&mut b);
+    b.advance_live();
+
+    assert!(
+        matches!(last_resume(&b), Some(ResumeOutcome::Resumed { .. })),
+        "{:?}",
+        last_resume(&b)
+    );
+    assert_eq!(bodies(&b), saved);
+    assert!(!dir.join("save/suspend.json").exists());
+    assert_eq!(backups(&dir), 0);
+}
+
+#[test]
+fn a_run_whose_longer_list_lost_a_level_is_refused_and_kept() {
+    let dir = fresh_dir("resume-lost-level");
+    let mut a = boot_rack(
+        game(&dir, true).system("suspend", suspend_on_two),
+        LosingRack {
+            weapons: vec![held("bow", Some(1)), held("axe", None)],
+        },
+    );
+    for _ in 0..3 {
+        a.advance_live();
+    }
+    let file = dir.join("save/suspend.json");
+    let written = std::fs::read(&file).unwrap();
+
+    let sentinel = vec![held("spear", Some(3))];
+    let mut b = boot_rack(
+        game(&dir, true),
+        LosingRack {
+            weapons: sentinel.clone(),
+        },
+    );
+    request_resume(&mut b);
+    b.advance_live();
+
+    assert!(
+        matches!(
+            last_resume(&b),
+            Some(ResumeOutcome::Refused {
+                kind: ludion_engine::RefusalKind::Unreadable,
+                ..
+            })
+        ),
+        "{:?}",
+        last_resume(&b)
+    );
+    let Some(ResumeOutcome::Refused { reason, .. }) = last_resume(&b) else {
+        unreachable!("matched above");
+    };
+    assert_eq!(b.run_save_error().unwrap().code.as_str(), "L1401");
+    let message = &b.run_save_error().unwrap().message;
+    for text in [&reason, message] {
+        assert!(
+            text.contains("Rack") && text.contains("weapons[].level"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        rack::<LosingRack>(&b).weapons,
+        sentinel,
+        "the world is untouched"
+    );
+    assert!(pending(&b).is_none());
+    assert!(!file.exists());
+    assert_eq!(backups(&dir), 1);
+    let backup = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("suspend.json.bak."))
+        .unwrap();
+    assert_eq!(std::fs::read(backup).unwrap(), written);
+}

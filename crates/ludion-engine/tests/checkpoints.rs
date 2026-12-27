@@ -11,8 +11,8 @@
 
 use super::player_profile::{backup_contents, block_backup, keeps_one_replaced_file};
 use super::run_save::{
-    BROKEN_MESH, BROKEN_SEQUENCE, FLOOR, INTRO, MESH_FLOOR, MESH_SAYS, SEQUENCE_SAYS,
-    counting_walks, write_needed,
+    BROKEN_MESH, BROKEN_SEQUENCE, FLOOR, Held, INTRO, LosingRack, MESH_FLOOR, MESH_SAYS,
+    SEQUENCE_SAYS, boot_rack, counting_walks, held, rack, write_needed,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -2835,4 +2835,76 @@ fn only_a_load_from_disk_blames_the_content() {
         checkpoints(&engine).disk_error().map(|d| d.code),
         Some(code::CHECKPOINT_DISK_LOAD_REFUSED)
     );
+}
+
+// --- A same-build restore that would lose a key --------------------------------------------------
+
+fn saved_rack() -> LosingRack {
+    LosingRack {
+        weapons: vec![held("bow", Some(1)), held("axe", None)],
+    }
+}
+
+fn set_rack(engine: &mut Engine, weapons: &[Held]) {
+    let ids: Vec<_> = engine.world().entities().collect();
+    for id in ids {
+        if let Ok(Some(rack)) = engine.world_mut().get_mut::<LosingRack>(id) {
+            rack.weapons = weapons.to_vec();
+        }
+    }
+}
+
+/// A slot captured in this session is copied typed and runs no loader; one that came with a restored
+/// snapshot is a document, read again by `restore`.
+#[test]
+fn a_held_slot_whose_longer_list_lost_a_level_is_refused_and_stays_held() {
+    let dir = fresh_dir("held-lost-level");
+    let mut source = boot_rack(
+        game(&dir, 4, script(&[(2, Act::Capture("a"))])),
+        saved_rack(),
+    );
+    trace(&mut source, 4);
+    let snapshot = snapshot_of(&mut source);
+    let mut engine = boot_rack(
+        game(&dir, 4, script(&[(8, Act::Restore("a"))])),
+        saved_rack(),
+    );
+    engine
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    let sentinel = [held("spear", Some(3))];
+    set_rack(&mut engine, &sentinel);
+    trace(&mut engine, 6);
+
+    assert_eq!(refused_kind(&engine), RefusalKind::Other);
+    let reason = refused_reason(&engine);
+    assert!(reason.contains("weapons[].level"), "{reason}");
+    assert_eq!(reported(&engine, code::CHECKPOINT_RESTORE_FAILED), 1);
+    assert_eq!(rack::<LosingRack>(&engine).weapons, sentinel);
+    let slots = checkpoints(&engine).slots();
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].name, "a");
+}
+
+#[test]
+fn a_disk_slot_whose_longer_list_lost_a_level_is_refused_and_backed_up() {
+    let dir = fresh_dir("disk-lost-level");
+    let acts = script(&[(2, Act::Capture("a")), (4, Act::Persist("a"))]);
+    trace(&mut boot_rack(persisting(&dir, acts), saved_rack()), 6);
+    let file = checkpoint_file(&dir);
+    let written = std::fs::read(&file).unwrap();
+
+    let sentinel = [held("spear", Some(3))];
+    let mut engine = boot_rack(persisting(&dir, script(&[])), saved_rack());
+    set_rack(&mut engine, &sentinel);
+    ask(&mut engine, |c| c.load_disk());
+
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    let reason = refused_reason(&engine);
+    assert!(reason.contains("weapons[].level"), "{reason}");
+    assert_eq!(rack::<LosingRack>(&engine).weapons, sentinel);
+    assert!(checkpoints(&engine).slots().is_empty());
+    assert!(checkpoints(&engine).disk().is_none());
+    assert!(!file.exists());
+    assert_eq!(backup_contents(&file), [written]);
 }

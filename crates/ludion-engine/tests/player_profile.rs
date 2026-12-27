@@ -16,6 +16,7 @@ use ludion_protocol::{Command, ResponseBody};
 use ludion_testkit::{ScratchDir, Scratched};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The v1 profile type: two fields.
@@ -1317,6 +1318,142 @@ fn a_renamed_field_inside_a_list_is_reported_once_per_path() {
                 fields: vec!["weapons[].level".to_string()],
             },
         ]
+    );
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
+struct Owned {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct OwnedSet {
+    weapons: BTreeSet<Owned>,
+}
+
+#[test]
+fn a_set_that_comes_back_in_another_order_is_no_loss() {
+    let text = "format: 1\nkind: profile\nweapons:\n  - name: sword\n  - name: axe\n    level: 2\n";
+    let (mut engine, file) = boot_saved::<OwnedSet>("set-order", text);
+    assert_eq!(engine.profile_migration().entries, []);
+    request_save::<OwnedSet>(&mut engine);
+    assert_eq!(kept_copies(&file), Vec::<String>::new());
+}
+
+fn one_more<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<WeaponRank>, D::Error> {
+    let mut weapons = Vec::<WeaponRank>::deserialize(source)?;
+    weapons.push(WeaponRank::default());
+    Ok(weapons)
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct GrownArsenal {
+    #[serde(deserialize_with = "one_more")]
+    weapons: Vec<WeaponRank>,
+}
+
+#[test]
+fn a_list_that_grows_on_load_still_reports_a_lost_field() {
+    let (mut engine, file) = boot_saved::<GrownArsenal>("list-grown", ARSENAL);
+    assert_eq!(
+        engine.profile_migration().entries,
+        [ProfileMigrationEntry::FieldsDropped {
+            fields: vec!["weapons[].level".to_string()],
+        }]
+    );
+    request_save::<GrownArsenal>(&mut engine);
+    assert_eq!(kept_copies(&file), [ARSENAL]);
+}
+
+fn move_the_level<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<Owned>, D::Error> {
+    let mut weapons = Vec::<Owned>::deserialize(source)?;
+    weapons[1].level = weapons[0].level.take();
+    Ok(weapons)
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct MovedLevel {
+    #[serde(deserialize_with = "move_the_level")]
+    weapons: Vec<Owned>,
+}
+
+#[test]
+fn a_level_that_moves_to_another_weapon_copies_the_file_first() {
+    let text = "format: 1\nkind: profile\nweapons:\n  - name: bow\n    level: 1\n  - name: axe\n";
+    let (mut engine, file) = boot_saved::<MovedLevel>("level-moved", text);
+    assert_eq!(
+        engine.profile_migration().entries,
+        [ProfileMigrationEntry::FieldsDropped {
+            fields: vec!["weapons[].level".to_string()],
+        }]
+    );
+    request_save::<MovedLevel>(&mut engine);
+    assert_eq!(kept_copies(&file), [text]);
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+struct Bag {
+    items: Vec<u32>,
+}
+
+fn reversed_bags<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Vec<Bag>, D::Error> {
+    let mut bags = Vec::<Bag>::deserialize(source)?;
+    bags.reverse();
+    Ok(bags)
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct ReversedBags {
+    #[serde(deserialize_with = "reversed_bags")]
+    slots: Vec<Bag>,
+}
+
+#[test]
+fn an_empty_bag_that_moves_behind_a_full_one_is_no_loss() {
+    let text = "format: 1\nkind: profile\nslots:\n  - items: []\n  - items:\n      - 1\n";
+    let (mut engine, file) = boot_saved::<ReversedBags>("bags-reversed", text);
+    assert_eq!(engine.profile_migration().entries, []);
+    request_save::<ReversedBags>(&mut engine);
+    assert_eq!(kept_copies(&file), Vec::<String>::new());
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct Grip {
+    q: u32,
+}
+
+fn no_grip<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Grip>, D::Error> {
+    Option::<Grip>::deserialize(source)?;
+    Ok(None)
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct LosingGrip {
+    #[serde(deserialize_with = "no_grip")]
+    grip: Option<Grip>,
+}
+
+#[test]
+fn an_object_that_loads_as_nothing_copies_the_file_first() {
+    let text = "format: 1\nkind: profile\ngrip:\n  q: 1\n";
+    let (mut engine, file) = boot_saved::<LosingGrip>("grip-lost", text);
+    let entries = engine.profile_migration().entries.clone();
+    request_save::<LosingGrip>(&mut engine);
+    assert_eq!(
+        (entries, kept_copies(&file)),
+        (
+            vec![ProfileMigrationEntry::FieldsDropped {
+                fields: vec!["grip".to_string()],
+            }],
+            vec![text.to_string()],
+        )
     );
 }
 

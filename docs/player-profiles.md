@@ -101,7 +101,10 @@ you what the load did:
   writes nothing; the next `save()` first copies the file to `save/profile.yaml.bak.<hash>`. If the
   copy fails, nothing is written and `L1122` names the path.
 - Both lists name a nested field by its dotted path (`inner.b`), and a field of a list element as
-  `weapons[].level`. A list that lost elements is dropped as a whole.
+  `weapons[].level`. A list that lost elements is dropped as a whole; a list that only came
+  back in another order is no loss, though a very long one may still be reported, which costs one
+  extra copy. An object or a list that comes back as something else (`null`, a plain value) is
+  dropped too, also when only its form changed, at the cost of one extra copy.
 - **A file that cannot be honored at all** — a malformed envelope, a field whose *type* changed so it no
   longer deserializes, or a `format:` newer than this build reads — is **backed up** to a content-hashed
   sibling `save/profile.yaml.bak.<hash>` and a fresh `P::default()` starts, with an `L1121` warning. The
