@@ -4167,6 +4167,10 @@ written that a rerun does not overwrite.
 Fix: read the message for the step that failed and fix its cause; a failed staticlib build is fixed
 in the game's code, then rerun `ludion export`.
 
+The content is refused before the export folder is touched for a link that leads outside the
+project, to nothing or back to a folder that holds it, and for a file a scene or prefab names that
+the export would not hold, one line each.
+
 A Windows export also refuses cargo flags it cannot place or a cargo config it cannot read (move
 `build.rustflags` under `[target.<triple>]`, fix the file, or set `RUSTFLAGS`), and a player that
 still imports the Visual C++ runtime (replace the dependency that brings `VCRUNTIME*`, `MSVCP*`

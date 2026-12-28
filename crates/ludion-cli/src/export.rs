@@ -26,11 +26,15 @@ use ludion_core::codes::code::{
     REFLECTION_PROBE_NOT_BUNDLED, SCENE_IO, TERRAIN_FILE,
 };
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::paths::starts_with_ignore_case;
 
+use content::Content;
 use ludion_engine::manifest::{self, Manifest};
 use ludion_engine::{ProbeBake, ProbeBakeReport, ProbeOutcome};
 
+mod content;
 mod icon;
+mod named;
 mod windows;
 mod zip;
 
@@ -303,6 +307,7 @@ fn export_ios(
     };
     crate::sync::ensure_fresh(&project, &cook).map_err(Failure::Diagnostics)?;
     check_boot_scene(&project)?;
+    check_content(&project, &manifest)?;
 
     let archive = build_staticlib(&project, target, debug)?;
     let shipped = write_ios_export(
@@ -859,21 +864,32 @@ fn write_export(
     cook: CookTarget,
     replays: &[PathBuf],
 ) -> Result<Shipped, Failure> {
-    let scene_dir = manifest
-        .default_scene
-        .parent()
-        .expect("manifest::load guarantees a parent directory");
-    let content_src = project.join(scene_dir);
-    if !content_src.is_dir() {
-        return Err(export_failed(
-            format!(
-                "the default scene's directory `{}` does not exist",
-                content_src.display()
-            ),
-            "check `default_scene` in `ludion.toml`",
-        )
-        .into());
+    // The locks are held until the copy is done.
+    let (locks, mut content) = listed_content(project, manifest)?;
+    for replay in replays {
+        let name = replay.file_name().expect("check_flags made it a file");
+        let taken = |path: &Path| {
+            path.components()
+                .next()
+                .is_some_and(|first| first.as_os_str().eq_ignore_ascii_case(name))
+        };
+        if content.files.values().any(|file| taken(&file.dest))
+            || content.dirs.iter().any(|dir| taken(dir))
+        {
+            return Err(export_failed(
+                format!(
+                    "--replay `{}` would overwrite `{}` in the bundle's content",
+                    replay.display(),
+                    name.to_string_lossy()
+                ),
+                "rename the file: replays are copied into the bundle by file name",
+            )
+            .into());
+        }
+        content.add(replay.clone(), PathBuf::from(name));
     }
+
+    let terrains = bake_terrains(project, &content)?;
 
     let previous = read_marker(out)?;
     // A failure from here on leaves every file an earlier export wrote still listed.
@@ -901,19 +917,48 @@ fn write_export(
             .into());
         }
     }
-    let has_save = content_src.join(SAVE_DIR).is_dir();
-    copy_tree_leaving_out(&content_src, &content_root.join(scene_dir), Some(SAVE_DIR))?;
-    if has_save {
+    let scene_dir = manifest
+        .default_scene
+        .parent()
+        .expect("manifest::load guarantees a parent directory");
+    if project.join(scene_dir).join(SAVE_DIR).is_dir() {
         eprintln!(
             "note: left `{}/{SAVE_DIR}/` out of the bundle: it is the desktop player profile's folder",
             scene_dir.display()
         );
     }
-    // The app's host finds it by walking up from the scene directory, so its `[audio]` caps apply.
-    let manifest_dst = content_root.join("ludion.toml");
-    create_parent(&manifest_dst)?;
-    ludion_core::atomic::copy_atomic(&project.join("ludion.toml"), &manifest_dst)
-        .map_err(|err| output_io(format!("could not copy `ludion.toml`: {err}")))?;
+    copy_content(&content, &content_root)?;
+    let mut shipped = ship_cooked(project, manifest, &content_root, cook)?;
+    shipped.terrains = store_terrains(&terrains, &content_root)?;
+    drop(locks);
+
+    remove_stale(out, &previous, owned);
+    write_marker(out, owned)?;
+    Ok(shipped)
+}
+
+/// The content as [`list_content`] gives it, under the sync locks its trees need, which the
+/// caller holds until it has copied them.
+fn listed_content(
+    project: &Path,
+    manifest: &Manifest,
+) -> Result<(Vec<std::fs::File>, Content), Failure> {
+    let scene_dir = manifest
+        .default_scene
+        .parent()
+        .expect("manifest::load guarantees a parent directory");
+    let content_src = project.join(scene_dir);
+    if !content_src.is_dir() {
+        return Err(export_failed(
+            format!(
+                "the default scene's directory `{}` does not exist",
+                content_src.display()
+            ),
+            "check `default_scene` in `ludion.toml`",
+        )
+        .into());
+    }
+
     for import in &manifest.imports {
         let derived = project.join(&import.to);
         if !derived.is_dir() {
@@ -939,45 +984,32 @@ fn write_export(
             .into());
         }
     }
-    // A sync may be mid-swap on these trees (`ludion dev`, the editor's game slot): wait for it.
-    let mut locks = crate::sync::lock_imports(project, &manifest.imports)?;
-    locks.extend(crate::sync::lock_cook_store(project, manifest)?);
-    for import in &manifest.imports {
-        // The sync record (`sync::RECORD_FILE`) is bookkeeping, not content: `copy_tree` skips it
-        // with every other dot-file.
-        copy_tree(&project.join(&import.to), &content_root.join(&import.to))?;
-    }
-    // The runtime hashes a root's PNGs to find their cooked keys, so the tree ships at its
-    // project-relative path; one inside the scene directory is already there.
-    for root in manifest.cook_roots() {
-        if !is_inside(root, scene_dir) {
-            copy_tree(&project.join(root), &content_root.join(root))?;
-        }
-    }
-    let mut shipped = ship_cooked(project, manifest, &content_root, cook)?;
-    shipped.terrains = ship_terrain(project, &content_root)?;
-    drop(locks);
-    for replay in replays {
-        let name = replay.file_name().expect("check_flags made it a file");
-        let dst = content_root.join(name);
-        if dst.exists() {
+    // Taking a lock makes a file, so the way to each one is looked at first.
+    for lock in crate::sync::lock_files(project, manifest) {
+        let real = ludion_assets::real_path_within(project, &lock)
+            .map_err(|err| output_io(format!("could not look at `{}`: {err}", lock.display())))?;
+        if real.is_none() {
+            let folder = lock.parent().unwrap_or(&lock);
             return Err(export_failed(
                 format!(
-                    "--replay `{}` would overwrite `{}` in the bundle's content",
-                    replay.display(),
-                    name.to_string_lossy()
+                    "the way to `{}` leads outside the project, or to nothing",
+                    ludion_core::paths::slash(folder.strip_prefix(project).unwrap_or(folder))
                 ),
-                "rename the file: replays are copied into the bundle by file name",
+                "replace the link with a real folder inside the project",
             )
             .into());
         }
-        ludion_core::atomic::copy_atomic(replay, &dst)
-            .map_err(|err| output_io(format!("could not copy `{}`: {err}", replay.display())))?;
     }
+    // A sync may be mid-swap on these trees (`ludion dev`, the editor's game slot): wait for it.
+    let mut locks = crate::sync::lock_imports(project, &manifest.imports)?;
+    locks.extend(crate::sync::lock_cook_store(project, manifest)?);
+    let content = list_content(project, manifest)?;
+    Ok((locks, content))
+}
 
-    remove_stale(out, &previous, owned);
-    write_marker(out, owned)?;
-    Ok(shipped)
+/// Refuses content an export would refuse, writing nothing, so it is told before the long build.
+fn check_content(project: &Path, manifest: &Manifest) -> Result<(), Failure> {
+    listed_content(project, manifest).map(drop)
 }
 
 /// The files an earlier export recorded; a missing marker lists none. A line that is
@@ -1052,16 +1084,6 @@ fn remove_stale(out: &Path, previous: &[PathBuf], owned: &[String]) {
     }
 }
 
-/// True when `path` is `dir` or below it, comparing names without case as the content trees' file
-/// systems do.
-fn is_inside(path: &Path, dir: &Path) -> bool {
-    let mut path = path.components();
-    dir.components().all(|part| {
-        path.next()
-            .is_some_and(|other| part.as_os_str().eq_ignore_ascii_case(other.as_os_str()))
-    })
-}
-
 /// What the content took from the target's cooked store.
 #[derive(Debug, Default)]
 struct Shipped {
@@ -1075,46 +1097,20 @@ struct Shipped {
     terrains: usize,
 }
 
-/// Every `*.terrain.yaml` under `dir`, recursively, sorted; dot entries are skipped.
-fn terrain_recipes(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    let mut entries: Vec<_> = dir.read_dir()?.collect::<Result<_, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+/// Bakes every terrain recipe of `content` from the files the export holds, so the exported player
+/// hits the cache and never bakes, and so a recipe that fails refuses the export before it writes.
+/// The project's store is consulted, so a re-export reuses the bake.
+fn bake_terrains(
+    project: &Path,
+    content: &Content,
+) -> Result<Vec<(String, ludion_terrain::cache::Baked)>, Failure> {
+    let project_store = ludion_engine::terrain_cache_dir(project);
+    let mut faults = Vec::new();
+    let mut baked = Vec::new();
+    for (relative, recipe) in &content.files {
+        if !relative.ends_with(".terrain.yaml") {
             continue;
         }
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            terrain_recipes(&entry.path(), out)?;
-        } else if kind.is_file() && name.ends_with(".terrain.yaml") {
-            out.push(entry.path());
-        }
-    }
-    Ok(())
-}
-
-/// Bakes every terrain recipe in the bundle's content from the bundle's own bytes and stores the
-/// entry in `content/.ludion/terrain`, so the exported player hits the cache and never bakes. The
-/// project's store is consulted too, so a re-export reuses the bake.
-fn ship_terrain(project: &Path, content_root: &Path) -> Result<usize, Failure> {
-    let mut recipes = Vec::new();
-    terrain_recipes(content_root, &mut recipes).map_err(|err| {
-        output_io(format!(
-            "could not read `{}`: {err}",
-            content_root.display()
-        ))
-    })?;
-    let project_store = ludion_engine::terrain_cache_dir(project);
-    let bundle_store = content_root.join(ludion_terrain::cache::DIR);
-    let mut faults = Vec::new();
-    let mut shipped = 0;
-    for recipe in &recipes {
-        let relative = recipe
-            .strip_prefix(content_root)
-            .unwrap_or(recipe)
-            .to_string_lossy()
-            .replace('\\', "/");
         let prefix = |diagnostics: Vec<Diagnostic>| {
             diagnostics
                 .into_iter()
@@ -1124,8 +1120,8 @@ fn ship_terrain(project: &Path, content_root: &Path) -> Result<usize, Failure> {
                 })
                 .collect::<Vec<_>>()
         };
-        let text = std::fs::read_to_string(recipe)
-            .map_err(|err| output_io(format!("could not read `{}`: {err}", recipe.display())))?;
+        let text = std::fs::read_to_string(&recipe.source)
+            .map_err(|err| output_io(format!("could not read `{relative}`: {err}")))?;
         let document = match ludion_terrain::parse(&text) {
             Ok(document) => document,
             Err(found) => {
@@ -1133,26 +1129,24 @@ fn ship_terrain(project: &Path, content_root: &Path) -> Result<usize, Failure> {
                 continue;
             }
         };
-        let dir = recipe.parent().unwrap_or(content_root);
         let read = |file: &str| {
-            std::fs::read(dir.join(ludion_core::paths::normalize(file)))
+            let rooted = file.starts_with(['/', '\\']) || file.as_bytes().get(1) == Some(&b':');
+            content
+                .files
+                .get(&ludion_core::paths::sibling(relative, file))
+                .filter(|_| !rooted)
+                // The system's own "no such file".
+                .ok_or_else(|| std::io::Error::from_raw_os_error(2))
+                .and_then(|file| std::fs::read(&file.source))
                 .map_err(|error| format!("could not read `{file}` in the bundle: {error}"))
         };
         match ludion_terrain::cache::bake_cached(&document, &read, &project_store) {
-            Ok(baked) => {
-                ludion_terrain::cache::store_entry(&baked, &bundle_store).map_err(|err| {
-                    output_io(format!(
-                        "could not write the bake of `{relative}` into `{}`: {err}",
-                        bundle_store.display()
-                    ))
-                })?;
-                shipped += 1;
-            }
+            Ok(bake) => baked.push((relative.clone(), bake)),
             Err(found) => faults.extend(prefix(found)),
         }
     }
     if faults.is_empty() {
-        return Ok(shipped);
+        return Ok(baked);
     }
     const HELP: &str = "a terrain's files must sit inside the exported content (the default \
         scene's directory, an `[[import]]` tree or a `[cook]` root)";
@@ -1163,6 +1157,23 @@ fn ship_terrain(project: &Path, content_root: &Path) -> Result<usize, Failure> {
         }
     }
     Err(Failure::Diagnostics(faults))
+}
+
+/// Puts the bakes into the bundle's terrain store.
+fn store_terrains(
+    terrains: &[(String, ludion_terrain::cache::Baked)],
+    content_root: &Path,
+) -> Result<usize, Diagnostic> {
+    let bundle_store = content_root.join(ludion_terrain::cache::DIR);
+    for (relative, bake) in terrains {
+        ludion_terrain::cache::store_entry(bake, &bundle_store).map_err(|err| {
+            output_io(format!(
+                "could not write the bake of `{relative}` into `{}`: {err}",
+                bundle_store.display()
+            ))
+        })?;
+    }
+    Ok(terrains.len())
 }
 
 /// Copies the `cook` store entries the import trees and `[cook] roots` reference into the bundle,
@@ -1261,42 +1272,54 @@ fn write_file(path: &Path, body: &str) -> Result<(), Diagnostic> {
         .map_err(|err| output_io(format!("could not write `{}`: {err}", path.display())))
 }
 
-/// Copies a directory tree, skipping dot-files.
-fn copy_tree(src: &Path, dst: &Path) -> Result<(), Diagnostic> {
-    copy_tree_leaving_out(src, dst, None)
+/// The content of an export, listed and checked: the default scene's directory, `ludion.toml`, the
+/// `[[import]]` trees and the `[cook]` roots, each at its project-relative path.
+fn list_content(project: &Path, manifest: &Manifest) -> Result<Content, Diagnostic> {
+    let scene_dir = manifest
+        .default_scene
+        .parent()
+        .expect("manifest::load guarantees a parent directory");
+    // The runtime hashes a cook root's PNGs to find their cooked keys, so such a tree ships too;
+    // one inside the scene directory is already there.
+    let mut trees: Vec<&Path> = manifest
+        .imports
+        .iter()
+        .map(|import| import.to.as_path())
+        .collect();
+    trees.extend(
+        manifest
+            .cook_roots()
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|root| !starts_with_ignore_case(root, scene_dir)),
+    );
+    let mut walk = content::Walk::new(project);
+    walk.tree(scene_dir, Some(SAVE_DIR))?;
+    // The app's host finds it by walking up from the scene directory, so its `[audio]` caps apply.
+    walk.file("ludion.toml")?;
+    for tree in &trees {
+        walk.tree(tree, None)?;
+    }
+    let content = walk.finish()?;
+    let folders: Vec<String> = std::iter::once(scene_dir)
+        .chain(trees)
+        .map(ludion_core::paths::slash)
+        .collect();
+    named::check(project, &content, &manifest.default_scene, &folders)?;
+    Ok(content)
 }
 
-/// `copy_tree`, also skipping a directory named `leave_out` directly under `src`.
-fn copy_tree_leaving_out(
-    src: &Path,
-    dst: &Path,
-    leave_out: Option<&str>,
-) -> Result<(), Diagnostic> {
-    std::fs::create_dir_all(dst)
-        .map_err(|err| output_io(format!("could not create `{}`: {err}", dst.display())))?;
-    let read_failed = |err: std::io::Error| {
-        Diagnostic::new(
-            SCENE_IO,
-            format!("could not read `{}`: {err}", src.display()),
-        )
-        .with_help("check the folder's permissions")
-    };
-    let entries = std::fs::read_dir(src).map_err(read_failed)?;
-    for entry in entries {
-        let entry = entry.map_err(read_failed)?;
-        if entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let (from, to) = (entry.path(), dst.join(entry.file_name()));
-        if from.is_dir() {
-            if leave_out.is_some_and(|name| entry.file_name().eq_ignore_ascii_case(name)) {
-                continue;
-            }
-            copy_tree(&from, &to)?;
-        } else {
-            ludion_core::atomic::copy_atomic(&from, &to)
-                .map_err(|err| output_io(format!("could not copy `{}`: {err}", from.display())))?;
-        }
+fn copy_content(content: &Content, content_root: &Path) -> Result<(), Diagnostic> {
+    for dir in &content.dirs {
+        let dst = content_root.join(dir);
+        std::fs::create_dir_all(&dst)
+            .map_err(|err| output_io(format!("could not create `{}`: {err}", dst.display())))?;
+    }
+    for (key, file) in &content.files {
+        let dst = content_root.join(&file.dest);
+        create_parent(&dst)?;
+        ludion_core::atomic::copy_atomic(&file.source, &dst)
+            .map_err(|err| output_io(format!("could not copy `{key}` into the bundle: {err}")))?;
     }
     Ok(())
 }
@@ -1443,6 +1466,9 @@ fn simulator_lane(
     launch.extend(app_args.iter().cloned());
     stream("xcrun", &launch)
 }
+
+#[cfg(test)]
+mod content_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1703,7 +1729,7 @@ mod tests {
     }
 
     /// A bare project (one scene, no imports) under a per-test temp root: `(root, project)`.
-    fn bare_project(tag: &str) -> (PathBuf, PathBuf) {
+    pub(super) fn bare_project(tag: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("ludion-export-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let project = root.join("project");
@@ -1718,7 +1744,7 @@ mod tests {
         (root, project)
     }
 
-    fn export_named(
+    pub(super) fn export_named(
         root: &Path,
         project: &Path,
         name: &str,
@@ -1742,7 +1768,7 @@ mod tests {
         )
     }
 
-    fn touch(path: &Path) {
+    pub(super) fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "x").unwrap();
     }
@@ -1838,7 +1864,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn gray16_png(side: u32) -> Vec<u8> {
+    pub(super) fn gray16_png(side: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut bytes, side, side);
         encoder.set_color(png::ColorType::Grayscale);
@@ -1854,7 +1880,7 @@ mod tests {
         bytes
     }
 
-    const TERRAIN_RECIPE: &str = "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\nheights:\n  - op: image\n    file: h.png\n    low: 0.0\n    high: 4.0\n";
+    pub(super) const TERRAIN_RECIPE: &str = "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\nheights:\n  - op: image\n    file: h.png\n    low: 0.0\n    high: 4.0\n";
 
     #[test]
     fn a_bundled_terrain_ships_its_bake() {
@@ -1929,7 +1955,7 @@ mod tests {
         .unwrap();
         assert!(export_named(&root, &project, "probe", &[]).is_err());
         let out = root.join("out");
-        assert!(out.join(MARKER).is_file());
+        assert!(!out.exists());
         assert!(resolve_out(&out, &project).is_ok());
         std::fs::create_dir_all(project.join("assets/derived")).unwrap();
         export_named(&root, &project, "probe", &[]).unwrap();
@@ -2248,28 +2274,13 @@ roots = [\"assets/derived\"]
                     write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]);
                 done.send(result.is_ok()).unwrap();
             });
-            // The scene directory is copied just before the lock is taken, so once it exists the
-            // export has provably reached `lock_imports` and the held lock is what stops it.
-            let scene = out.join("content/scenes/main.yaml");
-            let mut polls = 600;
-            while !scene.exists() {
-                assert!(
-                    matches!(
-                        finished.recv_timeout(std::time::Duration::from_millis(100)),
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                    ),
-                    "the export finished before it reached the lock"
-                );
-                polls -= 1;
-                assert!(polls > 0, "the export never reached the lock");
-            }
             assert!(
                 finished
-                    .recv_timeout(std::time::Duration::from_millis(500))
+                    .recv_timeout(std::time::Duration::from_secs(1))
                     .is_err(),
                 "the export finished while a sync held the lock"
             );
-            assert!(!shipped.exists(), "the tree was copied under a held lock");
+            assert!(!out.exists(), "the export wrote under a held lock");
             drop(held);
             assert!(
                 finished

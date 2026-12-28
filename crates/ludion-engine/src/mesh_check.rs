@@ -555,7 +555,7 @@ fn helped(
     {
         let target = collapse(&absolute.join(rel));
         let tree = manifest.imports.iter().find(|table| {
-            manifest::starts_with_ignore_case(&target, &collapse(&dir.join(&table.to)))
+            ludion_core::paths::starts_with_ignore_case(&target, &collapse(&dir.join(&table.to)))
         });
         if let Some(table) = tree {
             fault.help = Some(format!(

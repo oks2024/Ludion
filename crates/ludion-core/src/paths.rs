@@ -197,6 +197,26 @@ pub fn slash(path: &std::path::Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
+/// Whether `path` is `prefix` or below it, comparing names without ASCII case:
+/// [`Path::starts_with`](std::path::Path::starts_with) is case-sensitive, and the file systems that
+/// hold a project's files usually are not.
+///
+/// ```
+/// use std::path::Path;
+///
+/// use ludion_core::paths::starts_with_ignore_case;
+///
+/// assert!(starts_with_ignore_case(Path::new("Assets/kit/a.png"), Path::new("assets/Kit")));
+/// assert!(!starts_with_ignore_case(Path::new("assets-old/a.png"), Path::new("assets")));
+/// ```
+pub fn starts_with_ignore_case(path: &std::path::Path, prefix: &std::path::Path) -> bool {
+    let mut path = path.components();
+    prefix.components().all(|part| {
+        path.next()
+            .is_some_and(|other| part.as_os_str().eq_ignore_ascii_case(other.as_os_str()))
+    })
+}
+
 /// `text` in one lexical spelling: both separators become `/`, empty and `.` segments vanish and a
 /// `..` cancels the plain segment before it. A leading `..` is kept; a leading separator stays as
 /// `/` and a `..` directly under it is dropped. A drive segment such as `C:` is never popped.

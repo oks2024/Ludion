@@ -9,7 +9,7 @@ use ludion_assets::cooked::CookTarget;
 use ludion_core::audio::VoiceCaps;
 use ludion_core::codes::code::{AUDIO_VOICE_CAPS_INVALID, MANIFEST_INVALID};
 use ludion_core::diagnostics::Diagnostic;
-use ludion_core::paths;
+use ludion_core::paths::{self, starts_with_ignore_case};
 use serde::Deserialize;
 
 /// The parsed `ludion.toml`.
@@ -325,16 +325,6 @@ fn from_directory(from: &str) -> PathBuf {
         .iter()
         .take_while(|segment| !segment.contains('*'))
         .collect()
-}
-
-/// `Path::starts_with` compares case-sensitively, but the derived trees live on filesystems that
-/// do not.
-pub(crate) fn starts_with_ignore_case(path: &Path, prefix: &Path) -> bool {
-    let mut path = path.components();
-    prefix.components().all(|part| {
-        path.next()
-            .is_some_and(|other| part.as_os_str().eq_ignore_ascii_case(other.as_os_str()))
-    })
 }
 
 /// Why a manifest path is not a project-relative path in its one spelling, as a phrase that

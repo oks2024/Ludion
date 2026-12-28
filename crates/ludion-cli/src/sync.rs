@@ -293,6 +293,20 @@ pub(crate) fn lock_cook_store(
     lock_root(&project.join(".ludion")).map(Some)
 }
 
+/// The files [`lock_imports`] and [`lock_cook_store`] would make, for a caller that must know
+/// where they lead before it takes them.
+pub(crate) fn lock_files(project: &Path, manifest: &manifest::Manifest) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = manifest
+        .imports
+        .iter()
+        .map(|import| project.join(&import.to))
+        .collect();
+    if !manifest.cook_roots().is_empty() {
+        roots.push(project.join(".ludion"));
+    }
+    roots.iter().map(|root| root.join(LOCK_FILE)).collect()
+}
+
 /// True when `to` holds nothing but the sync's own lock and debris.
 fn holds_only_artifacts(to: &Path) -> bool {
     to.read_dir()

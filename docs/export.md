@@ -79,6 +79,9 @@ everything else, including `build/` and Xcode's user data inside the project:
   own path; a project's `src/`, `goldens/` and `target/` never enter the bundle. `<scene dir>/save/`,
   the default profile folder, is left out with a stderr note. The export cannot see a custom
   `profile_path` or a save from a run rooted at a nested scene, so those folders ship unless moved.
+- **Every named file ships, and no link leads out.** A file a scene or prefab names (spelled with
+  the same letter case) must sit in those folders; files named inside meshes, assemblies, sprites and
+  fonts are not checked. A link may lead only inside the project. Otherwise `L0034`, `--out` untouched.
 - **The bundle ships cooked maps.** The export cooks the `ios` target (ASTC,
   KTX2) and copies the entries the import trees and `[cook]` roots reference into `content/.ludion/cooked/ios/`, beside
   the PNGs. The app runs `cooked`, so mesh maps upload compressed; a mesh map with no entry falls

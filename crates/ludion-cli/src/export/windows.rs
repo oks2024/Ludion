@@ -22,8 +22,8 @@ use super::icon::load_icon;
 use super::zip::{bundle_files, write_zip};
 use super::{
     Failure, MARKER, Shipped, bake_bundle_probes, canonical_project, check_boot_scene,
-    create_parent, executable_from_messages, export_failed, output_io, resolve_out, shipped_line,
-    write_export, write_file,
+    check_content, create_parent, executable_from_messages, export_failed, output_io, resolve_out,
+    shipped_line, write_export, write_file,
 };
 
 mod pe;
@@ -61,6 +61,7 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
     };
     crate::sync::ensure_fresh(&project, &cook).map_err(Failure::Diagnostics)?;
     check_boot_scene(&project)?;
+    check_content(&project, &manifest)?;
 
     let game = game_crate(&project)?;
     if let Some(wire) = game.wire {
