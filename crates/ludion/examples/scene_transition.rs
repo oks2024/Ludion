@@ -209,9 +209,13 @@ fn main() -> ExitCode {
         engine.advance_live();
     }
 
-    if let Some(error) = engine.last_transition_error() {
-        eprintln!("the switch was rejected: {error}");
-        return ExitCode::FAILURE;
+    if let Some(report) = engine.last_transition_error() {
+        // Only these reject a switch; anything else is a warning about a switch that happened.
+        if matches!(report.code.as_str(), "L3018" | "L3019" | "L3029") {
+            eprintln!("the switch was rejected: {report}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("{report}");
     }
     let after = engine_state(&engine);
 

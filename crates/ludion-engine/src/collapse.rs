@@ -33,6 +33,7 @@ use crate::engine::{
 };
 use crate::hierarchy::level_trs;
 use crate::prefab::{PrefabInstance, PrefabLibrary, prefab_key, read_prefab_text};
+use crate::save_set::{SaveSet, saved_value, unpacked_roots};
 use crate::scene_check::expand_scene_with;
 
 /// The registered name of [`PrefabInstance`]; `flatten_world` leaves it out and this module reads it
@@ -345,11 +346,9 @@ pub(crate) fn scope(
 ) -> Result<Scoped, Diagnostic> {
     let world = live.world;
     let registry = live.registry;
-    let everything: Vec<EntityId> = world
-        .entities()
-        .chain(world.presentation_entities())
-        .collect();
-    let members: BTreeSet<EntityId> = everything
+    let set = SaveSet::of(world, registry);
+    let members: BTreeSet<EntityId> = set
+        .ids
         .iter()
         .copied()
         .filter(|&id| {
@@ -366,7 +365,7 @@ pub(crate) fn scope(
             .iter()
             .filter(|info| !info.entity_refs().is_empty())
         {
-            let Ok(Some(value)) = info.serialize(world, id) else {
+            let Some(value) = saved_value(world, info, id, &set) else {
                 continue;
             };
             for field in &info.entity_ref_sites(&value) {
@@ -379,13 +378,15 @@ pub(crate) fn scope(
             }
         }
     }
-    let (ids, positions): (Vec<EntityId>, Vec<usize>) = everything
-        .into_iter()
+    let (ids, positions): (Vec<EntityId>, Vec<usize>) = set
+        .ids
+        .iter()
+        .copied()
         .enumerate()
         .filter(|(_, id)| members.contains(id) || stubs.contains(id))
         .map(|(position, id)| (id, position))
         .unzip();
-    let entities = flatten_ids(world, registry, &ids, &|id| !stubs.contains(&id))?;
+    let entities = flatten_ids(world, registry, &set, &ids, &|id| !stubs.contains(&id))?;
     let mut scene = Scene {
         name: None,
         base: None,
@@ -667,7 +668,7 @@ struct Collapser<'a> {
 
 impl<'a> Collapser<'a> {
     fn new(live: Live<'a>, flat: Vec<SceneEntity>, ids: &'a [EntityId]) -> Result<Self, Refusal> {
-        let provenance: Vec<Option<PrefabInstance>> = ids
+        let mut provenance: Vec<Option<PrefabInstance>> = ids
             .iter()
             .map(|&id| {
                 if live.stubs.is_some_and(|stubs| stubs.contains(&id)) {
@@ -676,6 +677,21 @@ impl<'a> Collapser<'a> {
                 live.world.get::<PrefabInstance>(id).ok().flatten().cloned()
             })
             .collect();
+        // A save drops the `SkinBone` of a part whose skin is gone, and an entry cannot say that,
+        // so the instance is saved unpacked. An apply takes exactly one entry and still refuses.
+        if live.exact_fallback {
+            let written: Vec<EntityId> = ids
+                .iter()
+                .copied()
+                .filter(|id| !live.stubs.is_some_and(|stubs| stubs.contains(id)))
+                .collect();
+            let unpacked = unpacked_roots(live.world, &written);
+            for held in &mut provenance {
+                if held.as_ref().is_some_and(|h| unpacked.contains(&h.root)) {
+                    *held = None;
+                }
+            }
+        }
         let mut roots: Vec<(EntityId, Vec<usize>)> = Vec::new();
         for (position, held) in provenance.iter().enumerate() {
             let Some(held) = held else { continue };
@@ -1667,8 +1683,8 @@ impl<'a> Collapser<'a> {
             .map(|(at, &id)| (id, at))
             .collect();
         let mut found = BTreeMap::new();
-        let live = world.entities().chain(world.presentation_entities());
-        for (position, id) in live.enumerate() {
+        let set = SaveSet::of(world, self.live.registry);
+        for (position, &id) in set.ids.iter().enumerate() {
             if world.has::<PrefabInstance>(id) {
                 continue;
             }
@@ -1676,7 +1692,7 @@ impl<'a> Collapser<'a> {
                 if info.name() == PROVENANCE || info.entity_refs().is_empty() {
                     continue;
                 }
-                let Ok(Some(value)) = info.serialize(world, id) else {
+                let Some(value) = saved_value(world, info, id, &set) else {
                     continue;
                 };
                 for field in &info.entity_ref_sites(&value) {

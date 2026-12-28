@@ -220,6 +220,7 @@ events fire in order, then `Ended { Skipped }`. A skipped and a watched beat lea
 
 - State is entities (`SequencePlayer`, one `SequenceBinding` per role), so snapshots and checkpoints keep a beat.
   Entity refs in a list are refused (`L1392`), hence one binding entity per role.
+- A save leaves out the binding of a removed actor, and the hold on a removed player; the beat plays on.
 - `play`, `skip`, `cancel` and `release` from a game system land at the next tick's update; called between ticks,
   on the next tick.
 - An opted-in game that never plays hashes as if it had not opted in.

@@ -75,7 +75,7 @@ use ludion_core::codes::code;
 use ludion_core::collections::{StableMap, StableSet};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::time::FrameIndex;
+use ludion_core::time::{FrameIndex, GameClock, GameTime, SimTime, TickRate};
 use ludion_ecs::{ChildMap, Parent, Registry, is_presentation};
 use ludion_protocol::replay::SceneRef;
 use ludion_sim::{DriverRestore, SimDriver};
@@ -85,6 +85,9 @@ use serde_json::Value;
 
 use crate::components::{Name, Residue, Transform};
 use crate::engine::{Engine, Instantiated, PreparedWorld, Rebuild, instantiate_named_world};
+use crate::save_set::{DeadRef, LeftBehind, rule_of};
+use crate::sequences::SequenceBound;
+use crate::sequences::bound::{release_lead, shift_bag, shift_stamps};
 
 /// An ECS resource: a pending in-run district change a game system requests.
 ///
@@ -436,6 +439,8 @@ fn rebuild(
     let mut carried_parents: Vec<Option<usize>> = Vec::new();
     let mut orphaned: Vec<EntityId> = Vec::new();
     let mut left_behind: Vec<String> = Vec::new();
+    // Per dropped `SequenceBound`: the index in `expanded` of its entity, released on arrival.
+    let mut released: Vec<(usize, SequenceBound)> = Vec::new();
     for &id in &expanded {
         let mut bag = Vec::new();
         let mut deferred = Vec::new();
@@ -451,6 +456,11 @@ fn rebuild(
                     |target| expanded.iter().position(|e| *e == target),
                     &mut left_behind,
                 ) else {
+                    if info.name() == "SequenceBound"
+                        && let Ok(Some(bound)) = engine.world().get::<SequenceBound>(id)
+                    {
+                        released.push((bags.len(), bound.clone()));
+                    }
                     continue;
                 };
                 if pending.is_empty() {
@@ -505,6 +515,10 @@ fn rebuild(
     //      slot a live run does). Held locally until the switch is past every fallible check, so a
     //      rejected switch leaves the session's residue map exactly as it was.
     let departing_key = engine.scene_name().map(str::to_string);
+    // A marked actor's stamps outlive the switch in game time only where the clock does too.
+    let release_at = engine
+        .carries_game_clock
+        .then(|| (frame, game_instant(engine, frame, tick_rate)));
     let mut departing_residue = None;
     if let Some(key) = departing_key {
         let (records, residue_warnings) = capture_residue(
@@ -512,6 +526,7 @@ fn rebuild(
             registry,
             &expanded,
             &engine.authored_names(),
+            release_at,
         )?;
         warnings.extend(residue_warnings);
         departing_residue = Some((key, records));
@@ -714,6 +729,13 @@ fn rebuild(
         },
     });
 
+    // The arriving clock is the carried one or a fresh one, which leaves no lead.
+    let arrived = game_instant(engine, frame, tick_rate);
+    for (slot, bound) in released {
+        let lead = release_lead(&bound, frame, arrived);
+        shift_stamps(engine.world_mut(), new_ids[slot], lead);
+    }
+
     // The switch succeeded. Anything reported along the way rides back as one warning — the switch
     // happened, but the game named a stale entity or asked one to both leave and stay behind.
     Ok(fold_warnings(warnings))
@@ -765,6 +787,7 @@ fn capture_residue(
     registry: &Registry,
     carry: &[EntityId],
     authored: &StableSet<String>,
+    release_at: Option<(FrameIndex, GameTime)>,
 ) -> Result<(Vec<ResidueRecord>, Vec<Diagnostic>), Diagnostic> {
     let mut captured: Vec<EntityId> = Vec::new();
     let mut names: Vec<Option<String>> = Vec::new();
@@ -832,6 +855,13 @@ fn capture_residue(
             }
             bag.push((info.name().to_string(), value));
         }
+        // A binding the bag lost is a release: its stamps go back as the beat would have put them.
+        if let Some((frame, now)) = release_at
+            && !bag.iter().any(|(name, _)| name == "SequenceBound")
+            && let Ok(Some(bound)) = world.get::<SequenceBound>(id)
+        {
+            shift_bag(registry, &mut bag, release_lead(bound, frame, now));
+        }
         let authored = name.as_ref().is_some_and(|name| authored.contains(name));
         records.push(ResidueRecord {
             name,
@@ -851,6 +881,14 @@ fn capture_residue(
         warnings.push(residue_ref_unresolved(&unresolved));
     }
     Ok((records, warnings))
+}
+
+/// The gameplay instant of `engine`'s world at `frame`.
+fn game_instant(engine: &Engine, frame: FrameIndex, tick_rate: TickRate) -> GameTime {
+    let clock = engine.world().resource::<GameClock>().copied();
+    clock
+        .unwrap_or_default()
+        .game_instant(SimTime::from_ticks(frame.as_u64(), tick_rate))
 }
 
 /// Re-applies a scene's captured residue over the world freshly instantiated from that scene's text,
@@ -970,12 +1008,16 @@ fn apply_residue(
                         Diagnostic::new(code::COMPONENT_SERIALIZE_FAILED, e.to_string())
                     })?,
                     None => {
-                        unresolved.push(format!("{label} `{component}`{}", reference.suffix));
-                        let nullable = registry.get(&component).is_some_and(|info| {
+                        let info = registry.get(&component);
+                        let nullable = info.is_some_and(|info| {
                             info.entity_refs()
                                 .iter()
                                 .any(|f| f.matches(&reference.suffix) && f.nullable)
                         });
+                        if !info.is_some_and(|info| quietly_left(info, &reference.suffix, nullable))
+                        {
+                            unresolved.push(format!("{label} `{component}`{}", reference.suffix));
+                        }
                         if !nullable {
                             dropped = true;
                             break;
@@ -1172,6 +1214,16 @@ fn carry_dead(skipped: &[EntityId]) -> Diagnostic {
     )
 }
 
+/// Whether leaving the reference at `suffix` behind is not worth a warning: the component's
+/// [`DeadRef`] rule says it is the engine's own note.
+fn quietly_left(info: &ludion_ecs::ComponentInfo, suffix: &str, nullable: bool) -> bool {
+    match rule_of(info.name()) {
+        Some((DeadRef::Clear { field }, LeftBehind::Quiet)) => field == suffix,
+        Some((DeadRef::DropEntity | DeadRef::DropComponent, LeftBehind::Quiet)) => !nullable,
+        _ => false,
+    }
+}
+
 /// Builds the `L3043` warning for carried entities whose parent stayed behind. The switch still
 /// succeeded; each arrived un-parented, keeping its world pose.
 fn carry_orphaned(orphaned: &[EntityId]) -> Diagnostic {
@@ -1206,7 +1258,8 @@ struct DeferredComponent {
 /// identity). A reference `resolve` answers is returned as `(suffix, T)` to be written once the
 /// final ids exist. One it cannot answer is cleared when its field is nullable (noted in
 /// `unresolved`); when it is not nullable the whole component is dropped (noted too) and `None` is
-/// returned.
+/// returned. A reference [`quietly_left`] goes the same way without the note. Unlike a save, a
+/// switch never stands another entity in for a group key.
 fn remap_refs<T>(
     info: &ludion_ecs::ComponentInfo,
     value: &mut Value,
@@ -1226,11 +1279,14 @@ fn remap_refs<T>(
             continue;
         }
         let item = format!("{owner} `{}`{} → {target}", info.name(), field.suffix);
+        let quiet = quietly_left(info, &field.suffix, field.nullable);
         if !field.nullable {
-            unresolved.push(item);
+            if !quiet {
+                unresolved.push(item);
+            }
             return None;
         }
-        cleared.push((field.suffix.as_str(), item));
+        cleared.push((field.suffix.as_str(), (!quiet).then_some(item)));
     }
     for (suffix, item) in cleared {
         if suffix.is_empty() {
@@ -1238,7 +1294,7 @@ fn remap_refs<T>(
         } else if let Some(slot) = value.pointer_mut(suffix) {
             *slot = Value::Null;
         }
-        unresolved.push(item);
+        unresolved.extend(item);
     }
     Some(pending)
 }

@@ -151,6 +151,7 @@ Engine::builder()
 - **Witnesses.** `PairedAction { document, action, role, reference, started, fired }` is hashed state on
   each participant and rides snapshots. The partners are the entities sharing `(document, reference,
   started)`; `fired` counts the document events already fired.
+  When the `reference` entity is gone, a save names another member of the same group in its place.
 
 `cargo run -p ludion-engine --example paired_action` plays one headless.
 

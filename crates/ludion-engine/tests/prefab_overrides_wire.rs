@@ -639,3 +639,67 @@ fn cost_of_the_read_on_a_vigil_sized_scene() {
         .unwrap();
     println!("prefab.overrides, refused: {:.2} ms", timed(&mut engine));
 }
+
+#[test]
+fn overrides_answer_after_the_sequence_holding_a_part_lost_its_player() {
+    let root = root("bound-part");
+    std::fs::create_dir_all(root.join("sequences")).unwrap();
+    std::fs::write(
+        root.join("sequences/hold.yaml"),
+        "format: 1\nkind: sequence\nholds_gameplay: true\nroles:\n  - actor\nlength_ticks: 600\ntracks: {}\n",
+    )
+    .unwrap();
+    let mut engine = Engine::builder()
+        .project_root(&*root)
+        .sequences()
+        .build()
+        .unwrap();
+    engine.load_inline_scene(TWO).expect("the scene loads");
+    let ids = index(engine.world_mut());
+    let player = ludion_engine::sequences::play(
+        engine.world_mut(),
+        "sequences/hold.yaml",
+        &[("actor", ids["pair-1/arm"])],
+    )
+    .expect("the sequence plays")
+    .0;
+    engine.advance_live();
+    assert!(
+        engine
+            .world()
+            .has::<ludion_engine::sequences::SequenceBound>(ids["pair-1/arm"]),
+        "the part is bound"
+    );
+    engine.world_mut().despawn(player).unwrap();
+    read(&mut engine, None).expect("the read answers");
+    engine.scene_text().expect("the world saves");
+}
+
+#[test]
+fn an_unnamed_entity_after_the_locale_entity_has_the_position_a_save_gives_it() {
+    use ludion_engine::localization::LocaleState;
+    let root = root("locale-position");
+    let mut engine = Engine::builder()
+        .project_root(&*root)
+        .localization()
+        .build()
+        .unwrap();
+    engine.load_inline_scene(TWO).expect("the scene loads");
+    let ids = index(engine.world_mut());
+    let locale = engine.world_mut().spawn();
+    engine
+        .world_mut()
+        .insert(locale, LocaleState::default())
+        .unwrap();
+    let tip = *spawn(&mut engine, None, None).last().unwrap();
+    engine.world_mut().remove::<Name>(tip).unwrap();
+    engine
+        .world_mut()
+        .insert(tip, Parent(ids["pair-2/arm"]))
+        .unwrap();
+
+    let read = read(&mut engine, None).unwrap();
+    let refusal = read[1].diagnostic.as_ref().expect("pair-2 is refused");
+    let saved = engine.scene_text().unwrap_err();
+    assert_eq!(refusal.message, saved.message);
+}

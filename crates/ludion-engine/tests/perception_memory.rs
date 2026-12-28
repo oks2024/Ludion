@@ -631,3 +631,19 @@ fn a_memoryless_world_hashes_like_one_that_never_ran_the_update() {
     without.load_inline_scene(&text).unwrap();
     assert_eq!(trace(&mut with, 20), trace(&mut without, 20));
 }
+
+#[test]
+fn a_guard_with_memory_killed_while_paused_saves_and_loads() {
+    let mut engine = walking(&walker_scene(ONE_SECOND), false);
+    run(&mut engine, 10);
+    assert!(!records(&mut engine, "guard").is_empty(), "a record exists");
+    let guard = find(&mut engine, "guard");
+    engine.execute(Command::SimPause).unwrap();
+    engine
+        .execute(Command::EntityDestroy(
+            ludion_protocol::command::EntityDestroyParams { entity: guard },
+        ))
+        .unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    engine_with(builder(), &text);
+}

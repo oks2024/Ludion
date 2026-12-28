@@ -100,6 +100,8 @@ One scene has exactly one canonical text (per registry). Any client's edit re-em
 - Strings quoted with double quotes whenever they are not simple identifier-ish text; anything that could resolve as a number/bool/null is always quoted.
 - Emission is idempotent: parsing canonical text and re-emitting reproduces the bytes exactly.
 
+**References to removed entities.** A save writes an optional reference empty. The engine's own notes follow their target: a stimulus record, a sight sample or a sequence binding is not saved, and a cover hold, an ignore list or a paired action drops or replaces the dead entry. Any other required reference to an entity that is gone, and any required reference to one that is alive but never saved, refuses the save (`L1018`).
+
 Any strict-subset document parses, but the next engine write normalizes the file; write canonically to keep diffs clean.
 
 ### `kind:`-tagged documents (meshes, voxels, game data-docs)

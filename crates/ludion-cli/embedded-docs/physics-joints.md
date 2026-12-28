@@ -329,7 +329,8 @@ idiom is pinned by `crates/ludion-testkit/tests/ragdoll_retire.rs`, with helpers
 - A skin whose scale is not 1 gives scaled parts, and the solver refuses their colliders with `L1290`
   (`ludion explain L1290`): keep switched skins at scale 1.
 - `scene.save` of a switched skin is refused with `L1234` (the prefab re-expansion cannot drop
-  `$skin`): persist it with `engine.snapshot` / `engine.restore`.
+  `$skin`): persist it with `engine.snapshot` / `engine.restore`. Once the skin is removed the save
+  succeeds: the parts are written as plain entities without `SkinBone`. The reply warns `L1249`, once per ragdoll.
 - Any entity may carry a `Joint`, including `a` or `b` itself: a ragdoll's convention is each child
   part carrying the joint back to its parent part; a runtime grab spawns a dedicated carrier instead.
   One `Joint` per carrier — a body that needs more than one joint takes a dedicated carrier per

@@ -172,9 +172,10 @@ pub(crate) fn save(
             }
         }
     }
-    let (_, diagnostics) = check_document(engine, &yaml, &params.path);
+    let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
+    diagnostics.extend(crate::save_set::lost_skins(engine.world()));
     if engine.base_provenance().is_some() {
         engine.set_full_copy(&resolved, false);
     } else if params.force {

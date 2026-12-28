@@ -544,3 +544,151 @@ fn a_switch_suspends_the_motor_on_the_skins_root() {
         .body_count();
     assert_eq!(bodies, 2, "only the two parts have bodies, no capsule");
 }
+
+#[test]
+fn parts_switched_in_for_a_skin_that_died_still_save_and_load() {
+    let dir = fixture("save-skin-died");
+    let mut engine = Engine::with_project_root(&*dir);
+    let scene = format!(
+        "format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n  - name: enemy\n    components:\n{MESH}{TRANSFORM}"
+    );
+    engine.load_inline_scene(&scene).expect("loads");
+    let skin = engine.world().entities().next().unwrap();
+    switch_skin_to_ragdoll(engine.world_mut(), skin, PARTS).expect("switches");
+    engine.world_mut().despawn(skin).unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    Engine::with_project_root(&*dir)
+        .load_inline_scene(&text)
+        .expect("the save loads");
+}
+
+/// The `SkinBone`s and `Joint`s of `engine`'s world, and each part's pose by name.
+fn parts_of(engine: &Engine) -> (usize, usize, Vec<(String, [f32; 3])>) {
+    let world = engine.world();
+    let ids: Vec<EntityId> = world.entities().collect();
+    let count =
+        |has: fn(&World, EntityId) -> bool| ids.iter().filter(|&&id| has(world, id)).count();
+    let mut poses: Vec<(String, [f32; 3])> = ids
+        .iter()
+        .filter_map(|&id| {
+            let name = world.get::<ludion_engine::Name>(id).unwrap()?.0.clone();
+            let at = world.get::<Transform>(id).unwrap()?.translation;
+            name.starts_with("enemy/").then_some((name, at))
+        })
+        .collect();
+    poses.sort_by(|a, b| a.0.cmp(&b.0));
+    (
+        count(|world, id| world.has::<SkinBone>(id)),
+        count(|world, id| world.has::<ludion_spatial::Joint>(id)),
+        poses,
+    )
+}
+
+#[test]
+fn a_ragdoll_whose_skin_died_is_saved_unpacked_beside_an_untouched_instance() {
+    let dir = fixture("save-unpacked");
+    std::fs::write(
+        dir.join("prop.prefab.yaml"),
+        "format: 1\nkind: prefab\nname: prop\nentities:\n  - name: base\n    components:\n      Transform: {}\n",
+    )
+    .unwrap();
+    let scene = format!(
+        "{}  - name: lamp\n    prefab: prop.prefab.yaml\n",
+        skin_scene(&format!("{MESH}{TRANSFORM}"))
+    );
+    let mut engine = engine_with(&dir, &scene);
+    switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+    engine.world_mut().despawn(skin_id()).unwrap();
+    let (_, joints, poses) = parts_of(&engine);
+
+    let text = engine.scene_text().expect("the world saves");
+    assert!(text.contains("prefab: prop.prefab.yaml"), "{text}");
+    assert!(!text.contains("PrefabInstance"), "{text}");
+    let loaded = engine_with(&dir, &text);
+    assert_eq!(parts_of(&loaded), (0, joints, poses));
+    assert_eq!(loaded.scene_text().expect("the reload saves"), text);
+}
+
+#[test]
+fn a_part_written_by_a_scene_file_stays_when_its_skin_is_removed() {
+    let dir = fixture("save-authored");
+    let scene = format!(
+        "{}  - name: enemy/root\n    components:\n      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: root\n",
+        skin_scene(&format!("{MESH}{TRANSFORM}"))
+    );
+    let mut engine = engine_with(&dir, &scene);
+    engine.world_mut().despawn(skin_id()).unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    let (bones, _, poses) = parts_of(&engine_with(&dir, &text));
+    assert_eq!((bones, poses.len()), (0, 1));
+}
+
+/// The `L1249` warnings of a `scene.save` to `path`.
+fn save_losses(engine: &mut Engine, path: &str) -> Vec<String> {
+    let body = engine
+        .execute(Command::SceneSave(
+            ludion_protocol::command::SceneSaveParams {
+                path: path.into(),
+                force: false,
+            },
+        ))
+        .expect("the world saves");
+    let ludion_protocol::ResponseBody::SceneSaved { diagnostics, .. } = body.body else {
+        panic!("not a save reply");
+    };
+    diagnostics
+        .into_iter()
+        .filter(|d| d.code.as_str() == "L1249")
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn a_save_warns_once_for_a_ragdoll_that_lost_its_skin() {
+    let dir = fixture("save-warns");
+    let scene = skin_scene(&format!("{MESH}{TRANSFORM}"));
+    let mut engine = engine_with(&dir, &scene);
+    switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+    engine.world_mut().despawn(skin_id()).unwrap();
+    let (parts, ..) = parts_of(&engine);
+    assert!(parts > 1);
+    let text = engine.scene_text().expect("the world saves");
+
+    let warnings = save_losses(&mut engine, "first.yaml");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let expected = format!(
+        "the skin of `enemy` was removed: {parts} parts were saved without `SkinBone` as plain \
+         entities, without their link to `{PARTS}`"
+    );
+    assert_eq!(warnings[0], expected);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("first.yaml")).unwrap(),
+        text
+    );
+    assert_eq!(save_losses(&mut engine, "second.yaml"), warnings);
+
+    let mut loaded = engine_with(&dir, &text);
+    assert_eq!(save_losses(&mut loaded, "third.yaml"), Vec::<String>::new());
+}
+
+#[test]
+fn a_save_warns_for_file_written_parts_only_when_their_skin_is_gone() {
+    let dir = fixture("save-warns-authored");
+    let bone = |bone: &str| {
+        format!(
+            "  - name: enemy/{bone}\n    components:\n      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: {bone}\n"
+        )
+    };
+    let scene = format!(
+        "{}{}",
+        skin_scene(&format!("{MESH}{TRANSFORM}")),
+        bone("root")
+    );
+    let mut engine = engine_with(&dir, &scene);
+    assert_eq!(save_losses(&mut engine, "alive.yaml"), Vec::<String>::new());
+    engine.world_mut().despawn(skin_id()).unwrap();
+    assert_eq!(
+        save_losses(&mut engine, "gone.yaml"),
+        ["the skin of `enemy/root` was removed: 1 part was saved without `SkinBone`"]
+    );
+}

@@ -663,18 +663,11 @@ fn tri_driver(start_at: u64, doc: &'static str) -> impl Fn(&mut World, &SystemCt
     }
 }
 
-/// `files` are written under the temp root before the engine boots.
-fn tri(name: &str, doc_text: &str, files: &[(&str, String)], assemblies: (&str, &str)) -> Tri {
-    let root = ScratchDir::new(&format!("paired-tri-{name}"));
-    copy_dir(&gallery().join("voxels"), &root.join("voxels"));
-    std::fs::write(root.join(TRI), doc_text).unwrap();
-    for (rel, text) in files {
-        std::fs::write(root.join(rel), text).unwrap();
-    }
-    let log: Log = Arc::default();
-    let sink = Arc::clone(&log);
-    let mut engine = Engine::builder()
-        .project_root(&*root)
+/// The `tri` rig's systems over `root`, logging the paired events into `log`.
+fn tri_engine(root: &Path, log: &Log) -> Engine {
+    let sink = Arc::clone(log);
+    Engine::builder()
+        .project_root(root)
         .system("driver", tri_driver(START, TRI))
         .system("animation_events", animation_events)
         .system("paired_update", paired_update)
@@ -687,7 +680,19 @@ fn tri(name: &str, doc_text: &str, files: &[(&str, String)], assemblies: (&str, 
             }
         })
         .build()
-        .expect("the game builds");
+        .expect("the game builds")
+}
+
+/// `files` are written under the temp root before the engine boots.
+fn tri(name: &str, doc_text: &str, files: &[(&str, String)], assemblies: (&str, &str)) -> Tri {
+    let root = ScratchDir::new(&format!("paired-tri-{name}"));
+    copy_dir(&gallery().join("voxels"), &root.join("voxels"));
+    std::fs::write(root.join(TRI), doc_text).unwrap();
+    for (rel, text) in files {
+        std::fs::write(root.join(rel), text).unwrap();
+    }
+    let log: Log = Arc::default();
+    let mut engine = tri_engine(&root, &log);
     engine
         .load_inline_scene(&tri_scene(assemblies.0, assemblies.1))
         .expect("the scene loads");
@@ -990,4 +995,124 @@ fn the_three_role_run_replays_identically_after_a_restore_and_at_every_thread_co
             "{n} threads"
         );
     }
+}
+
+/// Removes `gone` from a running action of three and saves at once, then one tick later.
+fn save_after_a_role_dies(name: &str, gone: usize) {
+    let mut r = plain_tri(name);
+    r.until(START + 10);
+    let id = r.ids[gone];
+    r.engine.world_mut().despawn(id).unwrap();
+    let mut failures = Vec::new();
+    for when in ["at once", "one tick later"] {
+        match r.engine.scene_text() {
+            Err(d) => failures.push(format!("{when}, save: {d:?}")),
+            Ok(text) => {
+                let mut loaded = Engine::builder().project_root(&*r.root).build().unwrap();
+                if let Err(d) = loaded.load_inline_scene(&text) {
+                    failures.push(format!("{when}, load: {d:?}"));
+                }
+            }
+        }
+        r.engine.advance_live();
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn an_action_saves_and_loads_after_its_reference_role_died() {
+    save_after_a_role_dies("save-reference-died", 0);
+}
+
+#[test]
+fn an_action_saves_and_loads_after_another_role_died() {
+    save_after_a_role_dies("save-member-died", 2);
+}
+
+#[test]
+fn a_running_action_saves_and_loads() {
+    let mut r = plain_tri("save-running");
+    r.until(START + 10);
+    let text = r.engine.scene_text().expect("the world saves");
+    let mut loaded = Engine::builder().project_root(&*r.root).build().unwrap();
+    loaded.load_inline_scene(&text).expect("the save loads");
+}
+
+#[test]
+fn partners_of_a_dead_reference_reload_as_one_group_and_end_together() {
+    let mut r = plain_tri("save-group");
+    let [a, b, _] = r.ids;
+    r.until(START + 10);
+    r.engine.world_mut().despawn(a).unwrap();
+    let hash = r.engine.world_hash().unwrap();
+    let text = r.engine.scene_text().expect("the world saves");
+    assert_eq!(r.action(b).unwrap().reference, a, "the live world keeps it");
+    assert_eq!(r.engine.world_hash().unwrap(), hash);
+
+    let log: Log = Arc::default();
+    let mut loaded = tri_engine(&r.root, &log);
+    loaded.load_inline_scene(&text).expect("the save loads");
+    let [b, c] = ["b", "c"].map(|n| named(&mut loaded, n));
+    let held = |engine: &Engine, id| {
+        let world = engine.world();
+        (
+            world.has::<PairedAction>(id),
+            world.has::<IgnoreCollisions>(id),
+        )
+    };
+    assert_eq!([held(&loaded, b), held(&loaded, c)], [(true, true); 2]);
+    for _ in 0..START + CLIP_TICKS + 20 {
+        loaded.advance_live();
+        assert_eq!(held(&loaded, b), held(&loaded, c), "they end together");
+    }
+    assert_eq!([held(&loaded, b), held(&loaded, c)], [(false, false); 2]);
+    let ends: Vec<(u64, EntityId)> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, event)| event.name == "end")
+        .map(|(tick, event)| (*tick, event.entity))
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert_eq!(ends[0].0, ends[1].0);
+    assert!([b, c].iter().all(|id| ends.iter().any(|(_, e)| e == id)));
+}
+
+#[test]
+fn a_dead_reference_is_saved_as_a_member_that_keeps_the_groups_apart() {
+    let dir = ScratchDir::new("paired-save-groups");
+    let mut engine = Engine::with_project_root(&*dir);
+    engine
+        .load_inline_scene("format: 1\nentities: []\n")
+        .unwrap();
+    let world = engine.world_mut();
+    let [dead_1, dead_2] = [world.spawn(), world.spawn()];
+    let [a, b, c, d, e] = ["a", "b", "c", "d", "e"].map(|name| {
+        let id = world.spawn();
+        world.insert(id, Name(name.to_owned())).unwrap();
+        id
+    });
+    // `a` keys a group of its own (`e`), so it cannot also stand in for `b`'s.
+    for (entity, reference) in [(a, dead_1), (b, dead_1), (c, dead_2), (d, dead_2), (e, a)] {
+        let action = PairedAction {
+            document: RUN.to_owned(),
+            action: "choke".to_owned(),
+            role: "target".to_owned(),
+            reference,
+            started: ludion_core::time::FrameIndex::new(3),
+            fired: 0,
+        };
+        world.insert(entity, action).unwrap();
+    }
+    world.despawn(dead_1).unwrap();
+    world.despawn(dead_2).unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    engine.load_inline_scene(&text).expect("the save loads");
+    let ids = ["a", "b", "c", "d", "e"].map(|n| named(&mut engine, n));
+    let references = ids.map(|id| {
+        let held = engine.world().get::<PairedAction>(id).unwrap();
+        held.expect("an action").reference
+    });
+    let [a, b, c, ..] = ids;
+    assert_eq!(references, [b, b, c, c, a]);
 }

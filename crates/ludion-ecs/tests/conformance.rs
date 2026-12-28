@@ -8,7 +8,7 @@
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::{FrameIndex, TickRate};
-use ludion_ecs::{MAX_ENTITY_SLOTS, Parent, Registry, Schedule, SystemCtx, World};
+use ludion_ecs::{EntityRefSchema, MAX_ENTITY_SLOTS, Parent, Registry, Schedule, SystemCtx, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -1256,4 +1256,37 @@ fn a_recycled_but_reducible_allocator_still_omits_its_state() {
         world.allocator_state().is_none(),
         "ranks are not part of allocator equality"
     );
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
+struct Member {
+    #[schemars(with = "EntityRefSchema")]
+    leader: EntityId,
+}
+
+fn member_registry() -> Registry {
+    let mut registry = Registry::new();
+    registry.register::<Member>("Member").unwrap();
+    registry
+}
+
+#[test]
+fn allowing_a_self_reference_flips_the_flag_and_keeps_the_schema() {
+    let mut registry = member_registry();
+    let schema = registry.get("Member").unwrap().schema().clone();
+    assert!(!registry.get("Member").unwrap().entity_refs()[0].allow_self);
+    registry.allow_self_reference("Member", "/leader").unwrap();
+    let info = registry.get("Member").unwrap();
+    assert!(info.entity_refs()[0].allow_self);
+    assert_eq!(info.schema(), &schema);
+}
+
+#[test]
+fn allowing_a_self_reference_refuses_an_unknown_component_or_field() {
+    let mut registry = member_registry();
+    for (name, suffix) in [("Nope", "/leader"), ("Member", "/nope")] {
+        let error = registry.allow_self_reference(name, suffix).unwrap_err();
+        assert_eq!(error.code, code::UNKNOWN_COMPONENT, "{name} {suffix}");
+        assert!(!registry.get("Member").unwrap().entity_refs()[0].allow_self);
+    }
 }

@@ -8312,6 +8312,10 @@ pub fn builtin_registry() -> Registry {
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
     }
+    // The reference only groups the partners, and the reference role names itself.
+    registry
+        .allow_self_reference("PairedAction", "/reference")
+        .expect("registered above, with that reference");
     registry
 }
 

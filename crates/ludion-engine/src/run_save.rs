@@ -79,14 +79,11 @@ static ENGINE_COMPONENTS: LazyLock<BTreeMap<String, TypeId>> = LazyLock::new(|| 
 
 fn register_optional_components(registry: &mut Registry) -> Result<(), Diagnostic> {
     use crate::dialogue::{DialogueControl, DialogueLine};
-    use crate::sequences::{SequenceBinding, SequenceBound, SequencePlayer};
 
     registry.register::<DialogueLine>("DialogueLine")?;
     registry.register::<DialogueControl>("DialogueControl")?;
     registry.register::<crate::localization::LocaleState>("LocaleState")?;
-    registry.register::<SequencePlayer>("SequencePlayer")?;
-    registry.register::<SequenceBinding>("SequenceBinding")?;
-    registry.register::<SequenceBound>("SequenceBound")?;
+    crate::sequences::register(registry)?;
     crate::trail::register(registry)?;
     crate::surface_ribbon::register(registry)?;
     crate::ai_levels::register(registry)?;

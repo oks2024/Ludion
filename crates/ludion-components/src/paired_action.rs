@@ -1,5 +1,8 @@
 //! The [`PairedAction`] component: one participant's half of a playing two-role paired action
 //! (`Plan/paired-animations.md` decisions 27–31, an external game's request 0008).
+//!
+//! `reference` only groups the partners, and the reference role names itself. A save of a group whose
+//! reference entity is gone names another member instead.
 
 use ludion_core::ids::EntityId;
 use ludion_core::time::FrameIndex;

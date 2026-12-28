@@ -7,6 +7,8 @@
 //! its bone's rest model transform. Four diagnostics (`L1194`–`L1197`) refuse a bad link; see
 //! [`SkinBone`](crate::components::SkinBone)'s doc comment for the rule and `Plan/skeletal-animation.md`
 //! decisions 5–7 for why.
+//!
+//! A save writes a part whose skin is gone without its `SkinBone`.
 
 use ludion_assets::AssetRoot;
 use std::collections::BTreeMap;

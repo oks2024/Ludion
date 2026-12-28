@@ -72,7 +72,8 @@ respawned ids. A carried child whose parent stays behind arrives un-parented, ke
 with warning `L3043` (`ludion docs hierarchy`). Every other entity reference a carried entity holds
 (a marked `EntityId` field, such as `Volley.source`) is remapped the same way when it names a carried
 entity. One that names an entity that stayed behind arrives empty when its field is optional, and its
-component is left behind when the field is required; both warn `L3043`.
+component is left behind when the field is required; both warn `L3043`. The motor's ground and a
+sequence's binding of an actor are left behind without a warning.
 
 ## What carries, and what does not
 

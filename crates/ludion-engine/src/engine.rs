@@ -105,6 +105,7 @@ use crate::run_recording::{
 use crate::run_save::{
     ResumeOutcome, RunSave, RunSaveEntry, RunSaveRequest, RunSaveState, SuspendInfo,
 };
+use crate::save_set::{SaveSet, reserialized, saved_value};
 use crate::scene_physics;
 use crate::tick_observer::TickObserver;
 
@@ -248,6 +249,8 @@ pub struct Engine {
     /// that continues a session, so it is the one rebuild a resource may cross. Empty for a game that
     /// registered none, which is every game until one asks.
     pub(crate) resource_carriers: Vec<crate::builder::ResourceCarrier>,
+    /// Whether one of `resource_carriers` moves `GameClock`.
+    pub(crate) carries_game_clock: bool,
     /// The game's projectile pool config ([`EngineBuilder::projectiles`](crate::EngineBuilder::projectiles)),
     /// already validated at build; `None` installs no pool.
     pub(crate) projectile_config: Option<crate::ProjectileConfig>,
@@ -1059,6 +1062,7 @@ impl Engine {
             game_doc_kinds: false,
             doc_texts: BTreeMap::new(),
             resource_carriers: Vec::new(),
+            carries_game_clock: false,
             projectile_config: None,
             nav_config: None,
             cover_config: None,
@@ -10194,10 +10198,10 @@ impl Engine {
     ///
     /// # Errors
     /// `L1018` if any live *required* entity reference points at an entity not in the save set
-    /// (dangling after a non-cascading `entity.destroy`), or any reference (optional or not) points
+    /// (dangling after a non-cascading `entity.destroy`) and its component has no
+    /// dead-reference rule (the table in `save_set`), or any reference (optional or not) points
     /// at its own carrier where the field forbids that, or the tree links (`Parent`) form a cycle —
-    /// the world cannot be expressed as a valid scene. A dangling optional reference is saved as
-    /// `null`.
+    /// the world cannot be expressed as a valid scene. A dangling optional reference is saved empty.
     ///
     /// A live prefab instance whose parts are all named `<instance>/<part>` is written as one
     /// instance entry (`prefab`, `presentation`, `transform`, `overrides`, `removed`) that loads
@@ -10774,7 +10778,7 @@ impl Drop for Engine {
 /// (`{index: <document position>, generation: 0}`). A component with no entity-reference fields
 /// (the common case) is returned unchanged. An *optional* field that is absent or `null` stays so,
 /// and a *nullable* one (`Option<EntityId>`) whose target is not in the save set is written as
-/// `null`; an optional field that cannot hold `null` (a required field of an `Option<struct>`)
+/// `None`, absent or `null` as the type writes it; an optional field that cannot hold `null` (a required field of an `Option<struct>`)
 /// refuses a dangling target like a required one.
 ///
 /// # Errors
@@ -10789,6 +10793,7 @@ pub(crate) fn remap_entity_refs(
     position: &BTreeMap<EntityId, usize>,
 ) -> Result<Value, Diagnostic> {
     let component = info.name();
+    let mut cleared = false;
     for field in &info.entity_ref_sites(&value) {
         let suffix = field.suffix.as_str();
         let raw = if suffix.is_empty() {
@@ -10840,7 +10845,10 @@ pub(crate) fn remap_entity_refs(
         }
         let remapped = match position.get(&target) {
             Some(&pos) => serde_json::json!({ "index": pos, "generation": 0 }),
-            None if field.nullable => Value::Null,
+            None if field.nullable => {
+                cleared = true;
+                Value::Null
+            }
             None => {
                 return Err(reference_fault(
                     world,
@@ -10857,12 +10865,16 @@ pub(crate) fn remap_entity_refs(
             *value.pointer_mut(suffix).expect("checked present above") = remapped;
         }
     }
+    if cleared {
+        value = reserialized(info, value);
+    }
     Ok(value)
 }
 
-/// Every live entity as a [`SceneEntity`] in live order (sim entities by slot, then presentation
-/// ones), with each entity reference remapped to a position in that order, and the id at each
-/// position. Provenance (`PrefabInstance`) is left out: the `collapse` module reads it from the world.
+/// Every saved entity ([`SaveSet`]) as a [`SceneEntity`] in live order (sim entities by slot, then
+/// presentation ones), with each entity reference remapped to a position in that order, and the id at
+/// each position. Provenance (`PrefabInstance`) is left out: the `collapse` module reads it from the
+/// world.
 ///
 /// # Errors
 /// `L1018` for a reference the save set cannot express; see `world_to_scene`.
@@ -10872,19 +10884,13 @@ pub(crate) fn flatten_world(
 ) -> Result<(Vec<SceneEntity>, Vec<EntityId>), Diagnostic> {
     // Presentation entities are written after the sim ones, so document positions follow this
     // order; a sim entity can never reference one (`remap_entity_refs`).
-    // The active locale is a player setting, not scene content: a scene saved under `fr` is
-    // byte-identical to one saved under `en`.
-    let live: Vec<EntityId> = world
-        .entities()
-        .chain(world.presentation_entities())
-        .filter(|&id| !world.has::<crate::localization::LocaleState>(id))
-        .collect();
-    let entities = flatten_ids(world, registry, &live, &|_| true)?;
-    Ok((entities, live))
+    let set = SaveSet::of(world, registry);
+    let entities = flatten_ids(world, registry, &set, &set.ids, &|_| true)?;
+    Ok((entities, set.ids))
 }
 
-/// [`flatten_world`] for the entities `live`, in that order, which is also the position every
-/// reference is remapped to. An entity for which `refs_of` is false is written without its
+/// [`flatten_world`] for the entities `live` of `set`, in that order, which is also the position
+/// every reference is remapped to. An entity for which `refs_of` is false is written without its
 /// entity-reference components: it is present only to be referred to.
 ///
 /// # Errors
@@ -10892,6 +10898,7 @@ pub(crate) fn flatten_world(
 pub(crate) fn flatten_ids(
     world: &World,
     registry: &Registry,
+    set: &SaveSet,
     live: &[EntityId],
     refs_of: &dyn Fn(EntityId) -> bool,
 ) -> Result<Vec<SceneEntity>, Diagnostic> {
@@ -10912,7 +10919,7 @@ pub(crate) fn flatten_ids(
             if !info.entity_refs().is_empty() && !refs_of(id) {
                 continue;
             }
-            if let Ok(Some(value)) = info.serialize(world, id) {
+            if let Some(value) = saved_value(world, info, id, set) {
                 let value = remap_entity_refs(world, id, info, value, &position)?;
                 components.push((info.name().to_string(), value));
             }

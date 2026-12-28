@@ -534,6 +534,44 @@ impl Registry {
         Ok(())
     }
 
+    /// Lets the entity-reference field `suffix` of `name` name the entity carrying it.
+    ///
+    /// # Errors
+    /// `L0004` if `name` is not registered, or `suffix` is not an entity reference of it.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::ids::EntityId;
+    /// use ludion_ecs::{EntityRefSchema, Registry};
+    /// use schemars::JsonSchema;
+    /// use serde::{Deserialize, Serialize};
+    ///
+    /// #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+    /// struct Member {
+    ///     #[schemars(with = "EntityRefSchema")]
+    ///     leader: EntityId,
+    /// }
+    ///
+    /// let mut registry = Registry::new();
+    /// registry.register::<Member>("Member").unwrap();
+    /// registry.allow_self_reference("Member", "/leader").unwrap();
+    /// assert!(registry.get("Member").unwrap().entity_refs()[0].allow_self);
+    /// ```
+    pub fn allow_self_reference(&mut self, name: &str, suffix: &str) -> Result<(), Diagnostic> {
+        let Some(&index) = self.by_name.get(name) else {
+            return Err(self.unknown_component(name));
+        };
+        let refs = &mut self.entries[index].entity_refs;
+        let Some(field) = refs.iter_mut().find(|field| field.suffix == suffix) else {
+            return Err(Diagnostic::new(
+                code::UNKNOWN_COMPONENT,
+                format!("component `{name}` has no entity reference at `{suffix}`"),
+            ));
+        };
+        field.allow_self = true;
+        Ok(())
+    }
+
     /// Looks up a component by name.
     pub fn get(&self, name: &str) -> Option<&ComponentInfo> {
         self.by_name.get(name).map(|&i| &self.entries[i])

@@ -1177,3 +1177,20 @@ fn a_hold_claimed_at_tick_zero_holds_once_physics_exists() {
     }
     assert_eq!(state(&engine, id), HELD);
 }
+
+#[test]
+fn a_hold_whose_wall_is_gone_saves_loads_and_is_lost() {
+    let mut engine = rig(&[floor(), wall("wall", 0.0, 0.0)]);
+    let spot = spot_at(&engine, AT_WALL);
+    let id = holder(&mut engine, "agent", Some(spot));
+    advance(&mut engine, 1);
+    assert_eq!(state(&engine, id).0, CoverHoldState::Held);
+    let wall = crate::cover::entity(&engine, "wall");
+    engine.world_mut().despawn(wall).unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    let mut loaded = hold_builder().build().expect("boots");
+    loaded.load_inline_scene(&text).expect("the save loads");
+    advance(&mut loaded, 1);
+    let agent = crate::cover::entity(&loaded, "agent");
+    assert_eq!(state(&loaded, agent).0, CoverHoldState::Lost);
+}

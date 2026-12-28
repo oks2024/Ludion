@@ -4234,3 +4234,174 @@ fn a_dead_non_parent_reference_is_accepted_on_both_commands() {
     ok(&mut engine, set_command(a, "PatternPlayer", aimed.clone()));
     spawn_one(&mut engine, "PatternPlayer", aimed);
 }
+
+// --- what a command accepts, a save can be loaded from -------------------------------------------
+
+fn every_feature() -> ludion_engine::EngineBuilder {
+    Engine::builder()
+        .cover(Default::default())
+        .perception(Default::default())
+        .dialogue(Default::default())
+        .sequences()
+        .components(ludion_engine::trail::register)
+        .components(ludion_engine::surface_ribbon::register)
+        .components(ludion_engine::ai_levels::register)
+        .components(ludion_engine::formation::register)
+        .components(ludion_engine::target_assist::register)
+        .components(ludion_engine::attack_places::register)
+}
+
+const PHYSICS_SCENE: &str = "format: 1\nseed: 7\nphysics:\n  space: free\nentities: []\n";
+
+#[test]
+fn a_save_after_a_load_keeps_the_bytes_when_an_optional_reference_is_dead() {
+    let root = temp_project();
+    let mut engine = Engine::with_project_root(root.path());
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    let group = spawn_named(&mut engine, "group");
+    spawn_with(
+        &mut engine,
+        "label",
+        "UiText",
+        json!({"text": "a", "group": group}),
+    );
+    engine.world_mut().despawn(group).unwrap();
+    let first = engine.scene_text().expect("the world saves");
+    engine.load_inline_scene(&first).expect("the save loads");
+    assert_eq!(first, engine.scene_text().unwrap());
+}
+
+// --- references to removed entities ------------------------------------------------------------
+
+#[test]
+fn a_reference_to_a_live_unsaved_entity_and_an_unmarked_dead_one_are_refused() {
+    use ludion_engine::localization::LocaleState;
+    use ludion_engine::{Sense, StimulusRecord, UiValueStep};
+
+    let root = temp_project();
+    let boot = || {
+        let mut engine = Engine::builder()
+            .project_root(root.path())
+            .localization()
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+        engine
+    };
+    let refused = |engine: &Engine| engine.scene_text().expect_err("refused").code.to_string();
+    let record = |perceiver| StimulusRecord {
+        perceiver,
+        source: None,
+        sense: Sense::Sight,
+        kind: String::new(),
+        last_position: [0.0; 3],
+        last_direction: [0.0; 3],
+        first_sensed_tick: 0,
+        last_sensed_tick: 0,
+        sensed_now: false,
+        strength: 0.0,
+        zone: 0,
+    };
+    let step = |target| -> UiValueStep {
+        serde_json::from_value(json!({ "target": target, "steps": 1 })).unwrap()
+    };
+
+    // Marked and unmarked references to an entity that is alive but never saved.
+    let mut engine = boot();
+    let world = engine.world_mut();
+    let locale = world.spawn();
+    world.insert(locale, LocaleState::default()).unwrap();
+    let holder = world.spawn();
+    world.insert(holder, record(locale)).unwrap();
+    assert_eq!(refused(&engine), "L1018");
+    let world = engine.world_mut();
+    world.remove::<StimulusRecord>(holder).unwrap();
+    world.insert(holder, step(locale)).unwrap();
+    assert_eq!(refused(&engine), "L1018");
+
+    let mut engine = boot();
+    let a = spawn_named(&mut engine, "a");
+    let b = spawn_named(&mut engine, "b");
+    spawn_with(
+        &mut engine,
+        "joint",
+        "Joint",
+        json!({"a": a, "b": b, "kind": {"fixed": {}}}),
+    );
+    engine.world_mut().despawn(a).unwrap();
+    assert_eq!(refused(&engine), "L1018");
+
+    // An unmarked reference to a record that is left out.
+    let mut engine = boot();
+    let world = engine.world_mut();
+    let perceiver = world.spawn();
+    let held = world.spawn();
+    world.insert(held, record(perceiver)).unwrap();
+    let pointing = world.spawn();
+    world.insert(pointing, step(held)).unwrap();
+    world.despawn(perceiver).unwrap();
+    assert_eq!(refused(&engine), "L1018");
+}
+
+#[test]
+fn a_save_that_leaves_out_dead_references_changes_nothing_in_the_world() {
+    use ludion_engine::{CoverHolder, Sense, StimulusRecord};
+    use ludion_physics::{CharacterMotorState, IgnoreCollisions};
+
+    let mut engine = every_feature().build().expect("boots");
+    engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+    let world = engine.world_mut();
+    let gone = world.spawn();
+    let holder = world.spawn();
+    let record = world.spawn();
+    let skin_part = world.spawn();
+    world
+        .insert(
+            record,
+            StimulusRecord {
+                perceiver: gone,
+                source: None,
+                sense: Sense::Sight,
+                kind: String::new(),
+                last_position: [0.0; 3],
+                last_direction: [0.0; 3],
+                first_sensed_tick: 0,
+                last_sensed_tick: 0,
+                sensed_now: false,
+                strength: 0.0,
+                zone: 0,
+            },
+        )
+        .unwrap();
+    let cover = CoverHolder {
+        sources: vec![gone],
+        ..CoverHolder::default()
+    };
+    world.insert(holder, cover).unwrap();
+    world
+        .insert(holder, IgnoreCollisions { with: vec![gone] })
+        .unwrap();
+    let motor = CharacterMotorState {
+        ground: Some(gone),
+        ..CharacterMotorState::default()
+    };
+    world.insert(holder, motor).unwrap();
+    let bone = serde_json::from_value(json!({ "skin": gone, "bone": "root" })).unwrap();
+    world
+        .insert::<ludion_engine::SkinBone>(skin_part, bone)
+        .unwrap();
+    world.despawn(gone).unwrap();
+
+    let hash = engine.world_hash().unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    assert_eq!(engine.world_hash().unwrap(), hash);
+    assert!(
+        !text.contains("StimulusRecord") && !text.contains("SkinBone"),
+        "{text}"
+    );
+    every_feature()
+        .build()
+        .expect("boots")
+        .load_inline_scene(&text)
+        .expect("the save loads");
+}

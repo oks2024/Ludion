@@ -495,3 +495,38 @@ fn a_never_evaluated_staggered_perceiver_is_not_starved_by_the_budget() {
         "L4221 measures a perceiver that was deferred before its first evaluation"
     );
 }
+
+/// The save text of `engine` if it can be written and loaded by a fresh engine.
+fn save_reloads(engine: &Engine) -> Result<(), String> {
+    let text = engine.scene_text().map_err(|d| format!("save: {d:?}"))?;
+    builder(None)
+        .system("perception_update", perception_update)
+        .build()
+        .expect("boots")
+        .load_inline_scene(&text)
+        .map_err(|d| format!("load: {d:?}"))?;
+    Ok(())
+}
+
+#[test]
+fn a_staggered_guard_whose_target_died_saves_and_loads_on_every_tick() {
+    let mut engine = engine(
+        None,
+        &scene(&[guard("guard", 0.0, 4, ""), mark("mark", [0.0, 0.0, -10.0])]),
+    );
+    run(&mut engine, 6);
+    assert!(
+        count::<SightSampleRecord>(&mut engine) > 0,
+        "a sample exists"
+    );
+    let target = find(&mut engine, "mark");
+    engine.world_mut().despawn(target).unwrap();
+    let mut failures = Vec::new();
+    for tick in 1..=4 {
+        run(&mut engine, 1);
+        if let Err(error) = save_reloads(&engine) {
+            failures.push(format!("tick {tick}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

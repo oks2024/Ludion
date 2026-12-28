@@ -124,7 +124,7 @@ A perceiver with `memory` keeps one `StimulusRecord` **entity** per `(perceiver,
 
 - **Forgetting.** A record goes when `now - last_sensed_tick >= ticks(forget_s)` (`forget_sight_s` for sight, `forget_hearing_s` for hearing and custom; at least 1 tick). Ticks are gameplay time, so a held `GameClock` never forgets: the deadline moves by the hold's length.
 - **Eviction.** Above `max_records` (1 to 64), the least recently sensed goes, ties by `(sense, source)`, anonymous first.
-- Anonymous stimuli merge per `(perceiver, sense)`. Records are despawned with their perceiver, in the next update.
+- Anonymous stimuli merge per `(perceiver, sense)`. Records are despawned with their perceiver, in the next update; a save taken before that leaves them out, as it does a sight sample of a removed entity.
 - Records are hashed and snapshotted like any entity, so a restore rejoins the uninterrupted run.
 - `L1573` bad `memory` (or a non-finite record); `L1574` (warning, once per cause) `report_stimulus` dropped a stimulus: dead perceiver, no `memory`, or a non-finite `at` or `strength`.
 

@@ -330,9 +330,13 @@ fn main() -> ExitCode {
             break;
         }
     }
-    if let Some(error) = engine.last_transition_error() {
-        eprintln!("a switch was rejected: {error}");
-        return ExitCode::FAILURE;
+    if let Some(report) = engine.last_transition_error() {
+        // Only these reject a switch; anything else is a warning about a switch that happened.
+        if matches!(report.code.as_str(), "L3018" | "L3019" | "L3029") {
+            eprintln!("a switch was rejected: {report}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("{report}");
     }
     if !in_district_a(&engine) {
         eprintln!("the player never made it back to district A");

@@ -8,9 +8,10 @@ use ludion_camera::CameraRig;
 use ludion_components::{Animation, AnimationLayers, BlendClock, ClipAnchor};
 use ludion_core::ids::EntityId;
 use ludion_core::time::{FrameIndex, GameClock, GameTime, Q16_PER_TICK};
-use ludion_ecs::{SystemCtx, World};
+use ludion_ecs::{Registry, SystemCtx, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{SequenceBinding, SequencePlayer, find_doc};
 use crate::components::PlaybackClock;
@@ -192,6 +193,16 @@ pub(crate) fn bind(world: &mut World, player: EntityId, roles: &[EntityId], ctx:
     }
 }
 
+/// The whole frames `bound`'s own instant at `frame` is ahead of the world's `game_instant`.
+pub(crate) fn release_lead(
+    bound: &SequenceBound,
+    frame: FrameIndex,
+    game_instant: GameTime,
+) -> u64 {
+    let lead_q = bound_q16(bound, frame).saturating_sub(game_instant.as_q16());
+    (lead_q + Q16_PER_TICK / 2) / Q16_PER_TICK
+}
+
 /// Handles every [`SequenceBound`] whose player is no longer a live `holds_gameplay` player: it
 /// re-points to another live holding player that binds the entity, else it is released and the
 /// entity's gameplay stamps shift back by the lead, so nothing jumps.
@@ -238,8 +249,7 @@ pub(crate) fn release_orphans(world: &mut World, ctx: &SystemCtx) {
             }
             continue;
         }
-        let lead_q = bound_q16(&bound, ctx.frame).saturating_sub(ctx.game_instant.as_q16());
-        let lead = (lead_q + Q16_PER_TICK / 2) / Q16_PER_TICK;
+        let lead = release_lead(&bound, ctx.frame, ctx.game_instant);
         shift_stamps(world, id, lead);
         let _ = world.remove::<SequenceBound>(id);
     }
@@ -290,10 +300,37 @@ pub(crate) fn shift_stamps(world: &mut World, id: EntityId, lead: u64) {
     }
 }
 
+/// [`shift_stamps`] on a captured bag, leaving the running world as it is. Only a value the shift
+/// changes is replaced, and one that does not go through the scratch world is kept: a late clip is
+/// better than a refused switch.
+pub(crate) fn shift_bag(registry: &Registry, bag: &mut [(String, Value)], lead: u64) {
+    let mut scratch = World::new();
+    let id = scratch.spawn();
+    let mut held = Vec::new();
+    for (name, value) in bag {
+        if registry
+            .deserialize_insert(name, value, &mut scratch, id)
+            .is_ok()
+            && let Ok(Some(before)) = registry.serialize(name, &scratch, id)
+        {
+            held.push((name.as_str(), value, before));
+        }
+    }
+    shift_stamps(&mut scratch, id, lead);
+    for (name, value, before) in held {
+        if let Ok(Some(after)) = registry.serialize(name, &scratch, id)
+            && after != before
+        {
+            *value = after;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ludion_core::time::TickRate;
     use ludion_ecs::Parent;
+    use serde_json::json;
 
     use super::*;
 
@@ -400,6 +437,37 @@ mod tests {
         }
         shift_stamps(&mut world, e, 100);
         assert_eq!(world.get::<Animation>(e).unwrap().unwrap().started, f(0));
+    }
+
+    #[test]
+    fn a_shifted_bag_moves_every_stamped_component_and_keeps_the_rest() {
+        let blend = json!({ "from": {}, "started": 20, "seconds": 1.0, "curve": "linear" });
+        let captured: Vec<(String, Value)> = [
+            ("Animation", json!({ "clip": "idle", "started": 20 })),
+            (
+                "AnimationLayers",
+                json!({ "layers": [{ "name": "a", "started": 20, "changed": 20 }] }),
+            ),
+            ("BlendClock", json!({ "started": 20, "reset": 20 })),
+            ("CameraRig", json!({ "state": { "blend": blend } })),
+            ("Transform", json!({})),
+            ("NoSuchComponent", json!({ "started": 20 })),
+        ]
+        .map(|(name, value)| (name.to_owned(), value))
+        .into();
+        let mut bag = captured.clone();
+        shift_bag(&crate::builtin_registry(), &mut bag, 5);
+        let moved: Vec<&str> = bag
+            .iter()
+            .zip(&captured)
+            .filter(|(after, before)| after != before)
+            .map(|((name, _), _)| name.as_str())
+            .collect();
+        assert_eq!(
+            moved,
+            ["Animation", "AnimationLayers", "BlendClock", "CameraRig"]
+        );
+        assert_eq!(bag[3].1["state"]["blend"]["started"], 15);
     }
 
     #[test]

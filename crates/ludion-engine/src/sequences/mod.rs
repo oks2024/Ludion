@@ -24,6 +24,13 @@ pub(crate) mod wire;
 /// The system's name in the schedule and in `engine.describe`.
 pub(crate) const SYSTEM_NAME: &str = "sequence_update";
 
+/// Registers the sequence components.
+pub(crate) fn register(registry: &mut Registry) -> Result<(), Diagnostic> {
+    registry.register::<SequencePlayer>("SequencePlayer")?;
+    registry.register::<SequenceBinding>("SequenceBinding")?;
+    registry.register::<SequenceBound>("SequenceBound")
+}
+
 /// Adds `sequence_update` to `schedule`. Called right after `path_follow`, before any game system.
 pub(crate) fn install(schedule: &mut ludion_ecs::Schedule) {
     schedule.add_system(SYSTEM_NAME, update::sequence_update);
@@ -52,7 +59,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::time::FrameIndex;
-use ludion_ecs::World;
+use ludion_ecs::{Registry, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

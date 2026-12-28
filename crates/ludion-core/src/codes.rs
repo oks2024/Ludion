@@ -1653,6 +1653,11 @@ pub mod code {
     /// `L1234` — a live prefab instance cannot be saved as an instance entry.
     pub const PREFAB_INSTANCE_SAVE: DiagnosticCode = DiagnosticCode::new("L1234");
 
+    /// `L1249` — a `scene.save` wrote parts whose skin was removed without their `SkinBone`, and
+    /// the parts of a prefab instance as plain entities. The file loads. A warning. Raised by
+    /// `ludion-engine`.
+    pub const PREFAB_SAVED_UNPACKED: DiagnosticCode = DiagnosticCode::new("L1249");
+
     /// `L1235` — the entity is not part of a prefab instance.
     pub const PREFAB_NOT_INSTANCE: DiagnosticCode = DiagnosticCode::new("L1235");
 
@@ -4606,6 +4611,11 @@ dangling rather than silently rewriting or deleting other entities. A dangling r
 expressed as a valid scene — the scene format identifies an entity by its document position, and a
 destroyed target has no position — so rather than write a scene that would reload with a corrupt
 reference, the save fails here and names the referencing entity, the field, and its missing target.
+
+References that the engine itself wrote do not refuse the save. A stimulus record, a sight sample
+and a sequence's binding or hold are left out; a dead entry of a cover hold or an ignore list is
+dropped; a motor's dead ground is cleared; a paired action's dead `reference` is saved as another
+member of the group; a part whose skin was removed is saved without `SkinBone` (L1249).
 
 Fix: repair the reference before saving — `component.set` the referencing component to point at a
 live entity, or `component.remove` it entirely. The same code refuses a world whose `Parent` links
@@ -9356,6 +9366,21 @@ Fix: use part paths exactly as the prefab names them (nested parts as `<instance
 least one part.",
     },
     CodeEntry {
+        code: code::PREFAB_SAVED_UNPACKED,
+        severity: Severity::Warning,
+        title: "parts of a removed skin were saved without `SkinBone`",
+        explanation: "\
+A `scene.save` succeeded, but the skinned mesh that some `SkinBone` parts follow was removed from the
+world. A file cannot name a removed entity, so those parts were written as plain entities without
+`SkinBone`. When they belonged to a prefab instance, the whole instance was written as plain
+entities: the file no longer links them to the prefab, so later edits of the prefab do not reach
+them.
+
+The saved file loads, and the running world is unchanged, so saving it again warns again.
+
+Fix: to save without this warning, remove the parts together with the skin.",
+    },
+    CodeEntry {
         code: code::PREFAB_INSTANCE_SAVE,
         severity: Severity::Error,
         title: "a live prefab instance cannot be saved as an instance entry",
@@ -13666,6 +13691,8 @@ The same warning covers a carried entity's other entity references (a marked `En
 component). A reference to a carried entity follows it to its respawned id. A reference to an entity
 that stayed behind arrives null when the field is optional, and the component is left behind when the
 field is required. The message names each owner, component/field and target.
+A motor's ground, a sequence's binding or hold, a sight sample and a stimulus record's perceiver are
+left behind without this warning.
 
 Fix: carry the referenced entity too.",
     },
@@ -13808,6 +13835,8 @@ first entity of that name in the scene it returns to. Anything else cannot be fo
 anonymous entity that is not itself residue, an entity that was carried out of the scene, or one that
 was already despawned. An optional reference arrives empty; a component whose required reference is
 unresolved is left behind, the way a carried component's is (L3043).
+
+The references that L3043 leaves behind without a warning give none here either.
 
 Fix: mark the referenced entity `Residue` too, or give it a unique `name:`, so the reference has an
 identity to follow.",
@@ -16934,6 +16963,7 @@ mod tests {
         code::PREFAB_INSTANCE_CYCLE,
         code::PREFAB_INSTANCE_PART,
         code::PREFAB_INSTANCE_SAVE,
+        code::PREFAB_SAVED_UNPACKED,
         code::PREFAB_NOT_INSTANCE,
         code::PREFAB_CREATE,
         code::PREFAB_APPLY,
@@ -17597,6 +17627,7 @@ mod tests {
             code::HIERARCHY_PARENT_INVALID,
             code::HIERARCHY_TOO_DEEP,
             code::HIERARCHY_KINEMATIC_SHEAR,
+            code::PREFAB_SAVED_UNPACKED,
             code::PATTERN_AUTHORING_LINT,
             code::GENERATION_IDENTICAL_CANDIDATES,
             code::COOK_MAP_LEAVES_ROOT,

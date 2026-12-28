@@ -2081,3 +2081,195 @@ fn a_restored_session_stamps_new_captures_from_its_inline_scene() {
         "the restored session still knows the scene authored `door`"
     );
 }
+
+/// District A with a floor nothing names and a marked motor resting on it.
+const DISTRICT_A_MOTOR: &str = "\
+format: 1
+name: district-a
+seed: 1
+physics:
+  space: free
+entities:
+  - name: player
+    components:
+      Player:
+        hp: 100
+  - components:
+      Transform:
+        translation:
+          - 0.0
+          - -0.5
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 20.0
+              - 0.5
+              - 20.0
+        body: static
+  - name: walker
+    components:
+      Residue: {}
+      Transform:
+        translation:
+          - 2.0
+          - 0.455
+          - 0.0
+      CharacterMotor:
+        radius: 0.28
+        height: 0.9
+  - name: gate-from-b
+    components:
+      Transform:
+        translation:
+          - 5.0
+          - 0.0
+          - 0.0
+";
+
+fn settle_walker(world: &mut World, _ctx: &SystemCtx) {
+    if let Some(walker) = named_entity(world, "walker") {
+        let _ = ludion_engine::move_character(world, walker, [0.0, -0.05, 0.0]);
+    }
+}
+
+/// Out once the walker has landed, and home again.
+fn travel_once_landed(world: &mut World, ctx: &SystemCtx) {
+    let (path, anchor) = match ctx.frame.as_u64() {
+        30 => ("b.yaml", "gate-from-a"),
+        33 => ("a.yaml", "gate-from-b"),
+        _ => return,
+    };
+    let carried: Vec<EntityId> = player_id(world).into_iter().collect();
+    if let Some(switch) = world.resource_mut::<SceneSwitch>() {
+        switch.request(path.to_string(), anchor.to_string(), carried);
+    }
+}
+
+#[test]
+fn a_resting_motor_kept_by_a_district_says_nothing_about_its_ground() {
+    let dir = fresh_dir("motor-ground", DISTRICT_A_MOTOR);
+    let mut engine = base_game(&dir)
+        .system("travel", travel_once_landed)
+        .system("settle_walker", settle_walker)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(DISTRICT_A_MOTOR).unwrap();
+    for _ in 0..30 {
+        engine.advance_live();
+    }
+    let grounded = |engine: &Engine| {
+        let walker = named_entity(engine.world(), "walker").expect("the walker");
+        engine
+            .world()
+            .get::<ludion_physics::CharacterMotorState>(walker)
+            .unwrap()
+            .is_some_and(|state| state.ground.is_some())
+    };
+    assert!(grounded(&engine), "the walker rests on the floor");
+    for _ in 0..6 {
+        engine.advance_live();
+        assert_eq!(engine.last_transition_error(), None);
+    }
+}
+
+/// On frame 2, after three held ticks, `walker` is bound to a beat that bound it at frame 0, and the
+/// player leaves; it comes home on frame 6.
+fn hold_bind_and_leave(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    if frame <= 2 {
+        world
+            .resource_mut::<ludion_core::time::GameClock>()
+            .expect("every world has a clock")
+            .hold();
+    }
+    if frame == 2 {
+        let walker = named_entity(world, "walker").expect("the walker");
+        let other = world.spawn();
+        let animation = serde_json::json!({ "clip": "idle", "started": 80 });
+        let animation: ludion_engine::Animation = serde_json::from_value(animation).unwrap();
+        world.insert(walker, animation).unwrap();
+        let bound = serde_json::json!({ "player": other, "bound_sim": 0, "bound_game": 0 });
+        let bound: ludion_engine::sequences::SequenceBound = serde_json::from_value(bound).unwrap();
+        world.insert(walker, bound).unwrap();
+    }
+    let (path, anchor) = match frame {
+        2 => ("b.yaml", "gate-from-a"),
+        6 => ("a.yaml", "gate-from-b"),
+        _ => return,
+    };
+    let carried: Vec<EntityId> = player_id(world).into_iter().collect();
+    if let Some(switch) = world.resource_mut::<SceneSwitch>() {
+        switch.request(path.to_string(), anchor.to_string(), carried);
+    }
+}
+
+/// The clip stamp of a marked actor that stayed behind while bound, on the player's return.
+fn stamp_on_return(tag: &str, carry_clock: bool) -> Value {
+    let dir = fresh_dir(tag, DISTRICT_A_MOTOR);
+    let mut builder = base_game(&dir)
+        .sequences()
+        .system("hold_bind_and_leave", hold_bind_and_leave);
+    if carry_clock {
+        builder = builder.carry_resource::<ludion_core::time::GameClock>();
+    }
+    let mut engine = builder.build().expect("boots");
+    engine.load_inline_scene(DISTRICT_A_MOTOR).unwrap();
+    for _ in 0..10 {
+        engine.advance_live();
+        assert_eq!(engine.last_transition_error(), None);
+    }
+    let walker = named_entity(engine.world(), "walker").expect("the walker returns");
+    let animation = engine
+        .registry()
+        .serialize("Animation", engine.world(), walker)
+        .unwrap()
+        .expect("its clip");
+    animation["started"].clone()
+}
+
+#[test]
+fn a_marked_actor_left_bound_keeps_its_clip_running_on_a_carried_clock() {
+    assert_eq!(stamp_on_return("bound-carried", true), 77);
+}
+
+#[test]
+fn a_marked_actor_left_bound_keeps_its_stamps_on_a_fresh_clock() {
+    assert_eq!(stamp_on_return("bound-fresh", false), 80);
+}
+
+/// Writes a value it cannot read back.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
+struct OneWay {
+    #[serde(skip_serializing)]
+    #[allow(dead_code)]
+    secret: u32,
+}
+
+#[test]
+fn a_bound_actor_with_an_unreadable_component_does_not_refuse_the_switch() {
+    let dir = fresh_dir("bound-one-way", DISTRICT_A_MOTOR);
+    let mut engine = base_game(&dir)
+        .components(|reg| reg.register::<OneWay>("OneWay"))
+        .sequences()
+        .carry_resource::<ludion_core::time::GameClock>()
+        .system("mark", |world: &mut World, ctx: &SystemCtx| {
+            if ctx.frame.as_u64() == 2 {
+                let walker = named_entity(world, "walker").expect("the walker");
+                world.insert(walker, OneWay { secret: 1 }).unwrap();
+            }
+        })
+        .system("hold_bind_and_leave", hold_bind_and_leave)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(DISTRICT_A_MOTOR).unwrap();
+    for _ in 0..4 {
+        engine.advance_live();
+        assert_eq!(engine.last_transition_error(), None);
+    }
+    assert!(
+        named_entity(engine.world(), "walker").is_none(),
+        "district b"
+    );
+}

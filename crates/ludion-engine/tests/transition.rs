@@ -1158,3 +1158,274 @@ fn a_carried_required_reference_to_an_entity_left_behind_drops_its_component() {
     assert_eq!(warning.code.as_str(), "L3043", "{warning}");
     assert!(warning.to_string().contains("`Holds`"), "{warning}");
 }
+
+/// A player walking on a floor, which stays behind when the gate is taken.
+const MOTOR_START: &str = "\
+format: 1
+seed: 1
+physics:
+  space: free
+entities:
+  - name: floor
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - -0.5
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 20.0
+              - 0.5
+              - 20.0
+        body: static
+  - name: player
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.6
+          - 0.0
+      CharacterMotor:
+        radius: 0.28
+        height: 0.9
+      Player:
+        hp: 100
+        coins: 5
+";
+
+/// Walks the player down onto the floor, then takes the gate.
+fn walk_through_the_gate(world: &mut World, ctx: &SystemCtx) {
+    let Some(player) = world
+        .entities()
+        .find(|&id| matches!(world.get::<Player>(id), Ok(Some(_))))
+    else {
+        return;
+    };
+    let _ = ludion_engine::move_character(world, player, [0.0, -0.05, 0.0]);
+    if ctx.frame.as_u64() != 30 {
+        return;
+    }
+    let grounded = world
+        .get::<ludion_physics::CharacterMotorState>(player)
+        .ok()
+        .flatten()
+        .is_some_and(|state| state.ground.is_some());
+    assert!(grounded, "the player stands on the floor at the gate");
+    if let Some(switch) = world.resource_mut::<SceneSwitch>() {
+        switch.request(
+            "next.yaml".to_string(),
+            "gate-from-start".to_string(),
+            vec![player],
+        );
+    }
+}
+
+#[test]
+fn a_grounded_motor_walks_through_a_gate_without_a_warning() {
+    let dir = fresh_dir("motor-gate");
+    let mut engine = base_game(&dir)
+        .system("walk_through_the_gate", walk_through_the_gate)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(MOTOR_START).unwrap();
+    for _ in 0..40 {
+        engine.advance_live();
+    }
+    assert!(
+        engine
+            .world()
+            .entities()
+            .any(|id| matches!(engine.world().get::<ludion_engine::Name>(id), Ok(Some(n)) if n.0 == "gate-from-start")),
+        "the switch happened"
+    );
+    assert_eq!(engine.last_transition_error(), None);
+}
+
+/// On frame 2, `prepare` gives the player what `others` hold, and the player alone is carried.
+fn switch_after(world: &mut World, ctx: &SystemCtx, prepare: fn(&mut World, EntityId, EntityId)) {
+    if ctx.frame.as_u64() != 2 {
+        return;
+    }
+    let Some(player) = world
+        .entities()
+        .find(|&id| matches!(world.get::<Player>(id), Ok(Some(_))))
+    else {
+        return;
+    };
+    let other = world.spawn();
+    prepare(world, player, other);
+    if let Some(switch) = world.resource_mut::<SceneSwitch>() {
+        switch.request(
+            "next.yaml".to_string(),
+            "gate-from-start".to_string(),
+            vec![player],
+        );
+    }
+}
+
+fn paired(reference: EntityId) -> ludion_components::paired_action::PairedAction {
+    ludion_components::paired_action::PairedAction {
+        document: "choke.paired.yaml".to_owned(),
+        action: "choke".to_owned(),
+        role: "target".to_owned(),
+        reference,
+        started: ludion_core::time::FrameIndex::new(0),
+        fired: 0,
+    }
+}
+
+/// Switches with `prepare` run first; the engine, the carried player, and the warning.
+fn switched(
+    tag: &str,
+    prepare: fn(&mut World, EntityId, EntityId),
+) -> (Engine, EntityId, Option<String>) {
+    let dir = fresh_dir(tag);
+    let mut engine = base_game(&dir)
+        .sequences()
+        .system("switch_after", move |world: &mut World, ctx: &SystemCtx| {
+            switch_after(world, ctx, prepare);
+        })
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(START).unwrap();
+    for _ in 0..4 {
+        engine.advance_live();
+    }
+    let player = player_of(&engine);
+    let warning = engine.last_transition_error().map(|d| {
+        assert_eq!(d.code.as_str(), "L3043", "{}", d.message);
+        d.message.clone()
+    });
+    (engine, player, warning)
+}
+
+#[test]
+fn a_paired_role_carried_without_its_partners_leaves_its_action_behind() {
+    let (engine, player, warning) = switched("paired-role", |world, player, other| {
+        world.insert(player, paired(other)).unwrap();
+        let ignore = ludion_physics::IgnoreCollisions { with: vec![other] };
+        world.insert(player, ignore).unwrap();
+    });
+    assert_eq!(serialized(&engine, player, "PairedAction"), None);
+    assert_eq!(serialized(&engine, player, "IgnoreCollisions"), None);
+    let warning = warning.expect("a partner left behind is warned");
+    assert!(warning.contains("PairedAction") && warning.contains("IgnoreCollisions"));
+}
+
+#[test]
+fn a_paired_reference_role_carried_alone_keeps_its_action() {
+    let (engine, player, warning) = switched("paired-reference", |world, player, other| {
+        world.insert(player, paired(player)).unwrap();
+        let ignore = ludion_physics::IgnoreCollisions { with: vec![other] };
+        world.insert(player, ignore).unwrap();
+    });
+    assert!(serialized(&engine, player, "PairedAction").is_some());
+    assert_eq!(serialized(&engine, player, "IgnoreCollisions"), None);
+    let warning = warning.expect("a partner left behind is warned");
+    assert!(warning.contains("IgnoreCollisions") && !warning.contains("PairedAction"));
+}
+
+#[test]
+fn an_actor_bound_by_a_beat_walks_through_a_gate_without_a_warning() {
+    let (engine, player, warning) = switched("bound-actor", |world, player, other| {
+        let bound = serde_json::json!({ "player": other, "bound_sim": 0, "bound_game": 0 });
+        let bound: ludion_engine::sequences::SequenceBound = serde_json::from_value(bound).unwrap();
+        world.insert(player, bound).unwrap();
+    });
+    assert_eq!(serialized(&engine, player, "SequenceBound"), None);
+    assert_eq!(warning, None);
+}
+
+#[test]
+fn a_cover_hold_and_a_skin_part_left_behind_still_warn() {
+    let (engine, player, warning) = switched("hold-and-skin", |world, player, other| {
+        let hold = ludion_engine::CoverHolder {
+            sources: vec![other],
+            ..ludion_engine::CoverHolder::default()
+        };
+        world.insert(player, hold).unwrap();
+        let bone = serde_json::json!({ "skin": other, "bone": "root" });
+        let bone: ludion_engine::SkinBone = serde_json::from_value(bone).unwrap();
+        world.insert(player, bone).unwrap();
+    });
+    assert_eq!(serialized(&engine, player, "CoverHolder"), None);
+    assert_eq!(serialized(&engine, player, "SkinBone"), None);
+    let warning = warning.expect("both are warned");
+    assert!(warning.contains("CoverHolder") && warning.contains("SkinBone"));
+}
+
+/// Holds gameplay time for three ticks, and on the third binds the player to a beat that bound it
+/// at frame 0 and then, if `switch`, carries it through the gate.
+fn hold_then_leave(world: &mut World, ctx: &SystemCtx, bind: bool, switch: bool) {
+    let frame = ctx.frame.as_u64();
+    if frame <= 2 {
+        world
+            .resource_mut::<ludion_core::time::GameClock>()
+            .expect("every world has a clock")
+            .hold();
+    }
+    if frame != 2 {
+        return;
+    }
+    let player = world
+        .entities()
+        .find(|&id| matches!(world.get::<Player>(id), Ok(Some(_))))
+        .expect("the player");
+    let animation = serde_json::json!({ "clip": "idle", "started": 80 });
+    let animation: ludion_engine::Animation = serde_json::from_value(animation).unwrap();
+    world.insert(player, animation).unwrap();
+    if bind {
+        let other = world.spawn();
+        let bound = serde_json::json!({ "player": other, "bound_sim": 0, "bound_game": 0 });
+        let bound: ludion_engine::sequences::SequenceBound = serde_json::from_value(bound).unwrap();
+        world.insert(player, bound).unwrap();
+    }
+    if switch && let Some(request) = world.resource_mut::<SceneSwitch>() {
+        request.request(
+            "next.yaml".to_string(),
+            "gate-from-start".to_string(),
+            vec![player],
+        );
+    }
+}
+
+/// The player's clip stamp after `hold_then_leave`.
+fn stamp_after(tag: &str, carry_clock: bool, bind: bool, switch: bool) -> u64 {
+    let dir = fresh_dir(tag);
+    let mut builder = base_game(&dir).sequences().system(
+        "hold_then_leave",
+        move |world: &mut World, ctx: &SystemCtx| hold_then_leave(world, ctx, bind, switch),
+    );
+    if carry_clock {
+        builder = builder.carry_resource::<ludion_core::time::GameClock>();
+    }
+    let mut engine = builder.build().expect("boots");
+    engine.load_inline_scene(START).unwrap();
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    let player = player_of(&engine);
+    assert_eq!(serialized(&engine, player, "SequenceBound"), None);
+    let animation = serialized(&engine, player, "Animation").expect("the clip travels");
+    animation["started"].as_u64().expect("a frame")
+}
+
+#[test]
+fn a_bound_actor_carried_with_the_game_clock_is_released_as_by_its_beat() {
+    let released = stamp_after("release-normal", true, true, false);
+    assert!(released < 80, "the hold gives the actor a lead: {released}");
+    assert_eq!(stamp_after("release-carried", true, true, true), released);
+}
+
+#[test]
+fn a_bound_actor_arriving_on_a_fresh_clock_keeps_its_stamps() {
+    assert_eq!(stamp_after("release-fresh", false, true, true), 80);
+}
+
+#[test]
+fn an_unbound_actor_keeps_its_stamps_through_a_switch() {
+    assert_eq!(stamp_after("release-unbound", true, false, true), 80);
+}

@@ -148,6 +148,8 @@ pub struct EngineBuilder {
     doc_validators: Vec<DocValidator>,
     doc_texts: std::collections::BTreeMap<String, String>,
     resource_carriers: Vec<ResourceCarrier>,
+    /// Whether one of them moves `GameClock`: a carrier does not say what it moves.
+    carries_game_clock: bool,
     projectile_config: Option<crate::ProjectileConfig>,
     nav_config: Option<crate::NavConfig>,
     cover_config: Option<crate::CoverConfig>,
@@ -207,6 +209,7 @@ impl EngineBuilder {
             doc_validators: Vec::new(),
             doc_texts: std::collections::BTreeMap::new(),
             resource_carriers: Vec::new(),
+            carries_game_clock: false,
             projectile_config: None,
             nav_config: None,
             cover_config: None,
@@ -1208,6 +1211,8 @@ impl EngineBuilder {
     /// ```
     #[must_use]
     pub fn carry_resource<T: Send + Sync + 'static>(mut self) -> Self {
+        self.carries_game_clock |=
+            std::any::TypeId::of::<T>() == std::any::TypeId::of::<ludion_core::time::GameClock>();
         self.resource_carriers.push(Box::new(|from, to| {
             if let Some(resource) = from.remove_resource::<T>() {
                 to.insert_resource(resource);
@@ -1452,18 +1457,11 @@ impl EngineBuilder {
     /// ```
     #[must_use]
     pub fn sequences(mut self) -> Self {
-        use crate::sequences::{
-            SEQUENCE_KIND, SequenceBinding, SequenceBound, SequenceDoc, SequencePlayer,
-            validate_sequence_docs,
-        };
+        use crate::sequences::{SEQUENCE_KIND, SequenceDoc, validate_sequence_docs};
         self.sequences = true;
-        self.components(|registry| {
-            registry.register::<SequencePlayer>("SequencePlayer")?;
-            registry.register::<SequenceBinding>("SequenceBinding")?;
-            registry.register::<SequenceBound>("SequenceBound")
-        })
-        .doc_kind_engine_owned::<SequenceDoc>(SEQUENCE_KIND)
-        .validate_docs(validate_sequence_docs)
+        self.components(crate::sequences::register)
+            .doc_kind_engine_owned::<SequenceDoc>(SEQUENCE_KIND)
+            .validate_docs(validate_sequence_docs)
     }
 
     /// Sets how the projectile pool is drawn: a table from shot `tag` to a look (billboard streak,
@@ -1718,6 +1716,7 @@ impl EngineBuilder {
         // Set before `install_docs`, which merges them over the content-root walk.
         engine.doc_texts = doc_texts;
         engine.resource_carriers = self.resource_carriers;
+        engine.carries_game_clock = self.carries_game_clock;
         engine.projectile_config = self.projectile_config;
         engine.nav_config = self.nav_config;
         engine.cover_config = self.cover_config;

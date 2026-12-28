@@ -177,6 +177,7 @@ mod rumble;
 mod run_recording;
 mod run_save;
 mod save_files;
+mod save_set;
 mod scene_check;
 mod scene_cover;
 mod scene_nav;

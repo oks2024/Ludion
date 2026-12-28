@@ -2,7 +2,7 @@
 // Size budget for `ludion-ecs`, the freeze-listed crate (engine-architecture.md §4): the ECS stays small
 // enough to hold in an agent's context, so it carries a metric and a limit rather than a rough number.
 //
-//   code lines  ≤ 3530   per `crates/ludion-ecs/src/*.rs`, the lines before the first column-0
+//   code lines  ≤ 3545   per `crates/ludion-ecs/src/*.rs`, the lines before the first column-0
 //                         `#[cfg(test)]` (every ECS file keeps its test module last), excluding blank
 //                         lines and lines whose trimmed text starts with `//`
 //
@@ -15,7 +15,9 @@
 // L1392; user-approved 2026-11-21), and to 3500 for structured checkpoint columns (an external game's
 // request 0012; user-approved 2026-11-22), and to 3510 for the retired-spelling hook
 // (Plan/character-assembly-merge.md decision 12; user-approved 2026-11-28), and to 3530 for
-// World::resource_scope, which puts a taken resource back after a panic (user-approved 2026-12-26).
+// World::resource_scope, which puts a taken resource back after a panic (user-approved 2026-12-26),
+// and to 3545 for Registry::allow_self_reference, so a component may name its own entity
+// and a paired action saves mid-run (user-approved 2026-12-28).
 // Never trade code quality or architecture to stay under the limit; ask the user to raise it.
 //
 // Usage:  node scripts/ecs-budget.mjs
@@ -27,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const LIMIT = 3530;
+export const LIMIT = 3545;
 
 // Non-blank, non-comment lines of `text` before its first `#[cfg(test)]` that opens a `mod`.
 export function countCodeLines(text) {

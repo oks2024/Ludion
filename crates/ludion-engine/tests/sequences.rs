@@ -1,6 +1,8 @@
 //! Sequences (`ludion docs sequences`): the `kind: sequence` timeline, `play`, skip and cancel. Every
 //! test builds a game from `doc_text` documents on an empty temp root and reads one event list per tick.
 
+use std::path::Path;
+
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
@@ -1557,4 +1559,155 @@ entities:
         let replayed = replay_hashes_with(again, &bytes, &dir).unwrap();
         assert_eq!(replayed, live);
     }
+}
+
+// --- a save after one of the beat's entities is removed ---------------------------------------
+
+fn beat_game() -> EngineBuilder {
+    Engine::builder()
+        .sequences()
+        .dialogue(DialogueConfig::default())
+        .system("dialogue_update", dialogue_update)
+        .query::<(&ludion_engine::dialogue::DialogueLine,)>()
+        .query::<(&ludion_engine::dialogue::DialogueControl,)>()
+        .project_root(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery"))
+}
+
+/// The gallery's beat played for 60 ticks, then `removed` despawned (`player` is the sequence
+/// player); the world is saved at once and again one tick later, and each text loaded.
+fn save_after_removing(removed: &str) {
+    let scene =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/sequence-beat.yaml");
+    let mut engine = beat_game().build().expect("boots");
+    engine
+        .load_inline_scene(&std::fs::read_to_string(scene).unwrap())
+        .unwrap();
+    let world = engine.world_mut();
+    let mut named = |wanted: &str| {
+        world
+            .query_ids::<(&ludion_engine::Name,)>()
+            .find(|(_, (name,))| name.0 == wanted)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("no entity named {wanted}"))
+    };
+    let actors = [
+        named("camera"),
+        named("hero"),
+        named("crate"),
+        named("drone"),
+    ];
+    let player = sequences::play(
+        world,
+        "sequences/demo.yaml",
+        &[
+            ("cam", actors[0]),
+            ("hero", actors[1]),
+            ("crate", actors[2]),
+            ("drone", actors[3]),
+        ],
+    )
+    .expect("the beat plays")
+    .0;
+    ticks(&mut engine, 60);
+    let gone = match removed {
+        "camera" => actors[0],
+        "hero" => actors[1],
+        "crate" => actors[2],
+        "drone" => actors[3],
+        _ => player,
+    };
+    engine.world_mut().despawn(gone).unwrap();
+    let mut failures = Vec::new();
+    for when in ["at once", "one tick later"] {
+        match engine.scene_text() {
+            Err(d) => failures.push(format!("{when}, save: {d:?}")),
+            Ok(text) => {
+                if let Err(d) = beat_game().build().unwrap().load_inline_scene(&text) {
+                    failures.push(format!("{when}, load: {d:?}"));
+                }
+            }
+        }
+        ticks(&mut engine, 1);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_beat_saves_and_loads_without_its_camera() {
+    save_after_removing("camera");
+}
+
+#[test]
+fn a_beat_saves_and_loads_without_its_hero() {
+    save_after_removing("hero");
+}
+
+#[test]
+fn a_beat_saves_and_loads_without_its_crate() {
+    save_after_removing("crate");
+}
+
+#[test]
+fn a_beat_saves_and_loads_without_its_drone() {
+    save_after_removing("drone");
+}
+
+#[test]
+fn a_beat_saves_and_loads_without_its_player() {
+    save_after_removing("player");
+}
+
+#[test]
+fn a_beat_reloaded_without_its_crate_still_moves_the_hero() {
+    let scene =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/sequence-beat.yaml");
+    let mut engine = beat_game().build().expect("boots");
+    engine
+        .load_inline_scene(&std::fs::read_to_string(scene).unwrap())
+        .unwrap();
+    let world = engine.world_mut();
+    let mut named = |wanted: &str| {
+        world
+            .query_ids::<(&ludion_engine::Name,)>()
+            .find(|(_, (name,))| name.0 == wanted)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("no entity named {wanted}"))
+    };
+    let actors = [
+        named("camera"),
+        named("hero"),
+        named("crate"),
+        named("drone"),
+    ];
+    sequences::play(
+        world,
+        "sequences/demo.yaml",
+        &[
+            ("cam", actors[0]),
+            ("hero", actors[1]),
+            ("crate", actors[2]),
+            ("drone", actors[3]),
+        ],
+    )
+    .expect("the beat plays");
+    ticks(&mut engine, 30);
+    engine.world_mut().despawn(actors[2]).unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    let mut loaded = beat_game().build().expect("boots");
+    loaded.load_inline_scene(&text).expect("the save loads");
+    let hero_clip = |engine: &Engine| {
+        let world = engine.world();
+        world
+            .entities()
+            .find(
+                |&id| matches!(world.get::<ludion_engine::Name>(id), Ok(Some(n)) if n.0 == "hero"),
+            )
+            .and_then(|id| world.get::<Animation>(id).unwrap())
+            .expect("the hero")
+            .clip
+            .clone()
+    };
+    assert_eq!(hero_clip(&loaded), "run");
+    ticks(&mut loaded, 120);
+    assert_eq!(hero_clip(&loaded), "idle");
 }
