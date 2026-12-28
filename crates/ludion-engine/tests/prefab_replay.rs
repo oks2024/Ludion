@@ -1341,3 +1341,189 @@ fn a_nested_file_that_failed_to_read_stays_unread_for_every_user() {
         "inner.prefab.yaml",
     ]);
 }
+
+const PLACED: &str = "\
+format: 1
+seed: 3
+entities:
+  - name: one
+    prefab: crate.prefab.yaml
+";
+
+fn run_command(engine: &mut Engine, command: Command) {
+    engine.execute(command).unwrap();
+}
+
+fn load_placed(engine: &mut Engine) {
+    run_command(
+        engine,
+        Command::SceneLoad(SceneLoadParams {
+            path: "placed.yaml".to_owned(),
+        }),
+    );
+}
+
+/// Records `session` over a paused engine, then replays the bytes and returns the replay's answer.
+fn record_paused(tag: &str, session: impl FnOnce(&mut Engine)) -> Result<(), String> {
+    let root = root(tag);
+    std::fs::write(root.join("placed.yaml"), PLACED).unwrap();
+    let sink = SharedSink::default();
+    let mut engine = game(&root).build().unwrap();
+    start(&mut engine);
+    run_command(&mut engine, Command::SimPause);
+    engine.set_recording(sink.clone()).unwrap();
+    session(&mut engine);
+    engine.stop_recording().map_err(|d| format!("{d:?}"))?;
+    let replayed =
+        replay_hashes_with(game(&root), &sink.bytes(), &*root).map_err(|d| format!("{d:?}"))?;
+    if let Some((_, last)) = replayed.last() {
+        let live = engine.world_hash().unwrap();
+        if *last != live {
+            return Err(format!("replay ends at {last:?}, live at {live:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn two_loads_while_paused_then_a_step_replay() {
+    record_paused("two-loads", |engine| {
+        load_placed(engine);
+        load_placed(engine);
+        run_command(
+            engine,
+            Command::SimStep(SimStepParams {
+                ticks: 1,
+                hash: false,
+            }),
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_load_then_a_stop_without_a_tick_replays() {
+    record_paused("load-stop", load_placed).unwrap();
+}
+
+#[test]
+fn a_restore_a_save_and_a_load_then_a_stop_replay() {
+    record_paused("restore-save-load", |engine| {
+        load_placed(engine);
+        run_command(
+            engine,
+            Command::SimStep(SimStepParams {
+                ticks: 1,
+                hash: false,
+            }),
+        );
+        let snapshot = match engine.execute(Command::EngineSnapshot).unwrap().body {
+            ResponseBody::Snapshot { snapshot } => snapshot,
+            other => panic!("expected a snapshot, got {other:?}"),
+        };
+        run_command(
+            engine,
+            Command::EngineRestore(EngineRestoreParams { snapshot }),
+        );
+        run_command(
+            engine,
+            Command::SceneSave(ludion_protocol::command::SceneSaveParams {
+                path: "saved.yaml".to_owned(),
+                force: false,
+            }),
+        );
+        run_command(
+            engine,
+            Command::SceneLoad(SceneLoadParams {
+                path: "saved.yaml".to_owned(),
+            }),
+        );
+    })
+    .unwrap();
+}
+
+/// A free run whose last tick switched into the instance district: no tick follows to hand over
+/// the texts the switch read before `then` runs and the recording stops.
+fn record_up_to_a_switch(root: &Path, then: impl FnOnce(&mut Engine)) -> (Trace, Vec<u8>) {
+    let sink = SharedSink::default();
+    let mut engine = Engine::builder()
+        .system("switch_at_two", switch_at_two)
+        .project_root(root)
+        .build()
+        .unwrap();
+    let mut trace = start(&mut engine);
+    engine.set_recording(sink.clone()).unwrap();
+    run_command(&mut engine, Command::SimResume);
+    restamp(&mut engine, &mut trace);
+    while engine.frame().as_u64() < 3 {
+        assert!(engine.advance_live());
+        trace.push((engine.frame(), engine.world_hash().unwrap()));
+    }
+    then(&mut engine);
+    restamp(&mut engine, &mut trace);
+    engine.stop_recording().unwrap();
+    (trace, sink.bytes())
+}
+
+#[test]
+fn a_stop_in_the_tick_of_a_switch_replays() {
+    let root = nested_root("switch-stop");
+    let (trace, bytes) = record_up_to_a_switch(&root, |_| {});
+
+    for path in ["outer.prefab.yaml", "inner.prefab.yaml", "next.yaml"] {
+        std::fs::remove_file(root.join(path)).unwrap();
+    }
+    let game = Engine::builder()
+        .system("switch_at_two", switch_at_two)
+        .project_root(&*root);
+    assert_eq!(replay_hashes_with(game, &bytes, &root).unwrap(), trace);
+}
+
+/// The load replaces the switched world, so the hashes agree without the texts too: the stream
+/// shows where they are filed.
+#[test]
+fn a_load_right_after_a_switch_files_its_reads_ahead_of_the_load() {
+    let root = nested_root("switch-load");
+    std::fs::write(root.join("plain.yaml"), SCENE).unwrap();
+    let (trace, bytes) = record_up_to_a_switch(&root, |engine| {
+        run_command(
+            engine,
+            Command::SceneLoad(SceneLoadParams {
+                path: "plain.yaml".to_owned(),
+            }),
+        );
+    });
+
+    let records = stream(&bytes);
+    assert!(
+        matches!(records.as_slice(), [None, Some(_), Some(_), None]),
+        "the switch, its two reads, then the load: {records:?}"
+    );
+    let game = Engine::builder()
+        .system("switch_at_two", switch_at_two)
+        .project_root(&*root);
+    assert_eq!(replay_hashes_with(game, &bytes, &root).unwrap(), trace);
+}
+
+#[test]
+fn a_text_alone_writes_no_closing_keyframe() {
+    let root = root("text-alone");
+    let sink = SharedSink::default();
+    let mut engine = game(&root).build().unwrap();
+    start(&mut engine);
+    engine.set_recording(sink.clone()).unwrap();
+    spawn_prefab(engine.world_mut(), PATH, None, None, false).unwrap();
+    engine.stop_recording().unwrap();
+
+    let records = ReplayReader::new(&sink.bytes()).unwrap().records().unwrap();
+    assert!(
+        matches!(
+            records.as_slice(),
+            [
+                ReplayRecord::Keyframe { .. },
+                ReplayRecord::PrefabText { .. }
+            ]
+        ),
+        "{records:?}"
+    );
+}

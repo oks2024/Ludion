@@ -3026,9 +3026,6 @@ impl Engine {
         {
             physics.skip_frames(elapsed);
         }
-        // The replaced library's unrecorded reads must reach the recording: its successor holds
-        // those texts and never logs them again.
-        self.drain_prefab_texts();
         let prefab_library =
             self.restored_prefab_library(restored.scene_physics.clone(), restored.driver.frame());
         self.restore_end(RestorePhase::Docs);

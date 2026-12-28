@@ -364,3 +364,26 @@ fn a_command_panic_stops_the_recording_and_keeps_the_ticks_before_it() {
         "the ticks that ran before the command are present: {records:?}"
     );
 }
+
+#[test]
+fn a_command_panic_records_the_prefab_texts_not_yet_handed_over() {
+    let root = ludion_testkit::ScratchDir::new("command-panic-prefab");
+    let text =
+        "format: 1\nkind: prefab\nname: crate\nentities:\n  - name: lid\n    components: {}\n";
+    std::fs::write(root.join("crate.prefab.yaml"), text).unwrap();
+    let sink = SharedSink::default();
+    let mut engine = EngineBuilder::new().project_root(&*root).build().unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+    engine.set_recording(sink.clone()).unwrap();
+    crate::spawn_prefab(engine.world_mut(), "crate.prefab.yaml", None, None, false).unwrap();
+
+    engine.command_panicked("component.set", "the fuse blew");
+
+    let records = ReplayReader::new(&sink.bytes()).unwrap().records().unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, ReplayRecord::PrefabText { .. })),
+        "{records:?}"
+    );
+}

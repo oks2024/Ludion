@@ -8615,6 +8615,9 @@ impl Engine {
             applied_doc,
             panicked_at,
         );
+        // After the record: the texts a load read belong to the epoch its record starts. A failed
+        // command can have read prefabs too.
+        self.drain_prefab_texts();
         applied.result
     }
 
@@ -8722,6 +8725,8 @@ impl Engine {
             // The flush is best effort: the recording is stopping anyway.
             let _ = crate::recording::flush_pending_ticks(&mut recorder, self.frame());
             self.recorder = Some(recorder);
+            // A switch in the flushed ticks needs the texts its load read.
+            self.drain_prefab_texts();
             self.stop_recording_on_failure(&diagnostic);
         }
         diagnostic
@@ -10563,17 +10568,26 @@ impl Engine {
 
     /// The body of [`stop_recording`](Engine::stop_recording): closes the recorder and its sink.
     fn close_recorder(&mut self) -> Result<(), Diagnostic> {
+        let mut keyframe_due = false;
+        if let Some(mut recorder) = self.recorder.take() {
+            // Flush any free-run ticks batched since the last delta/keyframe so the trailing stretch
+            // of a live session is present in the file (the current frame is the batch end).
+            crate::recording::flush_pending_ticks(&mut recorder, self.frame())
+                .map_err(io_to_diagnostic)?;
+            // Read before the texts: they alone change no state for a keyframe to hold.
+            keyframe_due = recorder.writer.records_written() != recorder.records_at_mark;
+            self.recorder = Some(recorder);
+            // After the flush, which needs the current frame as the batch end: a text drained first
+            // would flush the batch to the earlier frame the library was stamped with.
+            self.drain_prefab_texts();
+        }
         if self.recorder.is_none()
             && let Some(failure) = self.recording_failure.take()
         {
             return Err(failure);
         }
         if let Some(mut recorder) = self.recorder.take() {
-            // Flush any free-run ticks batched since the last delta/keyframe so the trailing stretch
-            // of a live session is present in the file (the current frame is the batch end).
-            crate::recording::flush_pending_ticks(&mut recorder, self.frame())
-                .map_err(io_to_diagnostic)?;
-            if recorder.writer.records_written() != recorder.records_at_mark {
+            if keyframe_due {
                 let skipped = self.keyframe_or_skip(&mut recorder, self.frame())?;
                 self.report_keyframe_skip(skipped);
             }
@@ -11591,6 +11605,10 @@ impl Engine {
     /// This is the one place a rebuild's reset-or-carry decisions live — each `match` below is one
     /// row of the table, over the three rebuilds. A new row goes here, not at a call site.
     pub(crate) fn commit_world(&mut self, prepared: PreparedWorld) {
+        // The departing library goes with its world: what it has not handed over is lost, and a
+        // successor that adopts its texts never logs them again. Its reads belong to the epoch
+        // that ends here, so they precede the record of this rebuild.
+        self.drain_prefab_texts();
         let PreparedWorld {
             mut driver,
             seed,
