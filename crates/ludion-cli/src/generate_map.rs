@@ -52,7 +52,8 @@ pub(crate) fn load(
     let dir = map_path.parent().unwrap_or_else(|| Path::new("."));
     let mut diagnostics = Vec::new();
 
-    let kit = match read_file(&dir.join(&doc.kit)) {
+    let kit_file = kit_path(dir, &doc.kit, overrides).map_err(|diagnostic| vec![diagnostic]);
+    let kit = match kit_file.and_then(|path| read_file(&path)) {
         Ok(text) => match ludion_scene::parse_map_kit(&text) {
             Ok(kit) => Some(kit),
             Err(mut errors) => {
@@ -67,8 +68,10 @@ pub(crate) fn load(
     };
 
     let mut fragments = Vec::with_capacity(doc.fragments.len());
-    for fragment in &doc.fragments {
-        match read_file(&dir.join(fragment)) {
+    for (index, fragment) in doc.fragments.iter().enumerate() {
+        let file = fragment_path(dir, fragment)
+            .map_err(|diagnostic| vec![diagnostic.with_path(format!("/fragments/{index}"))]);
+        match file.and_then(|path| read_file(&path)) {
             Ok(text) => match ludion_scene::parse(&text) {
                 Ok(scene) => fragments.push((fragment.clone(), scene)),
                 Err(mut errors) => diagnostics.append(&mut errors),
@@ -85,6 +88,23 @@ pub(crate) fn load(
         kit: kit.expect("kit is Some when no diagnostics were collected"),
         fragments,
     })
+}
+
+/// The file to read for the kit `written`, the map's own `kit:` or the `--kit` that replaces it.
+fn kit_path(dir: &Path, written: &str, overrides: &MapOverrides) -> Result<PathBuf, Diagnostic> {
+    let subject = match overrides.kit {
+        Some(_) => "the `--kit` file",
+        None => "`kit`",
+    };
+    let found = ludion_assets::named_file(code::MAP_DOCUMENT_STRUCTURE, dir, subject, written);
+    match overrides.kit {
+        Some(_) => found,
+        None => found.map_err(|diagnostic| diagnostic.with_path("/kit")),
+    }
+}
+
+fn fragment_path(dir: &Path, written: &str) -> Result<PathBuf, Diagnostic> {
+    ludion_assets::named_file(code::MAP_DOCUMENT_STRUCTURE, dir, "the fragment", written)
 }
 
 /// Runs `ludion generate-map <maps>... [--out out] [--check]`: compile each map in turn, aggregating
@@ -597,9 +617,14 @@ fn input_clash(map_path: &Path, out_path: &Path, overrides: &MapOverrides) -> Op
     {
         overrides.apply(&mut doc);
         let dir = map_path.parent().unwrap_or_else(|| Path::new("."));
-        inputs.push(("the map's kit", dir.join(&doc.kit)));
+        // A refused path is left out, unopened: the compile reports it.
+        if let Ok(kit) = kit_path(dir, &doc.kit, overrides) {
+            inputs.push(("the map's kit", kit));
+        }
         for fragment in &doc.fragments {
-            inputs.push(("one of the map's fragments", dir.join(fragment)));
+            if let Ok(fragment) = fragment_path(dir, fragment) {
+                inputs.push(("one of the map's fragments", fragment));
+            }
         }
     }
     let (role, _) = inputs

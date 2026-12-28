@@ -19,6 +19,7 @@ use std::process::ExitCode;
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ownership::same_file;
 use ludion_scene::{MapOverrides, Mirror};
 
 use crate::generate_map::{CompileError, Fault, default_out, generate_yaml};
@@ -259,7 +260,6 @@ impl Gate<'_> {
             };
             let is_prefab = file_name(scene).ends_with(".prefab.yaml");
             let dir = scene.parent().unwrap_or(Path::new("."));
-            let map = normalize(&dir.join(first));
             let rel = self.rel(scene);
             let overrides = if tokens.len() > 1 || is_prefab {
                 match parse_flags(&tokens[1..]) {
@@ -276,6 +276,33 @@ impl Gate<'_> {
                 }
             } else {
                 None
+            };
+            // Ahead of `exists`, so that a refused map is not looked at.
+            let checked = match ludion_assets::named_file_below(
+                code::MAP_DRIFT_FAULT,
+                dir,
+                Some((&self.root, "`map-drift`'s root")),
+                "the `generated_from` map",
+                first,
+            ) {
+                Ok(checked) => checked,
+                Err(refusal) => {
+                    let help = refusal.help.as_deref().unwrap_or_default();
+                    self.fault(
+                        &rel,
+                        refusal.message.clone(),
+                        &format!("{help}; or delete this generated file"),
+                    );
+                    continue;
+                }
+            };
+            // The folded spelling is how a walked map is named. Folding cancels a `..` against a
+            // link's name, so it stands for the checked path only while both are one file.
+            let folded = normalize(&checked);
+            let map = if same_file(&folded, &checked) {
+                folded
+            } else {
+                checked
             };
             if !map.exists() {
                 self.fault(

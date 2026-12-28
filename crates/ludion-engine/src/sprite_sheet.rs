@@ -485,7 +485,13 @@ pub fn resolve_sprite_palette(
         return Ok(doc);
     };
     let dir = sprite_path.parent().unwrap_or_else(|| Path::new("."));
-    let palette_path = dir.join(&include.from);
+    let palette_path = ludion_assets::named_file(
+        code::SPRITE_PALETTE_STRUCTURE,
+        dir,
+        "`palette.from`",
+        &include.from,
+    )
+    .map_err(|diagnostic| vec![diagnostic.with_path("/palette/from")])?;
     let palette_source = std::fs::read_to_string(&palette_path).map_err(|error| {
         vec![
             Diagnostic::new(

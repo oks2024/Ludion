@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::path::Path;
 use std::rc::Rc;
 
 use gltf::buffer;
@@ -152,6 +153,21 @@ fn resolve_uri(
             path.display()
         ))
     };
+    // The spelling says nothing of the links on the way; in a project they stay inside it.
+    let folder = if base_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        base_dir
+    };
+    if let Some((root, _)) = ludion_assets::project_root(folder)
+        && ludion_assets::real_path_within(&root, &path)
+            .map_err(unreadable)?
+            .is_none()
+    {
+        return Err(refused(
+            "goes through a link that leads out of the project, or to nothing",
+        ));
+    }
     // Metadata first: opening a directory fails on Windows, and opening a pipe can block.
     if !std::fs::metadata(&path).map_err(unreadable)?.is_file() {
         return Err(refused("is not a regular file"));

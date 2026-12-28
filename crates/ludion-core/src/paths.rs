@@ -93,7 +93,14 @@ pub fn relative_refusal(text: &str) -> Option<PathRefusal> {
 /// assert_eq!(content_refusal("/dev/zero"), Some(PathRefusal::Absolute));
 /// ```
 pub fn content_refusal(text: &str) -> Option<PathRefusal> {
-    relative_refusal(&normalize(text))
+    written_prefix(text).or_else(|| relative_refusal(&normalize(text)))
+}
+
+/// A `:` as written: folding `..` can drop the segment that holds it (`D:x/../f`), and Windows
+/// reads that text from the current folder of the drive. A rooted text is left to report
+/// [`PathRefusal::Absolute`].
+fn written_prefix(text: &str) -> Option<PathRefusal> {
+    (!text.starts_with(['/', '\\']) && text.contains(':')).then_some(PathRefusal::Prefixed)
 }
 
 /// [`content_refusal`] with a budget of `climb` leading `..` segments once the path folds: the
@@ -110,6 +117,9 @@ pub fn content_refusal(text: &str) -> Option<PathRefusal> {
 /// assert_eq!(climbing_refusal("/a.png", usize::MAX), Some(PathRefusal::Absolute));
 /// ```
 pub fn climbing_refusal(text: &str, climb: usize) -> Option<PathRefusal> {
+    if let Some(refusal) = written_prefix(text) {
+        return Some(refusal);
+    }
     let folded = normalize(text);
     let mut rest = folded.as_str();
     for _ in 0..climb {
@@ -357,6 +367,27 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(content_refusal(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_drive_prefix_is_refused_before_it_folds_away() {
+        for text in [
+            "D:x/../kit.yaml",
+            "D:/../kit.yaml",
+            "a/b:s/../../c",
+            "a:/..",
+        ] {
+            assert_eq!(
+                content_refusal(text),
+                Some(PathRefusal::Prefixed),
+                "{text:?}"
+            );
+            assert_eq!(
+                climbing_refusal(text, usize::MAX),
+                Some(PathRefusal::Prefixed),
+                "{text:?}"
+            );
         }
     }
 

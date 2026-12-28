@@ -980,6 +980,16 @@ fn parse_palette_include(
                     code::SPRITE_PALETTE_STRUCTURE,
                     diagnostics,
                 );
+                // An empty one is the validator's to report.
+                if let Some(from) = from.as_ref().filter(|from| !from.is_empty()) {
+                    envelope::check_path_spelling(
+                        from,
+                        "/palette/from",
+                        "a palette include's `from`",
+                        code::SPRITE_PALETTE_STRUCTURE,
+                        diagnostics,
+                    );
+                }
             }
             "overrides" => {
                 let NodeValue::Mapping(over_entries) = &sub.node.value else {

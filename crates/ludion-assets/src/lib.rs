@@ -486,6 +486,153 @@ fn real_path(path: &Path) -> std::io::Result<Option<PathBuf>> {
     Err(std::io::ErrorKind::NotFound.into())
 }
 
+/// The path to open for `written`, a path that a file in `dir` names: a map's kit, an atlas
+/// input, a sprite's palette. It stays inside the project, the nearest folder at or above `dir`
+/// holding `ludion.toml`, or `dir` itself when there is none: by its spelling, which may climb with
+/// `..` that far, and with its links followed. The answer is `dir` joined to `written`, and a
+/// refused path has not been opened.
+///
+/// # Errors
+/// `code`, its message starting with `subject`, the words for what named the path.
+///
+/// # Example
+/// ```
+/// use std::path::Path;
+/// use ludion_core::codes::code;
+/// let dir = Path::new("maps");
+/// let name = |written| {
+///     ludion_assets::named_file(code::MAP_DOCUMENT_STRUCTURE, dir, "`kit`", written)
+/// };
+/// assert_eq!(name("kit.yaml").unwrap(), dir.join("kit.yaml"));
+/// assert!(name("/etc/kit.yaml").is_err());
+/// ```
+pub fn named_file(
+    code: ludion_core::diagnostics::DiagnosticCode,
+    dir: &Path,
+    subject: &str,
+    written: &str,
+) -> Result<PathBuf, Diagnostic> {
+    named_file_below(code, dir, None, subject, written)
+}
+
+/// [`named_file`] for a command that was given a root to work over: where no `ludion.toml` is at or
+/// above `dir`, the limit is that root, `outer`'s path, which the help calls by `outer`'s name. A
+/// `dir` that is not below it stays its own limit.
+///
+/// # Errors
+/// As [`named_file`].
+///
+/// # Example
+/// ```
+/// use std::path::Path;
+/// use ludion_core::codes::code;
+/// let tree = std::env::temp_dir().join(format!("ludion-doc-below-{}", std::process::id()));
+/// std::fs::create_dir_all(tree.join("scenes/rooms"))?;
+/// let found = ludion_assets::named_file_below(
+///     code::MAP_DRIFT_FAULT,
+///     &tree.join("scenes/rooms"),
+///     Some((&tree, "the root")),
+///     "the map",
+///     "../room.map.yaml",
+/// );
+/// assert!(found.is_ok());
+/// std::fs::remove_dir_all(&tree)?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn named_file_below(
+    code: ludion_core::diagnostics::DiagnosticCode,
+    dir: &Path,
+    outer: Option<(&Path, &str)>,
+    subject: &str,
+    written: &str,
+) -> Result<PathBuf, Diagnostic> {
+    let folder = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let outer = outer.and_then(|(root, name)| {
+        let root = if root.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            root
+        };
+        Some((root, name, depth_below(root, folder)?))
+    });
+    // The nearest manifest wins over an outer root.
+    let (root, climb, limit) = match (project_root(folder), outer) {
+        (Some((root, _)), _) => (
+            root,
+            project_climb(folder),
+            format!(
+                "a path here may climb with `..` only as far as the project root, the nearest \
+                 folder above `{}` holding `ludion.toml`",
+                folder.display()
+            ),
+        ),
+        (None, Some((root, name, climb))) => (
+            root.to_path_buf(),
+            climb,
+            format!(
+                "no `ludion.toml` was found above `{}`, so {name} `{}` is the limit: keep the \
+                 file inside it, or change the limit with a `ludion.toml` at the project's root \
+                 or with `--root`",
+                folder.display(),
+                root.display()
+            ),
+        ),
+        (None, None) => (
+            folder.to_path_buf(),
+            0,
+            format!(
+                "no `ludion.toml` was found above `{}`, so that folder is the limit: keep the \
+                 file inside it, or add a `ludion.toml` at the project's root",
+                folder.display()
+            ),
+        ),
+    };
+    let refused = |reason: &str| {
+        Diagnostic::new(code, format!("{subject} `{written}` {reason}")).with_help(format!(
+            "name the file relative to `{}`; {limit}",
+            folder.display()
+        ))
+    };
+    if let Some(refusal) = ludion_core::paths::climbing_refusal(written, climb) {
+        return Err(refused(refusal.describe()));
+    }
+    let path = dir.join(written);
+    match real_path_within(&root, &path) {
+        Ok(Some(_)) => Ok(path),
+        Ok(None) => Err(refused(
+            "goes through a link that leads out of the project, or to nothing",
+        )),
+        // Nothing is there, or a file stands where the path wants a folder: the read says which.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(path)
+        }
+        Err(error) => Err(refused(&format!("cannot be checked: {error}"))),
+    }
+}
+
+/// How many levels `dir` sits below `root`, or `None` when it does not: the smaller of the depth
+/// the two spellings give and the depth with links followed ([`find_project`]'s rule).
+fn depth_below(root: &Path, dir: &Path) -> Option<usize> {
+    let spelled = |path: &Path| {
+        std::path::absolute(path)
+            .ok()
+            .map(|path| fold_parents(&path))
+    };
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    let depth =
+        |dir: PathBuf, root: PathBuf| Some(dir.strip_prefix(root).ok()?.components().count());
+    Some(depth(spelled(dir)?, spelled(root)?)?.min(depth(real(dir)?, real(root)?)?))
+}
+
 /// Reads `reader` to its end, or `Ok(None)` when it holds more than `cap` bytes. The read is cut at
 /// `cap + 1` so a source whose length metadata lies, or that never ends, cannot fill memory.
 fn read_capped(reader: impl std::io::Read, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
@@ -1288,6 +1435,18 @@ mod tests {
     fn within(dir: &Path, path: &str) -> Option<PathBuf> {
         real_path_within(&dir.join("project"), &dir.join("project").join(path))
             .unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    #[test]
+    fn a_path_through_a_file_is_left_to_the_read() {
+        let dir = link_tree("named-through-file");
+        let project = dir.join("project");
+        let written = "inner/in.bin/x";
+        assert_eq!(
+            named_file(code::MAP_DOCUMENT_STRUCTURE, &project, "`kit`", written).unwrap(),
+            project.join(written)
+        );
+        remove_tree(&dir, &[]);
     }
 
     #[test]

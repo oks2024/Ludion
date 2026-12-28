@@ -60,6 +60,7 @@ mod room_assembly_runtime;
 mod screen_effect;
 mod serve;
 mod sim_hash;
+mod source_paths;
 mod sync;
 mod sync_cook;
 mod sync_probes;

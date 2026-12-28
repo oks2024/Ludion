@@ -83,6 +83,10 @@ flipbooks:
 | `inputs` | required, non-empty, each path relative to this file. A `.yaml`/`.yml` **sprite document** contributes one region per frame; a `.png` contributes its whole image as one region, pivoted at its centre. Any other extension is refused. An entry may be a mapping `{ path, name?, palette? }` — see *Recolour variants* |
 | `flipbooks` | optional. `name` (unique), `frames` (non-empty, region names), `fps` (`> 0`), `loop` (default `true`), optional `hold` — one integer `>= 1` per frame, so tick quantization is exact |
 
+An input's `path`, and a sprite's `palette.from`, name files of the project: relative to the naming file,
+climbing with `..` only to the folder holding `ludion.toml` (without one, that file's own folder), through
+no link that leads out.
+
 **A region's name is minted, not authored:** `<sprite document name>/<frame name>` for a sprite
 document (the document's `name:`, else its file stem), and the file stem alone for a loose PNG. Two
 inputs minting the same name is `L1153` at the offending `/inputs/<i>`.

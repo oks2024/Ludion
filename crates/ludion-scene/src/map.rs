@@ -590,14 +590,23 @@ pub fn parse_map(source: &str) -> Result<MapDoc, Vec<Diagnostic>> {
             }
             "kit" => {
                 seen.kit = true;
-                doc.kit = envelope::expect_string(
+                let kit = envelope::expect_string(
                     &entry.node,
                     "/kit",
                     "the kit path",
                     code::MAP_DOCUMENT_STRUCTURE,
                     &mut diagnostics,
-                )
-                .unwrap_or_default();
+                );
+                if let Some(kit) = &kit {
+                    envelope::check_path_spelling(
+                        kit,
+                        "/kit",
+                        "`kit`",
+                        code::MAP_DOCUMENT_STRUCTURE,
+                        &mut diagnostics,
+                    );
+                }
+                doc.kit = kit.unwrap_or_default();
             }
             "cell_size" => {
                 seen.cell_size = true;
@@ -676,6 +685,15 @@ pub fn parse_map(source: &str) -> Result<MapDoc, Vec<Diagnostic>> {
             "fragments" => {
                 doc.fragments =
                     expect_string_seq(&entry.node, "/fragments", "fragments", &mut diagnostics);
+                for (index, fragment) in doc.fragments.iter().enumerate() {
+                    envelope::check_path_spelling(
+                        fragment,
+                        &format!("/fragments/{index}"),
+                        &format!("`fragments[{index}]`"),
+                        code::MAP_DOCUMENT_STRUCTURE,
+                        &mut diagnostics,
+                    );
+                }
             }
             unknown => diagnostics.push(unknown_map_key(unknown, entry)),
         }

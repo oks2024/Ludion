@@ -312,12 +312,13 @@ fn bake_atlas_source(
         .map_err(|diagnostic| diagnostic::report(source_path, &[diagnostic]))?;
     let png_path = dir.join(format!("{stem}.png"));
     let yaml_path = dir.join(format!("{stem}.atlas.yaml"));
-    let inputs = doc.inputs.iter().enumerate().map(|(index, entry)| {
-        (
+    // A refused input is left out, unopened: `load_inputs` reports it.
+    let inputs = doc.inputs.iter().enumerate().filter_map(|(index, entry)| {
+        Some((
             Some(format!("/inputs/{index}")),
             format!("the atlas input `{}`", entry.path),
-            source_dir.join(&entry.path),
-        )
+            input_path(source_dir, &entry.path).ok()?,
+        ))
     });
     refuse_input_overwrite(
         code::SPRITE_DOCUMENT_STRUCTURE,
@@ -475,8 +476,14 @@ fn load_inputs(
     let mut diagnostics = Vec::new();
 
     for (index, entry) in doc.inputs.iter().enumerate() {
-        let path = source_dir.join(&entry.path);
         let pointer = format!("/inputs/{index}");
+        let path = match input_path(source_dir, &entry.path) {
+            Ok(path) => path,
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic.with_path(format!("{pointer}/path")));
+                continue;
+            }
+        };
         let extension = path
             .extension()
             .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
@@ -498,6 +505,16 @@ fn load_inputs(
     } else {
         Err(diagnostics)
     }
+}
+
+/// The file to read for the input `written` of a source in `source_dir`.
+fn input_path(source_dir: &Path, written: &str) -> Result<PathBuf, Diagnostic> {
+    ludion_assets::named_file(
+        code::SPRITE_DOCUMENT_STRUCTURE,
+        source_dir,
+        "the atlas input",
+        written,
+    )
 }
 
 /// Bakes one `kind: sprite` input. Its diagnostics point into the *sprite* document, not the atlas

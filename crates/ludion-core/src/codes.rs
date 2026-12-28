@@ -4675,6 +4675,8 @@ the format does not define is an error rather than silently ignored. `bounds` is
 `rows`/`base`, and a fragment's `physics`/`seed` is refused (declare it on the map: the merge would
 drop it).
 
+A `kit` or `fragments` path that leaves the project, as written or through a link, is refused unread.
+
 The diagnostic's JSON Pointer names the offending node. Fix: reshape the value to match the format —
 `ludion docs map-authoring` documents the map and map-kit shapes field by field.",
     },
@@ -5123,6 +5125,8 @@ default output is missing or does not compile, a scene naming a map from anywher
 default output (a moved or orphaned copy), a recorded `--kit`, `--seed` or `--mirror` flag that does
 not parse, a named map that does not exist, a map whose seal is not `sealed` (a leak is L1040, which
 the gate treats as an error), a warning denied by `--deny-warnings`, or a scan that found no map.
+
+A `generated_from` map outside the project (without one, outside `--root`) is a fault, unread.
 
 A map with at least one scene or prefab claiming it needs no default output: a room map compiled only
 into prefabs is checked through those.
@@ -6074,6 +6078,8 @@ A glyph a frame or effect uses that is still undefined *after* the include
 resolves is the ordinary `L1153` — by then the sprite has a concrete palette like any inline one, and
 the defect is a sprite that does not agree with itself.
 
+A `from` that leaves the project, as written or through a link, is refused unread.
+
 Fix: follow the pointer and the help line. Correct the palette document, or point `palette.from` at a
 readable `kind: palette` document and add the glyph the sprite needs to it or to `overrides`.",
     },
@@ -6097,6 +6103,8 @@ an input path that names no file, a `hold` list a different length from its flip
 `frames`). `generate-atlas --check` drift — a committed atlas that no longer matches what its source
 regenerates — reports under this code too, since the defect is the same one: a document that does
 not agree with itself.
+
+An atlas input path that leaves the project, as written or through a link, is refused unread.
 
 Defects inside a sprite document's `effects:` list are the separate `L1154`.
 
@@ -8769,13 +8777,16 @@ External sources resolve only at or below the directory of the `.gltf` being imp
 refused when it is absolute (`/x`, `\\\\host\\share`), carries a drive, scheme or stream prefix
 (`C:`, `file:`), climbs out with `..` (also when percent-encoded, `%2e%2e/`), or contains a NUL
 byte. A URI that passes must name a regular file — a directory, device or pipe is refused — of at
-most 512 MiB. The diagnostic names the buffer or image, the URI and the reason.
+most 512 MiB. Where a `ludion.toml` at or above the `.gltf`'s directory marks a project, a file
+reached through a link that leads out of it, or to nothing, is refused too. The diagnostic names the
+buffer or image, the URI and the reason.
 
 `ludion gen accept` reads a generated `.glb` and takes embedded sources only, so any external URI
 in a candidate is refused there.
 
-Fix: keep external buffers and images in the `.gltf`'s directory or below it, referenced by
-relative URIs such as `textures/albedo.png`, or export a `.glb` with everything embedded.",
+Fix: keep external buffers and images in the `.gltf`'s directory or below it (and not through a link
+that leads out of the project), referenced by relative URIs such as `textures/albedo.png`, or export
+a `.glb` with everything embedded.",
     },
     CodeEntry {
         code: code::IMPORT_SKIN_UNWEIGHTED,

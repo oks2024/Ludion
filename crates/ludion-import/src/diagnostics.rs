@@ -104,7 +104,8 @@ pub(crate) fn uri_refused(kind: &str, index: usize, uri: &str, reason: &str) -> 
         format!("{kind} {index} references `{uri}`, which {reason}"),
     )
     .with_help(
-        "keep external buffers and images in the `.gltf`'s directory or below it, referenced by \
+        "keep external buffers and images in the `.gltf`'s directory or below it (and not through \
+         a link that leads out of the project, when a `ludion.toml` marks one), referenced by \
          relative URIs such as `textures/albedo.png`, or export a `.glb` with everything embedded",
     )
 }

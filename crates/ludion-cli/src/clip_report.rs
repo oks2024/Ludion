@@ -4,10 +4,12 @@
 //! and the model-space seam. One [`ClipSummary`] is built once and rendered as text or JSON.
 
 use std::f64::consts::PI;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ludion_core::codes::code;
 use ludion_core::math::f64::{acos, sqrt};
+use ludion_core::paths::climbing_refusal;
 use ludion_import::{ClipReport, ExternalFiles, KeyCounts, SeamError};
 use ludion_scene::{AnimationDocument, Keyframe, emit_animation, sample_channel, sample_rotation};
 use serde_json::{Value, json};
@@ -56,6 +58,7 @@ enum SourceOutcome {
     Ok,
     Missing,
     Failed(String),
+    Refused(String),
     Absent(String),
     NotGltf,
 }
@@ -66,6 +69,7 @@ impl SourceOutcome {
             Self::Ok => "ok",
             Self::Missing => "missing",
             Self::Failed(_) => "failed",
+            Self::Refused(_) => "refused",
             Self::Absent(_) => "absent",
             Self::NotGltf => "not-gltf",
         }
@@ -100,6 +104,7 @@ impl SourceSummary {
                 "source `{s}` not found; the report above is the clip's own (no before/after counts or source error)"
             )),
             SourceOutcome::Failed(why) => Some(format!("re-importing `{s}` failed: {why}")),
+            SourceOutcome::Refused(why) => Some(format!("source `{s}` was not read: {why}")),
             SourceOutcome::Absent(name) => Some(format!("`{s}` has no animation named `{name}`")),
             SourceOutcome::NotGltf => Some(format!("source `{s}` is not a glTF; no source report")),
         }
@@ -230,7 +235,13 @@ fn derived_source(
     if !(lower.ends_with(".glb") || lower.ends_with(".gltf")) {
         return Some((summary, None));
     }
-    let src = path.parent().unwrap_or(Path::new("")).join(s);
+    let src = match source_file(path.parent().unwrap_or(Path::new("")), s) {
+        Ok(src) => src,
+        Err(why) => {
+            summary.outcome = SourceOutcome::Refused(why);
+            return Some((summary, None));
+        }
+    };
     let Ok(bytes) = std::fs::read(&src) else {
         summary.outcome = SourceOutcome::Missing;
         return Some((summary, None));
@@ -282,6 +293,33 @@ fn derived_source(
         })
         .collect();
     Some((summary, Some(report.clone())))
+}
+
+/// The file to import for a clip in `dir` recording the source `written`, or why it is not read.
+fn source_file(dir: &Path, written: &str) -> Result<PathBuf, String> {
+    let folder = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    // A folder without `ludion.toml` has no project root to hold the clip to: only the spelling is
+    // checked.
+    if ludion_assets::project_root(folder).is_none() {
+        return match climbing_refusal(written, usize::MAX) {
+            Some(refusal) => Err(format!(
+                "the `generated_from` source {}",
+                refusal.describe()
+            )),
+            None => Ok(dir.join(written)),
+        };
+    }
+    ludion_assets::named_file(
+        code::CONTENT_PATH_OUTSIDE_ROOT,
+        dir,
+        "the `generated_from` source",
+        written,
+    )
+    .map_err(|refusal| refusal.message)
 }
 
 fn plural(n: usize) -> &'static str {

@@ -1455,6 +1455,164 @@ fn clip_report_notes_a_missing_source() {
     assert_eq!(value["source"]["status"], "missing", "{value}");
 }
 
+/// In a project, a source that climbs out of it, or is reached through a link that leads out, is
+/// not read: the clip still passes and the report says why.
+#[test]
+fn clip_report_does_not_read_a_source_outside_the_project() {
+    let base = scratch("clip-report-outside");
+    let (project, outside) = (base.join("project"), base.join("outside"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    // A source that imports cleanly: a report that had read it would say `ok`.
+    write_slide_gltf(&outside);
+    let input = write_slide_gltf(&project);
+    let output = run_ludion(&[
+        "import",
+        input.to_str().unwrap(),
+        "--out",
+        project.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "import failed");
+    std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+
+    let link = project.join("clips").join("out");
+    link_dir(&link, &outside);
+
+    let clip = project.join("clips").join("slide.anim.yaml");
+    let text = std::fs::read_to_string(&clip).unwrap();
+    for (source, words) in [
+        ("../../outside/slide.gltf", "climbs out"),
+        ("out/slide.gltf", "link that leads out"),
+    ] {
+        std::fs::write(&clip, text.replace("../slide.gltf", source)).unwrap();
+        let output = run_ludion(&["check-scene", clip.to_str().unwrap(), "--json"]);
+        assert!(output.status.success(), "{source}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["source"]["status"], "refused", "{value}");
+        let output = run_ludion(&["check-scene", clip.to_str().unwrap()]);
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            printed.contains("was not read") && printed.contains(words),
+            "{source}: {printed}"
+        );
+    }
+    unlink_dir(&link);
+}
+
+/// A folder link at `link` to `target`; a junction on Windows.
+fn link_dir(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `cmd` reads a `/` as the start of a switch.
+        let native = |path: &Path| path.components().collect::<PathBuf>();
+        let made = ProcCommand::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([native(link), native(target)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Removes the link itself, never what it points to.
+fn unlink_dir(link: &Path) {
+    std::fs::remove_dir(link)
+        .or_else(|_| std::fs::remove_file(link))
+        .unwrap();
+}
+
+/// In a project, a glTF's buffer and image files are not read through a link that leads out of it,
+/// by `import` or by the clip report; a link that stays inside works.
+#[test]
+fn a_gltf_source_is_not_read_through_a_link_out_of_the_project() {
+    let base = scratch("gltf-source-link");
+    let (project, outside) = (base.join("project"), base.join("outside"));
+    let inside = project.join("shared");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+    let input = write_slide_gltf(&project);
+    let out = project.to_str().unwrap().to_string();
+    let import = |input: &Path| run_ludion(&["import", input.to_str().unwrap(), "--out", &out]);
+    assert!(import(&input).status.success(), "import failed");
+    let clip = project.join("clips").join("slide.anim.yaml");
+    let gltf = std::fs::read_to_string(&input).unwrap();
+    std::fs::copy(project.join("slide.bin"), outside.join("slide.bin")).unwrap();
+    std::fs::copy(project.join("slide.bin"), inside.join("slide.bin")).unwrap();
+    let file = std::fs::File::create(outside.join("p.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[9, 9, 9, 255]).unwrap();
+    writer.finish().unwrap();
+    let link = project.join("lnk");
+
+    // The slide with a material that samples `lnk/p.png`: an image nothing uses is never read.
+    let with_image = gltf
+        .replace(
+            r#""WEIGHTS_0":2}}"#,
+            r#""WEIGHTS_0":2,"TEXCOORD_0":5},"material":0}"#,
+        )
+        .replace(
+            r#""count":2,"type":"VEC3"}],"#,
+            r#""count":2,"type":"VEC3"},{"bufferView":5,"componentType":5126,"count":3,"type":"VEC2"}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],"textures":[{"source":0}],"images":[{"uri":"lnk/p.png"}],"#,
+        )
+        .replace(
+            r#""byteOffset":104,"byteLength":24}],"#,
+            r#""byteOffset":104,"byteLength":24},{"buffer":1,"byteOffset":0,"byteLength":24}],"#,
+        )
+        .replace(
+            r#""uri":"slide.bin"}],"#,
+            r#""uri":"slide.bin"},{"byteLength":24,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}],"#,
+        );
+    for (what, text) in [
+        ("buffer", gltf.replace("slide.bin", "lnk/slide.bin")),
+        ("image", with_image),
+    ] {
+        link_dir(&link, &outside);
+        std::fs::write(&input, &text).unwrap();
+        let output = import(&input);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let report = run_ludion(&["check-scene", clip.to_str().unwrap()]);
+        unlink_dir(&link);
+        assert!(!output.status.success(), "{what} was imported");
+        assert!(stderr.contains("link that leads out"), "{what}: {stderr}");
+        // The report re-imports the clips alone, which reads no image.
+        if what == "buffer" {
+            let printed = String::from_utf8_lossy(&report.stdout);
+            assert!(report.status.success(), "{what}: {printed}");
+            assert!(printed.contains("link that leads out"), "{what}: {printed}");
+        }
+    }
+
+    link_dir(&link, &inside);
+    std::fs::write(&input, gltf.replace("slide.bin", "lnk/slide.bin")).unwrap();
+    let output = import(&input);
+    let report = run_ludion(&["check-scene", clip.to_str().unwrap(), "--json"]);
+    unlink_dir(&link);
+    assert!(
+        output.status.success(),
+        "a link inside the project was refused"
+    );
+    let value: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(value["source"]["status"], "ok", "{value}");
+}
+
+/// A folder with no `ludion.toml` above it has no project to hold a clip to: a source that climbs
+/// is read, as the committed gallery clips need.
+#[test]
+fn clip_report_reads_a_climbing_source_outside_any_project() {
+    let clip =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/clips/spin.anim.yaml");
+    let output = run_ludion(&["check-scene", clip.to_str().unwrap(), "--json"]);
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["source"]["status"], "ok", "{value}");
+}
+
 /// A clip edited after import is flagged stale.
 #[test]
 fn clip_report_flags_a_stale_clip() {

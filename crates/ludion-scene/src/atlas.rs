@@ -652,6 +652,16 @@ fn parse_input(
                     diagnostics,
                 );
                 ok &= path.is_some();
+                // An empty one is the validator's to report.
+                if let Some(path) = path.as_ref().filter(|path| !path.is_empty()) {
+                    envelope::check_path_spelling(
+                        path,
+                        &format!("{pointer}/path"),
+                        "an input's `path`",
+                        code::SPRITE_DOCUMENT_STRUCTURE,
+                        diagnostics,
+                    );
+                }
             }
             "name" => {
                 name = envelope::expect_string(

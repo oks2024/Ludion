@@ -24,6 +24,25 @@ use serde_json::Value;
 use crate::AssemblyClip;
 use crate::yaml::{MapEntry, Node, NodeValue, pointer_token};
 
+/// Refuses a path a document names that no folder could hold: empty, absolute, prefixed, with a NUL
+/// byte or a reserved device name. Only the spelling is read here; the reader that knows the
+/// document's folder bounds a climb at the project.
+pub(crate) fn check_path_spelling(
+    path: &str,
+    pointer: &str,
+    what: &str,
+    code: DiagnosticCode,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(refusal) = ludion_core::paths::climbing_refusal(path, usize::MAX) {
+        diagnostics.push(
+            Diagnostic::new(code, format!("{what} `{path}` {}", refusal.describe()))
+                .with_path(pointer)
+                .with_help("name a file of the project, relative to this document's folder"),
+        );
+    }
+}
+
 /// Checks a `format:` entry: a non-negative integer equal to `expected`. Pushes a diagnostic for a
 /// non-integer format (tagged `type_code`, the "found ... (line ...)" shape every structure
 /// diagnostic in this crate uses) or a version other than `expected` (tagged `version_code` — the

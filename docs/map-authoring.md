@@ -68,6 +68,9 @@ A map needs a frame: `rows`, or `bounds` when it is only markers. Markers with n
 | `fragments` | scene files emitted verbatim ahead of the grid — the shared environment, HUD, or hand-authored core |
 | `markers` | exact-position placements (below) |
 
+`kit`, each fragment and `--kit` name files of the project: relative, climbing with `..` only to the folder
+holding `ludion.toml` (without one, the map's own folder), through no link that leads out.
+
 **Grid orientation:** `col → +X`, `row → +Z`, so the first row is the lowest Z. Cell `(col, row)`'s
 centre is `origin + (col + 0.5, row + 0.5) * cell_size`. A **space** (`' '`) is the reserved void
 glyph: it emits nothing and is exempt from the kit-glyph check — that is how you leave ground outside
