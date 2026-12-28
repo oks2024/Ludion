@@ -34,6 +34,8 @@ import {
   validateLlamaSettings,
   type LlamaCppSettings,
 } from './opencode';
+import { isTrustRefusal } from '../shell/trust';
+import { ensureTrusted } from '../shell/useTrust';
 import { modelKind, modelLabel, resolveModelId, TERMINAL_MODELS } from './models';
 import { isConfinementRefusal } from '../shell/hostRefusal';
 import { statusSinkPath } from './context';
@@ -121,6 +123,8 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
   const setPending = (next: DrawerView['pending']) => updateDrawerView(viewId, { pending: next });
   // Forces a re-render to refresh status chips / context bars off the mutated registry sessions.
   const [, tick] = useReducer((n: number) => n + 1, 0);
+  const projectDirRef = useRef(projectDir);
+  projectDirRef.current = projectDir;
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -218,6 +222,20 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
       if (paths === null || targetDir === '') {
         return;
       }
+      // The question comes before anything is built or written, for the folder of this tab. A new
+      // tab is dropped when another project was opened meanwhile; a restart keeps its own.
+      const wanted = target === undefined ? () => projectDirRef.current === targetDir : undefined;
+      if (drawerView(viewId).building) {
+        return;
+      }
+      const trusted = await ensureTrusted(targetDir, 'agent', wanted).catch((e: unknown) => ({
+        ok: false as const,
+        why: `spawn failed: ${String(e)}`,
+      }));
+      if (!trusted.ok) {
+        updateDrawerView(viewId, { error: trusted.why });
+        return;
+      }
       await spawnForView(viewId, async () => {
         // Built before anything is written, at every spawn, so the programs match the checkout.
         const tools = await engineTools();
@@ -278,8 +296,8 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
         const tabs = listSessions(viewId);
         const replaced = tabs.findIndex((s) => s.id === replaceId);
         const ordinal = replaced >= 0 ? replaced + 1 : tabs.length + 1;
-        try {
-          await spawnSession({
+        const start = (): Promise<unknown> =>
+          spawnSession({
             viewId,
             label: `${modelLabel(modelId)} · ${ordinal}`,
             modelId,
@@ -288,6 +306,14 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
             projectName: targetName,
             toolsNotices: toolsNotices(tools),
             replaceId,
+          });
+        try {
+          await start().catch(async (e: unknown) => {
+            // The files changed during the build: the host's refusal leads to the question, once.
+            if (!isTrustRefusal(e) || !(await ensureTrusted(targetDir, 'agent', wanted)).ok) {
+              throw e;
+            }
+            await start();
           });
         } catch (e) {
           throw new Error(`spawn failed: ${String(e)}`, { cause: e });

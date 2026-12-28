@@ -70,6 +70,7 @@ import { CompareHolds } from './editor/compare';
 import { clientChanged } from './shell/clientChange';
 import { ChoiceDialog } from './shell/ChoiceDialog';
 import { createChoiceBroker, type ChoiceRequest } from './shell/choice';
+import { ensureTrusted, useTrust } from './shell/useTrust';
 import { nextStart, type StartFrame } from './shell/playedWorld';
 import { loadScene } from './shell/sceneLoad';
 import { createSceneSaver, probePlayed, type SaveOptions, type SaveResult } from './shell/sceneSave';
@@ -483,6 +484,12 @@ export default function App() {
   const [question, setQuestion] = useState<ChoiceRequest | null>(null);
   const [choices] = useState(() => createChoiceBroker(setQuestion));
   const choose = choices.choose;
+  // Nothing of a project runs before the human said yes to it (`shell/trust.ts`).
+  const storedProjects = useMemo(() => [...recents, storedProjectDir], [recents, storedProjectDir]);
+  useTrust({ choose, notify: setStatusNote, repoRoot, stored: storedProjects });
+  // What an answer to the question is held against: the project may have changed under it.
+  const projectDirRef = useRef(projectDir);
+  projectDirRef.current = projectDir;
 
   // Gates every dial: Disconnect, a project switch and the unmount invalidate it, so a handshake
   // that finishes afterwards is closed, never promoted.
@@ -602,6 +609,15 @@ export default function App() {
         return;
       }
       try {
+        const dir = validProject.dir;
+        const trusted = await ensureTrusted(dir, 'build', () => projectDirRef.current === dir);
+        if (!trusted.ok) {
+          // For a project left meanwhile there is nothing to say.
+          if (projectDirRef.current === dir) {
+            setGameError(trusted.why);
+          }
+          return;
+        }
         if (replace && !(await confirmLeave('restart'))) {
           return;
         }

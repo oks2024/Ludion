@@ -7,7 +7,14 @@ Ludion is pre-1.0. Only the latest `main` is supported.
 ## Threat model
 
 - The editor is a trusted local tool. Its native commands, including the integrated terminal and
-  file access, are not sandboxed. Open only projects you trust.
+  file access, are not sandboxed.
+- The editor asks before it runs anything of a project: the game build, the Generation actions, and
+  `claude` or `opencode` in the project's folder. After a yes the project's code runs with your
+  rights, and it is not sandboxed. Say yes only to projects you trust.
+- A yes is for the folder. Code that changes in it later runs without a new question; only changed
+  `claude` and `opencode` settings are asked about again, before a terminal opens. What is behind a
+  link among those settings is not compared. The editor is not the only way to run a project:
+  `cargo`, `ludion` and your own terminal ask nothing.
 - The engine's wire server is unauthenticated. It binds `127.0.0.1:9411` by default; binding another
   address with `--addr` exposes it to that network.
 

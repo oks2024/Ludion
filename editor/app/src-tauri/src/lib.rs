@@ -8,6 +8,7 @@ mod menu;
 mod project;
 mod pty;
 mod stage;
+mod trust;
 mod wire;
 
 use std::time::Duration;
@@ -40,7 +41,13 @@ pub fn run() {
             }
             app.manage(pty::registry(app.handle().clone()));
             app.manage(generation::GenTickets::default());
-            app.manage(stage::stages(app.handle().clone(), pty::repo_root()?));
+            let stages = stage::stages(app.handle().clone(), pty::repo_root()?);
+            app.manage(trust::Trust::new(
+                app.path().app_config_dir().ok(),
+                stages.repo_root.clone(),
+                stages.children.clone(),
+            ));
+            app.manage(stages);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -54,6 +61,9 @@ pub fn run() {
             pty::write_editor_file,
             pty::editor_paths,
             project::project_info,
+            trust::project_trust,
+            trust::trust_project,
+            trust::adopt_recent_projects,
             project::add_stage_scenes,
             files::list_editor_dir,
             stage::stage_start,

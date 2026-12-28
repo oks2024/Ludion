@@ -24,6 +24,8 @@ use base64::Engine as _;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
+use crate::trust::Trust;
+
 /// Waiter poll cadence: how often the waiter thread checks for child exit / a kill
 /// request. Small enough to feel instant, large enough to be free at idle.
 const WAIT_POLL: Duration = Duration::from_millis(50);
@@ -178,7 +180,7 @@ fn is_program(file: &Path) -> bool {
 /// The file a program name stands for: `name` itself when absolute, else the first match in the
 /// absolute entries of `path`. On Windows each folder is tried with each `pathext` extension before
 /// the bare name, which beside a batch file is a shell script Windows cannot start.
-fn find_program(name: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn find_program(name: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<PathBuf> {
     if Path::new(name).is_absolute() {
         return Some(PathBuf::from(name));
     }
@@ -699,15 +701,30 @@ impl PtyEventSink for AppSink {
     }
 }
 
+/// [`PtyRegistry::spawn`] in a project whose code and agent settings the human said yes to. They
+/// are read here, right before the program starts.
+fn spawn_trusted<S: PtyEventSink>(
+    trust: &Trust,
+    registry: &PtyRegistry<S>,
+    opts: SpawnOpts,
+) -> Result<(), String> {
+    trust.require_agent(&opts.cwd)?;
+    registry.spawn(opts).map_err(|e| e.to_string())
+}
+
 pub type AppPtyRegistry = PtyRegistry<AppSink>;
 
 pub fn registry(app: tauri::AppHandle) -> AppPtyRegistry {
     PtyRegistry::new(AppSink { app })
 }
 
-#[tauri::command]
-pub fn pty_spawn(state: tauri::State<'_, AppPtyRegistry>, opts: SpawnOpts) -> Result<(), String> {
-    state.spawn(opts).map_err(|e| e.to_string())
+#[tauri::command(async)]
+pub fn pty_spawn(
+    state: tauri::State<'_, AppPtyRegistry>,
+    trust: tauri::State<'_, Trust>,
+    opts: SpawnOpts,
+) -> Result<(), String> {
+    spawn_trusted(&trust, &state, opts)
 }
 
 #[tauri::command]
@@ -1621,6 +1638,62 @@ mod tests {
         };
         spawn_guarded(&reg, opts).unwrap();
         assert!(run_to_the_end(&reg, &rx, "env"), "the program did not exit");
+    }
+
+    #[test]
+    fn a_terminal_opens_only_in_a_project_somebody_said_yes_to() {
+        use crate::trust::tests::{manifest, say_yes, scratch_trust};
+
+        let t = Lookup::new("trust");
+        manifest(&t.project);
+        plant(&t.bin, installed_name());
+        let stand_in = std::fs::read(t.bin.join(installed_name())).unwrap();
+        let path = paths(&t)[0].1.clone();
+        let pathext = std::env::var_os("PATHEXT");
+        let found = find_program("claude", &path, pathext.as_deref()).unwrap();
+        assert!(found.starts_with(&t.bin), "{}", found.display());
+        assert_eq!(std::fs::read(&found).unwrap(), stand_in);
+
+        let trust = scratch_trust(&t.base);
+        let (s, rx) = sink();
+        let reg = PtyRegistry::new(s);
+        let home = t.base.join("home").to_string_lossy().into_owned();
+        let opts = |cwd: &Path| SpawnOpts {
+            id: "trust".to_string(),
+            program: "claude".to_string(),
+            args: Vec::new(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            env: EnvVars::Pairs(vec![
+                ("PATH".to_string(), path.to_string_lossy().into_owned()),
+                ("HOME".to_string(), home.clone()),
+                ("USERPROFILE".to_string(), home.clone()),
+            ]),
+            path_first: None,
+            cols: 80,
+            rows: 24,
+        };
+        let spawn = |opts: SpawnOpts| {
+            let _fork = crate::children::tests::forking();
+            spawn_trusted(&trust, &reg, opts)
+        };
+        let marker = t.bin.join("ran.txt");
+
+        for cwd in [t.project.as_path(), Path::new(""), &t.bin] {
+            let err = spawn(opts(cwd)).unwrap_err();
+            assert!(err.contains("is not trusted to run"), "{err}");
+        }
+        assert!(reg.list().is_empty() && !marker.exists());
+
+        say_yes(&trust, &t.project);
+        spawn(opts(&t.project)).unwrap();
+        assert!(run_to_the_end(&reg, &rx, "trust"), "it did not exit");
+        assert!(marker.exists());
+
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::write(t.project.join(".mcp.json"), "{}").unwrap();
+        let err = spawn(opts(&t.project)).unwrap_err();
+        assert!(err.contains("agent settings"), "{err}");
+        assert!(!marker.exists());
     }
 
     const TEST_MANIFEST: &str = "name = \"t\"\ndefault_scene = \"scenes/main.yaml\"\n";

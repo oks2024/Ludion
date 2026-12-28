@@ -5300,6 +5300,12 @@ input.fx-entry-name {
 .choice-dialog p {
   margin: 0 0 16px;
   color: var(--text-2);
+  /* A question may list a path and file names, a line each. */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  /* A long one scrolls, and the buttons stay in view. */
+  max-height: 55vh;
+  overflow-y: auto;
 }
 
 .choice-buttons {

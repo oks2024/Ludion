@@ -56,6 +56,31 @@ Everything else asks. In opencode every `ludion` command asks. Its "always" answ
 command allows all of them until opencode is closed. A project's own opencode settings and plugins
 still apply: open an opencode terminal only in a project you trust.
 
+### The question before a project runs
+
+A project's code and its agent settings run on your computer, so the editor asks once per project
+folder before it builds the game, runs a Generation action or opens a terminal. After "Don't run"
+you can still look at its files and use the stages; Run, a new terminal and every Generation action
+ask again.
+
+- A yes is remembered in the editor's config folder (`trusted-projects.json`), for that folder
+  alone: not the one above it, not a project inside it. A project that is moved or copied asks
+  again. Another project put at the same path counts as trusted for building. Deleting the file
+  takes all answers back.
+- Projects you had already opened keep building. Where one has agent settings, its first terminal
+  asks.
+- Before a terminal opens, the agent settings are compared with the ones you said yes to:
+  `opencode.json(c)`, `tui.json(c)`, `.opencode/`, `.mcp.json`, `.claude/settings*.json`,
+  `.claude/agents`, `commands`, `hooks` and `skills`, `.agents/skills`, in the terminal's folder
+  and every folder above it, up to your home folder or the drive's root.
+- Not compared: `.opencode/node_modules`, the `@opencode-ai/plugin` entry of
+  `.opencode/package.json` where it names a plain version, the lock files and `.gitignore` there,
+  and permission rules that `claude` adds to an untracked `.claude/settings.local.json`. A link is
+  compared by where it points, not by what is there. A script that the settings name elsewhere
+  counts as the project's code. The files are read right before the program starts; what it reads
+  later is not checked again.
+- `claude` may ask a question of its own about the folder after this one.
+
 ### Attaching to a server you started yourself
 
 The editor is a client of the engine's wire protocol, not the only way to host one. To attach to

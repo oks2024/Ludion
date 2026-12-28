@@ -44,6 +44,7 @@ use serde_json::json;
 
 use crate::children::{self, BUILD_ALLOWANCE, HostChildren};
 use crate::engine_build::{artifact_executable, build_argv};
+use crate::trust::Trust;
 use crate::wire;
 
 /// Waiter poll cadence — the same reasoning as `pty`'s: instant to a human, free at idle.
@@ -1716,23 +1717,53 @@ pub fn stages(app: tauri::AppHandle, repo_root: PathBuf) -> AppStages {
     }
 }
 
-/// Confines the scene and project paths a stage command was handed.
-fn confine_opts(opts: &StageOpts) -> Result<(), String> {
+/// What a start or restart needs before anything of it runs: its paths confined and, for the game,
+/// which builds and runs the project's code, the project trusted.
+fn admit(trust: &Trust, slot: StageSlot, opts: &StageOpts) -> Result<(), String> {
     crate::confine::check(&opts.scene)?;
-    opts.project
-        .as_deref()
-        .map_or(Ok(()), crate::confine::check)
+    let Some(project) = opts.project.as_deref() else {
+        return Ok(());
+    };
+    crate::confine::check(project)?;
+    if slot == StageSlot::Game {
+        trust.require_build(Path::new(project))?;
+    }
+    Ok(())
+}
+
+fn start_admitted<S: StageEventSink>(
+    trust: &Trust,
+    stage: &Stage<S>,
+    opts: StageOpts,
+    replace: bool,
+    steps: &dyn StartSteps,
+) -> Result<StageStatus, String> {
+    admit(trust, stage.slot, &opts)?;
+    stage.start_with(opts, replace, steps)
+}
+
+fn restart_admitted<S: StageEventSink>(
+    trust: &Trust,
+    stage: &Stage<S>,
+    opts: StageOpts,
+) -> Result<StageStatus, String> {
+    admit(trust, stage.slot, &opts)?;
+    stage.restart(opts)
 }
 
 #[tauri::command(async)]
 pub fn stage_start(
     state: tauri::State<'_, AppStages>,
+    trust: tauri::State<'_, Trust>,
     slot: StageSlot,
     opts: StageOpts,
     replace: Option<bool>,
 ) -> Result<StageStatus, String> {
-    confine_opts(&opts)?;
-    state.get(slot).start(opts, replace.unwrap_or(false))
+    let steps = RealSteps {
+        children: &state.children,
+    };
+    let replace = replace.unwrap_or(false);
+    start_admitted(&trust, state.get(slot), opts, replace, &steps)
 }
 
 #[tauri::command]
@@ -1743,11 +1774,11 @@ pub fn stage_status(state: tauri::State<'_, AppStages>, slot: StageSlot) -> Stag
 #[tauri::command(async)]
 pub fn stage_restart(
     state: tauri::State<'_, AppStages>,
+    trust: tauri::State<'_, Trust>,
     slot: StageSlot,
     opts: StageOpts,
 ) -> Result<StageStatus, String> {
-    confine_opts(&opts)?;
-    state.get(slot).restart(opts)
+    restart_admitted(&trust, state.get(slot), opts)
 }
 
 /// Blocking, bounded by the graceful-teardown budget; an async command so the UI thread never
@@ -1987,6 +2018,47 @@ mod tests {
             addr: Some("127.0.0.1:0".to_string()),
             project: project.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn a_project_nobody_said_yes_to_starts_nothing_of_its_own() {
+        use crate::trust::tests::{manifest, say_yes, scratch_trust};
+
+        let base = std::env::temp_dir().join(format!("ludion-stage-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("project");
+        manifest(&project);
+        let scene = project.join("scenes").join("main.yaml");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::write(&scene, "").unwrap();
+        let trust = scratch_trust(&base);
+        let opts = || opts_for(&scene, project.to_str());
+        let stage = |slot| {
+            let (s, _rx) = sink();
+            Stage::new(slot, s, base.clone(), Arc::default()).with_state_dir(base.join("state"))
+        };
+
+        let (game, steps) = (stage(StageSlot::Game), FakeSteps::new());
+        for refused in [
+            start_admitted(&trust, &game, opts(), false, &steps),
+            start_admitted(&trust, &game, opts(), true, &steps),
+            restart_admitted(&trust, &game, opts()),
+        ] {
+            let err = refused.unwrap_err();
+            assert!(err.contains("is not trusted to run"), "{err}");
+        }
+        assert_eq!((steps.probed(), steps.spawned()), (0, 0));
+        assert_eq!(game.status().phase, StagePhase::Stopped);
+
+        // The engine's own stages only read the project.
+        let (model, other) = (stage(StageSlot::Model), FakeSteps::new());
+        let _ = start_admitted(&trust, &model, opts(), false, &other);
+        assert_eq!(other.spawned(), 1);
+
+        say_yes(&trust, &project);
+        let _ = start_admitted(&trust, &game, opts(), false, &steps);
+        assert_eq!(steps.spawned(), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A real file on disk so `Stage::start`'s scene-exists check passes; its content is

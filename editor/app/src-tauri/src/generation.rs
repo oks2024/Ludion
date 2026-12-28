@@ -34,6 +34,7 @@ use serde_json::Value;
 use crate::children::{BUILD_ALLOWANCE, HostChildren, RunOutput};
 use crate::engine_build::{build_command, built_program};
 use crate::stage::AppStages;
+use crate::trust::Trust;
 
 /// The verbs that never contact a server: they refuse `--url` as an unknown argument, so the host
 /// does not append it.
@@ -313,6 +314,24 @@ fn run_gen(
     Ok(output)
 }
 
+/// One verb in `project`, which must be trusted: the verb is the engine's, but it runs on what the
+/// project holds. The arguments after `project` are [`run_gen`]'s.
+#[allow(clippy::too_many_arguments)]
+fn gen_in(
+    trust: &Trust,
+    project: &Path,
+    children: &HostChildren,
+    tickets: &GenTickets,
+    ticket: Option<&str>,
+    name: &str,
+    build: Command,
+    verb: impl FnOnce(&Path) -> Command,
+    limits: Limits,
+) -> Result<RunOutput, String> {
+    trust.require_build(project)?;
+    run_gen(children, tickets, ticket, name, build, verb, limits)
+}
+
 // ---- Tauri glue ------------------------------------------------------------
 
 /// Run one `ludion gen` verb in `projectDir` and return its JSON object, stderr and exit code.
@@ -320,9 +339,12 @@ fn run_gen(
 /// `Err` means the process could not be run at all (no cargo, an unusable project directory, a
 /// refused verb). A verb that ran and failed is `Ok` with `ok: false`.
 #[tauri::command(async)]
+// Tauri hands a command its state and the request's fields one argument each.
+#[allow(clippy::too_many_arguments)]
 pub fn gen_invoke(
     state: tauri::State<'_, AppStages>,
     tickets: tauri::State<'_, GenTickets>,
+    trust: tauri::State<'_, Trust>,
     verb: String,
     args: Vec<String>,
     project_dir: String,
@@ -338,7 +360,9 @@ pub fn gen_invoke(
              Switch project from the title bar."
         ));
     }
-    let output = run_gen(
+    let output = gen_in(
+        &trust,
+        project,
         &state.children,
         &tickets,
         ticket.as_deref(),
@@ -807,6 +831,63 @@ mod tests {
             stderr.contains("`ludion gen run` did not start"),
             "{stderr}"
         );
+    }
+
+    /// Writes the file named by `LUDION_GEN_NOTE` and reports a program.
+    #[test]
+    fn noting_child() {
+        if let Some(note) = std::env::var_os("LUDION_GEN_NOTE") {
+            std::fs::write(note, b"ran").unwrap();
+            let message = serde_json::json!({
+                "reason": "compiler-artifact",
+                "target": { "kind": ["bin"] },
+                "executable": "built",
+            });
+            println!("\n{message}");
+        }
+    }
+
+    fn noting(note: &Path) -> Command {
+        let mut command = crate::children::tests::child_of(
+            "generation::tests::noting_child",
+            "LUDION_GEN_UNUSED",
+        );
+        command.env("LUDION_GEN_NOTE", note);
+        command
+    }
+
+    #[test]
+    fn an_untrusted_project_starts_neither_the_build_nor_the_verb() {
+        use crate::trust::tests::{manifest, say_yes, scratch_trust};
+
+        let base = std::env::temp_dir().join(format!("ludion-gen-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("project");
+        manifest(&project);
+        let trust = scratch_trust(&base);
+        let (built, ran) = (base.join("built"), base.join("ran"));
+        let run = || {
+            gen_in(
+                &trust,
+                &project,
+                &HostChildren::default(),
+                &GenTickets::default(),
+                None,
+                "run",
+                noting(&built),
+                |_| noting(&ran),
+                MINUTE,
+            )
+        };
+
+        let err = run().unwrap_err();
+        assert!(err.contains("is not trusted to run"), "{err}");
+        assert!(!built.exists() && !ran.exists());
+
+        say_yes(&trust, &project);
+        run().unwrap();
+        assert!(built.exists() && ran.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

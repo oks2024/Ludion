@@ -26,6 +26,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listEditorDir } from '../shell/host';
 import { genCancel, genInvoke, nextGenTicket, type GenResult, type GenVerb } from '../shell/genHost';
+import { ensureTrusted } from '../shell/useTrust';
 import { isTauri } from '../shell/tauri';
 import { readEditorFile } from '../terminal/pty';
 import { AssetBrowser } from '../editor/voxel/AssetBrowser';
@@ -144,11 +145,19 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
   /** The cancel tickets of the run and fetch calls in flight. */
   const ticketsRef = useRef<Set<string>>(new Set());
 
-  /** One verb, with the busy/elapsed bookkeeping and the pending write flushed first. */
+  /** One verb, with the busy/elapsed bookkeeping and the pending write flushed first. A verb the
+   *  human asked for asks first whether the project may run; a `quiet` one leaves that to the
+   *  host's refusal. */
   const runVerb = useCallback(
-    async (verb: GenVerb, args: readonly string[]): Promise<GenResult | null> => {
+    async (verb: GenVerb, args: readonly string[], quiet = false): Promise<GenResult | null> => {
       if (!isTauri() || projectDir === '') {
         return null;
+      }
+      if (!quiet) {
+        const trusted = await ensureTrusted(projectDir, 'build', () => scopeRef.current.projectDir === projectDir);
+        if (!trusted.ok) {
+          throw new Error(trusted.why);
+        }
       }
       setBusyCounts(beginVerb(busyRef.current, verb));
       const ticket = verb === 'run' || verb === 'fetch' ? nextGenTicket() : undefined;
@@ -185,13 +194,13 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
     }
   }, []);
 
-  const runCheck = useCallback((): void => {
+  const runCheck = useCallback((quiet: boolean): void => {
     if (selected === null) {
       return;
     }
     setCheckError(null);
     const captured: VerbScope = { projectDir, recipe: selected };
-    void runVerb('check', [recipeProjectPath(selected)])
+    void runVerb('check', [recipeProjectPath(selected)], quiet)
       .then((result) => {
         if (result === null || !isCurrent(captured, scopeRef.current)) {
           return;
@@ -353,7 +362,8 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
       return;
     }
     checkedRef.current = selected;
-    runCheck();
+    // Selecting a recipe is not asking for it to run.
+    runCheck(true);
   }, [selected, runCheck]);
 
   // The run folders under this recipe, newest first.
@@ -466,7 +476,7 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
             type="button"
             className="icon-btn"
             disabled={selected === null || isBusy(busy, 'check')}
-            onClick={runCheck}
+            onClick={() => runCheck(false)}
           >
             {isBusy(busy, 'check') ? 'Checking…' : 'Check'}
           </button>

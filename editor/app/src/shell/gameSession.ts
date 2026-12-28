@@ -8,6 +8,7 @@
 
 import { join, type StageSlot as StageCard } from '../editor/voxel/stage';
 import type { StageOpts, StageStatus } from './host';
+import { NOT_TRUSTED } from './trust';
 
 /** The main session's connection state, as `App` tracks it — owned here (not `App.tsx`) since
  *  `autoAttachUrl` is a function of it. */
@@ -51,8 +52,9 @@ export function gameCard(input: {
     };
   }
   if (error !== null) {
+    const title = error === NOT_TRUSTED ? 'This project is not trusted' : 'The game could not be started';
     return {
-      slot: { tone: 'error', title: 'The game could not be started', detail: error, canRestart: false, canAddScenes: false },
+      slot: { tone: 'error', title, detail: error, canRestart: false, canAddScenes: false },
       actions: ['run'],
     };
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { autoAttachUrl, dropsSession, gameCard, gameOpts } from './gameSession';
 import type { StageStatus } from './host';
+import { NOT_TRUSTED } from './trust';
 
 function status(overrides: Partial<StageStatus> = {}): StageStatus {
   return {
@@ -168,6 +169,16 @@ describe('gameCard', () => {
     });
     expect(foreign.slot.tone).toBe('error');
     expect(foreign.actions).toEqual(['attach']);
+  });
+});
+
+describe('gameCard of a project nobody said yes to', () => {
+  it('says so and offers to run, which asks again', () => {
+    const status = { phase: 'stopped' } as StageStatus;
+    const card = gameCard({ projectName: 'theirs', status, error: NOT_TRUSTED, connection: 'idle' });
+    expect(card.slot.title).toBe('This project is not trusted');
+    expect(card.slot.detail).toBe(NOT_TRUSTED);
+    expect(card.actions).toEqual(['run']);
   });
 });
 

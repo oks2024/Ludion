@@ -36,6 +36,8 @@ tauri = { version = "2.11.3", features = [] }
 tauri-plugin-log = "2"
 portable-pty = "0.9"
 base64 = "0.22"
+# Stands for the agent settings the human said yes to (`src/trust.rs`); persisted, so a stable hash.
+sha2 = "0.10"
 # The model stage's asset watcher (`src/stage.rs`, shared by the Voxel Artist and Models views):
 # `<content-root>/voxels/**` → debounced `asset.reload`. Same crate and major the engine already uses
 # for `ludion dev`'s src watch and `ludion-assets`' watcher (root `Cargo.toml` workspace deps), so
