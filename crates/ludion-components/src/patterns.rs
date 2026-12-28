@@ -123,10 +123,16 @@ impl Volley {
         self.killed[word] |= 1u64 << bit;
     }
 
+    /// The bullet indices that can live: `count` of them, and never more than the kill bitset
+    /// holds. A loop over a volley's bullets walks these, as a `count` past the bitset only warns.
+    pub fn bullet_indices(&self) -> std::ops::Range<u32> {
+        0..self.count.min(VOLLEY_MAX_BULLETS)
+    }
+
     /// Whether every one of this volley's bullets carries a kill bit — the despawn condition
     /// `advance_volleys` checks before age.
     pub fn all_killed(&self) -> bool {
-        (0..self.count.min(VOLLEY_MAX_BULLETS)).all(|index| self.is_killed(index))
+        self.bullet_indices().all(|index| self.is_killed(index))
     }
 }
 

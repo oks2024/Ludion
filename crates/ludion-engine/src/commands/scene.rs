@@ -93,7 +93,9 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
 /// `base:` and its own entities only, refusing a save onto a file of the base chain (`L1852`), an
 /// edited or destroyed inherited entity (`L1856`) and an own entity referencing an inherited one
 /// (`L1857`); the session's own text stays the flattened scene. Checker findings over the written text ride the response and
-/// never block the write: refusing would strand live work, and the file loads regardless.
+/// never block the write: refusing would strand live work. When a load would refuse the written
+/// text, the first finding says it will not load; a faulty data document of the project also fails
+/// a load, but is not in this text and is not judged here.
 pub(crate) fn save(
     engine: &mut Engine,
     params: SceneSaveParams,
@@ -173,6 +175,16 @@ pub(crate) fn save(
         }
     }
     let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
+    if let Err(faults) = engine.would_load(&yaml, &params.path)
+        && let Some(mut first) = faults.into_iter().find(|d| d.severity.is_error())
+    {
+        diagnostics.retain(|d| (d.code, &d.path) != (first.code, &first.path));
+        first.message = format!(
+            "`{}` will not load until this is repaired: {}",
+            params.path, first.message
+        );
+        diagnostics.insert(0, first);
+    }
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
     diagnostics.extend(crate::save_set::lost_skins(engine.world()));

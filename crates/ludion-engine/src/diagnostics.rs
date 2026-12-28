@@ -96,6 +96,15 @@ impl Diagnostics {
         self.pending.push(diagnostic);
     }
 
+    /// Forgets `key` under every code that none of `standing` carries.
+    fn unlatch_others(&mut self, key: &String, standing: &[Diagnostic]) {
+        for (code, keys) in self.latched.iter_mut() {
+            if standing.iter().all(|finding| finding.code != *code) {
+                keys.remove(key);
+            }
+        }
+    }
+
     /// Queues `diagnostic` past the latch, for a reporter that keeps its own once-only state.
     pub(crate) fn push_unlatched(&mut self, diagnostic: Diagnostic) {
         self.pending.push(diagnostic);
@@ -158,10 +167,23 @@ impl Diagnostics {
     /// The resource the next world receives when a district switch rebuilds one: the latch moved over,
     /// the queue empty (the boundary drain has already emptied it, and a half-drained queue must never
     /// cross a world rebuild). A load or restore starts from `Diagnostics::default()` instead.
+    ///
+    /// Value keys stay behind: they name entity ids, which start again in a rebuilt world.
     pub(crate) fn carried(&mut self) -> Diagnostics {
+        let mut latched = std::mem::take(&mut self.latched);
+        for (_, keys) in latched.iter_mut() {
+            let stale: Vec<String> = keys
+                .iter()
+                .filter(|key| key.starts_with(VALUE_KEY))
+                .cloned()
+                .collect();
+            for key in &stale {
+                keys.remove(key);
+            }
+        }
         Diagnostics {
             pending: Vec::new(),
-            latched: std::mem::take(&mut self.latched),
+            latched,
             scope: String::new(),
         }
     }
@@ -194,6 +216,34 @@ pub(crate) fn offender_key(world: &World, id: EntityId) -> String {
         }
     }
     format!("{scope}#e{}", id.index())
+}
+
+const VALUE_KEY: &str = "value:";
+
+/// The latch key for a warning about the value of `component` on `id`: a new entity in an old slot
+/// has another generation, so it is reported afresh.
+pub(crate) fn value_key(id: EntityId, component: &str) -> String {
+    format!("{VALUE_KEY}{}v{}/{component}", id.index(), id.generation())
+}
+
+/// Reports the warnings `findings` of one value under `key`, one line per code, and re-arms every
+/// code the value no longer raises.
+pub(crate) fn report_value(world: &mut World, key: &str, findings: Vec<Diagnostic>) {
+    let Some(diagnostics) = world.resource_mut::<Diagnostics>() else {
+        return;
+    };
+    let mut lines: Vec<Diagnostic> = Vec::new();
+    for finding in findings {
+        match lines.iter_mut().find(|line| line.code == finding.code) {
+            Some(line) => line.related.push(finding),
+            None => lines.push(finding),
+        }
+    }
+    let key = key.to_owned();
+    diagnostics.unlatch_others(&key, &lines);
+    for line in lines {
+        diagnostics.report_full(key.clone(), line);
+    }
 }
 
 /// Reports one diagnostic from a system that holds only `&mut World` — the one-line form of

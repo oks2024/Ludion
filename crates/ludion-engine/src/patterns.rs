@@ -602,7 +602,7 @@ pub fn volley_hits(
     let age = bullet_age(volley, game_now);
     let axes = plane.axes();
     let reach = radius + kind.hit_radius;
-    (0..volley.count).filter(move |&index| {
+    volley.bullet_indices().filter(move |&index| {
         if !bullet_is_alive(volley, kind, index, game_now) {
             return false;
         }
@@ -2683,6 +2683,60 @@ timeline:
                 .collect(),
             flipbooks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_count_past_the_kill_bitset_walks_the_bitset_and_no_further() {
+        use ludion_protocol::Command;
+        use ludion_protocol::command::ComponentSetParams;
+
+        let dir = root("count-past-bitset", &[("probe", ONE_BULLET)]);
+        let mut engine = engine_at(&dir).expect("boots");
+        engine.load_inline_scene(SCENE).expect("the scene loads");
+        play_patterns(engine.world_mut(), &ctx_at(0));
+        let id = engine
+            .world()
+            .entities()
+            .find(|&id| engine.world().has::<Volley>(id))
+            .expect("a volley fired");
+        for (count, live) in [(4, 4), (256, 256), (u32::MAX, 256)] {
+            let mut volley = volleys(&engine).remove(0);
+            volley.count = count;
+            engine
+                .execute(Command::ComponentSet(ComponentSetParams {
+                    entity: id,
+                    component: "Volley".into(),
+                    value: serde_json::to_value(&volley).unwrap(),
+                }))
+                .expect("a count past the bitset only warns");
+            let world = engine.world();
+            let origin = world.get::<Transform>(id).unwrap().unwrap();
+            let kind = BulletKind {
+                life: 60,
+                ..BulletKind::default()
+            };
+            let hits: Vec<u32> = volley_hits(
+                &volley,
+                origin,
+                &kind,
+                at_frame(0),
+                Plane::Xz,
+                [0.0, 0.0],
+                1.0e6,
+            )
+            .collect();
+            assert_eq!(hits, (0..live).collect::<Vec<_>>(), "count {count}");
+            let scene = engine
+                .extract_render_scene_through(320, 180, false)
+                .expect("extracts");
+            assert_eq!(scene.sprites.len(), live as usize, "count {count}");
+        }
+        let text = engine.scene_text().expect("saves");
+        engine_at(&dir)
+            .expect("boots")
+            .load_inline_scene(&text)
+            .expect("the save opens again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An atlas that breaks under a live volley draws the kind untextured, every frame, and is

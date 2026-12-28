@@ -7,9 +7,11 @@
 //! values that do not match a component's schema surface as `L1014` from `ludion-scene`'s checker —
 //! the one the scene-file path runs. This module only adds the diagnostics dispatch genuinely
 //! constructs itself: component-absent (`L3006`) and the `entity.spawn` name/`Name` conflict
-//! (`L3014`). `entity.spawn` and `component.set` both check each value's schema, then its semantic
-//! validator, before touching the world — the wire has no back door around a component's schema or
-//! cross-field invariants (e.g. a self-joined `Joint`, `L1183`). They also check the entity references
+//! (`L3014`). `entity.spawn` and `component.set` judge each value as a scene file is judged, the
+//! schema then the semantic validator, both as sent and as it will be saved with its defaults filled
+//! in, before touching the world — the wire has no back door around a component's schema or
+//! cross-field invariants (e.g. a self-joined `Joint`, `L1183`). An error refuses; a warning lets
+//! the value in and is reported once per entity and code. They also check the entity references
 //! a value holds: a `Parent` takes the `entity.reparent` rules, and any other marked field refuses
 //! naming its own carrier where the schema forbids it (`L1017`) and a sim carrier naming a
 //! presentation entity (`L1036`, dead or live). A reference to a dead entity is allowed except on
@@ -42,7 +44,8 @@ use crate::snapshot::{holds_a_wide_number, refuse_infinity};
 /// `component.set` runs (e.g. a `Joint` naming the same entity twice is `L1183`), so the wire is not a
 /// back door around it — and then deserialized into a scratch world, so an unknown component (`L0004`)
 /// or a value serde rejects that the schema allows (`L0006`) is reported before the real world is
-/// touched.
+/// touched. The value the scratch world serializes back is judged again, so a default that breaks a
+/// rule refuses too. A refusal names its component.
 ///
 /// The new entity has no id yet, so a reference to itself cannot be detected: a client that predicts
 /// the next id can write a self reference on a non-`Parent` field here, and `scene.save` refuses it
@@ -62,19 +65,27 @@ pub(crate) fn spawn(
     let replaying = engine.replaying_scenes();
     let (registry, world) = engine.parts_mut();
     for (name, value) in &params.components {
-        check_value(registry, name, value)?;
+        check_value(registry, name, value).map_err(|d| named(name, d))?;
     }
     // Every value goes through a scratch world first: a failing spawn on the real world would still
     // move its allocator (a despawn bumps the slot generation, which the `WorldHash` includes).
     let mut probe = World::new();
     let at = probe.spawn();
     for (name, value) in &params.components {
-        registry.deserialize_insert(name, value, &mut probe, at)?;
+        registry
+            .deserialize_insert(name, value, &mut probe, at)
+            .map_err(|d| named(name, d))?;
     }
     if !replaying {
         for (name, value) in &params.components {
-            refuse_wide(registry, &probe, at, name, value)?;
+            refuse_wide(registry, &probe, at, name, value).map_err(|d| named(name, d))?;
         }
+    }
+    let mut warnings = Vec::new();
+    for name in params.components.keys() {
+        let found =
+            judge_completed(registry, &probe, at, name, replaying).map_err(|d| named(name, d))?;
+        warnings.push((name, found));
     }
     for (name, value) in &params.components {
         let collider = probe.get::<Collider>(at).ok().flatten();
@@ -87,7 +98,8 @@ pub(crate) fn spawn(
                 collider,
                 presentation: params.presentation,
             },
-        )?;
+        )
+        .map_err(|d| named(name, d))?;
     }
     let entity = if params.presentation {
         world.spawn_presentation()
@@ -104,32 +116,94 @@ pub(crate) fn spawn(
             .insert(entity, crate::components::Name(name))
             .expect("a freshly spawned entity is alive");
     }
+    for (name, found) in warnings {
+        report_warnings(world, entity, name, found);
+    }
+    engine.emit_pending_diagnostics();
     Ok(ResponseBody::Spawned { entity })
 }
 
-/// A wire value must fail as loudly as a scene value: its schema (`L1014`), then — on a schema-clean
-/// value — the component's semantic validator (cross-field invariants JSON Schema can't express, e.g.
-/// a tilemap's equal-length rows, `L1019`/`L1020`), both before the world is touched. Pointers are
-/// relative to the component (there is no document position on the wire). An unregistered name passes
-/// here; the insert reports `L0004`.
+/// Everything a scene file's check says of one value: its schema (`L1014`) and asset paths, then —
+/// with no error among those — the component's semantic validator (cross-field invariants JSON
+/// Schema can't express, e.g. a tilemap's equal-length rows, `L1019`/`L1020`). Pointers are relative
+/// to the component (there is no document position on the wire). An unregistered name yields
+/// nothing; the insert reports `L0004`.
+fn judge(registry: &Registry, name: &str, value: &serde_json::Value) -> Vec<Diagnostic> {
+    let mut found = ludion_scene::check_component(name, value, registry);
+    if !found.iter().any(|d| d.severity.is_error())
+        && let Some(info) = registry.get(name)
+    {
+        found.extend(info.validate_semantics(value));
+    }
+    found
+}
+
+/// Refuses a sent value on its first error, before the world is touched.
 fn check_value(
     registry: &Registry,
     name: &str,
     value: &serde_json::Value,
 ) -> Result<(), Diagnostic> {
-    if let Some(diagnostic) = ludion_scene::check_component(name, value, registry)
+    match judge(registry, name, value)
         .into_iter()
-        .next()
-    {
-        return Err(diagnostic);
-    }
-    match registry
-        .get(name)
-        .and_then(|info| info.validate_semantics(value).into_iter().next())
+        .find(|d| d.severity.is_error())
     {
         Some(diagnostic) => Err(diagnostic),
         None => Ok(()),
     }
+}
+
+/// The warnings of the value `name` holds on `at` in `probe`, which is the value a save would write.
+/// Its first error refuses, except in a replay, which runs what its recording applied.
+fn judge_completed(
+    registry: &Registry,
+    probe: &World,
+    at: EntityId,
+    name: &str,
+    replaying: bool,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let Some(completed) = registry.serialize(name, probe, at)? else {
+        return Ok(Vec::new());
+    };
+    let (errors, warnings): (Vec<_>, Vec<_>) = judge(registry, name, &completed)
+        .into_iter()
+        .partition(|d| d.severity.is_error());
+    match errors.into_iter().next() {
+        Some(error) if !replaying => Err(error.append_help("nothing was changed")),
+        _ => Ok(warnings),
+    }
+}
+
+/// Puts the component's name in front of a refusal whose message does not say it.
+fn named(component: &str, mut diagnostic: Diagnostic) -> Diagnostic {
+    if !diagnostic.message.contains(component) {
+        diagnostic.message = format!("component `{component}`: {}", diagnostic.message);
+    }
+    diagnostic
+}
+
+/// Hands the warnings of an accepted value to the latch, each naming the entity and component. Also
+/// called with none, so a repaired value is reported again when it next goes wrong.
+fn report_warnings(
+    world: &mut World,
+    entity: EntityId,
+    component: &str,
+    findings: Vec<Diagnostic>,
+) {
+    let who = world
+        .get::<crate::components::Name>(entity)
+        .ok()
+        .flatten()
+        .map_or_else(|| entity.to_string(), |name| name.0.clone());
+    let findings = findings
+        .into_iter()
+        .map(|mut finding| {
+            finding.message = format!("`{who}`, component `{component}`: {}", finding.message);
+            finding
+        })
+        .collect();
+    let key = crate::diagnostics::value_key(entity, component);
+    crate::diagnostics::report_value(world, &key, findings);
 }
 
 /// `L1014` for a number of `value` above the `f32` range of the field that holds it in `probe`. A
@@ -283,14 +357,17 @@ pub(crate) fn set(
         &params.value,
         ParentCandidate::Live(params.entity),
     )?;
-    if !replaying && holds_a_wide_number(&params.value) {
-        // In a world of its own first: the live one must not hold the infinity.
-        let mut probe = World::new();
-        let at = probe.spawn();
-        registry.deserialize_insert(&params.component, &params.value, &mut probe, at)?;
+    // In a world of its own first: the live one must not hold a refused value.
+    let mut probe = World::new();
+    let at = probe.spawn();
+    registry.deserialize_insert(&params.component, &params.value, &mut probe, at)?;
+    if !replaying {
         refuse_wide(registry, &probe, at, &params.component, &params.value)?;
     }
+    let warnings = judge_completed(registry, &probe, at, &params.component, replaying)?;
     registry.deserialize_insert(&params.component, &params.value, world, params.entity)?;
+    report_warnings(world, params.entity, &params.component, warnings);
+    engine.emit_pending_diagnostics();
     Ok(ResponseBody::ComponentSet { previous })
 }
 
@@ -324,6 +401,7 @@ pub(crate) fn remove(
         .get(&params.component)
         .expect("just validated present above")
         .remove(world, params.entity)?;
+    report_warnings(world, params.entity, &params.component, Vec::new());
     Ok(ResponseBody::ComponentRemoved { previous })
 }
 

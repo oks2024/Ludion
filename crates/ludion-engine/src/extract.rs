@@ -3926,7 +3926,7 @@ fn extract_volleys(
                 )
             });
         let age = patterns::bullet_age(volley, now);
-        for bullet in 0..volley.count {
+        for bullet in volley.bullet_indices() {
             if !patterns::bullet_is_alive(volley, kind, bullet, now) {
                 continue;
             }

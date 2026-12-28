@@ -8325,6 +8325,23 @@ impl Engine {
             .filter(|record| record.document_hash == wanted)
     }
 
+    /// What a load of `text` at content-root path `key` would refuse it for: the load's own
+    /// judgement over the files on disk, with the world it builds thrown away. A faulty data
+    /// document of the project also fails a load and is not judged here.
+    pub(crate) fn would_load(&self, text: &str, key: &str) -> Result<(), Vec<Diagnostic>> {
+        let root = &self.project_root;
+        let mut reads = self.load_reads();
+        instantiate_named_world(
+            text,
+            key,
+            &self.registry,
+            root,
+            &mut |path| base_text(false, root, path),
+            &mut |path| reads.resolve(path),
+        )
+        .map(drop)
+    }
+
     /// [`Engine::record_of`] the file as it is on disk, only inside the project.
     fn record_on_disk(
         &self,

@@ -60,6 +60,14 @@ fn ok(engine: &mut Engine, command: Command) -> ResponseBody {
         .body
 }
 
+/// Like [`ok`], through `execute`, which also writes the command into a recording.
+fn recorded(engine: &mut Engine, command: Command) -> ResponseBody {
+    engine
+        .execute(command)
+        .expect("command should succeed")
+        .body
+}
+
 /// Dispatches a command, expecting a diagnostic, and returns its code string.
 fn err_code(engine: &mut Engine, command: Command) -> String {
     dispatch(engine, command)
@@ -3606,12 +3614,16 @@ fn a_required_reference_missing_from_the_serialized_value_is_l0007_on_save() {
         "the field must reach the required branch"
     );
     let other = spawn_named(&mut engine, "other");
-    spawn_with(
-        &mut engine,
-        "holder",
-        "Skipped",
-        json!({ "target": { "index": other.index, "generation": other.generation } }),
+    let wire = json!({ "target": { "index": other.index, "generation": other.generation } });
+    assert_eq!(
+        err_code(&mut engine, spawn_components("e", &[("Skipped", wire)])),
+        "L1014"
     );
+    let holder = spawn_named(&mut engine, "holder");
+    engine
+        .world_mut()
+        .insert(holder, Skipped { target: other })
+        .unwrap();
     let error = dispatch(
         &mut engine,
         Command::SceneSave(SceneSaveParams {
@@ -4253,6 +4265,108 @@ fn every_feature() -> ludion_engine::EngineBuilder {
 
 const PHYSICS_SCENE: &str = "format: 1\nseed: 7\nphysics:\n  space: free\nentities: []\n";
 
+fn spawn_components(name: &str, components: &[(&str, Value)]) -> Command {
+    Command::EntitySpawn(EntitySpawnParams {
+        name: Some(name.to_string()),
+        components: components
+            .iter()
+            .map(|(component, value)| (component.to_string(), value.clone()))
+            .collect(),
+        presentation: false,
+    })
+}
+
+#[test]
+fn every_component_spawned_empty_is_refused_or_saves_a_scene_that_loads() {
+    // Rules between two entities, which one value cannot be judged by.
+    const BETWEEN_ENTITIES: &[&str] = &["SkinBone", "ParentJoint"];
+    let root = temp_project();
+    let boot = || {
+        let mut engine = every_feature()
+            .project_root(root.path())
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+        engine
+    };
+    let names: Vec<String> = boot()
+        .registry()
+        .iter()
+        .map(|info| info.name().to_string())
+        .filter(|name| !BETWEEN_ENTITIES.contains(&name.as_str()))
+        .collect();
+    let mut failures = Vec::new();
+    for name in &names {
+        let mut engine = boot();
+        if dispatch(&mut engine, spawn_components("e", &[(name, json!({}))])).is_err() {
+            continue;
+        }
+        match engine.scene_text() {
+            Err(d) => failures.push(format!("{name}: save {}: {}", d.code, d.message)),
+            Ok(text) => {
+                if let Err(d) = boot().load_inline_scene(&text) {
+                    failures.push(format!("{name}: load {}: {}", d[0].code, d[0].message));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_warned_value_is_accepted_and_reported_once() {
+    let mut engine = engine();
+    let rect = json!({"fill": true, "size": [10.0, 10.0]});
+    let reply = dispatch(&mut engine, spawn_components("e", &[("UiRect", rect)]));
+    let entity = match reply.map(|r| r.body) {
+        Ok(ResponseBody::Spawned { entity }) => entity,
+        other => panic!("the spawn is accepted, got {other:?}"),
+    };
+    ok(
+        &mut engine,
+        Command::ComponentSet(ludion_protocol::command::ComponentSetParams {
+            entity,
+            component: "UiRect".into(),
+            value: json!({"fill": true, "size": [10.0, 10.0], "color": [1.0, 0.0, 0.0, 1.0]}),
+        }),
+    );
+    let warned = engine
+        .world()
+        .resource::<ludion_engine::Diagnostics>()
+        .map_or(0, |d| {
+            d.reported(ludion_core::codes::code::UI_RECT_FILL_IGNORES_PLACEMENT)
+                .count()
+        });
+    assert_eq!(warned, 1);
+}
+
+#[test]
+fn a_save_that_will_not_load_says_so_first() {
+    let root = temp_project();
+    let mut engine = Engine::with_project_root(root.path());
+    engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+    let skin = spawn_named(&mut engine, "plain");
+    spawn_with(
+        &mut engine,
+        "part",
+        "SkinBone",
+        json!({"skin": skin, "bone": "root"}),
+    );
+    let diagnostics = match ok(&mut engine, save_cmd("broken.yaml", false)) {
+        ResponseBody::SceneSaved { diagnostics, .. } => diagnostics,
+        other => panic!("expected SceneSaved, got {other:?}"),
+    };
+    let text = std::fs::read_to_string(root.join("broken.yaml")).unwrap();
+    let loaded = Engine::with_project_root(root.path()).load_inline_scene(&text);
+    assert!(loaded.is_err(), "the scene does not load");
+    assert!(
+        diagnostics[0].message.contains("will not load"),
+        "{}: {}",
+        diagnostics[0].code,
+        diagnostics[0].message
+    );
+}
+
 #[test]
 fn a_save_after_a_load_keeps_the_bytes_when_an_optional_reference_is_dead() {
     let root = temp_project();
@@ -4271,7 +4385,53 @@ fn a_save_after_a_load_keeps_the_bytes_when_an_optional_reference_is_dead() {
     assert_eq!(first, engine.scene_text().unwrap());
 }
 
+#[test]
+fn a_save_never_replaces_a_good_file_with_one_that_does_not_load() {
+    let root = temp_project();
+    let mut engine = every_feature()
+        .project_root(root.path())
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+    ok(&mut engine, save_cmd("level.yaml", false));
+    let good = std::fs::read_to_string(root.join("level.yaml")).unwrap();
+    let _ = dispatch(
+        &mut engine,
+        spawn_components("e", &[("Perceiver", json!({}))]),
+    );
+    let _ = dispatch(&mut engine, save_cmd("level.yaml", false));
+    let now = std::fs::read_to_string(root.join("level.yaml")).unwrap();
+    if now != good {
+        every_feature()
+            .project_root(root.path())
+            .build()
+            .expect("boots")
+            .load_inline_scene(&now)
+            .expect("the file that replaced the good one loads");
+    }
+}
+
 // --- a computed number that leaves the range of a scene number -------------------------------------
+
+#[test]
+fn a_sight_target_without_points_is_refused_or_saves_a_scene_that_loads() {
+    let boot = || {
+        let mut engine = every_feature().build().expect("boots");
+        engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+        engine
+    };
+    let mut engine = boot();
+    let value = json!({"class": "player"});
+    if dispatch(
+        &mut engine,
+        spawn_components("e", &[("SightTarget", value)]),
+    )
+    .is_ok()
+    {
+        let text = engine.scene_text().expect("the world saves");
+        boot().load_inline_scene(&text).expect("the save loads");
+    }
+}
 
 // --- references to removed entities ------------------------------------------------------------
 
@@ -4440,4 +4600,229 @@ fn a_recorded_session_over_a_warned_scene_replays_to_the_same_hashes() {
     let original = drive_hashes(&mut engine, vec![step(), step(), step()]).unwrap();
     engine.stop_recording().unwrap();
     assert_eq!(original, replay_hashes(&sink.bytes(), ".").unwrap());
+}
+
+// --- a warned value, over the wire ---------------------------------------------------------------
+
+const EMPTY_SEEDED: &str = "format: 1\nseed: 7\nentities: []\n";
+
+fn warned_rect() -> Value {
+    json!({"fill": true, "size": [10.0, 10.0]})
+}
+
+fn set_component(entity: EntityId, component: &str, value: Value) -> Command {
+    Command::ComponentSet(ComponentSetParams {
+        entity,
+        component: component.into(),
+        value,
+    })
+}
+
+fn spawned_one(engine: &mut Engine, component: &str, value: Value) -> EntityId {
+    match ok(engine, spawn_components("e", &[(component, value)])) {
+        ResponseBody::Spawned { entity } => entity,
+        other => panic!("expected Spawned, got {other:?}"),
+    }
+}
+
+/// How many times the ignored-placement warning has been listed since the last load.
+fn rect_warnings(engine: &Engine) -> u64 {
+    engine
+        .reported_diagnostics()
+        .entries()
+        .iter()
+        .filter(|entry| {
+            entry.diagnostic.code == ludion_core::codes::code::UI_RECT_FILL_IGNORES_PLACEMENT
+        })
+        .map(|entry| entry.times)
+        .sum()
+}
+
+#[test]
+fn a_warned_rect_saves_and_loads_to_the_same_bytes() {
+    let mut engine = engine();
+    spawned_one(&mut engine, "UiRect", warned_rect());
+    let first = engine.scene_text().expect("the world saves");
+    let mut reloaded = Engine::new();
+    reloaded.load_inline_scene(&first).expect("the save loads");
+    assert_eq!(reloaded.scene_text().unwrap(), first);
+}
+
+#[test]
+fn a_warning_is_listed_again_only_when_the_value_goes_wrong_again() {
+    let mut engine = engine();
+    ok(&mut engine, Command::SimPause);
+    let entity = spawned_one(&mut engine, "UiRect", warned_rect());
+    assert_eq!(rect_warnings(&engine), 1, "listed without a tick");
+
+    ok(&mut engine, set_component(entity, "UiRect", warned_rect()));
+    assert_eq!(rect_warnings(&engine), 1, "the same value is silent");
+
+    ok(&mut engine, set_component(entity, "UiRect", json!({})));
+    ok(&mut engine, set_component(entity, "UiRect", warned_rect()));
+    assert_eq!(rect_warnings(&engine), 2, "repaired, then wrong again");
+
+    ok(
+        &mut engine,
+        Command::ComponentRemove(ComponentRemoveParams {
+            entity,
+            component: "UiRect".into(),
+        }),
+    );
+    ok(&mut engine, set_component(entity, "UiRect", warned_rect()));
+    assert_eq!(rect_warnings(&engine), 3, "removed, then set again");
+
+    ok(
+        &mut engine,
+        Command::EntityDestroy(EntityDestroyParams { entity }),
+    );
+    let reused = spawned_one(&mut engine, "UiRect", warned_rect());
+    assert_eq!(reused.index(), entity.index());
+    assert_eq!(rect_warnings(&engine), 4, "another entity in the slot");
+
+    engine.load_inline_scene(EMPTY_SEEDED).unwrap();
+    spawned_one(&mut engine, "UiRect", warned_rect());
+    assert_eq!(rect_warnings(&engine), 1, "a load starts over");
+}
+
+static SWITCH_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn switch_when_asked(world: &mut ludion_ecs::World, _: &ludion_ecs::SystemCtx) {
+    if SWITCH_ASKED.swap(false, Ordering::Relaxed)
+        && let Some(switch) = world.resource_mut::<ludion_engine::SceneSwitch>()
+    {
+        switch.request("next.yaml".to_string(), "gate".to_string(), Vec::new());
+    }
+}
+
+#[test]
+fn a_switched_scene_lists_the_warning_again_for_the_same_id() {
+    let root = temp_project();
+    let next =
+        "format: 1\nname: next\nentities:\n  - name: gate\n    components:\n      Transform: {}\n";
+    std::fs::write(root.join("next.yaml"), next).unwrap();
+    let mut engine = Engine::builder()
+        .project_root(root.path())
+        .system("switch", switch_when_asked)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(EMPTY_SEEDED).unwrap();
+    let before = spawned_one(&mut engine, "UiRect", warned_rect());
+    // To `next`, then a restart of it: each rebuilt world reuses the id.
+    for warnings in [2, 3] {
+        SWITCH_ASKED.store(true, Ordering::Relaxed);
+        for _ in 0..3 {
+            engine.advance_live();
+        }
+        assert!(engine.last_transition_error().is_none());
+        let gate = engine.world().entities().next().expect("the gate");
+        assert_eq!(gate, before, "the new world reuses the id");
+        ok(&mut engine, set_component(gate, "UiRect", warned_rect()));
+        assert_eq!(rect_warnings(&engine), warnings);
+    }
+}
+
+fn good_perceiver() -> Value {
+    json!({"sight": [
+        {"name": "inner", "range": 6.0, "half_angle_deg": 60.0, "detects": ["player"]}
+    ]})
+}
+
+fn perceiving() -> Engine {
+    let mut engine = every_feature().build().expect("boots");
+    engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+    engine
+}
+
+#[test]
+fn a_refused_value_changes_nothing() {
+    let mut engine = perceiving();
+    let entity = spawned_one(&mut engine, "Perceiver", good_perceiver());
+    let value = component_value(&mut engine, entity, "Perceiver");
+    let hash = sim_hash(&mut engine);
+
+    let set = set_component(entity, "Perceiver", json!({}));
+    assert!(dispatch(&mut engine, set).is_err());
+    let spawn = spawn_components("f", &[("Perceiver", json!({}))]);
+    assert!(dispatch(&mut engine, spawn).is_err());
+
+    assert_eq!(component_value(&mut engine, entity, "Perceiver"), value);
+    assert_eq!(sim_hash(&mut engine), hash);
+}
+
+#[test]
+fn a_spawn_refusal_names_its_component_once() {
+    let mut engine = perceiving();
+    let joint = json!({
+        "a": {"index": 5, "generation": 0},
+        "b": {"index": 6, "generation": 0},
+        "kind": {"fixed": {}},
+        "zero": [0.0, 0.0, 0.0, 0.0]
+    });
+    let refused = dispatch(&mut engine, spawn_components("e", &[("Joint", joint)])).unwrap_err();
+    assert!(
+        refused.message.starts_with("component `Joint`: "),
+        "{}",
+        refused.message
+    );
+    let refused = dispatch(
+        &mut engine,
+        spawn_components("e", &[("Perceiver", json!({}))]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.message.matches("Perceiver").count(),
+        1,
+        "{}",
+        refused.message
+    );
+}
+
+/// A recording made before the completed value was judged replays as it did.
+#[test]
+fn a_recording_that_holds_a_value_refused_since_replays() {
+    use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
+
+    let root = temp_project();
+    let boot = || every_feature().project_root(root.path());
+    let sink = SharedSink::default();
+    let mut engine = boot().build().expect("boots");
+    engine.load_inline_scene(PHYSICS_SCENE).unwrap();
+    engine.set_recording(sink.clone()).unwrap();
+    recorded(
+        &mut engine,
+        spawn_components("e", &[("Perceiver", good_perceiver())]),
+    );
+    recorded(
+        &mut engine,
+        Command::SimStep(SimStepParams {
+            ticks: 2,
+            hash: false,
+        }),
+    );
+    engine.stop_recording().unwrap();
+
+    let recorded = sink.bytes();
+    let reader = ReplayReader::new(&recorded).unwrap();
+    let mut writer = ReplayWriter::new(Vec::new(), reader.header()).unwrap();
+    let mut emptied = 0;
+    for mut record in reader.records().unwrap() {
+        if let ReplayRecord::Command {
+            command: Command::EntitySpawn(params),
+            ..
+        } = &mut record
+        {
+            params.components.insert("Perceiver".into(), json!({}));
+            emptied += 1;
+        }
+        writer.write_record(&record).unwrap();
+    }
+    assert_eq!(emptied, 1);
+    let bytes = writer.into_inner().unwrap();
+    let trace = ludion_engine::replay_hashes_with(boot(), &bytes, root.path()).unwrap();
+    assert_eq!(trace.last().unwrap().0.as_u64(), 2);
+
+    let mut live = perceiving();
+    let spawn = spawn_components("e", &[("Perceiver", json!({}))]);
+    assert!(dispatch(&mut live, spawn).is_err());
 }

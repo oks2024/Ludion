@@ -43,7 +43,11 @@ it, or pass `force: true`, which skips that check). When the record of a `base:`
 restored world whose base changed since, or that names no scene), an unforced save that would flatten a
 derived scene or replace a base is `L3060`, and one that cannot read a file of the chain is `L1015`;
 `force` skips both, never the refusal to write onto the current scene's base (`L1852`). It returns the
-checker's findings over what it wrote in `diagnostics`; they never block the write. `engine.restore`
+checker's findings over what it wrote in `diagnostics`; they never block the write, and when the written
+text will not load the first of them says so. `component.set` and `entity.spawn` take what a scene file
+may hold, judging the value as sent and as saved with its defaults filled in: an error refuses it and
+changes nothing; a warning lets it in and goes to the `log` channel at once, once per entity and code
+until the value is repaired. `engine.restore`
 refuses (`L1014`) a number above the range of the `f32` field it belongs to, before anything changes, as
 do `component.set`, `entity.spawn` and a `prefab.spawn` or `map.spawn` placement. `engine.restore`
 forgets the current scene path, so a later restart's `scene.changed` names none, except for a recording's
