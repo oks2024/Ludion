@@ -61,9 +61,13 @@ const WIRE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the stage engine is given to answer `engine.shutdown` before the child is killed.
 const GRACEFUL_TEARDOWN: Duration = Duration::from_secs(3);
 
-/// How long `stop` waits for the waiter thread to reap a killed child — the flag is honoured on the
-/// waiter's next poll tick, so this is a few ticks of slack, not a teardown budget.
+/// How long `stop` waits for the waiter thread to reap a killed child. The flag is honoured on the
+/// waiter's next poll tick, but ending a process tree on a loaded machine can take longer: `stop`
+/// then moves the slot on and leaves the child to the waiter.
 const KILL_REAP: Duration = Duration::from_secs(2);
+
+/// How long a start waits for the previous session's child, when its stop gave up on it.
+const PREVIOUS_END: Duration = Duration::from_secs(10);
 
 /// How many trailing stderr lines are kept for a failure message. Enough for a `check-scene`-style
 /// diagnostic block plus the cargo line above it.
@@ -589,6 +593,8 @@ struct Inner {
     /// The [`HostChildren`] id of the in-flight pre-start `ludion sync`, so a `stop` that cancels
     /// the start can end it.
     sync: Option<u64>,
+    /// Set by the waiter of the last child spawned, once that child is reaped.
+    ended: Option<Arc<AtomicBool>>,
 }
 
 /// One stage session, the one named by its [`StageSlot`]. Cheap to clone (shared inner + a cloned
@@ -602,6 +608,11 @@ pub struct Stage<S: StageEventSink> {
     children: Arc<HostChildren>,
     /// Where the per-port lock and orphan-record files live (see [`try_port_lock`]).
     state_dir: PathBuf,
+    /// How a killed build is ended.
+    end_build: fn(&mut Child),
+    /// [`KILL_REAP`] and [`PREVIOUS_END`].
+    kill_reap: Duration,
+    previous_end: Duration,
 }
 
 impl<S: StageEventSink> Clone for Stage<S> {
@@ -613,6 +624,9 @@ impl<S: StageEventSink> Clone for Stage<S> {
             repo_root: self.repo_root.clone(),
             children: Arc::clone(&self.children),
             state_dir: self.state_dir.clone(),
+            end_build: self.end_build,
+            kill_reap: self.kill_reap,
+            previous_end: self.previous_end,
         }
     }
 }
@@ -692,6 +706,8 @@ fn take_record(dir: &Path, port: u16) -> Option<Record> {
 struct Session {
     command: StageCommand,
     kill: Arc<AtomicBool>,
+    /// Set once the child is reaped and its record removed.
+    ended: Arc<AtomicBool>,
     generation: u64,
     scene: String,
     content_root: PathBuf,
@@ -751,11 +767,15 @@ impl<S: StageEventSink> Stage<S> {
                 serving: None,
                 port_lock: None,
                 sync: None,
+                ended: None,
             })),
             sink,
             repo_root,
             children,
             state_dir: std::env::temp_dir().join("ludion-editor"),
+            end_build: children::kill_tree,
+            kill_reap: KILL_REAP,
+            previous_end: PREVIOUS_END,
         }
     }
 
@@ -856,6 +876,16 @@ impl<S: StageEventSink> Stage<S> {
         let Some(generation) = self.reserve(&serving, &opts.scene)? else {
             return Ok(self.status());
         };
+        // It may still hold the port or the build's lock.
+        if !self.wait_for_previous() {
+            let cancelled = self.inner.lock().unwrap().generation != generation;
+            self.set_status(generation, StageStatus::stopped(self.slot));
+            if cancelled {
+                // As for a start cancelled in its pre-steps.
+                return Ok(self.status());
+            }
+            return Err("the previous session is still ending; try again in a moment.".to_string());
+        }
         let prepared = match self.pre_steps(steps, &opts, replace, &addr, game_project, generation)
         {
             Ok(prepared) => prepared,
@@ -880,6 +910,7 @@ impl<S: StageEventSink> Stage<S> {
         };
 
         let kill = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
         // Launch under the lock: a stop that cancelled this start has bumped the generation, and a
         // child spawned after that would be one nobody owns. `kill` being set marks a waiter-owned
         // child (see `stop`).
@@ -894,6 +925,7 @@ impl<S: StageEventSink> Stage<S> {
             let child = steps.spawn(&mut build_command_for(&self.repo_root, &command));
             if child.is_ok() {
                 inner.kill = Some(Arc::clone(&kill));
+                inner.ended = Some(Arc::clone(&ended));
             }
             child
         };
@@ -913,6 +945,7 @@ impl<S: StageEventSink> Stage<S> {
         let session = Session {
             command,
             kill,
+            ended,
             generation,
             scene: opts.scene.clone(),
             content_root,
@@ -1162,6 +1195,7 @@ impl<S: StageEventSink> Stage<S> {
         let Session {
             command,
             kill,
+            ended,
             generation,
             scene,
             content_root,
@@ -1184,9 +1218,10 @@ impl<S: StageEventSink> Stage<S> {
         });
 
         let stage = self.clone();
+        let end_build = self.end_build;
         let scene_path = scene;
         thread::spawn(move || {
-            let mut code = reap(&mut build, &kill, children::kill_tree);
+            let mut code = reap(&mut build, &kill, end_build);
             // Why the session ended, when the stderr scan cannot say.
             let mut failure: Option<String> = None;
             let mut engine: Option<Child> = None;
@@ -1245,6 +1280,8 @@ impl<S: StageEventSink> Stage<S> {
             // The session is over: free the port's lock before the terminal status says so.
             stage.release_port_lock(generation);
             stage.stop_watcher(generation);
+            // After the lock: the start that waits for this one takes it anew.
+            ended.store(true, Ordering::SeqCst);
             let listened = {
                 let inner = stage.inner.lock().unwrap();
                 inner.generation == generation && inner.status.phase == StagePhase::Listening
@@ -1335,12 +1372,13 @@ impl<S: StageEventSink> Stage<S> {
         });
     }
 
-    /// Stop the session and return once it is down. A start still in its pre-steps (no child yet,
-    /// so no `kill` flag) is cancelled outright: the generation moves on and the in-flight start
-    /// spawns nothing. Otherwise `engine.shutdown` over the wire goes first (a clean exit releases
-    /// the port and lets the engine flush), then the kill flag as the fallback — the waiter owns
-    /// the engine process itself, so the kill reaches it on every OS — then a wait of
-    /// [`KILL_REAP`] for the waiter thread's reap tick.
+    /// Stop the session and return with the slot down: its child reaped, or, when that takes over
+    /// [`KILL_REAP`], left to its waiter with the slot no longer counted as running. A start still
+    /// in its pre-steps (no child yet, so no `kill` flag) is cancelled outright: the generation
+    /// moves on and the in-flight start spawns nothing. Otherwise `engine.shutdown` over the wire
+    /// goes first (a clean exit releases the port and lets the engine flush), then the kill flag as
+    /// the fallback — the waiter owns the engine process itself, so the kill reaches it on every
+    /// OS — then a wait of [`KILL_REAP`] for the waiter thread's reap tick.
     ///
     /// Blocking and bounded by [`GRACEFUL_TEARDOWN`] plus [`KILL_REAP`]; `stage_stop` wraps it as
     /// an async Tauri command and app exit runs it inline. It never contacts a listener this slot
@@ -1348,7 +1386,7 @@ impl<S: StageEventSink> Stage<S> {
     /// anything, so a `Busy` status (an attached server we only ever probed) and a stale
     /// `Exited`/`Failed` url are both left alone (decision 5).
     pub fn stop(&self) {
-        let (url, kill) = {
+        let (url, kill, generation) = {
             let mut inner = self.inner.lock().unwrap();
             if !matches!(
                 inner.status.phase,
@@ -1368,7 +1406,7 @@ impl<S: StageEventSink> Stage<S> {
                 self.sink.status(&status);
                 return;
             };
-            (inner.status.url.clone(), kill)
+            (inner.status.url.clone(), kill, inner.generation)
         };
         let acked = match url {
             Some(url) => wire::send_one(&url, "engine.shutdown", None, GRACEFUL_TEARDOWN).is_ok(),
@@ -1381,7 +1419,50 @@ impl<S: StageEventSink> Stage<S> {
             return;
         }
         kill.store(true, Ordering::Relaxed);
-        self.wait_for_exit(KILL_REAP);
+        if !self.wait_for_exit(self.kill_reap) {
+            self.abandon(generation);
+        }
+    }
+
+    /// Move the slot on from the session of `generation`, whose child is still ending. Its waiter
+    /// keeps the kill and reaps; what it reports after this is dropped, and it releases the port's
+    /// lock when the child is gone.
+    fn abandon(&self, generation: u64) {
+        let status = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.generation != generation
+                || !matches!(
+                    inner.status.phase,
+                    StagePhase::Starting | StagePhase::Listening
+                )
+            {
+                return;
+            }
+            inner.generation += 1;
+            inner.kill = None;
+            if let Some(watch) = inner.watch.take() {
+                watch.stop.store(true, Ordering::Relaxed);
+            }
+            inner.status = StageStatus::stopped(self.slot);
+            inner.status.clone()
+        };
+        self.sink.status(&status);
+    }
+
+    /// Wait for the last child spawned to be reaped. `false` when it still is not after
+    /// [`PREVIOUS_END`].
+    fn wait_for_previous(&self) -> bool {
+        let Some(ended) = self.inner.lock().unwrap().ended.clone() else {
+            return true;
+        };
+        let deadline = Instant::now() + self.previous_end;
+        while !ended.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(WAIT_POLL);
+        }
+        true
     }
 
     /// Block until the session leaves `Starting`/`Listening`, or `budget` elapses. `true` if it did.
@@ -1400,8 +1481,8 @@ impl<S: StageEventSink> Stage<S> {
     }
 
     /// Stop, then start again on `opts`. Used by the view's explicit restart control and after a
-    /// crash. `stop` returning only once the slot is down is what keeps `start`'s idempotence check
-    /// from seeing the dying session and handing it back.
+    /// crash. `stop` never returns with the slot still running, which is what keeps `start`'s
+    /// idempotence check from seeing the dying session and handing it back.
     pub fn restart(&self, opts: StageOpts) -> Result<StageStatus, String> {
         self.stop();
         self.start(opts, false)
@@ -1783,7 +1864,7 @@ pub fn stage_restart(
 
 /// Blocking, bounded by the graceful-teardown budget; an async command so the UI thread never
 /// waits (the `stage_start`/`stage_restart` precedent). The promise resolving means the slot is
-/// actually down — the terminal status still arrives separately as a `stage://status` event.
+/// down — the terminal status still arrives separately as a `stage://status` event.
 #[tauri::command(async)]
 pub fn stage_stop(state: tauri::State<'_, AppStages>, slot: StageSlot) {
     state.get(slot).stop();
@@ -3256,11 +3337,12 @@ mod tests {
         );
     }
 
-    /// `stop()` returning means the slot's child is gone, not merely asked to go.
     #[test]
-    fn stop_returns_only_after_the_child_is_reaped() {
+    fn stop_returns_with_the_slot_down() {
         let (s, _rx) = sink();
-        let stage = Stage::new(StageSlot::Model, s, PathBuf::from("/repo"), Arc::default());
+        let mut stage = Stage::new(StageSlot::Model, s, PathBuf::from("/repo"), Arc::default());
+        // Far longer than ending a child takes, so that a loaded machine does not decide this.
+        stage.kill_reap = Duration::from_secs(60);
         let scene = scene_file("ludion-stage-reap.yaml");
         let steps = FakeSteps {
             sleeper: true,
@@ -3275,8 +3357,162 @@ mod tests {
         let phase = stage.status().phase;
         assert!(
             !matches!(phase, StagePhase::Starting | StagePhase::Listening),
-            "the child was still running when stop() returned: {phase:?}"
+            "the slot still counted as running when stop() returned: {phase:?}"
         );
+        // Where ending the child takes no longer than the wait, it is also reaped by then.
+        let ended = stage.inner.lock().unwrap().ended.clone().unwrap();
+        assert!(
+            ended.load(Ordering::SeqCst),
+            "the child was not reaped when stop() returned"
+        );
+    }
+
+    fn slow_end(child: &mut Child) {
+        thread::sleep(Duration::from_secs(1));
+        children::kill_tree(child);
+    }
+
+    /// A stage whose killed child takes a second to end, and whose stop waits a moment for it.
+    fn slow_stage(tag: &str) -> (Stage<TestSink>, Receiver<StageStatus>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ludion-stage-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (s, rx) = sink();
+        let mut stage = Stage::new(StageSlot::Model, s, dir.clone(), Arc::default())
+            .with_state_dir(dir.join("state"));
+        stage.end_build = slow_end;
+        stage.kill_reap = Duration::from_millis(50);
+        (stage, rx, dir)
+    }
+
+    fn sleeping() -> FakeSteps {
+        FakeSteps {
+            sleeper: true,
+            ..FakeSteps::new()
+        }
+    }
+
+    fn scene_in(dir: &Path, folder: &str) -> StageOpts {
+        let scene = dir.join(folder).join("main.yaml");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        std::fs::write(&scene, "").unwrap();
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = free.local_addr().unwrap().to_string();
+        StageOpts {
+            scene: scene.to_string_lossy().into_owned(),
+            addr: Some(addr),
+            project: None,
+        }
+    }
+
+    fn stopped_events(rx: &Receiver<StageStatus>) -> usize {
+        rx.try_iter()
+            .filter(|s| s.phase == StagePhase::Stopped)
+            .count()
+    }
+
+    /// The old waiter has published whatever it publishes well within this.
+    fn let_the_late_end_happen() {
+        thread::sleep(Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_stop_that_gives_up_waiting_leaves_the_slot_down_and_says_so_once() {
+        let (stage, rx, dir) = slow_stage("give-up");
+        let steps = sleeping();
+        stage
+            .start_with(scene_in(&dir, "a"), false, &steps)
+            .unwrap();
+        stage.stop();
+        assert_eq!(stage.status().phase, StagePhase::Stopped);
+        stage.stop();
+        let_the_late_end_happen();
+        assert_eq!(stage.status().phase, StagePhase::Stopped);
+        assert_eq!(stopped_events(&rx), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restart_after_a_slow_end_starts_a_new_session() {
+        let (stage, rx, dir) = slow_stage("restart");
+        let steps = sleeping();
+        let opts = scene_in(&dir, "a");
+        let port = port_of(opts.addr.as_deref().unwrap()).unwrap();
+        stage.start_with(opts.clone(), false, &steps).unwrap();
+        stage.stop();
+        let status = stage.start_with(opts, false, &steps).unwrap();
+        assert_eq!(status.phase, StagePhase::Starting);
+        assert_eq!(steps.spawned(), 2);
+        let_the_late_end_happen();
+        assert_eq!(stage.status().phase, StagePhase::Starting);
+        assert_eq!(stopped_events(&rx), 1);
+        assert!(
+            try_port_lock(&stage.state_dir, port).unwrap().is_none(),
+            "the new session lost its port"
+        );
+        stage.stop();
+        let_the_late_end_happen();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other way a session is replaced: a start that asks for something else.
+    #[test]
+    fn a_start_of_something_else_after_a_slow_end_starts_a_new_session() {
+        let (stage, _rx, dir) = slow_stage("replace");
+        let steps = sleeping();
+        stage
+            .start_with(scene_in(&dir, "a"), false, &steps)
+            .unwrap();
+        let status = stage
+            .start_with(scene_in(&dir, "b"), false, &steps)
+            .unwrap();
+        assert_eq!(status.phase, StagePhase::Starting);
+        assert_eq!(steps.spawned(), 2);
+        stage.stop();
+        let_the_late_end_happen();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_says_when_the_previous_session_is_still_ending() {
+        let (mut stage, _rx, dir) = slow_stage("still-ending");
+        stage.previous_end = Duration::from_millis(50);
+        let steps = sleeping();
+        let opts = scene_in(&dir, "a");
+        stage.start_with(opts.clone(), false, &steps).unwrap();
+        stage.stop();
+        let err = stage.start_with(opts.clone(), false, &steps).unwrap_err();
+        assert!(err.contains("still ending"), "{err}");
+        assert_eq!((steps.probed(), steps.spawned()), (1, 1));
+        assert_eq!(stage.status().phase, StagePhase::Stopped);
+        let_the_late_end_happen();
+        stage.start_with(opts, false, &steps).unwrap();
+        assert_eq!(steps.spawned(), 2);
+        stage.stop();
+        let_the_late_end_happen();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_cancelled_while_it_waits_for_the_previous_session_is_no_error() {
+        let (mut stage, _rx, dir) = slow_stage("cancelled-wait");
+        stage.previous_end = Duration::from_millis(600);
+        let steps = sleeping();
+        let opts = scene_in(&dir, "a");
+        stage.start_with(opts.clone(), false, &steps).unwrap();
+        stage.stop();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| stage.start_with(opts, false, &steps));
+            while stage.status().phase != StagePhase::Starting {
+                thread::sleep(Duration::from_millis(5));
+            }
+            stage.stop();
+            let status = waiting.join().unwrap().unwrap();
+            assert_eq!(status.phase, StagePhase::Stopped);
+        });
+        assert_eq!(steps.spawned(), 1);
+        let_the_late_end_happen();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An executable that stands in for the built engine: it leaves `started` beside itself, then
