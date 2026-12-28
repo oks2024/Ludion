@@ -221,7 +221,14 @@ pub fn spawn_direct(command: &mut Command) -> std::io::Result<Child> {
 
 /// End `child` and its whole process tree.
 pub fn kill_tree(child: &mut Child) {
-    let pid = child.id().to_string();
+    kill_tree_of(child.id());
+    let _ = child.kill();
+}
+
+/// End the process tree of `pid`, on unix its process group. The caller knows the id is still its
+/// child's: a reaped child's id may name another process.
+pub fn kill_tree_of(pid: u32) {
+    let pid = pid.to_string();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -242,7 +249,6 @@ pub fn kill_tree(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
     }
-    let _ = child.kill();
 }
 
 #[cfg(test)]

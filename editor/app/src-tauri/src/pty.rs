@@ -535,15 +535,26 @@ impl<S: PtyEventSink> PtyRegistry<S> {
         let id = opts.id.clone();
         thread::spawn(move || {
             let mut child = child;
+            let mut tree_ended = false;
             let code = loop {
-                if waiter_flag.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                }
                 match child.try_wait() {
                     Ok(Some(status)) => break Some(status.exit_code() as i32),
-                    Ok(None) => thread::sleep(WAIT_POLL),
+                    Ok(None) => {}
                     Err(_) => break None,
                 }
+                if waiter_flag.load(Ordering::Relaxed) {
+                    // Windows ends a process without what it started, a batch file's `cmd`
+                    // without the program. unix hangs the session up with the terminal.
+                    if cfg!(windows)
+                        && !tree_ended
+                        && let Some(pid) = child.process_id()
+                    {
+                        crate::children::kill_tree_of(pid);
+                        tree_ended = true;
+                    }
+                    let _ = child.kill();
+                }
+                thread::sleep(WAIT_POLL);
             };
             let removed = sessions_for_thread.lock().unwrap().remove(&id);
             sink.exit(&id, code);
@@ -1694,6 +1705,74 @@ mod tests {
         let err = spawn(opts(&t.project)).unwrap_err();
         assert!(err.contains("agent settings"), "{err}");
         assert!(!marker.exists());
+    }
+
+    /// The shape of a program installed as a batch file: the terminal's own child is `cmd`, and
+    /// what does the work is a process under it, which would still be writing seconds later. The
+    /// terminal to close starts last, so that a wait to start another cannot outlast its program.
+    #[cfg(windows)]
+    #[test]
+    fn closing_a_terminal_ends_what_its_program_started() {
+        let t = Lookup::new("tree");
+        let slashed = |name: &str| t.base.join(name).display().to_string();
+        std::fs::write(
+            t.bin.join("standin.cmd"),
+            "@echo off\r\ncmd /d /c \"%~dp0work.cmd\" %STANDIN%\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            t.bin.join("work.cmd"),
+            format!(
+                "@echo off\r\necho x> \"{base}\\started-%1\"\r\nping -n 16 127.0.0.1 >nul\r\n\
+                 echo x> \"{base}\\late-%1\"\r\n",
+                base = t.base.display()
+            ),
+        )
+        .unwrap();
+        let path = std::env::join_paths([t.bin.as_os_str(), system_path().as_ref()]).unwrap();
+        let opts = |id: &str| SpawnOpts {
+            id: id.to_string(),
+            program: "standin".to_string(),
+            args: Vec::new(),
+            cwd: t.base.to_string_lossy().into_owned(),
+            env: EnvVars::Pairs(vec![
+                ("PATH".to_string(), path.to_string_lossy().into_owned()),
+                ("STANDIN".to_string(), id.to_string()),
+            ]),
+            path_first: None,
+            cols: 80,
+            rows: 24,
+        };
+        let found = find_program("standin", &path, Some(".CMD".as_ref())).unwrap();
+        assert!(found.starts_with(&t.bin), "{}", found.display());
+        let started = |reg: &PtyRegistry<TestSink>, id: &str| {
+            // The pseudoconsole can stall its program until the cursor query is answered.
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = reg.write(id, "\x1b[1;1R");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !Path::new(&slashed(&format!("started-{id}"))).exists() {
+                assert!(Instant::now() < deadline, "`{id}` never started");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let late = |id: &str| Path::new(&slashed(&format!("late-{id}"))).exists();
+
+        let (s, _rx) = sink();
+        let reg = PtyRegistry::new(s);
+        for id in ["other", "killed"] {
+            spawn_guarded(&reg, opts(id)).unwrap();
+            started(&reg, id);
+        }
+        reg.kill("killed").unwrap();
+        std::thread::sleep(Duration::from_secs(18));
+        assert!(!late("killed"), "a program outlived its closed terminal");
+        assert!(late("other"), "the other terminal did not go on");
+
+        spawn_guarded(&reg, opts("shut")).unwrap();
+        started(&reg, "shut");
+        assert!(reg.shutdown(Duration::from_secs(10)), "it did not drain");
+        std::thread::sleep(Duration::from_secs(18));
+        assert!(!late("shut"), "a program outlived the editor's shutdown");
     }
 
     const TEST_MANIFEST: &str = "name = \"t\"\ndefault_scene = \"scenes/main.yaml\"\n";
