@@ -1,6 +1,7 @@
 // The played question against a real engine: it comes once for a game that has run, not again while
-// the sim is paused however much is edited, and again once the world has advanced. And the full copy
-// of a based scene whose base record a restore lost.
+// the sim is paused however much is edited, and again once the world has advanced. And a based scene
+// after `engine.restore`: it saves as it is, unless its base changed on disk since, which loses the
+// base record and offers a full copy.
 //
 // Starts its own server (`editor/liveEngine.ts`) over a temporary project folder and writes only
 // there.
@@ -123,63 +124,93 @@ entities:
       Transform: {}
 `;
 
+/**
+ * A served engine over `temp` whose world is `variant.yaml`, snapshot, then restored after
+ * `other.yaml` was loaded; `meanwhile` runs just before the restore. Its saver answers a question
+ * with a copy and records its title in `asked`.
+ */
+async function restoredVariant(temp: string, meanwhile: () => void = () => {}) {
+  writeFileSync(join(temp, 'base.yaml'), BASE);
+  writeFileSync(join(temp, 'variant.yaml'), based('crate'));
+  writeFileSync(join(temp, 'other.yaml'), based('gate'));
+  const { url, child } = await serve(join(temp, 'variant.yaml'), { paused: true });
+  const client = new ProtocolClient();
+  const close = () => {
+    client.close();
+    child.kill();
+  };
+  try {
+    await client.connect(url);
+    const load = (path: string) => client.call({ method: 'scene.load', params: { path } });
+    await load('variant.yaml');
+    const taken = await client.call({ method: 'engine.snapshot' });
+    if (taken.kind !== 'snapshot') throw new Error(`no snapshot: ${taken.kind}`);
+    await load('other.yaml');
+    meanwhile();
+    await client.call({ method: 'engine.restore', params: { snapshot: taken.snapshot } });
+
+    const listed = (await client.call({
+      method: 'query.entities',
+      params: { filter: ['Name'], include: ['Name'] },
+    })) as unknown as { entities: { entity: { index: number; generation: number }; components: { Name: string } }[] };
+    const crate = listed.entities.find((e) => e.components.Name === 'crate')!.entity;
+    const move = (x: number) =>
+      client.call({
+        method: 'component.set',
+        params: { entity: crate, component: 'Transform', value: { translation: [x, 0, 0] } },
+      });
+
+    const asked: string[] = [];
+    const saver = createSceneSaver();
+    const save = (path: string) =>
+      saver(
+        {
+          path,
+          generator: { kind: 'none' },
+          dirty: true,
+          startFrame: () => null,
+          scene: () => 0,
+          settleCompare: () => Promise.resolve(),
+          load,
+          call: (command, onRequestId) => client.callFull(command, onRequestId),
+          choose: (request) => {
+            asked.push(request.title);
+            return Promise.resolve('copy');
+          },
+          onSaveStarted: () => () => {},
+          onPlayedConfirmed: () => {},
+          takenPaths: async () => readdirSync(temp).filter((file) => file.endsWith('.yaml')),
+        },
+        { playedAccepted: true },
+      );
+    return { move, save, asked, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
 describe.skipIf(unavailable !== null)(
   `a full copy against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-copy-'));
-    writeFileSync(join(temp, 'base.yaml'), BASE);
-    writeFileSync(join(temp, 'variant.yaml'), based('crate'));
-    writeFileSync(join(temp, 'other.yaml'), based('gate'));
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    const temps: string[] = [];
+    const folder = (): string => {
+      const temp = mkdtempSync(join(tmpdir(), 'ludion-copy-'));
+      temps.push(temp);
+      return temp;
+    };
+    afterAll(() => {
+      for (const temp of temps) rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
+    });
 
     it('writes the copy, leaves the scene and its base alone, then saves the copy unasked', async () => {
+      const temp = folder();
       const bytes = () => ['base.yaml', 'variant.yaml'].map((file) => readFileSync(join(temp, file)));
-      const { url, child } = await serve(join(temp, 'variant.yaml'), { paused: true });
-      const client = new ProtocolClient();
+      const { move, save, asked, close } = await restoredVariant(temp, () =>
+        writeFileSync(join(temp, 'base.yaml'), BASE.replace('name: sun', 'name: moon')),
+      );
       try {
-        await client.connect(url);
-        const load = (path: string) => client.call({ method: 'scene.load', params: { path } });
-        await load('variant.yaml');
-        const taken = await client.call({ method: 'engine.snapshot' });
-        if (taken.kind !== 'snapshot') throw new Error(`no snapshot: ${taken.kind}`);
-        await load('other.yaml');
-        await client.call({ method: 'engine.restore', params: { snapshot: taken.snapshot } });
-
-        const listed = (await client.call({
-          method: 'query.entities',
-          params: { filter: ['Name'], include: ['Name'] },
-        })) as unknown as { entities: { entity: { index: number; generation: number }; components: { Name: string } }[] };
-        const crate = listed.entities.find((e) => e.components.Name === 'crate')!.entity;
-        const move = (x: number) =>
-          client.call({
-            method: 'component.set',
-            params: { entity: crate, component: 'Transform', value: { translation: [x, 0, 0] } },
-          });
-
         const before = bytes();
-        const asked: string[] = [];
-        const saver = createSceneSaver();
-        const save = (path: string) =>
-          saver(
-            {
-              path,
-              generator: { kind: 'none' },
-              dirty: true,
-              startFrame: () => null,
-              scene: () => 0,
-              settleCompare: () => Promise.resolve(),
-              load,
-              call: (command, onRequestId) => client.callFull(command, onRequestId),
-              choose: (request) => {
-                asked.push(request.title);
-                return Promise.resolve('copy');
-              },
-              onSaveStarted: () => () => {},
-              onPlayedConfirmed: () => {},
-              takenPaths: async () => readdirSync(temp).filter((file) => file.endsWith('.yaml')),
-            },
-            { playedAccepted: true },
-          );
 
         await move(3.5);
         const first = await save('variant.yaml');
@@ -200,8 +231,26 @@ describe.skipIf(unavailable !== null)(
         expect(copy()).toContain('4.5');
         expect(bytes()).toEqual(before);
       } finally {
-        client.close();
-        child.kill();
+        close();
+      }
+    }, 120_000);
+
+    it('saves the restored scene over its base unasked when the base has not changed', async () => {
+      const temp = folder();
+      const { move, save, asked, close } = await restoredVariant(temp);
+      try {
+        await move(3.5);
+        const result = await save('variant.yaml');
+        expect(result).toMatchObject({ kind: 'saved' });
+        expect(result).not.toHaveProperty('copyPath');
+        expect(asked).toEqual([]);
+        const saved = readFileSync(join(temp, 'variant.yaml'), 'utf8');
+        expect(saved).toContain('base: base.yaml');
+        expect(saved).toContain('3.5');
+        expect(saved).not.toContain('name: eye');
+        expect(readFileSync(join(temp, 'base.yaml'), 'utf8')).toBe(BASE);
+      } finally {
+        close();
       }
     }, 120_000);
   },
