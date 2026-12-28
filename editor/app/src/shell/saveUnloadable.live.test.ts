@@ -8,7 +8,7 @@ import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, serve } from '../editor/liveEngine';
+import { engineUnavailable, repo, serve, SLOW_MS } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { createSceneSaver } from './sceneSave';
 
@@ -20,7 +20,7 @@ describe.skipIf(unavailable !== null)(
   () => {
     const temp = mkdtempSync(join(tmpdir(), 'ludion-unloadable-'));
     cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
 
     it('copies, replaces, and says when the file changed', async () => {
       const path = 'camera-rig.yaml';
@@ -29,7 +29,7 @@ describe.skipIf(unavailable !== null)(
       const { url, child } = await serve(join(temp, path), { paused: true });
       const client = new ProtocolClient();
       try {
-        await client.connect(url);
+        await client.connect(url, SLOW_MS);
         await client.call({ method: 'scene.load', params: { path } });
         const listed = (await client.call({
           method: 'query.entities',

@@ -10,7 +10,7 @@ import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, serve } from '../editor/liveEngine';
+import { engineUnavailable, repo, serve, SLOW_MS } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { nextStart, type StartFrame } from './playedWorld';
 import { createSceneSaver } from './sceneSave';
@@ -23,7 +23,7 @@ describe.skipIf(unavailable !== null)(
   () => {
     const temp = mkdtempSync(join(tmpdir(), 'ludion-save-'));
     cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
 
     it('asks once per run of the world, not once per save', async () => {
       // `scene.save` takes a path relative to the served scene's directory.
@@ -31,11 +31,11 @@ describe.skipIf(unavailable !== null)(
       const { url, child } = await serve(join(temp, path), { paused: false });
       const client = new ProtocolClient();
       try {
-        await client.connect(url);
+        await client.connect(url, SLOW_MS);
         const frame = async (): Promise<number> => (await client.callFull({ method: 'sim.hash' })).frame!;
         const playPast = async (from: number): Promise<void> => {
           await client.call({ method: 'sim.resume' });
-          await expect.poll(frame, { timeout: 30_000 }).toBeGreaterThan(from);
+          await expect.poll(frame, { timeout: SLOW_MS }).toBeGreaterThan(from);
           await client.call({ method: 'sim.pause' });
         };
 
@@ -140,7 +140,7 @@ async function restoredVariant(temp: string, meanwhile: () => void = () => {}) {
     child.kill();
   };
   try {
-    await client.connect(url);
+    await client.connect(url, SLOW_MS);
     const load = (path: string) => client.call({ method: 'scene.load', params: { path } });
     await load('variant.yaml');
     const taken = await client.call({ method: 'engine.snapshot' });
@@ -191,7 +191,7 @@ async function restoredVariant(temp: string, meanwhile: () => void = () => {}) {
 }
 
 describe.skipIf(unavailable !== null)(
-  `a full copy against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
+  `a based scene after a restore, against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
     const temps: string[] = [];
     const folder = (): string => {
@@ -201,7 +201,7 @@ describe.skipIf(unavailable !== null)(
     };
     afterAll(() => {
       for (const temp of temps) rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
-    });
+    }, SLOW_MS);
 
     it('writes the copy, leaves the scene and its base alone, then saves the copy unasked', async () => {
       const temp = folder();

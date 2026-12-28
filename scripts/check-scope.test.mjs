@@ -305,6 +305,15 @@ test('the detached workspaces and the frontend each select their own lane', () =
   assert.equal(vigil.vigil && vigil.vigilNode, true);
 });
 
+test('an editor source path and a crate behind `ludion serve` select the live tests', () => {
+  assert.equal(classify(['editor/app/src/shell/sceneSave.ts'], WS).live, true);
+  assert.equal(classify(['crates/ludion-protocol/src/lib.rs'], WS).live, true);
+  assert.equal(classify(['crates/ludion/src/host.rs'], WS).live, true);
+  const members = [...WS.members, { name: 'ludion-renderer', dir: 'crates/ludion-renderer', lib: true, deps: [] }];
+  assert.equal(classify(['crates/ludion-renderer/src/lib.rs'], { ...WS, members }).live, false);
+  assert.equal(classify(['Plan/editor-live-smoke.md'], WS).live, false);
+});
+
 test('scripts select the script tests; a drift script the drift gates too', () => {
   const s = classify(['scripts/commit.mjs'], WS);
   assert.equal(s.scripts, true);

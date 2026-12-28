@@ -8,7 +8,7 @@ import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, serve } from '../editor/liveEngine';
+import { engineUnavailable, repo, serve, SLOW_MS } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { nextStart, type StartFrame } from './playedWorld';
 import { loadScene } from './sceneLoad';
@@ -22,7 +22,7 @@ describe.skipIf(unavailable !== null)(
   () => {
     const temp = mkdtempSync(join(tmpdir(), 'ludion-load-'));
     cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
 
     it('stays paused after the load, so the second save does not ask', async () => {
       const path = 'camera-rig.yaml';
@@ -30,7 +30,7 @@ describe.skipIf(unavailable !== null)(
       const client = new ProtocolClient();
       const frames: string[] = [];
       try {
-        await client.connect(url);
+        await client.connect(url, SLOW_MS);
         const frame = async (label: string): Promise<number> => {
           const at = (await client.callFull({ method: 'sim.hash' })).frame!;
           frames.push(`${label} ${at}`);

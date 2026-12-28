@@ -12,7 +12,7 @@ import { ProtocolClient } from '../protocol/client';
 import { componentSet } from '../protocol/commands';
 import { gateClient, gateFor } from './editGate';
 import { loadEntityRefs } from './entityRefs';
-import { engineUnavailable, repo, serve } from './liveEngine';
+import { engineUnavailable, repo, serve, SLOW_MS } from './liveEngine';
 import { mutationToEntries } from './mutations';
 import { type CallFn, type EntityId, UndoHistory, executeUndo } from './undo';
 import { runUndoStep } from './undoStep';
@@ -25,7 +25,7 @@ describe.skipIf(unavailable !== null)(
   () => {
     const temp = mkdtempSync(join(tmpdir(), 'ludion-gate-'));
     cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
 
     // The second undo is pressed at once, or while the first one's repair is reading the world.
     it.each(['at once', 'during the repair'] as const)(
@@ -42,7 +42,7 @@ describe.skipIf(unavailable !== null)(
         };
         gateClient(client, () => 0, () => {});
         try {
-          await client.connect(url);
+          await client.connect(url, SLOW_MS);
           const call: CallFn = (cmd) => client.call(cmd);
           const file = `${when.replaceAll(' ', '-')}.yaml`;
           const save = async (): Promise<string> => {

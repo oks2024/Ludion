@@ -54,5 +54,5 @@ Launch: `node scripts/editor.mjs <project-dir>` (`--help`).
 ```
 node scripts/check.mjs --frontend-only   # oxlint + tsc -b + vitest, ~10 s
 node scripts/check.mjs                   # adds the Tauri host's Rust gates and schema-drift
-LUDION_BIN=<ludion binary> npx vitest run live.test   # in editor/app: real-engine suites, no gate runs them
+LUDION_BIN=<ludion binary> npx vitest run live.test   # in editor/app: real-engine suites; check.mjs `vitest-live`
 ```

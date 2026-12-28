@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { ProtocolClient } from '../protocol/client';
 import { loadEntityRefs } from './entityRefs';
-import { engineUnavailable, repo, serve } from './liveEngine';
+import { engineUnavailable, repo, serve, SLOW_MS } from './liveEngine';
 import { mutationToEntries } from './mutations';
 import { type CallFn, type EntityId, UndoHistory, executeRedo, executeUndo } from './undo';
 
@@ -21,7 +21,7 @@ describe.skipIf(unavailable !== null)(
   () => {
     const temp = mkdtempSync(join(tmpdir(), 'ludion-undo-'));
     cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }));
+    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
 
     it.each([
       ['camera-rig.yaml', 'hero'],
@@ -32,7 +32,7 @@ describe.skipIf(unavailable !== null)(
         const { url, child } = await serve(join(temp, scene), { paused: true });
         const client = new ProtocolClient();
         try {
-          await client.connect(url);
+          await client.connect(url, SLOW_MS);
           const call: CallFn = (cmd) => client.call(cmd);
           const save = async (file: string): Promise<string> => {
             // The wire takes a path under the content root, the served scene's directory.

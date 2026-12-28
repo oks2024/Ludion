@@ -115,7 +115,7 @@ export function loadWorkspace(repoRoot) {
 export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = false, root = REPO_ROOT } = {}) {
   const s = {
     packages: new Set(), vigil: false, vigilNode: false, tauri: false, fuzz: false,
-    frontend: false, schema: false, scripts: false, drift: false, docs: false,
+    frontend: false, live: false, schema: false, scripts: false, drift: false, docs: false,
   };
   const scenes = new Set();
   const goneScenes = new Set();
@@ -132,7 +132,11 @@ export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = 
       continue;
     }
     if (under('editor/app/src-tauri')) { s.tauri = true; continue; }
-    if (under('editor/app')) { s.frontend = true; continue; }
+    if (under('editor/app')) {
+      s.frontend = true;
+      if (p === 'editor/app' || under('editor/app/src')) s.live = true;
+      continue;
+    }
     if (under('editor/protocol')) { s.schema = true; continue; }
     if (under('fuzz')) { s.fuzz = true; continue; }
     // A file the fuzz crate compiles, or a folder that holds one; its crate is selected below.
@@ -172,6 +176,9 @@ export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = 
     if ([...fuzzDeps, ...compiled].some((d) => s.packages.has(d))) s.fuzz = true;
   }
   if (s.packages.has('ludion-protocol')) s.schema = true;
+  // The crates behind `ludion serve`, which the editor's live tests drive, `ludion` holding its host;
+  // and `ludion-scene`, whose saved text they compare.
+  if (['ludion', 'ludion-engine', 'ludion-server', 'ludion-protocol', 'ludion-cli', 'ludion-scene'].some((c) => s.packages.has(c))) s.live = true;
   const libs = members.filter((m) => m.lib && s.packages.has(m.name)).map((m) => m.name);
   // What the facade depends on, itself included: the private game's reach into this workspace.
   const facade = new Set(['ludion']);

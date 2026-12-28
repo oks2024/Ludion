@@ -15,13 +15,14 @@
 //         node scripts/check.mjs --scope [--deps] [--fail-fast] [--no-gpu] [--fix] <paths...>
 //
 //   (no flag)        every gate: the cheap node gates, the Rust gates (fmt, clippy, nextest +
-//                    doctests, the derived-import sync, the drift gates, the check-docs smoke, mobile,
+//                    doctests, the derived-import sync, the drift gates, the check-docs smoke, the editor's
+//                    live tests against the built `ludion` (vitest-live), mobile,
 //                    vigil's own workspace — fmt, clippy, nextest, doctests, run from games/vigil/ —
 //                    the editor host, fuzz fmt + clippy + test) and the editor frontend (oxlint, tsc, vitest, schema-drift),
 //                    (the test lanes build first, so the deps prune runs between build and execution),
 //                    then the quiet `fps-gate` tail: the 1080p delivery fps gates, alone on the box
-//   --rust-only      the Rust gates only — fastest for Rust-only edits
-//   --frontend-only  the editor frontend gates only
+//   --rust-only      the Rust gates only — fastest for Rust-only edits; vitest-live runs with them
+//   --frontend-only  the editor frontend gates only; no vitest-live, which needs the `ludion` build
 //                    (the cheap node gates — privacy, size, claude-md, ecs-budget, lists-in-step,
 //                    diagnostic-prints, atomic-writes, schedule-comments — run in every mode: each
 //                    costs well under a second, and a scoped run must not be the way a private
@@ -49,7 +50,8 @@
 //   --scope <paths>  a coder's inner loop over the gates the named paths reach (scripts/check-scope.mjs):
 //                    the cheap node gates always; clippy, nextest and doctests over the paths' own
 //                    crates (`-p`); vigil, the editor host, fuzz, the frontend, schema-drift, the
-//                    drift gates and the script tests only when a path falls under them. A scoped
+//                    drift gates and the script tests only when a path falls under them; vitest-live
+//                    for `editor/app/src` and the crates behind `ludion serve`. A scoped
 //                    crate also gets `cargo check --workspace --all-targets` (`dependents`, and
 //                    `vigil-dependents` in vigil for what the facade depends on): the dependents are
 //                    compiled, their tests are not run. A gallery scene under `examples/` is run
@@ -195,7 +197,7 @@ async function pruneAfterTestBuild(label, built) {
 // `path_flag_outside_repo_is_l0008` and `devdocs_outside_a_checkout_is_l0008_for_every_form`) need
 // scratch outside any checkout. Only these steps: build tools keep the real temp dir.
 const TEST_TEMP = path.join(os.tmpdir(), `ludion-check-${createHash('sha256').update(REPO_ROOT).digest('hex').slice(0, 8)}${SCOPED ? `-scope-${process.pid}` : ''}`);
-const TEST_TEMP_STEPS = new Set(['test', 'doctest', 'vigil-test', 'vigil-doctest', 'fps-gate', 'tauri-test', 'thread-identity', 'export-windows', 'vigil-thread-identity', 'probe', 'public-tree', 'soak', 'mobile']);
+const TEST_TEMP_STEPS = new Set(['test', 'doctest', 'vigil-test', 'vigil-doctest', 'fps-gate', 'tauri-test', 'thread-identity', 'export-windows', 'vigil-thread-identity', 'probe', 'public-tree', 'soak', 'mobile', 'vitest-live']);
 const IS_WINDOWS = process.platform === 'win32';
 const EXE = IS_WINDOWS ? '.exe' : '';
 const VIGIL = 'games/vigil';
@@ -306,8 +308,9 @@ const SCOPE_GATES = scope && {
   fmt: scope.packages.length > 0, 'physics-features': scope.packages.length > 0,
   'vigil-fmt': scope.vigil, 'vigil-node': scope.vigilNode, 'vigil-lab': scope.vigilNode,
   'voxel-kit': scope.scripts, 'commit-wrapper': scope.scripts, 'gate-scripts': scope.scripts, 'pin-ritual': scope.scripts,
-  heavy: scope.packages.length > 0 || scope.docs || scope.vigil || scope.drift,
-  bins: scope.vigil || scope.drift || scope.packages.includes('ludion') || scope.scenes.length > 0,
+  heavy: scope.packages.length > 0 || scope.docs || scope.vigil || scope.drift || scope.live,
+  bins: scope.vigil || scope.drift || scope.packages.includes('ludion') || scope.scenes.length > 0 || scope.live,
+  'vitest-live': scope.live,
   drift: scope.drift, 'check-docs': scope.drift || scope.packages.includes('ludion'),
   clippy: scope.packages.length > 0 || scope.docs, doctest: scope.libs.length > 0, vigil: scope.vigil, mobile: scope.mobile,
   tauri: scope.tauri, fuzz: scope.fuzz,
@@ -620,6 +623,15 @@ const oxlintStep = { name: 'oxlint', cmd: 'npx', args: ['oxlint'], cwd: 'editor/
 const tscStep    = { name: 'tsc',    cmd: 'npx', args: ['tsc', '-b'], cwd: 'editor/app', log: 'tsc.log' };
 const vitestStep = { name: 'vitest', cmd: 'npx', args: ['vitest', 'run'], cwd: 'editor/app', log: 'vitest.log' };
 
+// The `*.live.test.ts` suites against a built engine, which serves without a GPU. Mirrors ci.yml's
+// `editor live tests`.
+function vitestLive(ludion) {
+  if (!inScope('vitest-live')) return outOfScope('vitest-live');
+  const deps = npmDepsVerdict(['editor/app']);
+  if (deps) return { ...deps, name: 'vitest-live' };
+  return runStep({ name: 'vitest-live', cmd: 'npx', args: ['vitest', 'run', 'live.test'], cwd: 'editor/app', env: { LUDION_BIN: ludion, LUDION_FORBID_GPU: '1' }, log: 'vitest-live.log' });
+}
+
 const canaryStep = { name: 'denylist', cmd: 'node', args: ['ci/scripts/denylist-canary.mjs'], log: 'denylist.log' };
 
 // Dependency licenses, RustSec advisories, duplicate-version bans and registry sources over both cargo workspaces (decision 10 of the private
@@ -744,7 +756,7 @@ const heavyLane = () => ({
   // binary, so it overlaps clippy rather than waiting for it.
   importSync: (copied) => ({ ...importSyncStep, env: { LUDION_BIN: copied.ludion } }),
   rest: async (copied, syncDone) => (await Promise.all([
-    copied ? binLane(copied, syncDone) : [...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check'].map((n) => (inScope('bins') ? skipped(n, 'bins failed') : outOfScope(n))),
+    copied ? binLane(copied, syncDone) : [...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'vitest-live'].map((n) => (inScope('bins') ? skipped(n, 'bins failed') : outOfScope(n))),
     cargoChain(syncDone),
   ])).flat(),
 });
@@ -763,9 +775,10 @@ function copyBins() {
 
 // The drift gates and the check-docs smoke, off the prebuilt binaries — cheap, and none holds a
 // cargo lock, so the lane hides under clippy. The script-generated scenes and prefabs read the derived
-// import trees, so the lane waits for the sync.
+// import trees, so the lane waits for the sync; vitest-live reads none and runs beside it.
 async function binLane(copied, syncDone) {
   const env = { LUDION_BIN: copied.ludion };
+  const live = vitestLive(copied.ludion);
   await syncDone;
   const out = [];
   for (const name of DRIFT_GATES) {
@@ -775,6 +788,7 @@ async function binLane(copied, syncDone) {
   out.push(!hasVigil ? vigilAbsent('vigil-textures') : (inScope('drift') || scope.packages.some((p) => ['ludion-texgen', 'ludion-cli'].includes(p))) ? await runStep({ name: 'vigil-textures', cmd: 'node', args: ['scripts/vigil-texture-drift.mjs'], env, log: 'vigil-textures.log' }) : outOfScope('vigil-textures'));
   out.push(inScope('check-docs') ? await runStep({ name: 'check-docs', cmd: copied.helloPaddle, args: checkDocsArgs, log: 'smoke-check-docs.log' }) : outOfScope('check-docs'));
   out.push(await sceneCheck(copied.ludion));
+  out.push(await live);
   return out;
 }
 
@@ -1005,7 +1019,7 @@ function printHistory() {
 }
 
 // ── reporting ───────────────────────────────────────────────────────────────
-const ORDER = ['privacy', 'size', 'claude-md', 'ecs-budget', 'lists-in-step', 'diagnostic-prints', 'atomic-writes', 'schedule-comments', 'physics-features', 'fmt', 'vigil-fmt', 'voxel-kit', 'vigil-node', 'vigil-lab', 'commit-wrapper', 'pin-ritual', 'shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'dependents', 'vigil-dependents', 'clippy', 'test-build', 'test', 'doctest', 'vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest', 'mobile', 'tauri-fmt', 'tauri-clippy', 'tauri-test', 'fuzz-fmt', 'fuzz-clippy', 'fuzz-test', 'gate-scripts', 'npm-deps', 'oxlint', 'tsc', 'vitest', 'schema-drift', 'schema-drift-test', 'fps-gate', 'denylist', 'package', 'doc', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak'];
+const ORDER = ['privacy', 'size', 'claude-md', 'ecs-budget', 'lists-in-step', 'diagnostic-prints', 'atomic-writes', 'schedule-comments', 'physics-features', 'fmt', 'vigil-fmt', 'voxel-kit', 'vigil-node', 'vigil-lab', 'commit-wrapper', 'pin-ritual', 'shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'dependents', 'vigil-dependents', 'clippy', 'test-build', 'test', 'doctest', 'vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest', 'mobile', 'tauri-fmt', 'tauri-clippy', 'tauri-test', 'fuzz-fmt', 'fuzz-clippy', 'fuzz-test', 'gate-scripts', 'npm-deps', 'oxlint', 'tsc', 'vitest', 'vitest-live', 'schema-drift', 'schema-drift-test', 'fps-gate', 'denylist', 'package', 'doc', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak'];
 const YELLOW = '\x1b[33m'; const GREEN = '\x1b[32m'; const RED = '\x1b[31m'; const DIM = '\x1b[2m'; const BOLD = '\x1b[1m'; const RST = '\x1b[0m';
 
 function line(r) {
@@ -1157,7 +1171,7 @@ async function main() {
       run: runStep,
       skipped,
       heavy: inScope('heavy') ? heavyLane() : null,
-      idle: ['shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'dependents', 'vigil-dependents', 'clippy', 'test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'].map(outOfScope),
+      idle: ['shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'scene-check', 'vitest-live', 'dependents', 'vigil-dependents', 'clippy', 'test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'].map(outOfScope),
       readers: [vigilNodeStep, vigilLabStep].map((step) => () => gate(step, vigilLane)),
     }));
     lanes.push(inScope('tauri') ? tauriLane() : Promise.resolve(['tauri-fmt', 'tauri-clippy', 'tauri-test'].map(outOfScope)));
@@ -1165,6 +1179,7 @@ async function main() {
     lanes.push(inScope('fuzz') ? runChainAll([fuzzFmtStep, fuzzClippyStep, fuzzTestStep]) : Promise.resolve(['fuzz-fmt', 'fuzz-clippy', 'fuzz-test'].map(outOfScope)));
   }
   if (runFrontend || runSchema) lanes.push(nodeLane());
+  if (!runRust && runFrontend) lanes.push(Promise.resolve([scope ? outOfScope('vitest-live') : skipped('vitest-live', 'needs the ludion build')]));
 
   const results = (await Promise.all(lanes)).flat();
 
