@@ -95,6 +95,25 @@ pub(crate) fn validate(scene: &Scene, registry: &Registry) -> Vec<Diagnostic> {
     diagnostics
 }
 
+pub(crate) fn value_warnings(scene: &Scene, registry: &Registry) -> Vec<Diagnostic> {
+    let mut warnings = Vec::new();
+    for (index, entity) in scene.entities.iter().enumerate() {
+        for (name, value) in &entity.components {
+            let Some(info) = registry.get(name) else {
+                continue;
+            };
+            let pointer = format!("/entities/{index}/components/{}", pointer_token(name));
+            warnings.extend(
+                info.validate_semantics(value)
+                    .into_iter()
+                    .filter(|d| !d.severity.is_error())
+                    .map(|d| rebased(d, &pointer)),
+            );
+        }
+    }
+    warnings
+}
+
 /// Moves a diagnostic's component-relative pointer under the component's document `pointer`.
 pub(crate) fn rebased(diagnostic: Diagnostic, pointer: &str) -> Diagnostic {
     let path = match &diagnostic.path {

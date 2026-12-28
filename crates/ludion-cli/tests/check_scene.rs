@@ -440,3 +440,38 @@ fn a_sculpt_document_is_refused() {
         "stderr was: {stderr}"
     );
 }
+
+/// A scene whose only finding is a warning prints it and passes, in text and under `--json`.
+#[test]
+fn a_scene_that_only_warns_passes_and_lists_the_warning() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-scene-warned");
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = dir.join("warned.yaml");
+    std::fs::write(
+        &scene,
+        "format: 1\nentities:\n  - name: hud\n    components:\n      UiRect:\n        size:\n          - 10.0\n          - 10.0\n        fill: true\n",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ludion"))
+            .arg("check-scene")
+            .arg(&scene)
+            .args(extra)
+            .output()
+            .expect("failed to run the ludion binary")
+    };
+
+    let text = run(&[]);
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(text.status.success(), "stderr was: {stderr}");
+    assert!(stderr.contains("warning[L1316]"), "stderr was: {stderr}");
+
+    let json = run(&["--json"]);
+    assert!(json.status.success());
+    let object: serde_json::Value = serde_json::from_slice(&json.stdout).expect("one object");
+    assert_eq!(object["ok"], true);
+    assert!(
+        object["diagnostics"].to_string().contains("L1316"),
+        "{object}"
+    );
+}

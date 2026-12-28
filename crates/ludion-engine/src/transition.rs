@@ -545,6 +545,7 @@ fn rebuild(
         mut world,
         placements: prefab_placements,
         provenance: base_provenance,
+        warnings: value_warnings,
     } = instantiate_named_world(
         target_text,
         key,
@@ -728,6 +729,14 @@ fn rebuild(
             restart,
         },
     });
+
+    let arrived_at = arrival
+        .scene_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .or(scene.name.as_deref());
+    // Not folded into the switch's own warning: a clean switch must not read as degraded.
+    engine.announce_scene_warnings(arrived_at, value_warnings);
 
     // The arriving clock is the carried one or a fresh one, which leaves no lead.
     let arrived = game_instant(engine, frame, tick_rate);

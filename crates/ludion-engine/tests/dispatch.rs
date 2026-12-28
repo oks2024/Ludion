@@ -4271,6 +4271,8 @@ fn a_save_after_a_load_keeps_the_bytes_when_an_optional_reference_is_dead() {
     assert_eq!(first, engine.scene_text().unwrap());
 }
 
+// --- a computed number that leaves the range of a scene number -------------------------------------
+
 // --- references to removed entities ------------------------------------------------------------
 
 #[test]
@@ -4404,4 +4406,38 @@ fn a_save_that_leaves_out_dead_references_changes_nothing_in_the_world() {
         .expect("boots")
         .load_inline_scene(&text)
         .expect("the save loads");
+}
+
+#[test]
+fn a_recorded_session_over_a_warned_scene_replays_to_the_same_hashes() {
+    let scene = "format: 1\nseed: 7\nentities:\n  - name: hud\n    components:\n      UiRect:\n        size:\n          - 10.0\n          - 10.0\n        fill: true\n";
+    let step = || {
+        Command::SimStep(SimStepParams {
+            ticks: 1,
+            hash: false,
+        })
+    };
+    let sink = SharedSink::default();
+    let mut engine = Engine::new();
+    engine.load_inline_scene(scene).unwrap();
+
+    // Loading it says nothing to the world: the same entity spawned from Rust hashes alike.
+    let mut built = Engine::new();
+    built
+        .load_inline_scene("format: 1\nseed: 7\nentities: []\n")
+        .unwrap();
+    let rect: ludion_components::UiRect =
+        serde_json::from_value(json!({"fill": true, "size": [10.0, 10.0]})).unwrap();
+    let world = built.world_mut();
+    let entity = world.spawn();
+    world
+        .insert(entity, ludion_engine::Name("hud".into()))
+        .unwrap();
+    world.insert(entity, rect).unwrap();
+    assert_eq!(engine.world_hash().unwrap(), built.world_hash().unwrap());
+
+    engine.set_recording(sink.clone()).unwrap();
+    let original = drive_hashes(&mut engine, vec![step(), step(), step()]).unwrap();
+    engine.stop_recording().unwrap();
+    assert_eq!(original, replay_hashes(&sink.bytes(), ".").unwrap());
 }

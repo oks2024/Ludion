@@ -733,7 +733,9 @@ fn resolve_entry(
                     return None;
                 }
             };
-            let errors = prefab::validate(&doc, context.registry);
+            let mut errors = prefab::validate(&doc, context.registry);
+            // Warnings never refuse; `value_warnings` over the expanded scene reports them.
+            errors.retain(|d| d.severity.is_error());
             if !errors.is_empty() {
                 diagnostics.extend(attribute(&source, index, composed, unattributed(errors)));
                 return None;
@@ -927,6 +929,7 @@ fn apply_overrides(
                     found.push(rebased(diagnostic, &pointer));
                 }
             }
+            found.retain(|d| d.severity.is_error());
             diagnostics.extend(unattributed(found));
         }
     }

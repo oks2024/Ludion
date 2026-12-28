@@ -590,6 +590,11 @@ fn check_document(engine: &Engine, document: &str, key: &str) -> (bool, Vec<Diag
                     .into_iter()
                     .map(|d| based.locate(d)),
             );
+            diagnostics.extend(
+                ludion_scene::value_warnings(&expanded.scene, registry)
+                    .into_iter()
+                    .map(|d| based.locate(expanded.locate(d))),
+            );
             (
                 !diagnostics.iter().any(|d| d.severity.is_error()),
                 diagnostics,

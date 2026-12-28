@@ -70,7 +70,7 @@ entities:              # required shape: a sequence of mappings (use `entities: 
 ```
 
 - Top-level keys: exactly `format`, `name`, `base`, `generated_from`, `seed`, `physics`, `nav`, `cover`, `render_layers`, `preload`, `entities`. Entity keys: exactly `name`, `presentation`, `components`. Anything else is `L1010`; a missing `format` is `L1011`. An entry with a `prefab:` key is an instance of a prefab file, not a plain entity (`ludion docs prefab-instances`).
-- Component *names* must exist in the component registry (`L1013`, with nearest-match suggestion). Component *values* are validated against that component's JSON Schema (`L1014`): wrong types, missing required fields, undeclared fields (typos are errors), out-of-range values — each with a JSON Pointer like `/entities/0/components/Transform/yy` and a fix suggestion.
+- Component *names* must exist in the component registry (`L1013`, with nearest-match suggestion). Component *values* are validated against that component's JSON Schema (`L1014`): wrong types, missing required fields, undeclared fields (typos are errors), out-of-range values — each with a JSON Pointer like `/entities/0/components/Transform/yy` and a fix suggestion. A finding that is only a warning does not stop a load: the load logs it, and `check-scene` lists it.
 - Entity order is data: entities instantiate (and re-emit) in document order.
 
 ### Base scenes

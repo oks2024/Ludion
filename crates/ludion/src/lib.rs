@@ -1457,6 +1457,10 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
         .into_iter()
         .map(|d| based.locate(d)),
     );
+    found.extend(located(ludion_scene::value_warnings(
+        document,
+        engine.registry(),
+    )));
     if let Some(exit) = fail_on_errors(scene, &found) {
         return exit;
     }

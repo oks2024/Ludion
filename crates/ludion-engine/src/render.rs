@@ -580,7 +580,7 @@ fn scene_file_world(
     let mut scene = ludion_scene::parse(&source)?;
     let applied_overrides = ludion_scene::apply_overrides(&mut scene, overrides)?;
     let diagnostics = ludion_scene::validate(&scene, registry);
-    if !diagnostics.is_empty() {
+    if diagnostics.iter().any(|d| d.severity.is_error()) {
         return Err(diagnostics);
     }
     let project_root = path.parent().unwrap_or(Path::new("."));

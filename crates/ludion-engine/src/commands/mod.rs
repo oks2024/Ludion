@@ -22,8 +22,8 @@ pub(crate) mod terrain;
 use ludion_core::diagnostics::Diagnostic;
 
 /// Collapses a `Vec<Diagnostic>` (as the scene/extract pipelines produce) into a single wire
-/// diagnostic: the first becomes the primary, the rest become its `related` sub-diagnostics, so the
-/// structured response carries every problem without inventing a new shape.
+/// diagnostic: the [`primary`] one leads and the rest become its `related` sub-diagnostics in their
+/// order, so the structured response carries every problem without inventing a new shape.
 ///
 /// The vector is never empty at a call site (a handler only collapses on the error path), but an
 /// empty vector degrades to `L0029` (an engine bug) rather than panicking.
@@ -35,9 +35,19 @@ pub(crate) fn collapse(mut diagnostics: Vec<Diagnostic>) -> Diagnostic {
         )
         .with_help("this is an engine bug, report it with the command that triggered it");
     }
-    let mut primary = diagnostics.remove(0);
-    primary.related.extend(diagnostics);
-    primary
+    let at = primary(&diagnostics);
+    let mut first = diagnostics.remove(at);
+    first.related.extend(diagnostics);
+    first
+}
+
+/// Where the finding that speaks for a list is: its first error, since a warning beside it did not
+/// cause the refusal, else its first entry.
+pub(crate) fn primary(found: &[Diagnostic]) -> usize {
+    found
+        .iter()
+        .position(|d| d.severity.is_error())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -59,5 +69,19 @@ mod tests {
         assert_eq!(collapsed.code, code::SCENE_IO);
         assert_eq!(collapsed.related.len(), 1);
         assert_eq!(collapsed.related[0].code, code::OUTPUT_IO);
+    }
+
+    #[test]
+    fn collapse_puts_the_first_error_ahead_of_a_warning() {
+        let warning = Diagnostic::new(code::UI_RECT_FILL_IGNORES_PLACEMENT, "a");
+        let error = Diagnostic::new(code::SCENE_IO, "b");
+        let other = Diagnostic::new(code::OUTPUT_IO, "c");
+        let collapsed = collapse(vec![warning, error, other]);
+        assert_eq!(collapsed.code, code::SCENE_IO);
+        let related: Vec<_> = collapsed.related.iter().map(|d| d.code).collect();
+        assert_eq!(
+            related,
+            [code::UI_RECT_FILL_IGNORES_PLACEMENT, code::OUTPUT_IO]
+        );
     }
 }

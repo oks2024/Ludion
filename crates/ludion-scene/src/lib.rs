@@ -469,9 +469,10 @@ pub fn hierarchy_cycles(scene: &Scene, registry: &Registry) -> Vec<HierarchyCycl
 }
 
 /// Parses and validates in one step: the engine's `scene.check` and the CLI's `check-scene`.
+/// A scene whose only findings are warnings passes; list them with [`value_warnings`].
 ///
 /// # Errors
-/// Everything [`parse`] and [`validate`] can report.
+/// Everything [`parse`] and [`validate`] can report, warnings included, when a finding is an error.
 ///
 /// # Example
 /// ```
@@ -482,11 +483,46 @@ pub fn hierarchy_cycles(scene: &Scene, registry: &Registry) -> Vec<HierarchyCycl
 pub fn check(source: &str, registry: &Registry) -> Result<Scene, Vec<Diagnostic>> {
     let scene = parse(source)?;
     let diagnostics = validate(&scene, registry);
-    if diagnostics.is_empty() {
-        Ok(scene)
-    } else {
+    if diagnostics.iter().any(|d| d.severity.is_error()) {
         Err(diagnostics)
+    } else {
+        Ok(scene)
     }
+}
+
+/// The warnings the components' semantic checks raise on `scene`'s values, pointers rebased as
+/// [`validate`] does. Run it on an [expanded](expand) scene to cover overrides and prefab parts.
+///
+/// # Example
+/// ```
+/// use ludion_core::codes::code;
+/// use ludion_core::diagnostics::Diagnostic;
+/// use ludion_ecs::{Registry, SemanticValidate};
+/// use schemars::JsonSchema;
+/// use serde::{Deserialize, Serialize};
+/// use serde_json::Value;
+///
+/// #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+/// struct Panel { fill: bool }
+///
+/// impl SemanticValidate for Panel {
+///     fn validate_semantics(_value: &Value) -> Vec<Diagnostic> {
+///         vec![
+///             Diagnostic::new(code::UI_RECT_FILL_IGNORES_PLACEMENT, "ignored")
+///                 .with_path("/fill"),
+///         ]
+///     }
+/// }
+///
+/// let mut registry = Registry::new();
+/// registry.register_validated::<Panel>("Panel").unwrap();
+/// let source = "format: 1\nentities:\n  - components:\n      Panel:\n        fill: true\n";
+/// let scene = ludion_scene::check(source, &registry).unwrap();
+/// let warnings = ludion_scene::value_warnings(&scene, &registry);
+/// assert_eq!(warnings[0].path.as_deref(), Some("/entities/0/components/Panel/fill"));
+/// ```
+pub fn value_warnings(scene: &Scene, registry: &Registry) -> Vec<Diagnostic> {
+    validate::value_warnings(scene, registry)
 }
 
 /// Builds a fresh [`World`] from a checked [`Scene`]: one entity per scene entity, spawned in
@@ -2708,10 +2744,11 @@ pub fn check_prefab_blends(doc: &PrefabDocument, clips: &[AnimationDocument]) ->
     prefab::check_blends(doc, clips)
 }
 
-/// Parses and validates a prefab document in one step.
+/// Parses and validates a prefab document in one step. Warnings alone pass.
 ///
 /// # Errors
-/// Everything [`parse_prefab`] and [`validate_prefab`] can report.
+/// Everything [`parse_prefab`] and [`validate_prefab`] can report, warnings included, when a finding
+/// is an error.
 ///
 /// # Example
 /// ```
@@ -2724,10 +2761,10 @@ pub fn check_prefab_blends(doc: &PrefabDocument, clips: &[AnimationDocument]) ->
 pub fn check_prefab(source: &str, registry: &Registry) -> Result<PrefabDocument, Vec<Diagnostic>> {
     let doc = parse_prefab(source)?;
     let diagnostics = validate_prefab(&doc, registry);
-    if diagnostics.is_empty() {
-        Ok(doc)
-    } else {
+    if diagnostics.iter().any(|d| d.severity.is_error()) {
         Err(diagnostics)
+    } else {
+        Ok(doc)
     }
 }
 

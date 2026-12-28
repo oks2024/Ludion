@@ -1804,7 +1804,7 @@ impl<'a> Collapser<'a> {
         })
         .map_err(|found| would_not_load(&found))?;
         let invalid = ludion_scene::validate(&whole, self.live.registry);
-        if !invalid.is_empty() {
+        if invalid.iter().any(|d| d.severity.is_error()) {
             return Err(would_not_load(&invalid).into());
         }
         Ok(whole.entities)
@@ -2025,10 +2025,10 @@ fn entry_entity(group: &Group, entry: InstanceEntry) -> SceneEntity {
 }
 
 /// An expansion or instantiation failure of a document: an unreadable prefab keeps its own code,
-/// anything else is the text failing to load, described by `context` (what was being loaded). An
-/// empty `found` still refuses, without a cause to name.
+/// anything else is the text failing to load, described by `context` (what was being loaded) and the
+/// first error of `found`. An empty `found` still refuses, without a cause to name.
 fn not_loadable(found: &[Diagnostic], context: &str) -> Diagnostic {
-    let Some(first) = found.first() else {
+    let Some(first) = found.get(crate::commands::primary(found)) else {
         return refuse(format!("the saved instances {context}"));
     };
     if first.code == code::PREFAB_UNRESOLVED {

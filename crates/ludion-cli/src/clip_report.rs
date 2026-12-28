@@ -253,7 +253,8 @@ fn derived_source(
     ) {
         Ok(import) => import,
         Err(diagnostics) => {
-            let first = diagnostics.first().map_or_else(
+            let error = diagnostics.iter().find(|d| d.severity.is_error());
+            let first = error.or(diagnostics.first()).map_or_else(
                 || "no diagnostic".to_string(),
                 |d| {
                     format!(

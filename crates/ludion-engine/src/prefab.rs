@@ -172,7 +172,7 @@ impl LoadReads {
             return Ok(held.clone());
         }
         if let Some(failed) = self.held.failed.get(&key) {
-            return Err(failed[0].clone());
+            return Err(failed[crate::commands::primary(failed)].clone());
         }
         let text = fetch(&self.root, self.source.as_deref(), self.epoch, &key)?;
         self.reads.push((key, text.clone()));

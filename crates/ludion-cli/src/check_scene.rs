@@ -364,6 +364,7 @@ fn run_scene(
             .into_iter()
             .map(|d| based.locate(d)),
     );
+    found.extend(located(ludion_scene::value_warnings(scene, &registry)));
     if let Some(exit) = fail_or_warn(&mut reporter, found) {
         return exit;
     }
@@ -1748,6 +1749,7 @@ fn run_prefab(mut reporter: Reporter, source: &str) -> ExitCode {
     for errors in [
         ludion_engine::scene_hierarchy_body_diagnostics(&body),
         ludion_engine::prefab_singleton_diagnostics(&body),
+        ludion_scene::value_warnings(&body, &builtin_registry()),
     ] {
         if let Some(exit) = fail_or_warn(&mut reporter, errors) {
             return exit;

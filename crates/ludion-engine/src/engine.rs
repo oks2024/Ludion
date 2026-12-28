@@ -2557,6 +2557,34 @@ impl Engine {
         self.deliver(diagnostic, true, true);
     }
 
+    /// Reports the warnings of a scene that just loaded or was switched to, each naming `scene`,
+    /// the first 20 of them and then one line with the count. Called after the session was reset,
+    /// which empties what was reported.
+    pub(crate) fn announce_scene_warnings(
+        &mut self,
+        scene: Option<&str>,
+        warnings: Vec<Diagnostic>,
+    ) {
+        const SHOWN: usize = 20;
+        let total = warnings.len();
+        let last = warnings.last().cloned();
+        let prefix = scene.map_or_else(String::new, |scene| format!("`{scene}`: "));
+        for mut warning in warnings.into_iter().take(SHOWN) {
+            warning.message = format!("{prefix}{}", warning.message);
+            self.announce(warning);
+        }
+        if let Some(mut summary) = last.filter(|_| total > SHOWN) {
+            summary.message = format!(
+                "{prefix}{total} warnings in all, {SHOWN} shown; run `ludion check-scene` to see \
+                 the others"
+            );
+            summary.path = None;
+            summary.help = None;
+            summary.related.clear();
+            self.announce(summary);
+        }
+    }
+
     /// Reports a fault that can repeat: on stderr only if `stderr` and the latch has not seen
     /// `key` since the world was loaded (see [`ReportedDiagnostics::first_print`]), on the `log`
     /// channel if `event`. It is listed with every event, and also when stderr sees it for the
@@ -4922,7 +4950,7 @@ impl Engine {
         let record = self.record_state();
         if !fresh && let Err(errors) = self.load_scene_carrying_profile(text, "") {
             let detail = errors
-                .first()
+                .get(crate::commands::primary(&errors))
                 .map_or_else(String::new, |d| d.message.clone());
             self.run_recording_failed(
                 format!("run recording `{name}` not started: the scene did not reload: {detail}"),
@@ -5473,7 +5501,7 @@ impl Engine {
             }
             Err(errors) => {
                 let detail = errors
-                    .first()
+                    .get(crate::commands::primary(&errors))
                     .map_or_else(String::new, |d| d.message.clone());
                 return_failure = Some(self.playback_failed(
                     format!("return scene `{return_to}` did not load: {detail}"),
@@ -8898,6 +8926,7 @@ impl Engine {
             mut world,
             placements: prefab_placements,
             provenance: base_provenance,
+            warnings,
         } = instantiate_named_world(
             &document,
             key,
@@ -8944,6 +8973,12 @@ impl Engine {
                 carry_profile,
             },
         });
+        let label = if key.is_empty() {
+            scene.name.as_deref()
+        } else {
+            Some(key)
+        };
+        self.announce_scene_warnings(label, warnings);
         Ok(count)
     }
 
@@ -11464,6 +11499,9 @@ pub(crate) struct Instantiated {
     pub(crate) placements: Vec<Placed>,
     /// The inherited-entity record of a scene with a `base:`; `None` without one.
     pub(crate) provenance: Option<crate::base_provenance::BaseProvenance>,
+    /// The values' warnings, located in the document and named for their entity; a load that
+    /// shows them passes them to [`Engine::announce_scene_warnings`].
+    pub(crate) warnings: Vec<Diagnostic>,
 }
 
 /// A world rebuilt off to the side, every fallible step already behind it, waiting for
@@ -12159,6 +12197,23 @@ pub(crate) fn instantiate_named_world(
     let provenance = crate::base_provenance::BaseProvenance::build(
         &based, &checked, &expanded, &ids, &world, registry, key, &document,
     );
+    let warnings = ludion_scene::value_warnings(&expanded.scene, registry)
+        .into_iter()
+        .map(|warning| {
+            let entity = warning
+                .path
+                .as_deref()
+                .and_then(|path| path.strip_prefix("/entities/"))
+                .and_then(|tail| tail.split('/').next())
+                .and_then(|flat| flat.parse::<usize>().ok())
+                .and_then(|flat| expanded.scene.entities.get(flat)?.name.clone());
+            let mut warning = based.locate(expanded.locate(warning));
+            if let Some(entity) = entity {
+                warning.message = format!("entity `{entity}`: {}", warning.message);
+            }
+            warning
+        })
+        .collect();
     Ok(Instantiated {
         document,
         source: scene,
@@ -12166,6 +12221,7 @@ pub(crate) fn instantiate_named_world(
         world,
         placements,
         provenance,
+        warnings,
     })
 }
 
