@@ -7706,7 +7706,8 @@ impl Engine {
     /// path, an override carrying an entity reference, a reference out of the instance, a prefab
     /// part another still refers to being removed, or a failed write; `L1234` and `L1230` from the
     /// collapse, and the edited prefab's own diagnostics if it would not validate. Nothing changes
-    /// on error.
+    /// on error. An apply that changes nothing in the parsed prefab leaves the file byte for byte,
+    /// and still reloads it from those bytes.
     ///
     /// # Example
     /// ```
@@ -10327,6 +10328,7 @@ impl Engine {
             library: world.resource::<crate::prefab::PrefabLibrary>(),
             exact_fallback: true,
             placement: None,
+            parts: None,
             stubs: None,
             positions: None,
         }

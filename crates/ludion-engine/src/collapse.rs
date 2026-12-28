@@ -64,8 +64,11 @@ pub(crate) struct Live<'a> {
     pub exact_fallback: bool,
     /// The placement the instance was spawned or loaded at, when known: a group with no authored
     /// prior is built there and never treated as moved, so its parts that do not reproduce are
-    /// per-part pose edits. `None` recovers the placement from the anchor's live pose.
+    /// per-part pose edits; an apply (no `exact_fallback`) recovers it all the same when the anchor
+    /// has moved. `None` recovers the placement from the anchor's live pose.
     pub placement: Option<InstanceTransform>,
+    /// The part paths an apply is narrowed to, `None` for all of them and for a save.
+    pub parts: Option<&'a [String]>,
     /// Entities present only as reference targets: never grouped, no provenance block.
     pub stubs: Option<&'a BTreeSet<EntityId>>,
     /// Each entity's position in the whole world — what a save names an unnamed entity by — when the
@@ -264,16 +267,49 @@ const POSE_TOLERANCE: f32 = 1e-5;
 
 /// Whether two poses differ by no more than [`POSE_TOLERANCE`], a quaternion by either sign.
 fn near_pose(a: &Transform, b: &Transform) -> bool {
-    let near = |a: &[f32], b: &[f32]| {
-        let close =
-            |(a, b): (&f32, &f32)| (a - b).abs() <= POSE_TOLERANCE * a.abs().max(b.abs()).max(1.0);
-        a.iter().zip(b).all(close)
-    };
+    near(&a.translation, &b.translation) && near_turn_and_scale(a, b)
+}
+
+fn near(a: &[f32], b: &[f32]) -> bool {
+    let close =
+        |(a, b): (&f32, &f32)| (a - b).abs() <= POSE_TOLERANCE * a.abs().max(b.abs()).max(1.0);
+    a.iter().zip(b).all(close)
+}
+
+fn near_turn_and_scale(a: &Transform, b: &Transform) -> bool {
     let turn = euler_xyz_degrees_to_quat(a.rotation);
     let other = euler_xyz_degrees_to_quat(b.rotation);
-    near(&a.translation, &b.translation)
-        && near(&a.scale, &b.scale)
-        && (near(&turn, &other) || near(&turn, &other.map(|v| -v)))
+    near(&a.scale, &b.scale) && (near(&turn, &other) || near(&turn, &other.map(|v| -v)))
+}
+
+/// Whether a recovered placement puts a root, as `built`, on its `live` pose. Rounding parts the
+/// translations by a few ulps of the largest coordinate the composition went through, the root's or
+/// the `anchor`'s, on any axis; a tolerance relative to each axis alone would be far wider away from
+/// the origin and swallow real moves.
+///
+/// The recovered turn is rounded too, and that error grows with a root's or the anchor's distance
+/// from the `placement`, its lever. The term for it is enough up to about 80° of pitch; nearer to
+/// ±90° the Euler angles themselves are too coarse and an override is written, which states the live
+/// pose.
+fn lands_on(built: &Transform, live: &Transform, anchor: &Transform, placement: [f64; 3]) -> bool {
+    let reach = live
+        .translation
+        .iter()
+        .chain(&anchor.translation)
+        .fold(0.0f32, |reach, v| reach.max(v.abs()));
+    let lever = [live, anchor]
+        .iter()
+        .flat_map(|pose| pose.translation.iter().zip(placement))
+        .fold(0.0f32, |lever, (v, at)| {
+            lever.max((f64::from(*v) - at).abs() as f32)
+        });
+    let tolerance = POSE_TOLERANCE + f32::EPSILON * (4.0 * reach + 32.0 * lever);
+    built
+        .translation
+        .iter()
+        .zip(live.translation)
+        .all(|(a, b)| (a - b).abs() <= tolerance)
+        && near_turn_and_scale(built, live)
 }
 
 /// A pose's bits, so a signed zero is a difference.
@@ -598,7 +634,7 @@ pub(crate) fn instance_entry(
     project_root: &std::path::Path,
     parts: &[(EntityId, String)],
     placement: Option<InstanceTransform>,
-    named: &[String],
+    named: Option<&[String]>,
 ) -> Result<InstanceEntry, Diagnostic> {
     let (flat, ids) = flatten_world(world, registry)?;
     let mut position = BTreeMap::new();
@@ -651,6 +687,7 @@ pub(crate) fn instance_entry(
         library: world.resource::<PrefabLibrary>(),
         exact_fallback: false,
         placement,
+        parts: named,
         stubs: None,
         positions: None,
     };
@@ -663,7 +700,7 @@ pub(crate) fn instance_entry(
     let unnamed = diff
         .moved_bones
         .into_iter()
-        .filter(|path| !named.contains(path));
+        .filter(|path| !named.unwrap_or_default().contains(path));
     for path in anchor.into_iter().chain(unnamed) {
         if let Some(components) = entry.overrides.get_mut(&path) {
             components.retain(|(name, _)| name != TRANSFORM);
@@ -1425,10 +1462,21 @@ impl<'a> Collapser<'a> {
                 continue;
             }
             dirty = true;
-            if let Some(anchor) = anchor
+            // A save keeps a recorded placement; an apply takes the anchor's live pose, so the
+            // other roots are written relative to where it stands now.
+            let recorded = self.live.placement.is_some();
+            let mut anchor = anchor
                 .filter(|&e| !reproduces(e))
-                .filter(|_| self.live.placement.is_none())
+                .filter(|&e| !recorded || bones[layout.live_of_e[e]] == BonePart::Not);
+            if let Some(at) = anchor
+                && recorded
             {
+                let roots = c1.expanded.roots(instance, self.live.registry);
+                if !self.anchor_places_all(g, &layout, &roots, at, &reproduces)? {
+                    anchor = None;
+                }
+            }
+            if let Some(anchor) = anchor {
                 moved[g] = Some(anchor);
                 settings[g].poses.clear();
             } else {
@@ -1473,6 +1521,34 @@ impl<'a> Collapser<'a> {
                     ));
                 };
                 let placement = placement_for(&level_trs(&live_pose), &level_trs(&here));
+                if !self.live.exact_fallback {
+                    let slot = self.group_slot[g];
+                    let several = c2
+                        .expanded
+                        .instances
+                        .iter()
+                        .filter(|i| i.depth == 0 && i.entry == slot)
+                        .any(|i| c2.expanded.roots(i, self.live.registry).len() > 1);
+                    let finite = placement
+                        .translation
+                        .iter()
+                        .chain(&placement.rotation)
+                        .chain(&placement.scale)
+                        .all(|v| v.is_finite());
+                    // A zero scale is finite, but nothing can be written relative to it.
+                    if !finite || (several && placement.scale.contains(&0.0)) {
+                        return Err(Diagnostic::new(
+                            code::PREFAB_APPLY,
+                            format!(
+                                "{} gives the instance no placement the other parts can be \
+                                 written relative to",
+                                self.labels[anchor_live]
+                            ),
+                        )
+                        .with_help("give it a scale that is not zero, then apply again")
+                        .into());
+                    }
+                }
                 // A recovered zero is unsigned: the verify rebuild catches a placement that needed one.
                 let unsigned = |v: f32| f64::from(v) + 0.0;
                 settings[g].transform = InstanceTransform {
@@ -1485,7 +1561,21 @@ impl<'a> Collapser<'a> {
 
         // C3: the poses the placement does not explain become overrides.
         let c3 = self.build(self.document(&prefabs, &settings, &others, true))?;
-        self.poses(&c3, &layout, &live_comps, &bones, &mut settings, None);
+        // Where an apply recovered the placement, a root that lands within rounding has not moved.
+        let recovered: &[Option<usize>] = if self.live.exact_fallback {
+            &[]
+        } else {
+            &moved
+        };
+        self.poses(
+            &c3,
+            &layout,
+            &live_comps,
+            &bones,
+            &mut settings,
+            None,
+            recovered,
+        );
 
         // C4: the candidate as it would be saved. A group whose top-level roots do not land on the
         // live poses is placed at identity, where each root's pose is exact.
@@ -1516,6 +1606,7 @@ impl<'a> Collapser<'a> {
                     &bones,
                     &mut settings,
                     Some(&failing),
+                    &[],
                 );
                 c4 = self.build(self.document(&prefabs, &settings, &others, true))?;
                 exempt = self.exempt(&c4, &layout, &bones);
@@ -1524,6 +1615,77 @@ impl<'a> Collapser<'a> {
         self.verify(&c4, &layout, &live_comps, &exempt)?;
         let entities = self.document(&prefabs, &settings, &others, false);
         Ok((entities, differs(&settings), gained))
+    }
+
+    /// Whether a moved anchor's live pose may place the whole of group `g`. A root under another
+    /// parent cannot be compared with it: standing where the recorded placement puts it
+    /// (`reproduces`), it keeps that placement; moved too, it is refused unless `parts` leaves it
+    /// out. A kept placement would drop the anchor's move and write a moved sibling against the old
+    /// one, so that is refused too.
+    fn anchor_places_all(
+        &self,
+        g: usize,
+        layout: &Layout,
+        roots: &[usize],
+        anchor: usize,
+        reproduces: &dyn Fn(usize) -> bool,
+    ) -> Result<bool, Diagnostic> {
+        let parent = |e: usize| {
+            let id = self.ids[layout.live_of_e[e]];
+            let held = self.live.world.get::<Parent>(id).ok().flatten();
+            held.map(|parent| parent.0)
+        };
+        let path = |e: usize| {
+            let live = layout.live_of_e[e];
+            let part = self.groups[g].parts.iter().find(|(at, _)| *at == live);
+            part.map_or("", |(_, path)| path.as_str())
+        };
+        let left_out = |part: &str| {
+            self.live
+                .parts
+                .is_some_and(|parts| !parts.iter().any(|held| held == part))
+        };
+        let (mut still, mut sibling) = (None, None);
+        for &root in roots {
+            if parent(root) == parent(anchor) {
+                if root != anchor && !reproduces(root) && !left_out(path(root)) {
+                    sibling = sibling.or(Some(root));
+                }
+                continue;
+            }
+            if reproduces(root) {
+                still = still.or(Some(root));
+                continue;
+            }
+            let part = path(root);
+            if !left_out(part) {
+                let first = path(anchor);
+                return Err(Diagnostic::new(
+                    code::PREFAB_APPLY,
+                    format!(
+                        "parts `{first}` and `{part}` both moved and hang under different parents: \
+                         one placement cannot hold both"
+                    ),
+                )
+                .with_help(format!(
+                    "give both the same parent, or pass `parts` without `{part}`"
+                )));
+            }
+        }
+        if let (Some(still), Some(sibling)) = (still, sibling) {
+            let (first, moved, still) = (path(anchor), path(sibling), path(still));
+            return Err(Diagnostic::new(
+                code::PREFAB_APPLY,
+                format!(
+                    "parts `{first}` and `{moved}` moved while `{still}`, under another parent, \
+                     stands still: one placement cannot hold all three"
+                ),
+            )
+            .with_help(format!(
+                "give all three the same parent, or pass `parts` without `{moved}`"
+            )));
+        }
+        Ok(still.is_none())
     }
 
     /// Per live position, what the part's pose owes to its skin. `alone` is the prefabs' own build,
@@ -1594,6 +1756,7 @@ impl<'a> Collapser<'a> {
 
     /// The `Transform` overrides the placement does not explain, for the groups in `only` (all when
     /// `None`), read off `built`.
+    #[allow(clippy::too_many_arguments)]
     fn poses(
         &self,
         built: &Built,
@@ -1602,6 +1765,7 @@ impl<'a> Collapser<'a> {
         bones: &[BonePart],
         settings: &mut [Setting],
         only: Option<&[usize]>,
+        recovered: &[Option<usize>],
     ) {
         for (g, (group, setting)) in self.groups.iter().zip(settings.iter_mut()).enumerate() {
             if only.is_some_and(|only| !only.contains(&g)) {
@@ -1614,6 +1778,20 @@ impl<'a> Collapser<'a> {
                     continue;
                 };
                 let bone = bones[*position];
+                if let Some(&Some(anchor)) = recovered.get(g)
+                    && bone == BonePart::Not
+                    && built.expanded.is_placed(e, self.live.registry)
+                {
+                    let held = scratch.map_or_else(|| Some(Transform::default()), pose_of);
+                    let anchor = find(&live_comps[layout.live_of_e[anchor]], TRANSFORM);
+                    if let (Some(held), Some(live), Some(anchor)) =
+                        (held, pose_of(live_value), anchor.and_then(pose_of))
+                        && lands_on(&held, &live, &anchor, setting.transform.translation)
+                    {
+                        setting.poses.remove(path);
+                        continue;
+                    }
+                }
                 let matches = same(scratch, Some(live_value));
                 // A bone part's pose without an override comes from the skin the save places, so a
                 // match with a build whose skin has not moved yet proves nothing.

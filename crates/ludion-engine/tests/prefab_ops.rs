@@ -1083,6 +1083,367 @@ entities:
         split_applies_at_its_placement(&root, &mut engine);
     }
 
+    // --- an apply on a moved multi-root instance --------------------------------------------------
+
+    /// `split` spawned as `s` at `at`, over an empty scene.
+    fn split_at(root: &Path, at: Transform) -> Engine {
+        let mut engine = loaded(root, "format: 1\nname: e\nentities: []\n");
+        spawn_prefab(engine.world_mut(), SPLIT_FILE, Some(at), Some("s"), false).unwrap();
+        engine
+    }
+
+    fn held(engine: &mut Engine, name: &str) -> Transform {
+        let id = index(engine.world_mut())[name];
+        *engine.world().get::<Transform>(id).unwrap().unwrap()
+    }
+
+    fn shift(engine: &mut Engine, name: &str, by: [f32; 3]) {
+        let mut pose = held(engine, name);
+        for (value, by) in pose.translation.iter_mut().zip(by) {
+            *value += by;
+        }
+        let id = index(engine.world_mut())[name];
+        engine.world_mut().insert(id, pose).unwrap();
+    }
+
+    /// Stands both roots of `s` where a spawn at `to` puts them.
+    fn move_whole(engine: &mut Engine, to: Transform) {
+        let spawned =
+            spawn_prefab(engine.world_mut(), SPLIT_FILE, Some(to), Some("m"), false).unwrap();
+        for part in ["left", "right"] {
+            let pose = held(engine, &format!("m/{part}"));
+            let id = index(engine.world_mut())[&format!("s/{part}")];
+            engine.world_mut().insert(id, pose).unwrap();
+        }
+        for id in spawned {
+            engine.world_mut().despawn(id).unwrap();
+        }
+    }
+
+    fn elsewhere(x: f32) -> Transform {
+        Transform {
+            translation: [x, 2.0, 5.0],
+            rotation: [0.0, -61.0, 15.0],
+            scale: [1.0; 3],
+        }
+    }
+
+    /// A new spawn at the anchor's live pose puts both roots on the live ones.
+    fn assert_the_shape_is_the_live_one(engine: &mut Engine) {
+        let anchor = held(engine, "s/left");
+        spawn_prefab(
+            engine.world_mut(),
+            SPLIT_FILE,
+            Some(anchor),
+            Some("n"),
+            false,
+        )
+        .unwrap();
+        for part in ["left", "right"] {
+            let (live, next) = (
+                held(engine, &format!("s/{part}")),
+                held(engine, &format!("n/{part}")),
+            );
+            for (a, b) in live.translation.iter().zip(next.translation) {
+                assert!((a - b).abs() < 1e-4, "{part}: {live:?} {next:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_instance_applies_the_shape_it_has_now() {
+        for (tag, left, right) in [
+            ("both", Some([1.0, 0.0, 0.0]), Some([0.0, 2.0, 0.0])),
+            ("anchor", Some([1.0, 0.0, 0.0]), None),
+        ] {
+            let root = split_root(&format!("apply-shape-{tag}"));
+            let mut engine = split_at(&root, placed());
+            for (name, by) in [("s/left", left), ("s/right", right)] {
+                if let Some(by) = by {
+                    shift(&mut engine, name, by);
+                }
+            }
+            let ids = index(engine.world_mut());
+            let report = applied(&mut engine, ids["s/left"], None);
+            assert_eq!(report.parts, vec!["right".to_string()], "{tag}");
+            assert_the_shape_is_the_live_one(&mut engine);
+        }
+    }
+
+    #[test]
+    fn parts_narrows_a_moved_apply() {
+        let root = split_root("apply-shape-parts");
+        let mut engine = split_at(&root, placed());
+        shift(&mut engine, "s/left", [1.0, 0.0, 0.0]);
+        shift(&mut engine, "s/right", [0.0, 2.0, 0.0]);
+        let ids = index(engine.world_mut());
+        applied(&mut engine, ids["s/left"], Some(&["left".to_string()]));
+        assert_eq!(file(&root, SPLIT_FILE), SPLIT);
+        applied(&mut engine, ids["s/left"], Some(&["right".to_string()]));
+        assert_the_shape_is_the_live_one(&mut engine);
+    }
+
+    #[test]
+    fn a_whole_instance_that_only_moved_writes_nothing() {
+        for (tag, x, restore) in [
+            ("near", -4.0, false),
+            ("restored", -4.0, true),
+            ("far", 1000.0, false),
+        ] {
+            let root = split_root(&format!("apply-whole-{tag}"));
+            let mut engine = split_at(&root, placed());
+            move_whole(&mut engine, elsewhere(x));
+            if restore {
+                let taken = match engine.execute(Command::EngineSnapshot).unwrap().body {
+                    ResponseBody::Snapshot { snapshot } => snapshot,
+                    other => panic!("{other:?}"),
+                };
+                let params = ludion_protocol::command::EngineRestoreParams { snapshot: taken };
+                engine.execute(Command::EngineRestore(params)).unwrap();
+            }
+            let ids = index(engine.world_mut());
+            let report = applied(&mut engine, ids["s/left"], None);
+            assert!(report.parts.is_empty(), "{tag}: {:?}", report.parts);
+            assert_eq!(file(&root, SPLIT_FILE), SPLIT, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_light_on_a_moved_instance_writes_only_the_light() {
+        let root = split_root("apply-shape-light");
+        let mut engine = split_at(&root, placed());
+        move_whole(&mut engine, elsewhere(-4.0));
+        let ids = index(engine.world_mut());
+        engine
+            .world_mut()
+            .insert(ids["s/right"], bright(4.0))
+            .unwrap();
+        let report = applied(&mut engine, ids["s/left"], None);
+        assert_eq!(report.parts, vec!["right".to_string()]);
+        let doc = prefab_doc(&root, SPLIT_FILE);
+        assert_eq!(
+            component(&doc, "right", "Transform"),
+            Some(json!({"translation": [0.0, 0.0, 3.0]}))
+        );
+
+        let saved = engine.scene_text().expect("saves");
+        let again = loaded(&root, &saved).scene_text().expect("saves again");
+        assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn an_apply_with_nothing_to_write_keeps_the_files_bytes() {
+        let root = split_root("apply-unchanged");
+        let commented = format!("# The two halves.\n# Keep them apart.\n\n{SPLIT}");
+        std::fs::write(root.join(SPLIT_FILE), &commented).unwrap();
+        let sink = SharedSink::default();
+        let mut engine = split_at(&root, placed());
+        engine.set_recording(sink.clone()).unwrap();
+        let ids = index(engine.world_mut());
+        set_readonly(&root.join(SPLIT_FILE), true);
+        let report = engine.apply_prefab(ids["s/left"], None);
+        set_readonly(&root.join(SPLIT_FILE), false);
+        let report = report.expect("nothing to write");
+        assert!(report.parts.is_empty() && report.removed.is_empty());
+        assert_eq!(file(&root, SPLIT_FILE), commented);
+        engine.stop_recording().unwrap();
+        let bytes = sink.0.lock().unwrap().clone();
+        let reloads = ReplayReader::new(&bytes[..])
+            .unwrap()
+            .records()
+            .unwrap()
+            .into_iter()
+            .filter(|record| matches!(record, ReplayRecord::PrefabText { reload: true, .. }))
+            .count();
+        assert_eq!(reloads, 1);
+        replay_hashes_with(Engine::builder().project_root(&*root), &bytes, &root).unwrap();
+
+        engine
+            .world_mut()
+            .insert(ids["s/right"], bright(4.0))
+            .unwrap();
+        applied(&mut engine, ids["s/left"], None);
+        let written = file(&root, SPLIT_FILE);
+        assert!(written.contains("PointLight"), "{written}");
+
+        // A value written into the file by hand, which the library has not read: nothing to write.
+        assert_eq!(written.matches("4.0").count(), 1, "{written}");
+        let edited = format!("# By hand.\n{}", written.replace("4.0", "8.0"));
+        std::fs::write(root.join(SPLIT_FILE), &edited).unwrap();
+        engine
+            .world_mut()
+            .insert(ids["s/right"], bright(8.0))
+            .unwrap();
+        let report = applied(&mut engine, ids["s/left"], None);
+        assert_eq!(report.parts, vec!["right".to_string()]);
+        assert_eq!(file(&root, SPLIT_FILE), edited);
+    }
+
+    #[test]
+    fn a_small_move_far_from_the_origin_is_written() {
+        let root = split_root("apply-shape-far-move");
+        let mut engine = split_at(&root, placed());
+        move_whole(&mut engine, elsewhere(1000.0));
+        shift(&mut engine, "s/right", [0.0, 0.008, 0.0]);
+        let ids = index(engine.world_mut());
+        let report = applied(&mut engine, ids["s/left"], None);
+        assert_eq!(report.parts, vec!["right".to_string()]);
+        assert_ne!(file(&root, SPLIT_FILE), SPLIT);
+    }
+
+    /// `SPLIT` with its roots 500 m from the prefab's origin.
+    fn split_far_off(tag: &str) -> (ScratchDir, String) {
+        let text = SPLIT
+            .replace(
+                "      Transform: {}\n",
+                "      Transform:\n        translation:\n          - 500.0\n          - 0.0\n          - 0.0\n",
+            )
+            .replace(
+                "- 0.0\n          - 0.0\n          - 3.0",
+                "- 500.0\n          - 0.0\n          - 3.0",
+            );
+        let dir = root(tag);
+        std::fs::write(dir.join(SPLIT_FILE), &text).unwrap();
+        (dir, text)
+    }
+
+    fn turned(rotation: [f32; 3]) -> Transform {
+        Transform {
+            translation: [-13.0, 2.0, 5.0],
+            rotation,
+            scale: [1.0; 3],
+        }
+    }
+
+    #[test]
+    fn a_whole_instance_far_from_its_prefabs_origin_that_only_moved_writes_nothing() {
+        for (n, rotation) in [
+            [100.0, 30.0, 110.0],
+            [113.0, 54.0, 57.0],
+            [137.0, -45.0, -119.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (root, text) = split_far_off(&format!("apply-lever-{n}"));
+            let mut engine = split_at(&root, placed());
+            move_whole(&mut engine, turned(rotation));
+            let ids = index(engine.world_mut());
+            let report = applied(&mut engine, ids["s/left"], None);
+            assert!(report.parts.is_empty(), "{rotation:?}: {:?}", report.parts);
+            assert_eq!(file(&root, SPLIT_FILE), text, "{rotation:?}");
+        }
+    }
+
+    #[test]
+    fn a_real_move_far_from_the_prefabs_origin_is_written() {
+        let (root, text) = split_far_off("apply-lever-move");
+        let mut engine = split_at(&root, placed());
+        move_whole(&mut engine, turned([33.0, 47.0, -112.0]));
+        shift(&mut engine, "s/right", [0.0, 0.01, 0.0]);
+        let ids = index(engine.world_mut());
+        let report = applied(&mut engine, ids["s/left"], None);
+        assert_eq!(report.parts, vec!["right".to_string()]);
+        assert_ne!(file(&root, SPLIT_FILE), text);
+    }
+
+    #[test]
+    fn a_far_instance_turned_almost_straight_up_reloads_where_it_stands() {
+        let (root, _) = split_far_off("apply-lever-steep");
+        let mut engine = split_at(&root, placed());
+        move_whole(&mut engine, turned([20.0, 89.0, -40.0]));
+        let ids = index(engine.world_mut());
+        applied(&mut engine, ids["s/left"], None);
+        let saved = engine.scene_text().expect("saves");
+        let mut again = loaded(&root, &saved);
+        for part in ["s/left", "s/right"] {
+            let (live, read) = (held(&mut engine, part), held(&mut again, part));
+            let off = live
+                .translation
+                .iter()
+                .zip(read.translation)
+                .fold(0.0f32, |off, (a, b)| off.max((a - b).abs()));
+            // A save states the live pose exactly; this is a few steps of an `f32` at 500 m.
+            assert!(off < 2e-4, "{part}: {live:?} {read:?}");
+        }
+    }
+
+    #[test]
+    fn a_still_root_under_another_parent_refuses_two_moved_ones() {
+        const TRIO: &str = "format: 1\nkind: prefab\nname: trio\nentities:\n  - name: left\n    components:\n      Transform: {}\n  - name: right\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - 0.0\n          - 3.0\n  - name: third\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - 0.0\n          - 6.0\n";
+        let scene = "format: 1\nname: e\nentities:\n  - name: holder\n    components:\n      Transform: {}\n";
+        let root = split_root("apply-shape-trio");
+        std::fs::write(root.join("trio.prefab.yaml"), TRIO).unwrap();
+        let mut engine = loaded(&root, scene);
+        spawn_prefab(
+            engine.world_mut(),
+            "trio.prefab.yaml",
+            Some(placed()),
+            Some("s"),
+            false,
+        )
+        .unwrap();
+        let ids = index(engine.world_mut());
+        engine
+            .world_mut()
+            .insert(ids["s/third"], Parent(ids["holder"]))
+            .unwrap();
+        shift(&mut engine, "s/left", [1.0, 0.0, 0.0]);
+        shift(&mut engine, "s/right", [0.0, 2.0, 0.0]);
+
+        let hash = engine.world_hash().unwrap();
+        let found = engine.apply_prefab(ids["s/left"], None).unwrap_err();
+        assert_eq!(found[0].code, code::PREFAB_APPLY, "{}", found[0].message);
+        for part in ["`left`", "`right`", "`third`"] {
+            assert!(found[0].message.contains(part), "{}", found[0].message);
+        }
+        assert_eq!(engine.world_hash().unwrap(), hash);
+        assert_eq!(file(&root, "trio.prefab.yaml"), TRIO);
+        applied(&mut engine, ids["s/left"], Some(&["left".to_string()]));
+    }
+
+    #[test]
+    fn a_moved_apply_that_no_placement_can_hold_changes_nothing() {
+        let scene = "format: 1\nname: e\nentities:\n  - name: holder\n    components:\n      Transform: {}\n";
+        let root = split_root("apply-shape-refused");
+        let mut engine = loaded(&root, scene);
+        spawn_prefab(
+            engine.world_mut(),
+            SPLIT_FILE,
+            Some(placed()),
+            Some("s"),
+            false,
+        )
+        .unwrap();
+        let ids = index(engine.world_mut());
+        engine
+            .world_mut()
+            .insert(ids["s/right"], Parent(ids["holder"]))
+            .unwrap();
+        shift(&mut engine, "s/left", [1.0, 0.0, 0.0]);
+        // The other root stands still: the recorded placement holds.
+        let report = applied(&mut engine, ids["s/left"], None);
+        assert!(report.parts.is_empty(), "{:?}", report.parts);
+
+        shift(&mut engine, "s/right", [0.0, 2.0, 0.0]);
+        let refused = |engine: &mut Engine, said: &str| {
+            let hash = engine.world_hash().unwrap();
+            let found = engine.apply_prefab(ids["s/left"], None).unwrap_err();
+            assert_eq!(found[0].code, code::PREFAB_APPLY, "{}", found[0].message);
+            assert!(found[0].message.contains(said), "{}", found[0].message);
+            assert_eq!(engine.world_hash().unwrap(), hash);
+            assert_eq!(file(&root, SPLIT_FILE), SPLIT);
+        };
+        refused(&mut engine, "different parents");
+        applied(&mut engine, ids["s/left"], Some(&["left".to_string()]));
+
+        engine.world_mut().remove::<Parent>(ids["s/right"]).unwrap();
+        let mut flat = held(&mut engine, "s/left");
+        flat.scale = [0.0; 3];
+        engine.world_mut().insert(ids["s/left"], flat).unwrap();
+        refused(&mut engine, "no placement");
+    }
+
     #[test]
     fn removing_every_part_of_a_nested_entry_removes_the_entry() {
         let root = root("apply-nested-gone");

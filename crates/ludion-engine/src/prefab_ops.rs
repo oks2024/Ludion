@@ -743,8 +743,7 @@ pub(crate) fn apply(
     let (root, registry) = (library.root().to_path_buf(), Arc::clone(library.registry()));
     // After a restore the placement is unknown and the anchor's live pose recovers it.
     let placement = library.placement(root_id).cloned();
-    let named = parts.unwrap_or_default();
-    let entry = instance_entry(world, &registry, &root, &live, placement, named).map_err(one)?;
+    let entry = instance_entry(world, &registry, &root, &live, placement, parts).map_err(one)?;
     let (mut overrides, mut removed) = (entry.overrides, entry.removed);
 
     if let Some(list) = parts {
@@ -831,17 +830,27 @@ pub(crate) fn apply(
             )
         });
     }
+    let before = document.clone();
     document
         .apply_instance(&overrides, &removed, &registry)
         .map_err(one)?;
-    let new_text = ludion_scene::emit_prefab(&document, &registry);
+    // With nothing to write the file keeps its bytes; the library still takes them, which brings an
+    // edit made in the file to later spawns.
+    let unchanged = document == before;
+    let new_text = if unchanged {
+        old_text
+    } else {
+        ludion_scene::emit_prefab(&document, &registry)
+    };
 
     let library = world
         .resource_mut::<PrefabLibrary>()
         .expect("checked above");
     let saved = library.clone();
     library.replace(&source, &new_text)?;
-    if let Err(error) = ludion_core::atomic::write_atomic(&root.join(&source), &new_text) {
+    if !unchanged
+        && let Err(error) = ludion_core::atomic::write_atomic(&root.join(&source), &new_text)
+    {
         *library = saved;
         return Err(apply_refusal(
             format!("cannot write prefab `{source}`: {error}"),
