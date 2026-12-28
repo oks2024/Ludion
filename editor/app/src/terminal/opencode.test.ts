@@ -4,10 +4,12 @@ import {
   DEFAULT_LLAMACPP,
   opencodeConfigJson,
   opencodePersonaPath,
+  opencodePersonaText,
   resolveLlamaSettings,
   validateLlamaSettings,
 } from './opencode';
-import { mcpConfigJson } from './spawnConfig';
+import permitted from './allowedCommands.json';
+import { mcpConfigJson, systemPromptText } from './spawnConfig';
 
 const llama = {
   baseUrl: 'http://127.0.0.1:8080/v1',
@@ -73,26 +75,45 @@ describe('opencodeConfigJson', () => {
     expect(parsed.instructions).toEqual([base.personaPath]);
   });
 
-  it('asks by default and only pre-approves the ludion surface, scene.load excepted', () => {
-    const parsed = JSON.parse(opencodeConfigJson(base));
-    expect(parsed.permission.edit).toBe('ask');
-    expect(parsed.permission.webfetch).toBe('ask');
-    expect(parsed.permission.bash).toEqual({
-      '*': 'ask',
-      'ludion *': 'allow',
-      'cargo run -p ludion-cli *': 'allow',
-    });
-    expect(parsed.permission['ludion_*']).toBe('allow');
-    expect(parsed.permission.ludion_scene_load).toBe('ask');
-    expect(parsed.permission.ludion_engine_restore).toBe('ask');
-    expect(parsed.permission.ludion_engine_shutdown).toBe('ask');
+  it('asks by default and allows no shell command at all', () => {
+    const { permission } = JSON.parse(opencodeConfigJson(base));
+    expect(permission.edit).toBe('ask');
+    expect(permission.webfetch).toBe('ask');
+    expect(permission.bash).toEqual({ '*': 'ask' });
+  });
 
-    // Last-match-wins (opencode 1.18.10 packages/opencode/src/permission/index.ts): the specific
-    // ask keys must sit after the ludion_* wildcard they override.
-    const keys = Object.keys(parsed.permission);
-    expect(keys.indexOf('ludion_scene_load')).toBeGreaterThan(keys.indexOf('ludion_*'));
-    expect(keys.indexOf('ludion_engine_restore')).toBeGreaterThan(keys.indexOf('ludion_*'));
-    expect(keys.indexOf('ludion_engine_shutdown')).toBeGreaterThan(keys.indexOf('ludion_*'));
+  it('asks for the same six tools as the claude spawn, after the wildcard that allows the rest', () => {
+    const { permission } = JSON.parse(opencodeConfigJson(base));
+    const keys = Object.keys(permission);
+    const asked = keys.filter((key) => key.startsWith('ludion_') && permission[key] === 'ask');
+    expect(asked).toEqual(
+      ['scene_load', 'engine_restore', 'engine_shutdown', 'scene_save', 'prefab_create', 'prefab_apply'].map(
+        (tool) => `ludion_${tool}`,
+      ),
+    );
+    expect(permission['ludion_*']).toBe('allow');
+    for (const key of asked) {
+      expect(keys.indexOf(key)).toBeGreaterThan(keys.indexOf('ludion_*'));
+    }
+  });
+});
+
+describe('opencodePersonaText', () => {
+  const input = { personaText: '# Persona', view: 'v', projectDir: '/p', scenePath: '', url: 'ws://h:1' };
+
+  it('adds to the shared prompt that the tools come before the shell', () => {
+    const text = opencodePersonaText(input);
+    expect(text.startsWith(systemPromptText(input))).toBe(true);
+    expect(text).toContain('Every shell command asks');
+    expect(systemPromptText(input)).not.toContain('Every shell command asks');
+  });
+
+  it('names only tools that run unasked', () => {
+    const named = [...opencodePersonaText(input).matchAll(/`ludion_(\w+)`/g)].map((m) => m[1]);
+    expect(named).toEqual(['scene_check', 'render_dump_graph']);
+    for (const tool of named) {
+      expect(permitted.tools.allowed).toContain(tool);
+    }
   });
 });
 

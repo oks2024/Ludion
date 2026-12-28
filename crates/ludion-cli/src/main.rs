@@ -3016,4 +3016,78 @@ mod tests {
             Cli::try_parse_from(["ludion", "profile", "--attach", "u", "--aa", "smaa"]).is_err()
         );
     }
+
+    /// Every argument of the commands the editor's terminal runs without asking, `--help` apart and
+    /// the three global settings included.
+    const UNASKED_OPTIONS: &[(&str, &str)] = &[
+        ("docs", "path section topic"),
+        ("devdocs", "path section topic"),
+        ("explain", "code"),
+        (
+            "check-scene",
+            "bounds column exposure file from ground_y json mirror_x placement rows sink slice \
+             tolerance",
+        ),
+        (
+            "map-check",
+            "anchor at kit maps mirror radius seed speed traverse",
+        ),
+        ("map-drift", "allow deny_warnings dirs json root"),
+        ("image-stats", "check images json"),
+        ("voxel diff", "a b"),
+    ];
+
+    /// A new option on one of these commands fails here, so that one which writes is not run
+    /// unasked without anyone having decided it.
+    #[test]
+    fn the_commands_the_editor_runs_unasked_have_only_known_options() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../editor/app/src/terminal/allowedCommands.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the editor's list");
+        let lists: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let listed: Vec<&str> = lists["commands"]
+            .as_array()
+            .expect("a list of commands")
+            .iter()
+            .map(|command| command.as_str().expect("a command"))
+            .collect();
+        let known: Vec<&str> = UNASKED_OPTIONS
+            .iter()
+            .map(|(command, _)| *command)
+            .collect();
+        assert_eq!(
+            listed, known,
+            "give each command of {path} its options here"
+        );
+
+        let mut cli = <Cli as clap::CommandFactory>::command();
+        cli.build();
+        for (command, options) in UNASKED_OPTIONS {
+            let found = command.split(' ').fold(&cli, |parent, name| {
+                parent
+                    .find_subcommand(name)
+                    .unwrap_or_else(|| panic!("`ludion {command}` is not a command"))
+            });
+            assert!(
+                found.get_subcommands().next().is_none(),
+                "`ludion {command}` runs without asking in the editor's terminal, subcommands \
+                 included: list the ones that only read instead"
+            );
+            let mut ids: Vec<&str> = found
+                .get_arguments()
+                .map(|arg| arg.get_id().as_str())
+                .filter(|id| !["help", "version", "threads", "quality", "render_size"].contains(id))
+                .collect();
+            ids.sort_unstable();
+            let mut expected: Vec<&str> = options.split_whitespace().collect();
+            expected.sort_unstable();
+            assert_eq!(
+                ids, expected,
+                "`ludion {command}`: this command runs without asking in the editor's terminal: if \
+                 the option writes, sends or starts something, take the command off the list"
+            );
+        }
+    }
 }

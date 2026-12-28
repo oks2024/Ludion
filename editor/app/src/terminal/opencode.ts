@@ -4,7 +4,9 @@
 // text (via `systemPromptText`, shared with the claude spawn) and writes it to
 // `opencodePersonaPath`, this module only deals in paths/config.
 
+import permitted from './allowedCommands.json';
 import type { EngineTools, PtySpawnOpts } from './pty';
+import { systemPromptText } from './spawnConfig';
 
 export interface LlamaCppSettings {
   readonly baseUrl: string;
@@ -71,6 +73,20 @@ export function opencodePersonaPath(projectDir: string, viewId: string): string 
   return `${projectDir}/.ludion/opencode-persona-${viewId}.md`;
 }
 
+/** The `ludion` commands opencode runs unasked: none, unlike claude's `permitted.commands`.
+ *  opencode's rules cannot tell reliably that a command only reads; claude checks a redirect's
+ *  target itself. */
+const OPENCODE_UNASKED: readonly string[] = [];
+
+/** The persona file opencode reads: what both agents are told, then what holds for opencode alone. */
+export function opencodePersonaText(input: Parameters<typeof systemPromptText>[0]): string {
+  return `${systemPromptText(input)}
+
+## Tools before the shell
+
+Every shell command asks the human here, \`ludion\` ones included, so reach for your \`ludion\` tools first: \`ludion_scene_check\` validates a scene file and \`ludion_render_dump_graph\` gives the render graph. What has no tool, such as \`ludion docs\` and \`ludion explain\`, is a shell command.`;
+}
+
 /** The opencode config, injected inline via `OPENCODE_CONFIG_CONTENT`.
  *
  *  `small_model` is pinned to the same local model: unset, opencode routes title/summary/
@@ -85,12 +101,9 @@ export function opencodePersonaPath(projectDir: string, viewId: string): string 
  *
  *  Permission block: opencode's default agent allows everything (`"*": "allow"`) and user config
  *  merges on top of that, so ask-by-default has to be spelled out here. opencode names MCP tools
- *  `<server>_<tool>` (ludion-mcp emits dot-free names, so `scene.load` → `ludion_scene_load`);
- *  `"ludion *"` also matches bare `ludion` (opencode's wildcard adds `( .*)?`). Key order is
- *  load-bearing — last matching key wins — so the three ask-overrides sit after `ludion_*`:
- *  `ludion_scene_load` can wipe unsaved human and agent edits, `ludion_engine_restore` replaces
- *  the world under the human's edits, and `ludion_engine_shutdown` kills the shared live session
- *  the human's viewport is attached to. */
+ *  `<server>_<tool>` (ludion-mcp emits dot-free names, so `scene.load` → `ludion_scene_load`). The
+ *  asked tools are `allowedCommands.json`'s, shared with the claude spawn. Key order is
+ *  load-bearing — last matching key wins — so they sit after `ludion_*`. */
 export function opencodeConfigJson(input: {
   url: string;
   tools: EngineTools;
@@ -130,11 +143,11 @@ export function opencodeConfigJson(input: {
     permission: {
       edit: 'ask',
       webfetch: 'ask',
-      bash: { '*': 'ask', 'ludion *': 'allow', 'cargo run -p ludion-cli *': 'allow' },
+      bash: Object.fromEntries([['*', 'ask'], ...OPENCODE_UNASKED.map((command) => [`ludion ${command} *`, 'allow'])]),
       'ludion_*': 'allow',
-      ludion_scene_load: 'ask',
-      ludion_engine_restore: 'ask',
-      ludion_engine_shutdown: 'ask',
+      ...Object.fromEntries(
+        [...permitted.tools.alwaysAsked, ...permitted.tools.asked].map((tool) => [`ludion_${tool}`, 'ask']),
+      ),
     },
   });
 }

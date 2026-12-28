@@ -44,6 +44,18 @@ The editor attaches to an engine on any host (a LAN engine, the iOS device build
 `connect-src` admits any WebSocket origin (`ws:` and `wss:`). The guard against foreign code is
 `script-src 'self'` plus the pinned dev port.
 
+## The terminal
+
+A terminal runs `claude` or `opencode` in the project's folder, with the engine's own `ludion` and
+`ludion-mcp` first on its `PATH`. Programs are looked up in `PATH` alone: relative `PATH` entries are
+dropped, and nothing is started from the project folder by name.
+
+What the agent does without asking: the protocol tools that write no project file and, with
+`claude` only, the `ludion` commands that only read (both in `src/terminal/allowedCommands.json`).
+Everything else asks. In opencode every `ludion` command asks. Its "always" answer for one `ludion`
+command allows all of them until opencode is closed. A project's own opencode settings and plugins
+still apply: open an opencode terminal only in a project you trust.
+
 ### Attaching to a server you started yourself
 
 The editor is a client of the engine's wire protocol, not the only way to host one. To attach to

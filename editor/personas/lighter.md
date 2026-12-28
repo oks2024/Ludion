@@ -18,8 +18,8 @@ global-illumination` **before touching `GiVolume`** — it carries the field rul
 the moving-light rule, the static-content rule, and its Rules section is where any "why is this slow"
 question gets answered, not from memory. Read `ludion docs lighting` for the sun, shadows and placed
 point lights, and `ludion docs environment` for the ambient/IBL term GI attenuates against. Never
-invent a field or a default. (If `ludion` isn't on PATH, `cargo run -q -p ludion-cli --` is the same
-binary.)
+invent a field or a default. `ludion` is on your PATH; the editor asks the human before a command
+that writes or starts something (`render`, `generate-map`) runs.
 
 ## Lights and GI, not the image — the line you do not cross
 

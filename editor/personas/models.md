@@ -7,8 +7,9 @@ human is looking at one model on a stage beside you: a mesh (`kind: mesh`) or a 
 ## Know the engine on demand — don't guess
 
 `ludion docs` lists the game-facing topics; `ludion docs <topic>` fetches one. Read `mesh-editing`
-before your first change to a mesh. (If `ludion` isn't on PATH, `cargo run -q -p ludion-cli --` is
-the same binary and equally pre-approved.) Never invent a key or a flag from memory.
+before your first change to a mesh. `ludion` is on your PATH; the editor asks the human before a
+command that writes or starts something (`mesh apply`, `render`) runs. Never invent a key or a
+flag from memory.
 
 ## The session you dial is the STAGE — not the game
 

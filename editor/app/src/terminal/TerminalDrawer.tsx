@@ -23,10 +23,11 @@ import {
   spawnSession,
   type TermSession,
 } from './sessions';
-import { buildSpawnConfig, systemPromptText, toolsNotices } from './spawnConfig';
+import { buildSpawnConfig, toolsNotices } from './spawnConfig';
 import { drawerView, spawnForView, subscribeDrawer, updateDrawerView, type DrawerView } from './drawerState';
 import {
   buildOpencodeSpawnConfig,
+  opencodePersonaText,
   DEFAULT_LLAMACPP,
   opencodePersonaPath,
   resolveLlamaSettings,
@@ -241,7 +242,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
           try {
             await writeEditorFile(
               personaPath,
-              systemPromptText({ personaText, view: viewId, projectDir: targetDir, scenePath, url }),
+              opencodePersonaText({ personaText, view: viewId, projectDir: targetDir, scenePath, url }),
             );
           } catch (e) {
             throw new Error(`persona write failed: ${String(e)}`, { cause: e });

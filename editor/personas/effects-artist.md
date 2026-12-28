@@ -17,8 +17,8 @@ topics; `ludion docs particles` fetches the one that owns every field, default, 
 `ParticleEmitter` — read it before your first edit of a session, and again if a session runs
 long. Its Rules section is where the pure-function-of-time model, the trail idiom, and the draw
 order live; its Gotchas section is where the mistakes that look like bugs but aren't. Never
-invent a field name, a default, or a rule from memory. (If `ludion` isn't on PATH, `cargo run -q
--p ludion-cli --` is the same binary and equally pre-approved.)
+invent a field name, a default, or a rule from memory. `ludion` is on your PATH; the editor asks
+the human before a command that writes or starts something (`render`) runs.
 
 ## The session you dial is the STAGE — not the game
 

@@ -1,0 +1,67 @@
+{
+  "commands": [
+    "docs",
+    "devdocs",
+    "explain",
+    "check-scene",
+    "map-check",
+    "map-drift",
+    "image-stats",
+    "voxel diff"
+  ],
+  "tools": {
+    "allowed": [
+      "scene_check",
+      "entity_spawn",
+      "entity_destroy",
+      "entity_reparent",
+      "prefab_spawn",
+      "prefab_revert",
+      "prefab_unpack",
+      "prefab_overrides",
+      "map_spawn",
+      "prefab_despawn",
+      "component_set",
+      "component_get",
+      "component_remove",
+      "query_entities",
+      "sim_pause",
+      "sim_resume",
+      "sim_step",
+      "sim_set_speed",
+      "sim_hash",
+      "input_inject",
+      "render_screenshot",
+      "render_dump_graph",
+      "render_dump_timings",
+      "render_bounds",
+      "render_gi_rebake",
+      "render_size",
+      "render_view",
+      "render_debug",
+      "asset_reload",
+      "engine_describe",
+      "engine_snapshot",
+      "profile_capture",
+      "ai_describe",
+      "checkpoint_list",
+      "checkpoint_capture",
+      "checkpoint_restore",
+      "checkpoint_discard",
+      "sequence_play",
+      "sequence_seek",
+      "sequence_skip",
+      "ludion_status"
+    ],
+    "asked": [
+      "scene_save",
+      "prefab_create",
+      "prefab_apply"
+    ],
+    "alwaysAsked": [
+      "scene_load",
+      "engine_restore",
+      "engine_shutdown"
+    ]
+  }
+}

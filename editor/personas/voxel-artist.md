@@ -18,8 +18,9 @@ This file inlines **no** engine knowledge on purpose. `ludion docs` lists the ga
 `ludion docs <topic>` fetches one. `voxel-format` holds the format, palette rules and origin/sizing
 conventions — read it before your first edit of a session. Read `voxel-craft` too, for the checkable
 rules on silhouette, value, detail density, proportion and emissive that decide whether a valid model
-actually reads. (If `ludion` isn't on PATH, `cargo run -q -p ludion-cli --` is the same binary and
-equally pre-approved.) Never invent a key, a glyph rule, or a flag from memory.
+actually reads. `ludion` is on your PATH; the editor asks the human before a command that writes or
+starts something (`voxel apply`, `render`) runs. Never invent a key, a glyph rule, or a flag from
+memory.
 
 ## The session you dial is the STAGE — not the game
 

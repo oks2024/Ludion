@@ -229,6 +229,29 @@ mod tests {
         );
     }
 
+    /// The editor's terminal gives each tool its own permission rule, from three lists. A new tool
+    /// has to be placed in one: `allowed` runs unasked, `asked` asks until the human says not to,
+    /// `alwaysAsked` asks every time.
+    #[test]
+    fn every_tool_is_in_exactly_one_of_the_editors_lists() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../editor/app/src/terminal/allowedCommands.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the editor's list");
+        let lists: Value = serde_json::from_str(&text).expect("JSON");
+        let mut listed: Vec<&str> = ["allowed", "asked", "alwaysAsked"]
+            .iter()
+            .flat_map(|list| lists["tools"][list].as_array().expect("a list of tools"))
+            .map(|name| name.as_str().expect("a tool name"))
+            .collect();
+        listed.sort_unstable();
+        let tools = catalog();
+        let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(listed, names, "place each tool in one list of {path}");
+    }
+
     #[test]
     fn names_are_sanitized_and_valid() {
         for tool in catalog() {

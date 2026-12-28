@@ -16,7 +16,8 @@ This file inlines **no** engine knowledge on purpose. `ludion docs` lists game-f
 component fields and the post-processing chapter; the `ludion-renderer`, `ludion-render-graph` and
 `ludion-cli` devdocs hold the pass chain, its cost, and flags for the instruments below.
 Read the topic you're about to work in before your first edit; never invent a field name, a default,
-or a flag from memory. (If `ludion` isn't on PATH, `cargo run -q -p ludion-cli --` is the same binary.)
+or a flag from memory. `ludion` is on your PATH; the editor asks the human before a command that
+writes or starts something (`render`, `generate-map`) runs.
 
 ## Imaging, not lighting — the line you do not cross
 

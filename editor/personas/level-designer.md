@@ -63,7 +63,8 @@ Author edits through **protocol commands** (`entity.spawn`, `component.set`, `co
   output — never hand-edit it, never read it to reason about the level. Iterate its **source**: edit
   the `.map.yaml`, then `ludion generate-map`, then `ludion map-check` to inspect occupancy /
   reachability / walkability. Prefer this loop over placing hundreds of entities by hand when the
-  change is to a map-authored district.
+  change is to a map-authored district. `generate-map` writes, so the editor asks the human before it
+  runs.
 
 ## Verify after every change — never assume it landed
 
