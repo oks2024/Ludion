@@ -46,10 +46,10 @@ that keeps the size and restores the old mtime reads as fresh; deleting the `to`
 forces a full import. The `to` tree is derived: add its root to `.gitignore` and `.loreignore`, and
 never hand-edit it; `scripts/check.mjs` and CI run the sync before the tests. The sync replaces and
 removes only the `<to>/<stem>/` folders its record names, each whole, so keep nothing of your own inside
-one. Refused (`L1245`): a `to` holding files the sync did not write; a folder or link at a new kit's
-`<to>/<stem>` (that kit alone); a link on the way to `to` or `.ludion/cooked/`; a symbolic link or
-junction under a source directory; two stems that differ only in case; a stem such as `aux` that
-cannot name a folder everywhere. A
+one. Refused (`L1245`): a `from` reached through a link out of the project; a `to` holding files the
+sync did not write; a folder or link at a new kit's `<to>/<stem>` (that kit alone); a link on the way
+to `to` or `.ludion/cooked/`; a symbolic link or junction under a source directory; two stems that
+differ only in case; a stem such as `aux` that cannot name a folder everywhere. A
 `to` inside a `from` directory (the glob's part before its first `*`) is refused (`L0023`): the sync
 would rewrite files the next one hashes.
 After the import, `ludion sync` also cooks every PNG map the imported meshes reference into compressed

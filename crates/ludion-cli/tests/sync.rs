@@ -6,6 +6,7 @@
 //! sync waits for a first sync that has swapped a stem in but not yet written its record, a killed
 //! first sync leaves a provisional record the next run recovers from, `--json` prints one object
 //! when the manifest is refused, and a symbolic link under a source directory is refused by name.
+//! A source found through a link is imported when the link stays inside the project.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -273,6 +274,41 @@ fn a_from_matching_nothing_is_refused() {
     assert!(!ok);
     assert!(stderr.contains("L1245"), "{stderr}");
     assert!(!dir.join("assets/derived").exists());
+}
+
+#[test]
+fn a_source_reached_through_a_link_out_of_the_project_is_refused() {
+    let dir = project("sync-from-out");
+    let outside = scratch("sync-from-outside");
+    std::fs::rename(dir.join("kits"), outside.join("kits")).unwrap();
+    link_dir(&dir.join("kits"), &outside.join("kits"));
+
+    let (ok, json, stderr) = sync(&dir);
+    std::fs::remove_dir(dir.join("kits"))
+        .or_else(|_| std::fs::remove_file(dir.join("kits")))
+        .unwrap();
+
+    assert!(!ok, "{stderr}");
+    assert_eq!(diagnostic_codes(&json), ["L1245"], "{stderr}");
+    assert!(stderr.contains("kits/*/export/*.gltf"), "{stderr}");
+    assert!(stderr.contains("kits/a/export/a.gltf"), "{stderr}");
+    assert!(stderr.contains("the disk that holds the art"), "{stderr}");
+    assert!(!dir.join("assets").exists());
+}
+
+#[test]
+fn a_source_reached_through_a_link_inside_the_project_is_imported() {
+    let dir = project("sync-from-inside");
+    std::fs::rename(dir.join("kits"), dir.join("art")).unwrap();
+    link_dir(&dir.join("kits"), &dir.join("art"));
+
+    let (ok, json, stderr) = sync(&dir);
+    std::fs::remove_dir(dir.join("kits"))
+        .or_else(|_| std::fs::remove_file(dir.join("kits")))
+        .unwrap();
+
+    assert!(ok, "{stderr}");
+    assert_eq!(stems(&json, "imported"), ["a", "b"]);
 }
 
 #[test]

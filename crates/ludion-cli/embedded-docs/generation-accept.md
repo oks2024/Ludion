@@ -26,6 +26,10 @@ and the importer's own diagnostics pass through unchanged. Each written mesh rep
 triangle counts; density is fixed in the generation graph's `Decimate` target, never on the Ludion
 side.
 
+An image accept writes the origin file first, so one stopped halfway can be run again; a picture
+with no origin file, or an origin file for another candidate, is `L1172`, as is an `--out` spelled
+inside the project that a link leads outside.
+
 Provenance has one shape and **two carriers**: a `kind: origin` sidecar named
 `<asset>.png.origin.yaml` beside an accepted image (a PNG has no text place for it, and a `tEXt`
 chunk is exactly what the importer strips), and an `origin:` map spliced into every produced

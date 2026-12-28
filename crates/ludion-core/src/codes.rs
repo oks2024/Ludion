@@ -7519,7 +7519,9 @@ This code covers:
   - a destination that already exists — the asset file for an image, or, for a mesh candidate (whose
     `--out` is the directory `ludion import` writes its tree into), a directory holding anything at
     all: acceptance never overwrites content, because an accepted asset is content, hand-editable
-    from that moment on, and silently replacing it would destroy edits made since;
+    from that moment on, and silently replacing it would destroy edits made since. An image with no
+    origin file, or an origin file that describes another candidate, is refused too;
+  - a `--out` spelled inside the run's project that a link leads outside it;
   - a run folder that is missing or incomplete — run folders are ignored scratch, so a pruned or
     half-fetched one is a normal state, not corruption;
   - a run that has no candidate: it failed (every job failed or was lost) or is not finalized yet
@@ -8929,9 +8931,10 @@ the sync did not write, or its `.ludion-sync.json` record does not parse or name
 `to`, or a source directory holds a symbolic link or junction, which the sync neither follows nor
 hashes, or a link stands on the way to `to` or to `.ludion/cooked/<target>`, or a source's name
 cannot name a folder (a Windows device name, a `:`, a trailing dot or space), or a link stands in
-place of a kit's folder. A tree is the sync's own only when it carries that record; the sync never
-deletes a directory it does not own. One kit alone is refused, and the others still sync, when
-something stands at `<to>/<stem>` that the sync did not make.
+place of a kit's folder, or `from` finds a source through a link that leads outside the project.
+A tree is the sync's own only when it carries that record; the sync never deletes a directory it
+does not own. One kit alone is refused, and the others still sync, when something stands at
+`<to>/<stem>` that the sync did not make.
 
 The diagnostic names the table, the sources, the directory or the link. A second sync of the same
 root waits for the first, and a sync killed midway recovers on the next run: neither is a refusal.

@@ -243,7 +243,7 @@ fn root_above(path: &Path) -> Option<PathBuf> {
 
 /// `path` made absolute against the working directory and folded lexically; `""` reads as `.`.
 /// Never `canonicalize`. The path as given when the working directory is unreadable.
-fn absolute(path: &Path) -> PathBuf {
+pub(crate) fn absolute(path: &Path) -> PathBuf {
     let path = if path.as_os_str().is_empty() {
         Path::new(".")
     } else {

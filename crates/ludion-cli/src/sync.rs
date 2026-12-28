@@ -867,6 +867,20 @@ fn discover(root: &Path, section: &ImportSection) -> Result<Table, Diagnostic> {
             ));
         }
         let dir = root.join(Path::new(&source).parent().unwrap_or(Path::new("")));
+        // Before the folder is read: a link on the way may lead anywhere.
+        if ludion_assets::real_path_within(root, &dir)
+            .map_err(|error| source_refusal(&dir, error))?
+            .is_none()
+        {
+            return Err(refused(
+                format!(
+                    "`[[import]] from` = `{}` finds `{source}` through a link that leads outside \
+                     the project",
+                    section.from
+                ),
+                "copy the art into the project, or move the whole project to the disk that holds the art",
+            ));
+        }
         let fingerprint =
             directory_fingerprint(&dir).map_err(|error| source_refusal(&dir, error))?;
         found.push(Entry {

@@ -35,9 +35,11 @@ use std::path::{Path, PathBuf};
 use ludion_core::atomic::{create_new_atomic, temp_sibling};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::paths::starts_with_ignore_case;
 use ludion_ecs::Registry;
 use ludion_scene::{Origin, OriginImage};
 
+use crate::recipe;
 use crate::run::{self, RunOutput, RunReport, STATUS_FAILED, STATUS_OK, STATUS_PARTIAL};
 use crate::workflow::OutputKind;
 
@@ -127,6 +129,7 @@ pub fn accept(
         ]);
     }
     let file = run::candidate_file(&report.dir, &source).map_err(|diagnostic| vec![diagnostic])?;
+    refuse_led_out(run_dir, out)?;
     if report.kind == OutputKind::Mesh.as_str() {
         // The importer is given the spelled path: it names what it reads after it, and prints it.
         return accept_mesh(&report, output, &source, out, registry, allow_lossy);
@@ -144,13 +147,20 @@ fn accept_image(
     out: &Path,
 ) -> Result<Accepted, Vec<Diagnostic>> {
     let sidecar = with_suffix(out, ORIGIN_SUFFIX);
-    for existing in [out, sidecar.as_path()] {
-        if existing.exists() {
-            return Err(vec![exists_refusal(existing)]);
-        }
+    if is_there(out) {
+        return Err(vec![if is_there(&sidecar) {
+            exists_refusal(out)
+        } else {
+            origin_missing_refusal(out, &sidecar)
+        }]);
     }
 
     let origin = provenance(report, output)?;
+    let text = ludion_scene::emit_origin_document(&origin);
+    // An accept that stopped after its first write left exactly this text.
+    if is_there(&sidecar) && !holds(&sidecar, &text) {
+        return Err(vec![other_origin_refusal(&sidecar)]);
+    }
 
     let bytes = std::fs::read(file).map_err(|error| {
         vec![refused(format!(
@@ -172,12 +182,7 @@ fn accept_image(
     {
         std::fs::create_dir_all(parent).map_err(|error| vec![write_failed(parent, error)])?;
     }
-    write_asset_and_sidecar(
-        out,
-        &normalized,
-        &sidecar,
-        &ludion_scene::emit_origin_document(&origin),
-    )?;
+    write_asset_and_sidecar(out, &normalized, &sidecar, &text)?;
 
     Ok(Accepted {
         source: source.to_path_buf(),
@@ -188,20 +193,83 @@ fn accept_image(
     })
 }
 
-/// Writes the asset, then its sidecar, each created exclusively: a file that appeared since the
-/// pre-check is refused, never replaced. A failed sidecar removes the asset this call created, so a
-/// retry is not refused as "already exists".
+/// Writes the sidecar, then the asset, each created exclusively: a file that appeared since the
+/// pre-check is refused, never replaced. A sidecar that already holds `text` is this accept's own,
+/// so a run stopped between the two writes can be repeated. A failed asset removes the sidecar only
+/// if this call created it and no asset stands beside it.
 fn write_asset_and_sidecar(
     out: &Path,
     asset: &[u8],
     sidecar: &Path,
     text: &str,
 ) -> Result<(), Vec<Diagnostic>> {
-    create_new_atomic(out, asset).map_err(|error| vec![create_failed(out, error)])?;
-    create_new_atomic(sidecar, text).map_err(|error| {
-        let _ = std::fs::remove_file(out);
-        vec![create_failed(sidecar, error)]
+    let created = match create_new_atomic(sidecar, text) {
+        Ok(()) => true,
+        Err(_) if holds(sidecar, text) => false,
+        Err(error) => return Err(vec![create_failed(sidecar, error)]),
+    };
+    create_new_atomic(out, asset).map_err(|error| {
+        if created && !is_there(out) {
+            let _ = std::fs::remove_file(sidecar);
+        }
+        vec![create_failed(out, error)]
     })
+}
+
+/// Whether anything is at `path`, a link whose target is missing included.
+fn is_there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether `path` is a plain file holding exactly `text`.
+fn holds(path: &Path, text: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file())
+        && std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())
+}
+
+/// Refuses a destination spelled inside the run's project that a link takes out of it. One spelled
+/// outside is the caller's own choice.
+fn refuse_led_out(run_dir: &Path, out: &Path) -> Result<(), Vec<Diagnostic>> {
+    let project = recipe::project_root(run_dir);
+    if !starts_with_ignore_case(&recipe::absolute(out), &recipe::absolute(&project)) {
+        return Ok(());
+    }
+    let real = ludion_assets::real_path_within(&project, out)
+        .map_err(|error| vec![write_failed(out, error)])?;
+    if real.is_some() {
+        return Ok(());
+    }
+    Err(vec![
+        refused(format!(
+            "`{}` is spelled inside the project and a link leads it outside, or to nothing",
+            out.display()
+        ))
+        .with_help(
+            "name a destination with no such link on its way, or spell the outside path itself",
+        ),
+    ])
+}
+
+fn origin_missing_refusal(out: &Path, sidecar: &Path) -> Diagnostic {
+    refused(format!(
+        "`{}` already exists and has no origin file `{}`",
+        out.display(),
+        sidecar.display()
+    ))
+    .with_help(
+        "it may be a picture of your own, so an accept leaves it; name a free path with `--out`, or, \
+         if an earlier accept was cut short, delete the picture and accept again",
+    )
+}
+
+fn other_origin_refusal(sidecar: &Path) -> Diagnostic {
+    refused(format!(
+        "the origin file `{}` already exists and does not describe this candidate",
+        sidecar.display()
+    ))
+    .with_help(
+        "an accept never overwrites; delete the origin file, or name a free path with `--out`",
+    )
 }
 
 /// A failed exclusive create: the target itself existing is the same refusal the pre-check makes,
@@ -1083,6 +1151,164 @@ inputs:
         assert_eq!(codes(&diagnostics), vec!["L1038"]);
     }
 
+    /// The bytes of the picture and of its origin file.
+    fn accepted(out: &Path) -> (Vec<u8>, Vec<u8>) {
+        (
+            std::fs::read(out).expect("the picture"),
+            std::fs::read(with_suffix(out, ORIGIN_SUFFIX)).expect("the origin"),
+        )
+    }
+
+    #[test]
+    fn an_accept_stopped_between_two_writes_can_be_run_again() {
+        let fixture = fixture("stopped", "ok", "image", 2);
+        let assets = fixture.root.join("assets");
+        let out = assets.join("idol.png");
+        let sidecar = with_suffix(&out, ORIGIN_SUFFIX);
+        let run = |index| accept(&fixture.run_dir, index, &out, &registry(), false);
+
+        run(0).expect("a fresh accept");
+        let fresh = accepted(&out);
+
+        // Stopped before the origin file: nothing but the folder is there.
+        std::fs::remove_file(&out).expect("the picture goes");
+        std::fs::remove_file(&sidecar).expect("the origin goes");
+        run(0).expect("an accept after a stop before the first write");
+        assert!(accepted(&out) == fresh);
+
+        // Stopped between the two: the origin file alone.
+        std::fs::remove_file(&out).expect("the picture goes");
+        run(0).expect("an accept after a stop between the writes");
+        assert!(accepted(&out) == fresh);
+
+        // Stopped after both.
+        let diagnostics = run(0).expect_err("already accepted");
+        assert_eq!(codes(&diagnostics), vec!["L1172"]);
+        assert!(diagnostics[0].message.contains("already exists"));
+        assert!(accepted(&out) == fresh);
+    }
+
+    #[test]
+    fn an_origin_file_for_another_candidate_is_refused_and_kept() {
+        let fixture = fixture("other-origin", "ok", "image", 2);
+        let out = fixture.root.join("assets/idol.png");
+        let sidecar = with_suffix(&out, ORIGIN_SUFFIX);
+        accept(&fixture.run_dir, 0, &out, &registry(), false).expect("the first candidate");
+        std::fs::remove_file(&out).expect("the picture goes");
+        let kept = std::fs::read(&sidecar).expect("the origin");
+
+        let diagnostics = accept(&fixture.run_dir, 1, &out, &registry(), false)
+            .expect_err("the origin file describes the first candidate");
+
+        assert_eq!(codes(&diagnostics), vec!["L1172"]);
+        assert!(diagnostics[0].message.contains("idol.png.origin.yaml"));
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("does not describe this candidate")
+        );
+        assert!(!out.exists());
+        assert_eq!(std::fs::read(&sidecar).expect("the origin"), kept);
+    }
+
+    #[test]
+    fn a_picture_with_no_origin_file_may_be_the_callers_own() {
+        let fixture = fixture("own-picture", "ok", "image", 1);
+        let out = fixture.root.join("assets/idol.png");
+        std::fs::create_dir_all(out.parent().expect("a parent")).expect("the asset folder");
+        std::fs::write(&out, b"painted by hand").expect("the picture");
+
+        let diagnostics = accept(&fixture.run_dir, 0, &out, &registry(), false)
+            .expect_err("an accept never overwrites");
+
+        assert_eq!(codes(&diagnostics), vec!["L1172"]);
+        assert!(diagnostics[0].message.contains("has no origin file"));
+        assert!(!with_suffix(&out, ORIGIN_SUFFIX).exists());
+        assert_eq!(std::fs::read(&out).expect("kept"), b"painted by hand");
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_written_takes_back_only_the_origin_it_made() {
+        let dir = scratch("picture-blocked");
+        let out = dir.join("idol.png");
+        let sidecar = dir.join("idol.png.origin.yaml");
+        // A folder stands at the picture's path, and then nothing but a missing parent blocks it.
+        let unwritable = dir.join("blocker.txt").join("idol.png");
+        std::fs::write(dir.join("blocker.txt"), b"a file").expect("the blocker");
+
+        write_asset_and_sidecar(&unwritable, b"png", &sidecar, "origin")
+            .expect_err("the picture cannot be written");
+        assert!(!sidecar.exists(), "the origin this call made is taken back");
+
+        std::fs::write(&sidecar, "origin").expect("an earlier stop");
+        write_asset_and_sidecar(&unwritable, b"png", &sidecar, "origin")
+            .expect_err("the picture cannot be written");
+        assert!(sidecar.exists(), "an origin it found is kept");
+
+        std::fs::remove_file(&sidecar).expect("the origin goes");
+        std::fs::create_dir(&out).expect("a folder at the picture's path");
+        write_asset_and_sidecar(&out, b"png", &sidecar, "origin")
+            .expect_err("a folder is not replaced");
+        // Something is at the picture's path, so the origin may be its own.
+        assert!(sidecar.exists());
+        std::fs::remove_dir_all(&dir).expect("the scratch dir is removed");
+    }
+
+    /// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
+    fn link_dir(link: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("the link");
+        #[cfg(windows)]
+        {
+            // `cmd` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.components().collect::<PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(link), native(target)])
+                .output()
+                .expect("cmd runs");
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    #[test]
+    fn an_out_a_link_takes_out_of_the_project_is_refused_before_anything_is_made() {
+        for kind in ["image", "mesh"] {
+            let fixture = fixture(&format!("led-out-{kind}"), "ok", kind, 1);
+            let elsewhere = scratch(&format!("elsewhere-{kind}"));
+            let link = fixture.root.join("assets");
+            link_dir(&link, &elsewhere);
+
+            let diagnostics = accept(
+                &fixture.run_dir,
+                0,
+                &link.join("new/idol"),
+                &registry(),
+                false,
+            )
+            .expect_err("the link leads outside");
+            let made = std::fs::read_dir(&elsewhere).expect("the folder").count();
+            std::fs::remove_dir(&link)
+                .or_else(|_| std::fs::remove_file(&link))
+                .expect("the link goes");
+
+            assert_eq!(codes(&diagnostics), vec!["L1172"], "{kind}");
+            assert!(diagnostics[0].message.contains("leads it outside"));
+            assert_eq!(made, 0, "{kind}");
+
+            // Spelled outside, the destination is the caller's own.
+            accept(
+                &fixture.run_dir,
+                0,
+                &elsewhere.join("idol"),
+                &registry(),
+                false,
+            )
+            .expect("an outside destination");
+            std::fs::remove_dir_all(&elsewhere).expect("the scratch dir is removed");
+        }
+    }
+
     #[test]
     fn a_failed_sidecar_write_leaves_no_asset() {
         let dir = std::env::temp_dir().join(format!("ludion-gen-sidecar-{}", std::process::id()));
@@ -1130,7 +1356,7 @@ inputs:
     }
 
     #[test]
-    fn an_existing_sidecar_is_kept_and_the_asset_this_call_wrote_is_removed() {
+    fn an_existing_sidecar_is_kept_and_no_asset_is_written() {
         let dir = scratch("sidecar-kept");
         let out = dir.join("idol.png");
         let sidecar = dir.join("idol.png.origin.yaml");
@@ -1144,7 +1370,7 @@ inputs:
 
         assert_eq!(codes(&diagnostics), vec!["L1172"]);
         assert_eq!(kept, b"mine");
-        assert!(!asset_left, "the asset this call created is rolled back");
+        assert!(!asset_left);
     }
 
     #[test]
@@ -1162,7 +1388,10 @@ inputs:
 
         assert_eq!(codes(&diagnostics), vec!["L1172"]);
         assert_eq!(kept, b"mine");
-        assert!(!sidecar_left);
+        assert!(
+            sidecar_left,
+            "something stands at the asset's path, so the origin stays"
+        );
     }
 
     #[test]
