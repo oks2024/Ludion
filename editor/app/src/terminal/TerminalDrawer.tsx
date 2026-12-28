@@ -5,9 +5,16 @@
 // (`status.ts`, `cache.ts`, `spawnConfig.ts`, `opencode.ts`); this component wires them to the DOM
 // and the mockup's chrome.
 
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { isTauri } from '../shell/tauri';
-import { editorPaths, readEditorFile, writeEditorFile, type EditorPaths, type PtySpawnOpts } from './pty';
+import {
+  editorPaths,
+  engineTools,
+  readEditorFile,
+  writeEditorFile,
+  type EditorPaths,
+  type PtySpawnOpts,
+} from './pty';
 import {
   disposeSession,
   fitSession,
@@ -16,7 +23,8 @@ import {
   spawnSession,
   type TermSession,
 } from './sessions';
-import { buildSpawnConfig, systemPromptText } from './spawnConfig';
+import { buildSpawnConfig, systemPromptText, toolsNotices } from './spawnConfig';
+import { drawerView, spawnForView, subscribeDrawer, updateDrawerView, type DrawerView } from './drawerState';
 import {
   buildOpencodeSpawnConfig,
   DEFAULT_LLAMACPP,
@@ -37,6 +45,8 @@ import {
   formatCountdown,
   updateCacheState,
 } from './cache';
+
+const BUILDING = 'Building the engine tools…';
 
 /** Last-used model, so the picker opens on the human's previous choice. */
 const MODEL_KEY = 'ludion.editor.terminalModel';
@@ -101,16 +111,19 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
 
 function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenProjectSwitcher }: TerminalDrawerProps) {
   const [paths, setPaths] = useState<EditorPaths | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // Non-null while the human is choosing a model for a spawn that hasn't happened yet.
-  const [pending, setPending] = useState<{ replaceId?: string } | null>(null);
+  const [pathsError, setPathsError] = useState<string | null>(null);
+  const state = useSyncExternalStore(subscribeDrawer, () => drawerView(viewId));
+  const { activeId, pending, building } = state;
+  const error = pathsError ?? state.error;
+  const setActiveId = useCallback((id: string | null) => updateDrawerView(viewId, { activeId: id }), [viewId]);
+  const setError = useCallback((text: string | null) => updateDrawerView(viewId, { error: text }), [viewId]);
+  const setPending = (next: DrawerView['pending']) => updateDrawerView(viewId, { pending: next });
   // Forces a re-render to refresh status chips / context bars off the mutated registry sessions.
   const [, tick] = useReducer((n: number) => n + 1, 0);
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    editorPaths().then(setPaths).catch((e: unknown) => setError(String(e)));
+    editorPaths().then(setPaths).catch((e: unknown) => setPathsError(String(e)));
   }, []);
 
   const sessions = listSessions(viewId);
@@ -124,7 +137,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
     if (activeId === null || !sessions.some((s) => s.id === activeId)) {
       setActiveId(sessions[sessions.length - 1].id);
     }
-  }, [sessions, activeId]);
+  }, [sessions, activeId, setActiveId]);
 
   // Re-parent the active tab's xterm element into the body container (moving it out of any prior
   // container) and fit it. `replaceChildren` detaches the previously-shown host back to the registry.
@@ -182,7 +195,9 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
           // confinement refusal is not "no sink yet": show it.
           if (isConfinementRefusal(err)) {
             const message = String(err);
-            setError((current) => (current === message ? current : message));
+            if (drawerView(viewId).error !== message) {
+              setError(message);
+            }
           }
         }
       }
@@ -190,7 +205,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
     };
     const timer = window.setInterval(() => void poll(), 1000);
     return () => window.clearInterval(timer);
-  }, [viewId]);
+  }, [viewId, setError]);
 
   const spawn = useCallback(
     async (
@@ -202,82 +217,84 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
       if (paths === null || targetDir === '') {
         return;
       }
-      // The persona is read per spawn so edits to the versioned file take effect on the next one.
-      // The claude path composes it into one prompt flag rather than passing the path, because that
-      // CLI refuses the by-path and by-text system-prompt flags together and the editor-session
-      // section must ride along.
-      let personaText: string;
-      try {
-        personaText = await readEditorFile(`${paths.personasDir}/${viewId}.md`);
-      } catch (e) {
-        setError(`persona read failed: ${String(e)}`);
-        return;
-      }
-      const id = nextTermId(viewId);
-      let opts: PtySpawnOpts;
-      if (modelKind(modelId) === 'opencode') {
-        // opencode takes no system-prompt flag, so the persona rides a file its config lists under
-        // `instructions`. One file per view, rewritten on every spawn — a restart therefore picks
-        // up persona edits, the same freshness rule as the claude path's per-spawn read; the llama
-        // settings are re-read here for the same reason.
-        const personaPath = opencodePersonaPath(targetDir, viewId);
+      await spawnForView(viewId, async () => {
+        // Built before anything is written, at every spawn, so the programs match the checkout.
+        const tools = await engineTools();
+        // The persona is read per spawn so edits to the versioned file take effect on the next one.
+        // The claude path composes it into one prompt flag rather than passing the path, because that
+        // CLI refuses the by-path and by-text system-prompt flags together and the editor-session
+        // section must ride along.
+        let personaText: string;
         try {
-          await writeEditorFile(
-            personaPath,
-            systemPromptText({ personaText, view: viewId, projectDir: targetDir, scenePath, url }),
-          );
+          personaText = await readEditorFile(`${paths.personasDir}/${viewId}.md`);
         } catch (e) {
-          setError(`persona write failed: ${String(e)}`);
-          return;
+          throw new Error(`persona read failed: ${String(e)}`, { cause: e });
         }
-        opts = buildOpencodeSpawnConfig({
-          termId: id,
-          url,
-          projectDir: targetDir,
-          repoRoot: paths.repoRoot,
-          personaPath,
-          llama: storedLlamaSettings(),
-          windows: navigator.userAgent.includes('Windows'),
-          cols: 80,
-          rows: 24,
-        });
-      } else {
-        opts = buildSpawnConfig({
-          termId: id,
-          url,
-          projectDir: targetDir,
-          personaText,
-          modelId,
-          view: viewId,
-          scenePath,
-          relayScript: paths.relayScript,
-          repoRoot: paths.repoRoot,
-          sinkPath: statusSinkPath(targetDir, id),
-          cols: 80,
-          rows: 24,
-        });
-      }
-      const replaced = sessions.findIndex((s) => s.id === replaceId);
-      const ordinal = replaced >= 0 ? replaced + 1 : sessions.length + 1;
-      try {
-        await spawnSession({
-          viewId,
-          label: `${modelLabel(modelId)} · ${ordinal}`,
-          modelId,
-          opts,
-          projectDir: targetDir,
-          projectName: targetName,
-          replaceId,
-        });
-        setActiveId(id);
-        setError(null);
-        setPending(null);
-        tick();
-      } catch (e) {
-        setError(`spawn failed: ${String(e)}`);
-      }
+        const id = nextTermId(viewId);
+        let opts: PtySpawnOpts;
+        if (modelKind(modelId) === 'opencode') {
+          // opencode takes no system-prompt flag, so the persona rides a file its config lists under
+          // `instructions`. One file per view, rewritten on every spawn — a restart therefore picks
+          // up persona edits, the same freshness rule as the claude path's per-spawn read; the llama
+          // settings are re-read here for the same reason.
+          const personaPath = opencodePersonaPath(targetDir, viewId);
+          try {
+            await writeEditorFile(
+              personaPath,
+              systemPromptText({ personaText, view: viewId, projectDir: targetDir, scenePath, url }),
+            );
+          } catch (e) {
+            throw new Error(`persona write failed: ${String(e)}`, { cause: e });
+          }
+          opts = buildOpencodeSpawnConfig({
+            termId: id,
+            url,
+            projectDir: targetDir,
+            tools,
+            personaPath,
+            llama: storedLlamaSettings(),
+            windows: navigator.userAgent.includes('Windows'),
+            cols: 80,
+            rows: 24,
+          });
+        } else {
+          opts = buildSpawnConfig({
+            termId: id,
+            url,
+            projectDir: targetDir,
+            personaText,
+            modelId,
+            view: viewId,
+            scenePath,
+            relayScript: paths.relayScript,
+            tools,
+            sinkPath: statusSinkPath(targetDir, id),
+            cols: 80,
+            rows: 24,
+          });
+        }
+        // Read again: tabs can have closed during the build.
+        const tabs = listSessions(viewId);
+        const replaced = tabs.findIndex((s) => s.id === replaceId);
+        const ordinal = replaced >= 0 ? replaced + 1 : tabs.length + 1;
+        try {
+          await spawnSession({
+            viewId,
+            label: `${modelLabel(modelId)} · ${ordinal}`,
+            modelId,
+            opts,
+            projectDir: targetDir,
+            projectName: targetName,
+            toolsNotices: toolsNotices(tools),
+            replaceId,
+          });
+        } catch (e) {
+          throw new Error(`spawn failed: ${String(e)}`, { cause: e });
+        }
+        return id;
+      });
     },
-    [paths, projectDir, projectName, url, viewId, scenePath, sessions],
+    [paths, projectDir, projectName, url, viewId, scenePath],
   );
 
   // Restart respawns in the TAB'S recorded project, never the current one — the tab label must stay
@@ -335,6 +352,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
           projectDir={projectDir}
           projectName={projectName}
           error={error}
+          building={building}
           onOpenProjectSwitcher={onOpenProjectSwitcher}
           onStart={(modelId) => void spawn(modelId, pending?.replaceId)}
           onCancel={sessions.length > 0 ? () => setPending(null) : null}
@@ -357,6 +375,13 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
               </button>
             )}
           </div>
+          {building && <div className="term-note">{BUILDING}</div>}
+          {activeSession?.toolsNotices.map((notice) => (
+            <details key={notice.line} className="term-note">
+              <summary>{notice.line}</summary>
+              <pre className="term-error">{notice.report}</pre>
+            </details>
+          ))}
           {error !== null && <div className="term-error term-error-bar">{error}</div>}
         </>
       )}
@@ -371,6 +396,7 @@ function NewTerminalPanel({
   projectDir,
   projectName,
   error,
+  building,
   onOpenProjectSwitcher,
   onStart,
   onCancel,
@@ -379,6 +405,7 @@ function NewTerminalPanel({
   readonly projectDir: string;
   readonly projectName: string | null;
   readonly error: string | null;
+  readonly building: boolean;
   readonly onOpenProjectSwitcher: () => void;
   readonly onStart: (modelId: string) => void;
   readonly onCancel: (() => void) | null;
@@ -487,13 +514,14 @@ function NewTerminalPanel({
           </>
         )}
       </button>
+      {building && <span className="term-empty-sub">{BUILDING}</span>}
       {error !== null && <span className="term-error">{error}</span>}
       {llamaError !== null && <span className="term-error">{llamaError}</span>}
       <div className="term-proj-actions">
         <button
           type="button"
           className="term-spawn-btn"
-          disabled={llamaError !== null || projectDir === ''}
+          disabled={building || llamaError !== null || projectDir === ''}
           onClick={start}
         >
           Spawn terminal

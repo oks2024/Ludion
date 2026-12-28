@@ -4,7 +4,7 @@
 // text (via `systemPromptText`, shared with the claude spawn) and writes it to
 // `opencodePersonaPath`, this module only deals in paths/config.
 
-import type { PtySpawnOpts } from './pty';
+import type { EngineTools, PtySpawnOpts } from './pty';
 
 export interface LlamaCppSettings {
   readonly baseUrl: string;
@@ -76,11 +76,11 @@ export function opencodePersonaPath(projectDir: string, viewId: string): string 
  *  `small_model` is pinned to the same local model: unset, opencode routes title/summary/
  *  compaction generation to some other configured provider. `limit` is explicit because a
  *  config-defined provider has no models.dev catalog entry, so without it opencode's context
- *  accounting reads 0. The mcp `timeout` is generous because `ludion-mcp` runs via `cargo run` —
- *  the first call may need to compile.
+ *  accounting reads 0. The mcp `timeout` is generous because opencode's default is a few seconds,
+ *  and an engine call such as a first screenshot can take longer.
  *
  *  `mcp.ludion.command` must stay in lockstep with `mcpConfigJson` in spawnConfig.ts (the same
- *  dev invocation, reassembled into an argv array instead of a `{command, args}` pair) —
+ *  program and arguments, reassembled into an argv array instead of a `{command, args}` pair) —
  *  opencode.test.ts enforces this by reconstructing one from the other.
  *
  *  Permission block: opencode's default agent allows everything (`"*": "allow"`) and user config
@@ -93,11 +93,11 @@ export function opencodePersonaPath(projectDir: string, viewId: string): string 
  *  the human's viewport is attached to. */
 export function opencodeConfigJson(input: {
   url: string;
-  repoRoot: string;
+  tools: EngineTools;
   personaPath: string;
   llama: LlamaCppSettings;
 }): string {
-  const { url, repoRoot, personaPath, llama } = input;
+  const { url, tools, personaPath, llama } = input;
   const model = `llama.cpp/${llama.modelId}`;
   const output = Math.min(16384, Math.floor(llama.contextTokens / 2));
   return JSON.stringify({
@@ -121,18 +121,7 @@ export function opencodeConfigJson(input: {
     mcp: {
       ludion: {
         type: 'local',
-        command: [
-          'cargo',
-          'run',
-          '-q',
-          '--manifest-path',
-          `${repoRoot}/Cargo.toml`,
-          '-p',
-          'ludion-mcp',
-          '--',
-          '--url',
-          url,
-        ],
+        command: [tools.mcpPath, '--url', url],
         enabled: true,
         timeout: 120000,
       },
@@ -154,7 +143,7 @@ export interface OpencodeSpawnInput {
   readonly termId: string;
   readonly url: string;
   readonly projectDir: string;
-  readonly repoRoot: string;
+  readonly tools: EngineTools;
   readonly personaPath: string;
   readonly llama: LlamaCppSettings;
   /** npm installs opencode as shims only (`opencode` sh + `opencode.cmd`, no .exe), and Windows'
@@ -182,6 +171,7 @@ export function buildOpencodeSpawnConfig(input: OpencodeSpawnInput): PtySpawnOpt
       ['OPENCODE_CONFIG_CONTENT', opencodeConfigJson(input)],
       ['OPENCODE_DISABLE_AUTOUPDATE', '1'],
     ],
+    pathFirst: input.tools.binDir,
     cols: input.cols,
     rows: input.rows,
   };

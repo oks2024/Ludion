@@ -12,8 +12,22 @@ export interface PtySpawnOpts {
   readonly args: readonly string[];
   readonly cwd: string;
   readonly env: readonly (readonly [string, string])[];
+  /** A folder the host puts first on the child's PATH. */
+  readonly pathFirst?: string;
   readonly cols: number;
   readonly rows: number;
+}
+
+/** The engine programs a terminal runs, as the host built them (`engine_build::EngineTools`).
+ *  `mcpError` is the compiler's text when `ludion-mcp` did not build, and `mcpPath` is then an
+ *  earlier build of it. `ludionError` is the same for `ludion`; `ludionPresent` says whether an
+ *  earlier build of it is in `binDir`. */
+export interface EngineTools {
+  readonly mcpPath: string;
+  readonly binDir: string;
+  readonly mcpError: string | null;
+  readonly ludionError: string | null;
+  readonly ludionPresent: boolean;
 }
 
 /** Repo layout resolved host-side (`pty::EditorPaths`). `launchProject` is the process's
@@ -98,6 +112,12 @@ export function writeEditorFile(
   opts?: { createNew?: boolean },
 ): Promise<FileStat> {
   return invoke('write_editor_file', { path, text, createNew: opts?.createNew ?? false });
+}
+
+/** Build `ludion-mcp` and `ludion` in the engine checkout; rejects with the compiler's text when
+ *  there is no `ludion-mcp`, built now or earlier. */
+export function engineTools(): Promise<EngineTools> {
+  return invoke('engine_tools');
 }
 
 export function editorPaths(): Promise<EditorPaths> {

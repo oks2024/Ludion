@@ -2,6 +2,8 @@
 // It builds into this project's own `target/ludion-cli`, never the engine checkout's `target/`, and
 // always builds the engine that the game's path dependencies name — `.ludion/engine`, a gitignored
 // per-machine link (a junction on Windows, a symlink elsewhere) to this machine's engine checkout.
+// Cargo runs in that checkout, so this folder's `.cargo` and `rust-toolchain.toml` do not apply to
+// the CLI; the built program then starts in the folder the script was called from.
 // `node scripts/ludion.mjs link-engine <engine checkout>` (re)creates that link; run it once on a
 // fresh clone. `ludion new` has already run it on the scaffolding machine.
 import { spawnSync } from 'node:child_process';
@@ -73,24 +75,50 @@ if (!fs.existsSync(targetDir)) {
     'ludion.mjs: building the engine CLI into target/ludion-cli (the first build takes minutes)…',
   );
 }
-const result = spawnSync(
+
+function run(program, args, options) {
+  const result = spawnSync(program, args, options);
+  if (result.error) {
+    console.error(`could not run ${program}: ${result.error.message}`);
+    process.exit(1);
+  }
+  return result;
+}
+
+// Cargo finds its settings by walking up the path as spelled, and the spelled link lies inside
+// this folder: resolve it first.
+const engine = fs.realpathSync.native(engineRoot);
+const build = run(
   'cargo',
   [
-    'run',
+    'build',
     '-q',
+    '--message-format=json-render-diagnostics',
     '--manifest-path',
-    path.join(engineRoot, 'Cargo.toml'),
+    path.join(engine, 'Cargo.toml'),
     '-p',
     'ludion-cli',
+    '--bin',
+    'ludion',
     '--target-dir',
     targetDir,
-    '--',
-    ...process.argv.slice(2),
   ],
-  { stdio: 'inherit' },
+  { cwd: engine, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 28 },
 );
-if (result.error) {
-  console.error(`could not run cargo: ${result.error.message}`);
+if (build.status !== 0) {
+  process.exit(build.status ?? 1);
+}
+let program = null;
+for (const line of build.stdout.split('\n')) {
+  if (line.startsWith('{')) {
+    const message = JSON.parse(line);
+    if (message.reason === 'compiler-artifact' && message.target.name === 'ludion') {
+      program = message.executable ?? program;
+    }
+  }
+}
+if (program === null) {
+  console.error('the engine build reported no `ludion` program');
   process.exit(1);
 }
-process.exit(result.status ?? 1);
+process.exit(run(program, process.argv.slice(2), { stdio: 'inherit' }).status ?? 1);

@@ -81,6 +81,9 @@ pub struct SpawnOpts {
     pub cwd: String,
     #[serde(default)]
     pub env: EnvVars,
+    /// A folder put first on the child's `PATH`, composed here: the window cannot read it.
+    #[serde(default, rename = "pathFirst")]
+    pub path_first: Option<String>,
     #[serde(default = "default_cols")]
     pub cols: u16,
     #[serde(default = "default_rows")]
@@ -223,6 +226,20 @@ fn pin_program(cmd: &mut CommandBuilder, name: &str) -> Result<(), PtyError> {
     }
     #[cfg(windows)]
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+    Ok(())
+}
+
+/// Put `dir`, which must be absolute, ahead of the entries of `cmd`'s `PATH`.
+fn put_first_on_path(cmd: &mut CommandBuilder, dir: &str) -> Result<(), PtyError> {
+    if !Path::new(dir).is_absolute() {
+        return Err(PtyError::Spawn(format!(
+            "`{dir}` cannot go first on PATH: it is not an absolute folder"
+        )));
+    }
+    let path = cmd.get_env("PATH").unwrap_or_default().to_os_string();
+    let entries = std::iter::once(PathBuf::from(dir)).chain(std::env::split_paths(&path));
+    let joined = std::env::join_paths(entries).map_err(|e| PtyError::Spawn(e.to_string()))?;
+    cmd.env("PATH", joined);
     Ok(())
 }
 
@@ -375,6 +392,9 @@ impl<S: PtyEventSink> PtyRegistry<S> {
         opts.env.for_each(|k, v| {
             cmd.env(k, v);
         });
+        if let Some(first) = &opts.path_first {
+            put_first_on_path(&mut cmd, first)?;
+        }
         // Before the pseudoconsole: a refusal must not leave one to close.
         pin_program(&mut cmd, &opts.program)?;
 
@@ -842,6 +862,7 @@ mod tests {
                 args: vec!["x".repeat(CMDLINE_LIMIT + 1)],
                 cwd: String::new(),
                 env: EnvVars::default(),
+                path_first: None,
                 cols: 80,
                 rows: 24,
             })
@@ -878,6 +899,7 @@ mod tests {
             args,
             cwd: String::new(),
             env: EnvVars::default(),
+            path_first: None,
             cols: 80,
             rows: 24,
         }
@@ -1019,6 +1041,8 @@ mod tests {
         base: PathBuf,
         project: PathBuf,
         bin: PathBuf,
+        /// The spawn's `path_first`.
+        first: Option<String>,
     }
 
     impl Lookup {
@@ -1030,7 +1054,12 @@ mod tests {
             for dir in [&project, &bin, &base.join("home")] {
                 std::fs::create_dir_all(dir).unwrap();
             }
-            Self { base, project, bin }
+            Self {
+                base,
+                project,
+                bin,
+                first: None,
+            }
         }
 
         /// Run `program` in a terminal opened in the project, with `path` as its `PATH`, to its end.
@@ -1048,6 +1077,7 @@ mod tests {
                     ("HOME".to_string(), home.clone()),
                     ("USERPROFILE".to_string(), home),
                 ]),
+                path_first: self.first.clone(),
                 cols: 80,
                 rows: 24,
             };
@@ -1181,17 +1211,54 @@ mod tests {
         }
     }
 
+    /// Under a `PATH` with `.` and an empty entry, the folder put first still wins, and nothing of
+    /// the project runs, started directly or (on Windows) by the shell in the terminal.
+    #[test]
+    fn the_folder_put_first_wins_and_relative_entries_stay_dropped() {
+        let direct = ("claude", Vec::new());
+        let through_cmd = ("cmd.exe", vec!["/d", "/c", "claude"]);
+        let mut cases = vec![direct];
+        if cfg!(windows) {
+            cases.push(through_cmd);
+        }
+        for (i, (program, args)) in cases.into_iter().enumerate() {
+            let mut t = Lookup::new(&format!("first-{i}"));
+            let (first, name) = (t.base.join("first"), installed_name());
+            plant(&first, name);
+            plant(&t.bin, name);
+            plant(&t.project, name);
+            t.first = Some(first.to_string_lossy().into_owned());
+            let path = paths(&t)[1].1.clone();
+            t.run(program, &args, &path).unwrap();
+            assert!(first.join("ran.txt").exists(), "{program}");
+            assert!(!t.bin.join("ran.txt").exists(), "{program}");
+            assert!(!t.project.join("ran.txt").exists(), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_relative_folder_is_not_put_on_path() {
+        let mut t = Lookup::new("first-relative");
+        plant(&t.project.join("tools"), installed_name());
+        t.first = Some("tools".to_string());
+        let path = paths(&t)[0].1.clone();
+        let err = t.run("claude", &[], &path).unwrap_err().to_string();
+        assert!(err.contains("not an absolute folder"), "{err}");
+        assert!(!t.project.join("tools").join("ran.txt").exists());
+    }
+
+    fn installed_name() -> &'static str {
+        if cfg!(windows) {
+            "claude.cmd"
+        } else {
+            "claude"
+        }
+    }
+
     #[test]
     fn a_program_that_is_not_in_path_is_named() {
         let t = Lookup::new("missing");
-        plant(
-            &t.project,
-            if cfg!(windows) {
-                "claude.cmd"
-            } else {
-                "claude"
-            },
-        );
+        plant(&t.project, installed_name());
         let path = std::env::join_paths([Path::new("."), &t.bin]).unwrap();
         let err = t.run("claude", &[], &path).unwrap_err().to_string();
         assert!(err.contains("`claude` was not found in PATH"), "{err}");

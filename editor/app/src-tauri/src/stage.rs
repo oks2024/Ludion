@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::children::{self, BUILD_ALLOWANCE, HostChildren};
+use crate::engine_build::{artifact_executable, build_argv};
 use crate::wire;
 
 /// Waiter poll cadence — the same reasoning as `pty`'s: instant to a human, free at idle.
@@ -199,11 +200,9 @@ pub fn parse_listening_url(line: &str) -> Option<String> {
 
 // ---- the CLI invocation ----------------------------------------------------
 
-/// The argv for a `ludion-cli` subcommand, run out of the repo via cargo.
-///
-/// The same launch form the terminal drawer uses for `ludion-mcp` (`terminal/spawnConfig.ts`): it
-/// works whether or not a `ludion` binary is on PATH, and `--manifest-path` pins the workspace so
-/// the caller's cwd is irrelevant.
+/// The argv for a `ludion-cli` subcommand, run out of the repo via cargo: it works whether or not a
+/// `ludion` binary is on PATH. Only for runs whose folder is the repo, since cargo takes its
+/// settings from the folder it runs in (`crate::engine_build` otherwise).
 pub fn cli_argv(repo_root: &Path, args: &[&str]) -> Vec<String> {
     let mut argv = vec![
         "run".to_string(),
@@ -485,21 +484,16 @@ impl StageCommand {
     /// `cargo build` for the engine binary, with rustc's rendered diagnostics left on stderr and
     /// the built artifacts reported as JSON on stdout.
     fn build_argv(&self, repo_root: &Path) -> Vec<String> {
-        let manifest = match self {
-            StageCommand::Cli { .. } => repo_root.join("Cargo.toml"),
-            StageCommand::Game { project, .. } => project.join("Cargo.toml"),
+        let StageCommand::Game { project, .. } = self else {
+            return build_argv(repo_root, "ludion-cli", "ludion");
         };
-        let mut argv = vec![
+        vec![
             "build".to_string(),
             "-q".to_string(),
             "--message-format=json-render-diagnostics".to_string(),
             "--manifest-path".to_string(),
-            manifest.to_string_lossy().into_owned(),
-        ];
-        if let StageCommand::Cli { .. } = self {
-            argv.extend(["-p", "ludion-cli", "--bin", "ludion"].map(String::from));
-        }
-        argv
+            project.join("Cargo.toml").to_string_lossy().into_owned(),
+        ]
     }
 
     /// The built engine's own argv.
@@ -534,27 +528,6 @@ impl StageCommand {
             }
         }
     }
-}
-
-/// The bin executable a single cargo message declares, or `None` if it is not a `compiler-artifact`
-/// for a `bin` target that produced an `executable`. The build's stdout reader folds it over every
-/// message and keeps the last hit.
-fn artifact_executable(value: &serde_json::Value) -> Option<PathBuf> {
-    if value.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
-        return None;
-    }
-    let is_bin = value
-        .get("target")
-        .and_then(|t| t.get("kind"))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("bin")));
-    if !is_bin {
-        return None;
-    }
-    value
-        .get("executable")
-        .and_then(serde_json::Value::as_str)
-        .map(PathBuf::from)
 }
 
 /// The side-effecting steps of a start, behind a seam so tests can hold one open or fail it.

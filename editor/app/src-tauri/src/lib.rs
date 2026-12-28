@@ -1,5 +1,6 @@
 mod children;
 mod confine;
+mod engine_build;
 mod files;
 // `gen` is a reserved keyword in Rust 2024, so the module spells out what it drives.
 mod generation;
@@ -60,6 +61,7 @@ pub fn run() {
             stage::stage_restart,
             stage::stage_stop,
             stage::run_check_scene,
+            engine_build::engine_tools,
             generation::gen_invoke,
             generation::gen_cancel,
             generation::read_editor_image,

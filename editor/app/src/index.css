@@ -1950,11 +1950,35 @@ button.project-name:hover {
      have to read as a paragraph rather than one clipped line. */
   max-width: 300px;
   line-height: 1.45;
-  text-wrap: pretty;
+  /* A compiler's report: its lines are part of the message. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow-y: auto;
+  text-align: left;
+  flex: 0 0 auto;
+}
+
+.term-note {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.term-note summary {
+  cursor: pointer;
+}
+
+.term-note pre {
+  margin: 5px 0 0;
+  max-width: none;
 }
 
 .term-error-bar {
   flex: 0 0 auto;
+  max-width: none;
   padding: 5px 10px;
   border-top: 1px solid var(--border);
   background: rgba(229, 96, 76, 0.08);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSpawnConfig, mcpConfigJson, settingsJson, systemPromptText } from './spawnConfig';
+import { buildSpawnConfig, mcpConfigJson, settingsJson, systemPromptText, toolsNotices } from './spawnConfig';
 
 const base = {
   termId: 'level-designer-abc',
@@ -10,27 +10,47 @@ const base = {
   view: 'level-designer',
   scenePath: 'district-plaza.yaml',
   relayScript: 'D:/Repos/Ludion/editor/terminal/statusline-relay.mjs',
-  repoRoot: 'D:/Repos/Ludion',
+  tools: {
+    mcpPath: 'D:/Repos/Ludion/target/debug/ludion-mcp.exe',
+    binDir: 'D:/Repos/Ludion/target/debug',
+    mcpError: null,
+    ludionError: null,
+    ludionPresent: true,
+  },
   sinkPath: 'D:/Repos/Ludion/games/vigil/.ludion/claude-status-level-designer-abc.json',
   cols: 80,
   rows: 24,
 };
 
 describe('mcpConfigJson', () => {
-  it('injects a ludion-mcp server dialing the given url, pinned to the repo workspace', () => {
-    const cfg = JSON.parse(mcpConfigJson('ws://host:1', 'D:/repo'));
-    expect(cfg.mcpServers.ludion.command).toBe('cargo');
-    expect(cfg.mcpServers.ludion.args).toEqual([
-      'run',
-      '-q',
-      '--manifest-path',
-      'D:/repo/Cargo.toml',
-      '-p',
-      'ludion-mcp',
-      '--',
-      '--url',
-      'ws://host:1',
-    ]);
+  it('names the built ludion-mcp dialing the given url, with no cargo in between', () => {
+    const json = mcpConfigJson('ws://host:1', 'D:/repo/target/debug/ludion-mcp.exe');
+    expect(JSON.parse(json).mcpServers.ludion).toEqual({
+      command: 'D:/repo/target/debug/ludion-mcp.exe',
+      args: ['--url', 'ws://host:1'],
+    });
+    expect(json).not.toContain('cargo');
+  });
+});
+
+describe('toolsNotices', () => {
+  it('says nothing when both programs built', () => {
+    expect(toolsNotices(base.tools)).toEqual([]);
+  });
+
+  it('says which ludion the terminal has, with the compiler text, when its build failed', () => {
+    const [earlier] = toolsNotices({ ...base.tools, ludionError: 'boom' });
+    expect(earlier.line).toContain('uses the earlier `ludion`.');
+    expect(earlier.report).toBe('boom');
+    const [none] = toolsNotices({ ...base.tools, ludionError: 'boom', ludionPresent: false });
+    expect(none.line).toContain('has no `ludion`');
+  });
+
+  it('has one line for each program that failed, each naming the earlier one', () => {
+    const notices = toolsNotices({ ...base.tools, mcpError: 'a', ludionError: 'b' });
+    expect(notices.map((n) => n.report)).toEqual(['a', 'b']);
+    expect(notices[0].line).toContain('earlier `ludion-mcp`');
+    expect(notices[1].line).toContain('earlier `ludion`.');
   });
 });
 
@@ -99,7 +119,9 @@ describe('buildSpawnConfig', () => {
     expect(args[2]).toBe('--append-system-prompt');
     expect(args[3]).toBe(systemPromptText(base));
     expect(args[4]).toBe('--mcp-config');
-    expect(JSON.parse(args[5]).mcpServers.ludion.args).toContain('ludion-mcp');
+    expect(JSON.parse(args[5]).mcpServers.ludion.command).toBe(base.tools.mcpPath);
+    expect(args[5]).not.toContain('cargo');
+    expect(opts.pathFirst).toBe(base.tools.binDir);
     expect(args[6]).toBe('--settings');
     const settings = JSON.parse(args[7]);
     expect(settings.statusLine.command).toContain('statusline-relay.mjs');

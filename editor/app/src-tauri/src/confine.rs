@@ -55,8 +55,10 @@ fn check_under(path: &str, repo_root: &Path) -> Result<(), String> {
     Err(outside())
 }
 
+/// The nearest entry of `path` that is there, a link with a missing target included:
+/// `canonicalize` then refuses it, where `exists` would skip it and let a write follow it out.
 fn nearest_existing(path: &Path) -> Option<&Path> {
-    path.ancestors().find(|a| a.exists())
+    path.ancestors().find(|a| a.symlink_metadata().is_ok())
 }
 
 fn starts_with_ignore_case(path: &Path, prefix: &Path) -> bool {
@@ -189,6 +191,35 @@ mod tests {
         fs::write(f.repo.join("a.txt"), "x").unwrap();
         let upper = f.base.join("REPO").join("a.txt");
         assert!(f.check(&upper).is_ok());
+    }
+
+    #[test]
+    fn a_write_through_a_dangling_link_is_refused() {
+        let f = Fixture::new("dangling");
+        let link = f.project.join("link");
+        let missing = f.outside.join("missing");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+        #[cfg(windows)]
+        {
+            // A junction needs no privilege, and may name a target that is not there.
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&link, &missing].map(|p| p.to_string_lossy().replace(r"\\?\", "")))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "mklink: {made:?}");
+        }
+        assert!(link.symlink_metadata().is_ok(), "the link was not made");
+        let through = f.check(&link.join("new.txt"));
+        let onto = f.check(&link);
+        // The link itself goes first, so that no cleanup can follow it.
+        #[cfg(unix)]
+        fs::remove_file(&link).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(&link).unwrap();
+        assert!(through.is_err(), "a path through the link was allowed");
+        assert!(onto.is_err(), "the link was allowed");
     }
 
     #[cfg(unix)]

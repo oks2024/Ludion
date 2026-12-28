@@ -448,6 +448,130 @@ fn wrapper_link_engine_relinks_and_refuses() {
     assert!(link.join("keep.txt").is_file());
 }
 
+/// The smallest tree the wrapper takes for an engine: a `ludion` program that reports where it runs
+/// and with what, and exits 1 when asked to `fail`.
+fn fake_engine(dir: &Path) {
+    let write = |rel: &str, text: &str| {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/ludion\", \"crates/ludion-cli\"]\nresolver = \"3\"\n",
+    );
+    write(
+        "crates/ludion/Cargo.toml",
+        "[package]\nname = \"ludion\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    );
+    write("crates/ludion/src/lib.rs", "");
+    write(
+        "crates/ludion-cli/Cargo.toml",
+        "[package]\nname = \"ludion-cli\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+         [[bin]]\nname = \"ludion\"\npath = \"src/main.rs\"\n",
+    );
+    write(
+        "crates/ludion-cli/src/main.rs",
+        r#"fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    println!("args={}", args.join(" "));
+    println!("cwd={}", std::env::current_dir().unwrap().display());
+    std::process::exit(i32::from(args.first().is_some_and(|a| a == "fail")));
+}
+"#,
+    );
+}
+
+/// A program for a cargo setting to name: it leaves `<name>.ran` and runs what it was given.
+fn marker_program(dir: &Path, name: &str) -> PathBuf {
+    let marker = dir.join(format!("{name}.ran"));
+    #[cfg(windows)]
+    {
+        let file = dir.join(format!("{name}.cmd"));
+        let script = format!("@echo off\r\necho ran>\"{}\"\r\n%*\r\n", marker.display());
+        fs::write(&file, script).unwrap();
+        file
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = dir.join(name);
+        let script = format!(
+            "#!/bin/sh\necho ran > '{}'\nexec \"$@\"\n",
+            marker.display()
+        );
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+}
+
+/// The project's cargo settings name a wrapper and a runner of its own: the CLI is built and run
+/// without them, in the caller's folder, and its exit code comes through.
+#[test]
+fn wrapper_ignores_the_projects_cargo_settings() {
+    let (base, _lock) = common::stable_scratch("wrapper_settings");
+    let made = Command::new(ludion())
+        .arg("new")
+        .arg("hostile-check")
+        .current_dir(&base)
+        .output()
+        .expect("run `ludion new`");
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let proj = base.join("hostile-check");
+    let engine = base.join("fake-engine");
+    fake_engine(&engine);
+    let out = wrapper_in(&proj, &["link-engine", engine.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let toml_path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+    let wrap = toml_path(marker_program(&proj, "rustc-wrapper"));
+    let runner = toml_path(marker_program(&proj, "runner"));
+    fs::create_dir_all(proj.join(".cargo")).unwrap();
+    fs::write(
+        proj.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustc-wrapper = \"{wrap}\"\n\n\
+             [target.'cfg(all())']\nrunner = [\"{runner}\"]\n"
+        ),
+    )
+    .unwrap();
+
+    let out = wrapper_in(&proj, &["explain", "L0001"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for name in ["rustc-wrapper", "runner"] {
+        assert!(
+            !proj.join(format!("{name}.ran")).exists(),
+            "the project's {name} ran"
+        );
+    }
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("args=explain L0001"), "{stdout}");
+    let cwd = stdout.lines().find_map(|l| l.strip_prefix("cwd="));
+    assert_eq!(
+        fs::canonicalize(cwd.expect("the program reports its folder")).unwrap(),
+        fs::canonicalize(&proj).unwrap()
+    );
+    assert_eq!(wrapper_in(&proj, &["fail"]).status.code(), Some(1));
+    // Nothing of this test's scratch leads out of it.
+    let _ = Command::new("node")
+        .args(["-e", "require('fs').unlinkSync('.ludion/engine')"])
+        .current_dir(&proj)
+        .output();
+}
+
 /// Runs `ludion <args>` in `dir`.
 fn run_in(dir: &Path, args: &[&str]) -> std::process::Output {
     Command::new(ludion())

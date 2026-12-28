@@ -4,7 +4,7 @@
 // cache telemetry back through a statusline relay. Everything the instance needs at spawn arrives
 // through flags — there is no positional first prompt, so the first user turn is the designer's.
 
-import type { PtySpawnOpts } from './pty';
+import type { EngineTools, PtySpawnOpts } from './pty';
 
 /** Everything the drawer resolves at runtime (host paths, the live url, the project dir) before
  *  building a spawn. */
@@ -25,24 +25,23 @@ export interface SpawnConfigInput {
   readonly scenePath: string;
   /** Absolute path to the statusline relay script. */
   readonly relayScript: string;
-  /** Repo root, for the `ludion-mcp` dev invocation's `--manifest-path`. */
-  readonly repoRoot: string;
+  /** The built engine programs: the MCP server to run and the folder `ludion` is in. */
+  readonly tools: EngineTools;
   /** Absolute path to this terminal's statusline sink file. */
   readonly sinkPath: string;
   readonly cols: number;
   readonly rows: number;
 }
 
-/** The `ludion-mcp` MCP-server config, injected inline via `--mcp-config`. Dev invocation:
- *  `cargo run -p ludion-mcp` pinned to the repo's workspace so it resolves regardless of the
- *  instance's cwd. Swap for an installed `ludion-mcp` binary once one is on PATH — the mcp server
- *  connects lazily, so the choice only affects first-call latency. */
-export function mcpConfigJson(url: string, repoRoot: string): string {
+/** The `ludion-mcp` MCP-server config, injected inline via `--mcp-config`. It names the built
+ *  program: the instance's cwd is the game project, where a `cargo` invocation would obey that
+ *  project's cargo settings. */
+export function mcpConfigJson(url: string, mcpPath: string): string {
   return JSON.stringify({
     mcpServers: {
       ludion: {
-        command: 'cargo',
-        args: ['run', '-q', '--manifest-path', `${repoRoot}/Cargo.toml`, '-p', 'ludion-mcp', '--', '--url', url],
+        command: mcpPath,
+        args: ['--url', url],
       },
     },
   });
@@ -77,6 +76,32 @@ export function settingsJson(relayScript: string): string {
   });
 }
 
+/** What a terminal says about a program that did not build: the line, and the compiler's text. */
+export interface ToolsNotice {
+  readonly line: string;
+  readonly report: string;
+}
+
+/** One notice for each engine program that did not build. */
+export function toolsNotices(tools: EngineTools): ToolsNotice[] {
+  const notices: ToolsNotice[] = [];
+  if (tools.mcpError !== null) {
+    notices.push({
+      line: '`ludion-mcp` did not build: this terminal uses the earlier `ludion-mcp`.',
+      report: tools.mcpError,
+    });
+  }
+  if (tools.ludionError !== null) {
+    notices.push({
+      line: tools.ludionPresent
+        ? '`ludion` did not build: this terminal uses the earlier `ludion`.'
+        : '`ludion` did not build: this terminal has no `ludion` from this engine.',
+      report: tools.ludionError,
+    });
+  }
+  return notices;
+}
+
 /** The appended system prompt: the persona, then the spawn-time facts about this editor session.
  *  It rides in the system prompt rather than a first user turn so the instance opens on the
  *  designer's own words. Live state stays in the context file — this only says where to find it. */
@@ -108,7 +133,7 @@ export function buildSpawnConfig(input: SpawnConfigInput): PtySpawnOpts {
     '--append-system-prompt',
     systemPromptText(input),
     '--mcp-config',
-    mcpConfigJson(input.url, input.repoRoot),
+    mcpConfigJson(input.url, input.tools.mcpPath),
     '--settings',
     settingsJson(input.relayScript),
   ];
@@ -118,6 +143,7 @@ export function buildSpawnConfig(input: SpawnConfigInput): PtySpawnOpts {
     args,
     cwd: input.projectDir,
     env: [['LUDION_STATUS_SINK', input.sinkPath]],
+    pathFirst: input.tools.binDir,
     cols: input.cols,
     rows: input.rows,
   };

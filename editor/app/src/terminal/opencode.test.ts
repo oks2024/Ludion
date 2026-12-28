@@ -19,7 +19,13 @@ const base = {
   termId: 'level-designer-abc',
   url: 'ws://127.0.0.1:9411',
   projectDir: 'D:/Repos/Ludion/games/vigil',
-  repoRoot: 'D:/Repos/Ludion',
+  tools: {
+    mcpPath: 'D:/Repos/Ludion/target/debug/ludion-mcp.exe',
+    binDir: 'D:/Repos/Ludion/target/debug',
+    mcpError: null,
+    ludionError: null,
+    ludionPresent: true,
+  },
   personaPath: 'D:/Repos/Ludion/games/vigil/.ludion/opencode-persona-level-designer.md',
   llama,
   windows: false,
@@ -52,12 +58,13 @@ describe('opencodeConfigJson', () => {
   });
 
   it('keeps mcp.ludion.command in lockstep with the claude spawn path', () => {
-    // Drift guard: both spawn paths run the same `cargo run -p ludion-mcp` dev invocation,
-    // spelled differently (argv array here vs {command, args} for claude's --mcp-config).
-    const claudeMcp = JSON.parse(mcpConfigJson(base.url, base.repoRoot)).mcpServers.ludion;
+    // Drift guard: both spawn paths run the same built program, spelled differently (argv array
+    // here vs {command, args} for claude's --mcp-config).
+    const claudeMcp = JSON.parse(mcpConfigJson(base.url, base.tools.mcpPath)).mcpServers.ludion;
     const expected = [claudeMcp.command, ...claudeMcp.args];
     const parsed = JSON.parse(opencodeConfigJson(base));
     expect(parsed.mcp.ludion.command).toEqual(expected);
+    expect(expected.join(' ')).not.toContain('cargo');
   });
 
   it('sets a generous mcp timeout and carries the persona path as the sole instruction', () => {
@@ -103,6 +110,7 @@ describe('buildOpencodeSpawnConfig', () => {
     expect(() => JSON.parse(env.OPENCODE_CONFIG_CONTENT)).not.toThrow();
     expect(env.OPENCODE_DISABLE_AUTOUPDATE).toBe('1');
     expect(env.LUDION_STATUS_SINK).toBeUndefined();
+    expect(opts.pathFirst).toBe(base.tools.binDir);
   });
 
   it('routes through cmd.exe on Windows, where the npm shim is a batch file', () => {

@@ -11,6 +11,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { onPtyExit, onPtyOutput, ptyKill, ptyResize, ptySpawn, ptyWrite, type PtySpawnOpts } from './pty';
+import type { ToolsNotice } from './spawnConfig';
 import { INITIAL_CACHE_STATE, type CacheState, type StatusPayload } from './cache';
 
 export interface TermSession {
@@ -24,6 +25,8 @@ export interface TermSession {
   readonly projectDir: string;
   /** The spawning project's name, for the tab label; `null` if `project_info` hadn't resolved one. */
   readonly projectName: string | null;
+  /** What is to be said about this terminal's tools, shown under it. */
+  readonly toolsNotices: readonly ToolsNotice[];
   readonly term: Terminal;
   readonly fit: FitAddon;
   /** The persistent element xterm renders into; re-parented into the drawer container on mount. */
@@ -99,6 +102,8 @@ export interface SpawnSessionArgs {
   readonly opts: PtySpawnOpts;
   readonly projectDir: string;
   readonly projectName: string | null;
+  /** What is to be said about this terminal's tools, shown under it. */
+  readonly toolsNotices: readonly ToolsNotice[];
   /** When set, dispose this session and take its slot (restart-fresh). */
   readonly replaceId?: string;
 }
@@ -112,6 +117,7 @@ export async function spawnSession({
   opts,
   projectDir,
   projectName,
+  toolsNotices,
   replaceId,
 }: SpawnSessionArgs): Promise<TermSession> {
   ensureListeners();
@@ -125,6 +131,7 @@ export async function spawnSession({
     modelId,
     projectDir,
     projectName,
+    toolsNotices,
     term,
     fit,
     host,

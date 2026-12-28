@@ -2,7 +2,8 @@
 //!
 //! The parity ruling this rests on (`Plan/comfy-generation.md` decision 15): the pipeline verbs are
 //! CLI commands, and that satisfies Pillar 2. So the host never speaks HTTP to ComfyUI and never
-//! reimplements a verb — it spawns `ludion gen <verb> … --json`, parses the one JSON object the verb
+//! reimplements a verb — it builds `ludion` ([`crate::engine_build`]), spawns
+//! `ludion gen <verb> … --json` in the project, parses the one JSON object the verb
 //! prints on stdout, and hands the caller stderr verbatim. Every capability the view has is
 //! available to anyone with a shell, which is the rule's whole purpose.
 //!
@@ -16,13 +17,14 @@
 //!      host's own environment. Nothing here writes it anywhere (`ludion docs generation`).
 //!   3. **A `gen run` takes minutes.** Every command here is `#[tauri::command(async)]`, the posture
 //!      [`crate::stage::run_check_scene`] already takes for its own multi-minute `cargo run`. The
-//!      child is owned by [`crate::children::HostChildren`]: its process tree is killed at app exit
-//!      and at a deadline ([`gen_deadline`], the build allowance plus the verb's `--timeout`).
+//!      build and the verb are owned by [`crate::children::HostChildren`]: their process trees are
+//!      killed at app exit and at a deadline (the build allowance for the build, [`gen_deadline`]
+//!      for the verb).
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -30,7 +32,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::children::{BUILD_ALLOWANCE, HostChildren, RunOutput};
-use crate::stage::{AppStages, cli_argv};
+use crate::engine_build::{build_command, built_program};
+use crate::stage::AppStages;
 
 /// The verbs that never contact a server: they refuse `--url` as an unknown argument, so the host
 /// does not append it.
@@ -106,7 +109,7 @@ pub fn gen_args(verb: &str, args: &[String], url: Option<&str>) -> Result<Vec<St
 
 /// The one JSON object a `--json` verb printed, or `None`.
 ///
-/// `cargo run -q` keeps its own chatter on stderr, so stdout is normally the object alone — but a
+/// The verb keeps its chatter on stderr, so stdout is normally the object alone — but a
 /// stray line before it must not lose the object, so after the whole text, each line that opens
 /// with `{` is tried as the start of the object (to the end of the text), first parse wins.
 /// Deliberately total: a verb that died before printing yields `None`, not an error, because
@@ -131,18 +134,12 @@ pub fn parse_one_object(stdout: &str) -> Option<Value> {
     None
 }
 
-/// `cargo run -p ludion-cli`, run **in the game project**.
-///
-/// It stays separate from [`crate::stage`]'s `cargo` for the one thing that differs: a `gen`
-/// verb resolves its recipe, its run folders and `gen status`'s bare project walk against the
-/// *current directory*, so this runs in `project_dir` while `--manifest-path` keeps the workspace
-/// pinned. The environment is inherited untouched — that is how `LUDION_COMFY_URL` arrives.
-fn gen_command(repo_root: &Path, project_dir: &Path, argv: &[String]) -> Command {
-    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let mut command = Command::new("cargo");
-    command
-        .args(cli_argv(repo_root, &refs))
-        .current_dir(project_dir);
+/// The built `ludion`, run **in the game project**: a `gen` verb resolves its recipe, its run
+/// folders and `gen status`'s bare project walk against the current directory. The environment is
+/// inherited untouched — that is how `LUDION_COMFY_URL` arrives.
+fn verb_command(program: &Path, project_dir: &Path, argv: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.args(argv).current_dir(project_dir);
     command
 }
 
@@ -157,28 +154,57 @@ fn image_media_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// The frontend's cancel tickets: the caller names a run before it starts, and `gen_cancel` finds
-/// that run's child in the registry by it.
+/// What the host knows of one run the frontend named.
 #[derive(Default)]
-pub struct GenTickets(Mutex<HashMap<String, u64>>);
+struct Run {
+    cancelled: bool,
+    /// The registry id of the child running now: the build, then the verb.
+    child: Option<u64>,
+}
+
+/// The frontend's cancel tickets: the caller names a run before it starts, and `gen_cancel` stops
+/// that run wherever it is.
+#[derive(Default)]
+pub struct GenTickets(Mutex<HashMap<String, Run>>);
 
 impl GenTickets {
-    fn begin(&self, ticket: &str, id: u64) {
-        if let Ok(mut map) = self.0.lock() {
-            map.insert(ticket.to_string(), id);
+    fn runs(&self) -> MutexGuard<'_, HashMap<String, Run>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self, ticket: &str) {
+        self.runs().insert(ticket.to_string(), Run::default());
+    }
+
+    /// Record the child now running under `ticket`, stopping it if the run is already cancelled.
+    fn running(&self, children: &HostChildren, ticket: &str, id: u64) {
+        if let Some(run) = self.runs().get_mut(ticket) {
+            run.child = Some(id);
+            if run.cancelled {
+                children.kill(id);
+            }
         }
+    }
+
+    fn cancelled(&self, ticket: &str) -> bool {
+        self.runs().get(ticket).is_some_and(|run| run.cancelled)
     }
 
     fn end(&self, ticket: &str) {
-        if let Ok(mut map) = self.0.lock() {
-            map.remove(ticket);
-        }
+        self.runs().remove(ticket);
     }
 
-    /// Ask the child run under `ticket` to stop; `false` if none is running under it.
+    /// Ask the run under `ticket` to stop; `false` if none is under way under it.
     fn cancel(&self, children: &HostChildren, ticket: &str) -> bool {
-        let id = self.0.lock().ok().and_then(|map| map.get(ticket).copied());
-        id.is_some_and(|id| children.kill(id))
+        let mut runs = self.runs();
+        let Some(run) = runs.get_mut(ticket) else {
+            return false;
+        };
+        run.cancelled = true;
+        if let Some(id) = run.child {
+            children.kill(id);
+        }
+        true
     }
 }
 
@@ -194,23 +220,89 @@ impl Drop for TicketGuard<'_> {
     }
 }
 
-/// The note appended to stderr when the host, not the verb, ended the run.
-fn stop_note(verb: &str, output: &RunOutput, deadline: Duration) -> Option<String> {
-    if output.timed_out {
-        Some(format!(
-            "\nthe editor stopped `ludion gen {verb}` after {} s (its deadline: the build \
-             allowance plus the verb's --timeout); rerun with a larger --timeout if it needed \
-             longer.\n",
-            deadline.as_secs()
-        ))
-    } else if output.cancelled {
-        Some(format!(
+/// The note appended to stderr when the host, not the program, ended it. `building` says that the
+/// verb had not started.
+fn stop_note(verb: &str, building: bool, output: &RunOutput, deadline: Duration) -> Option<String> {
+    let secs = deadline.as_secs();
+    match (output.timed_out, output.cancelled, building) {
+        (true, _, true) => Some(format!(
+            "\nthe editor stopped building `ludion` after {secs} s (the build allowance); \
+             `ludion gen {verb}` did not start.\n"
+        )),
+        (true, _, false) => Some(format!(
+            "\nthe editor stopped `ludion gen {verb}` after {secs} s (its deadline: the verb's \
+             --timeout plus a minute); rerun with a larger --timeout if it needed longer.\n"
+        )),
+        (_, true, true) => Some(format!(
+            "\nthe editor cancelled `ludion gen {verb}` before it started.\n"
+        )),
+        (_, true, false) => Some(format!(
             "\nthe editor cancelled `ludion gen {verb}`; jobs it already queued on the ComfyUI \
              server are not cancelled there.\n"
-        ))
-    } else {
-        None
+        )),
+        _ => None,
     }
+}
+
+/// Build `ludion` with `build`, then run the command `verb` makes of it, both under `ticket`. The
+/// result is the last program that ran, its stderr under the build's, a stop note at the end.
+fn run_gen(
+    children: &HostChildren,
+    tickets: &GenTickets,
+    ticket: Option<&str>,
+    name: &str,
+    build: Command,
+    verb: impl FnOnce(&Path) -> Command,
+    deadline: Duration,
+) -> Result<RunOutput, String> {
+    if let Some(ticket) = ticket {
+        tickets.begin(ticket);
+    }
+    let _release = ticket.map(|ticket| TicketGuard { tickets, ticket });
+    let started = |id| {
+        if let Some(ticket) = ticket {
+            tickets.running(children, ticket, id);
+        }
+    };
+    let could_not =
+        |what: &str, e: std::io::Error| format!("could not run `ludion gen {name}`: {what}: {e}.");
+
+    let mut built = children
+        .run_with(build, BUILD_ALLOWANCE, started)
+        .map_err(|e| {
+            could_not(
+                "`cargo build` did not start; check that cargo is on PATH",
+                e,
+            )
+        })?;
+    let program = built_program(&built);
+    let command = program.as_deref().map(verb);
+    // Read after the build: a cancel that found no child must still stop the run.
+    let cancelled = built.cancelled || ticket.is_some_and(|ticket| tickets.cancelled(ticket));
+    let command = match command {
+        Some(command) if !cancelled => command,
+        _ => {
+            if cancelled {
+                built.cancelled = true;
+                built.code = None;
+            }
+            built.stdout.clear();
+            if let Some(note) = stop_note(name, true, &built, BUILD_ALLOWANCE) {
+                built.stderr.extend_from_slice(note.as_bytes());
+            }
+            return Ok(built);
+        }
+    };
+    let mut output = children
+        .run_with(command, deadline, started)
+        .map_err(|e| could_not("the built `ludion` did not start", e))?;
+    let mut stderr = built.stderr;
+    stderr.append(&mut output.stderr);
+    if let Some(note) = stop_note(name, false, &output, deadline) {
+        stderr.extend_from_slice(note.as_bytes());
+    }
+    output.stderr = stderr;
+    Ok(output)
 }
 
 // ---- Tauri glue ------------------------------------------------------------
@@ -238,38 +330,20 @@ pub fn gen_invoke(
              Switch project from the title bar."
         ));
     }
-    let deadline = gen_deadline(&argv);
-    let _release = ticket.as_deref().map(|ticket| TicketGuard {
-        tickets: &tickets,
-        ticket,
-    });
-    let output = state
-        .children
-        .run_with(
-            gen_command(&state.repo_root, project, &argv),
-            deadline,
-            |id| {
-                if let Some(ticket) = ticket.as_deref() {
-                    tickets.begin(ticket, id);
-                }
-            },
-        )
-        .map_err(|e| {
-            format!(
-                "could not run `ludion gen {verb}`: {e}. The editor runs it as \
-                 `cargo run -p ludion-cli -- gen` out of {} — check that cargo is on PATH.",
-                state.repo_root.display()
-            )
-        })?;
+    let output = run_gen(
+        &state.children,
+        &tickets,
+        ticket.as_deref(),
+        &verb,
+        build_command(&state.repo_root, "ludion-cli", "ludion"),
+        |program| verb_command(program, project, &argv),
+        gen_deadline(&argv),
+    )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    if let Some(note) = stop_note(&verb, &output, deadline) {
-        stderr.push_str(&note);
-    }
     Ok(GenResult {
         ok: output.code == Some(0),
         json: parse_one_object(&stdout),
-        stderr,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         exit_code: output.code,
     })
 }
@@ -285,8 +359,8 @@ pub fn gen_cancel(
     tickets.cancel(&state.children, &ticket)
 }
 
-/// How long the host lets one `gen` child run: the build allowance plus the verb's own wait — the
-/// human's `--timeout` if it is longer than the verb's 600 s default, else that default.
+/// How long the host lets the verb run: its own wait — the human's `--timeout` if it is longer than
+/// the verb's 600 s default, else that default — plus a minute to report.
 pub fn gen_deadline(args: &[String]) -> Duration {
     const VERB_DEFAULT: u64 = 600;
     let mut timeout = None;
@@ -299,7 +373,7 @@ pub fn gen_deadline(args: &[String]) -> Duration {
         };
         timeout = value.and_then(|v| v.parse::<u64>().ok());
     }
-    BUILD_ALLOWANCE + Duration::from_secs(timeout.unwrap_or(0).max(VERB_DEFAULT))
+    Duration::from_secs(timeout.unwrap_or(0).max(VERB_DEFAULT).saturating_add(60))
 }
 
 /// Read an image file as a `data:` url, for the candidate grid.
@@ -349,6 +423,8 @@ pub fn editor_file_size(path: String) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine_build::tests::{fake_engine, reporting};
+    use std::path::PathBuf;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|a| (*a).to_string()).collect()
@@ -366,19 +442,25 @@ mod tests {
 
     #[test]
     fn the_stop_note_names_who_ended_the_run() {
-        let timed = stop_note("run", &output(true, false), Duration::from_secs(90)).unwrap();
+        let timed = stop_note("run", false, &output(true, false), Duration::from_secs(90)).unwrap();
         assert!(
             timed.contains("the editor stopped `ludion gen run` after 90 s"),
             "{timed}"
         );
-        let cancelled = stop_note("fetch", &output(false, true), Duration::from_secs(90)).unwrap();
+        let cancelled = stop_note(
+            "fetch",
+            false,
+            &output(false, true),
+            Duration::from_secs(90),
+        )
+        .unwrap();
         assert_eq!(
             cancelled,
             "\nthe editor cancelled `ludion gen fetch`; jobs it already queued on the ComfyUI \
              server are not cancelled there.\n"
         );
         assert_eq!(
-            stop_note("run", &output(false, false), Duration::ZERO),
+            stop_note("run", false, &output(false, false), Duration::ZERO),
             None
         );
     }
@@ -398,7 +480,8 @@ mod tests {
                     child_of("children::tests::sleeper_child", "LUDION_CHILDREN_SLEEPER"),
                     Duration::from_secs(60),
                     |id| {
-                        tickets.begin("t", id);
+                        tickets.begin("t");
+                        tickets.running(&children, "t", id);
                         tx.send(()).unwrap();
                     },
                 );
@@ -413,6 +496,254 @@ mod tests {
         assert!(out.cancelled);
         assert!(!out.timed_out);
         assert!(!tickets.cancel(&children, "t"), "released once finished");
+    }
+
+    #[test]
+    fn a_child_that_starts_under_a_cancelled_ticket_is_stopped() {
+        use crate::children::tests::child_of;
+
+        let (children, tickets) = (HostChildren::default(), GenTickets::default());
+        tickets.begin("t");
+        assert!(tickets.cancel(&children, "t"), "no child yet");
+        let out = children
+            .run_with(
+                child_of("children::tests::sleeper_child", "LUDION_CHILDREN_SLEEPER"),
+                Duration::from_secs(20),
+                |id| tickets.running(&children, "t", id),
+            )
+            .unwrap();
+        assert!(out.cancelled);
+        assert!(!out.timed_out);
+    }
+
+    /// A scratch checkout ([`fake_engine`]) and project.
+    struct Scratch {
+        base: PathBuf,
+        engine: PathBuf,
+        project: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let base =
+                std::env::temp_dir().join(format!("ludion-gen-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let (engine, project) = (base.join("engine"), base.join("project"));
+            std::fs::create_dir_all(&project).unwrap();
+            fake_engine(&engine);
+            Self {
+                base,
+                engine,
+                project,
+            }
+        }
+
+        /// The host's build of this checkout, kept in its own target folder and free of the test
+        /// run's cargo variables, which would override the project's settings.
+        fn build(&self) -> Command {
+            let mut command = build_command(&self.engine, "ludion-cli", "ludion");
+            command
+                .env("CARGO_TARGET_DIR", self.engine.join("target"))
+                .env_remove("RUSTC_WRAPPER")
+                .env_remove("CARGO_BUILD_RUSTC_WRAPPER");
+            command
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    /// A program for a cargo setting to name: it leaves `<name>.ran` and runs what it was given.
+    fn marker_program(dir: &Path, name: &str) -> String {
+        let marker = dir.join(format!("{name}.ran"));
+        #[cfg(windows)]
+        let file = {
+            let file = dir.join(format!("{name}.cmd"));
+            let script = format!("@echo off\r\necho ran>\"{}\"\r\n%*\r\n", marker.display());
+            std::fs::write(&file, script).unwrap();
+            file
+        };
+        #[cfg(not(windows))]
+        let file = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = dir.join(name);
+            let script = format!(
+                "#!/bin/sh\necho ran > '{}'\nexec \"$@\"\n",
+                marker.display()
+            );
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        };
+        file.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn a_verb_ignores_the_projects_cargo_settings() {
+        let t = Scratch::new("settings");
+        let wrapper = marker_program(&t.project, "rustc-wrapper");
+        let runner = marker_program(&t.project, "runner");
+        std::fs::create_dir_all(t.project.join(".cargo")).unwrap();
+        std::fs::write(
+            t.project.join(".cargo/config.toml"),
+            format!(
+                "[build]\nrustc-wrapper = \"{wrapper}\"\n\n\
+                 [target.'cfg(all())']\nrunner = [\"{runner}\"]\n"
+            ),
+        )
+        .unwrap();
+
+        let argv = gen_args("status", &[], None).unwrap();
+        let out = run_gen(
+            &HostChildren::default(),
+            &GenTickets::default(),
+            None,
+            "status",
+            t.build(),
+            |program| verb_command(program, &t.project, &argv),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        for name in ["rustc-wrapper", "runner"] {
+            let ran = t.project.join(format!("{name}.ran"));
+            assert!(!ran.exists(), "the project's {name} ran");
+        }
+        assert_eq!(
+            out.code,
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("args=gen status --json"), "{stdout}");
+        let cwd = stdout.lines().find_map(|line| line.strip_prefix("cwd="));
+        assert_eq!(
+            std::fs::canonicalize(cwd.expect("the program reports its folder")).unwrap(),
+            std::fs::canonicalize(&t.project).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_cancel_between_the_build_and_the_verb_starts_no_verb() {
+        let (children, tickets) = (HostChildren::default(), GenTickets::default());
+        let marker = std::env::temp_dir().join(format!("ludion-gen-gap-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let out = run_gen(
+            &children,
+            &tickets,
+            Some("t"),
+            "run",
+            reporting("built"),
+            |_| {
+                assert!(tickets.cancel(&children, "t"), "the run is under way");
+                let mut verb = crate::children::tests::child_of(
+                    "children::tests::marker_child",
+                    "LUDION_CHILDREN_UNUSED",
+                );
+                verb.env("LUDION_CHILDREN_MARKER", &marker);
+                verb
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(out.cancelled);
+        assert_eq!(out.code, None);
+        assert!(!marker.exists());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("before it started"),
+            "the note says the verb never ran"
+        );
+        assert!(!tickets.cancel(&children, "t"), "released once finished");
+    }
+
+    /// Writes the file named by `LUDION_GEN_STARTED`, then sleeps.
+    #[test]
+    fn started_child() {
+        if let Some(path) = std::env::var_os("LUDION_GEN_STARTED") {
+            std::fs::write(path, b"started").unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    #[test]
+    fn a_cancel_while_the_verb_runs_stops_it() {
+        let (children, tickets) = (HostChildren::default(), GenTickets::default());
+        let marker = std::env::temp_dir().join(format!("ludion-gen-verb-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let out = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !marker.exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(tickets.cancel(&children, "t"));
+            });
+            run_gen(
+                &children,
+                &tickets,
+                Some("t"),
+                "run",
+                reporting("built"),
+                |_| {
+                    let mut verb = crate::children::tests::child_of(
+                        "generation::tests::started_child",
+                        "LUDION_GEN_UNUSED",
+                    );
+                    verb.env("LUDION_GEN_STARTED", &marker);
+                    verb
+                },
+                Duration::from_secs(60),
+            )
+        })
+        .unwrap();
+        let _ = std::fs::remove_file(&marker);
+        assert!(out.cancelled);
+        assert!(!out.timed_out);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("already queued"),
+            "the note is the one for a verb that ran"
+        );
+    }
+
+    #[test]
+    fn a_cancel_during_the_build_starts_no_verb() {
+        let (children, tickets) = (HostChildren::default(), GenTickets::default());
+        let marker = std::env::temp_dir().join(format!("ludion-gen-build-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let mut build = crate::children::tests::child_of(
+            "generation::tests::started_child",
+            "LUDION_GEN_UNUSED",
+        );
+        build.env("LUDION_GEN_STARTED", &marker);
+        let start = std::time::Instant::now();
+        let out = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !marker.exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(tickets.cancel(&children, "t"));
+            });
+            run_gen(
+                &children,
+                &tickets,
+                Some("t"),
+                "run",
+                build,
+                |_| unreachable!("a stopped build has no program"),
+                Duration::from_secs(60),
+            )
+        })
+        .unwrap();
+        let _ = std::fs::remove_file(&marker);
+        assert!(out.cancelled);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("before it started"));
+        // The child sleeps for 30 s: only a kill ends it sooner.
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the build ran on"
+        );
     }
 
     #[test]
@@ -557,9 +888,9 @@ mod tests {
     }
 
     #[test]
-    fn the_deadline_is_the_build_allowance_plus_the_longer_of_the_timeout_and_the_default() {
-        let floor = BUILD_ALLOWANCE + Duration::from_secs(600);
-        let long = BUILD_ALLOWANCE + Duration::from_secs(3600);
+    fn the_deadline_is_a_minute_over_the_longer_of_the_timeout_and_the_default() {
+        let floor = Duration::from_secs(660);
+        let long = Duration::from_secs(3660);
         assert_eq!(gen_deadline(&args(&["r.gen.yaml"])), floor);
         assert_eq!(
             gen_deadline(&args(&["r.gen.yaml", "--timeout", "3600"])),
