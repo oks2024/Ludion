@@ -5451,3 +5451,103 @@ fn a_system_spawn_of_an_unholdable_pose_is_refused_live_and_applied_under_replay
     ludion_engine::replay_hashes_with(boot(), &sink.bytes(), root.path()).unwrap();
     assert_eq!(*SPAWNED.lock().unwrap(), [false, true]);
 }
+
+#[test]
+fn a_refusal_over_a_destroyed_nav_goal_names_the_lost_reference() {
+    let root = temp_project();
+    let scene = "format: 1\nentities:\n  - name: target\n    components:\n      Transform: {}\n  - name: unit\n    components:\n      Transform: {}\n      NavGroup:\n        goal:\n          entity:\n            index: 0\n            generation: 0\n";
+    std::fs::write(root.join("nav.yaml"), scene).unwrap();
+    let mut engine = Engine::builder()
+        .project_root(root.path())
+        .components(ludion_engine::formation::register)
+        .nav(Default::default())
+        .build()
+        .unwrap();
+    ok(
+        &mut engine,
+        Command::SceneLoad(SceneLoadParams {
+            path: "nav.yaml".into(),
+        }),
+    );
+    let ids: BTreeMap<String, EntityId> = engine
+        .world_mut()
+        .query_ids::<(&ludion_engine::Name,)>()
+        .map(|(id, (name,))| (name.0.clone(), id))
+        .collect();
+    ok(
+        &mut engine,
+        Command::EntityDestroy(EntityDestroyParams {
+            entity: ids["target"],
+        }),
+    );
+
+    let refused = dispatch(&mut engine, save_cmd("nav.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    for said in [
+        "`unit`",
+        "NavGroup",
+        "its `goal.entity` named an entity that no longer exists",
+    ] {
+        assert!(
+            refused.message.contains(said),
+            "{said}: {}",
+            refused.message
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("nav.yaml")).unwrap(),
+        scene
+    );
+
+    ok(
+        &mut engine,
+        set_component(
+            ids["unit"],
+            "NavGroup",
+            json!({"goal": {"at": [1.0, 0.0, 0.0]}}),
+        ),
+    );
+    ok(&mut engine, save_cmd("nav.yaml", false));
+}
+
+#[test]
+fn a_refusal_over_an_unnamed_entitys_lost_reference_says_only_the_loads_words() {
+    let root = temp_project();
+    let scene = "format: 1\nentities:\n  - name: target\n    components:\n      Transform: {}\n  - components:\n      Transform: {}\n      NavGroup:\n        goal:\n          entity:\n            index: 0\n            generation: 0\n";
+    std::fs::write(root.join("nav.yaml"), scene).unwrap();
+    let mut engine = Engine::builder()
+        .project_root(root.path())
+        .components(ludion_engine::formation::register)
+        .nav(Default::default())
+        .build()
+        .unwrap();
+    ok(
+        &mut engine,
+        Command::SceneLoad(SceneLoadParams {
+            path: "nav.yaml".into(),
+        }),
+    );
+    let target = engine
+        .world_mut()
+        .query_ids::<(&ludion_engine::Name,)>()
+        .map(|(id, _)| id)
+        .next()
+        .unwrap();
+    ok(
+        &mut engine,
+        Command::EntityDestroy(EntityDestroyParams { entity: target }),
+    );
+
+    let refused = dispatch(&mut engine, save_cmd("nav.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused.message.contains("neither `at` nor `entity`"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        !refused.message.contains("no longer exists"),
+        "{}",
+        refused.message
+    );
+}

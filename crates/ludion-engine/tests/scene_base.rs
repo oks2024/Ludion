@@ -701,6 +701,8 @@ fn a_value_that_cannot_be_written_on_an_inherited_entity_refuses_the_save() {
     let (root, mut engine) = lanes("inherited-plain");
     break_lane(&mut engine, "post", lost_place);
     inherited_value_refused(&mut engine, &root);
+    let refused = save_force(&mut engine, "lane-variant.yaml", true).unwrap_err();
+    assert!(!format!("{refused:?}").contains("L3062"), "{refused:?}");
 }
 
 #[test]
@@ -723,6 +725,14 @@ fn a_value_that_cannot_be_written_on_an_own_entity_keeps_the_scene_derived() {
         diagnostics.iter().any(|d| d.code.as_str() == "L1249"),
         "{diagnostics:?}"
     );
+    for name in ["`cart`", "`lamp-b/bulb`"] {
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == "L3062" && d.message.contains(name)),
+            "{name}: {diagnostics:?}"
+        );
+    }
     let written = read(&root, "lane-variant.yaml");
     let scene = ludion_scene::parse(&written).unwrap();
     assert_eq!(scene.base.as_deref(), Some("lane-base.yaml"), "{written}");

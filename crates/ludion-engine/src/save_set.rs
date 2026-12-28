@@ -273,6 +273,11 @@ pub(crate) struct NumberFind {
     pub id: EntityId,
     pub name: Option<String>,
     pub component: String,
+    /// JSON Pointers inside the component to the numbers; empty when they cannot be told apart from
+    /// values that are merely absent.
+    pub fields: Vec<String>,
+    /// Whether the load refuses the component, so the number is not quietly read as absent.
+    pub refused: bool,
 }
 
 /// Per `(flat position, component)`: the entity, and why the value cannot be written as it is.
@@ -324,11 +329,22 @@ fn non_finite(
             if count == 0 {
                 continue;
             }
+            if count != nulls.len() as u64 {
+                // An absent field written as `null` comes back from a read; a lost number whose
+                // field is skipped when absent does not.
+                let again = reserialized(info, value.clone());
+                nulls.retain(|at| again.pointer(at).is_none());
+                if count != nulls.len() as u64 {
+                    nulls.clear();
+                }
+            }
             finds.push(NumberFind {
                 position,
                 id,
                 name: entity.name.clone(),
                 component: component.clone(),
+                fields: nulls,
+                refused: false,
             });
         }
     }
@@ -368,7 +384,7 @@ pub(crate) fn unsaveable(
     ids: &[EntityId],
     instances: bool,
 ) -> Unsaveable {
-    let finds = non_finite(world, registry, &scene.entities, ids);
+    let mut finds = non_finite(world, registry, &scene.entities, ids);
     if !instances && finds.is_empty() {
         return Unsaveable::default();
     }
@@ -390,13 +406,105 @@ pub(crate) fn unsaveable(
                 .or_insert((id, fault.message));
         }
     }
-    for find in &finds {
+    for find in &mut finds {
+        find.refused = broken.contains_key(&(find.position, find.component.clone()));
         broken.insert(
             (find.position, find.component.clone()),
             (find.id, NOT_FINITE.to_owned()),
         );
     }
     Unsaveable { finds, broken }
+}
+
+/// The most warnings a save gives for numbers it wrote as absent.
+const LOST_SHOWN: usize = 8;
+
+/// One warning per entity and component whose number that is not finite `written`, the saved
+/// scene, holds as absent.
+pub(crate) fn lost_numbers(written: &Scene, finds: &[NumberFind]) -> Vec<Diagnostic> {
+    let lost: Vec<&NumberFind> = finds.iter().filter(|find| !find.refused).collect();
+    let more = lost.len().saturating_sub(LOST_SHOWN);
+    let mut warnings: Vec<Diagnostic> = lost
+        .into_iter()
+        .take(LOST_SHOWN)
+        .map(|find| lost_number(written, find))
+        .collect();
+    if more > 0
+        && let Some(last) = warnings.last_mut()
+    {
+        last.message.push_str(&format!(" (and {more} more)"));
+    }
+    warnings
+}
+
+/// The JSON Pointers of `fields` as field names, joined.
+pub(crate) fn field_names(fields: &[String]) -> String {
+    let names: Vec<String> = fields
+        .iter()
+        .map(|at| format!("`{}`", at.trim_start_matches('/').replace('/', ".")))
+        .collect();
+    names.join(", ")
+}
+
+fn lost_number(written: &Scene, find: &NumberFind) -> Diagnostic {
+    let who = find.name.clone().unwrap_or_else(|| find.id.to_string());
+    let component = &find.component;
+    let message = if find.fields.is_empty() {
+        format!("`{who}`: `{component}` holds a number that is not finite, saved as absent")
+    } else {
+        format!(
+            "`{who}`: `{component}` {} is not a finite number and was saved as absent",
+            field_names(&find.fields)
+        )
+    };
+    let mut warning = Diagnostic::new(code::SCENE_SAVE_NUMBER_LOST, message)
+        .with_help("set a finite number and save again; the running world still holds the value");
+    let mut named = written
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, entity)| find.name.is_some() && entity.name == find.name);
+    if let (Some((position, _)), None, Some(field)) =
+        (named.next(), named.next(), find.fields.first())
+    {
+        let component = component.replace('~', "~0").replace('/', "~1");
+        warning = warning.with_path(format!(
+            "/entities/{position}/components/{component}{field}"
+        ));
+    }
+    warning
+}
+
+/// What a load's words for the written text do not say: that `component`, on the live entity named
+/// `name`, named an entity that no longer exists, which the save wrote as absent.
+pub(crate) fn lost_reference(
+    world: &World,
+    registry: &Registry,
+    component: &str,
+    name: Option<&str>,
+) -> Option<String> {
+    // Without a name the entity cannot be told from another unnamed one.
+    let name = name?;
+    let info = registry.get(component)?;
+    let set = SaveSet::of(world, registry);
+    set.ids
+        .iter()
+        .filter(|&&id| {
+            let held = world.get::<Name>(id).ok().flatten();
+            held.map(|held| held.0.as_str()) == Some(name)
+        })
+        .find_map(|&id| {
+            let value = info.serialize(world, id).ok().flatten()?;
+            let field = info.entity_ref_sites(&value).into_iter().find(|field| {
+                field.nullable
+                    && crate::engine::ref_target(&value, field)
+                        .is_some_and(|target| set.gone(world, target))
+            })?;
+            let field = field.suffix.trim_start_matches('/').replace('/', ".");
+            Some(format!(
+                "its `{field}` named an entity that no longer exists"
+            ))
+        })
 }
 
 /// One warning per instance a save writes as plain entities because an entry cannot hold a value of

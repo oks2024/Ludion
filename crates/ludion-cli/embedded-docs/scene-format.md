@@ -158,6 +158,7 @@ These `cargo run -p ludion-cli -- …` lines work in the engine checkout; from a
 ## Gotchas
 
 - `scene.save` never replaces a scene with text that will not load (`L3061`); a new path or `force: true` writes it.
+- A number that is not finite in a field that may be absent is saved as absent, and `scene.save` warns (`L3062`).
 - An inherited `render_layers` list cannot be cleared by a derived scene: an empty list counts as omitted.
 - `scene.save` of a based scene refuses (`L1856`) once any inherited entity differs from what its base authored, including state a system writes (a moving body, an animated or followed transform). Save from a session that has not stepped since load (an editor edits paused), or move such entities into the derived scene.
 - A base hot reload drops unsaved edits, as `scene.load` does.

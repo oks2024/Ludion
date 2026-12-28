@@ -80,7 +80,12 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
 }
 
 /// A load fault over the text emitted from `scene`, naming its entity.
-fn in_words(finds: &[NumberFind], scene: &ludion_scene::Scene, first: &Diagnostic) -> String {
+fn in_words(
+    engine: &Engine,
+    finds: &[NumberFind],
+    scene: &ludion_scene::Scene,
+    first: &Diagnostic,
+) -> String {
     let mut tokens = first.path.as_deref().unwrap_or("").split('/').skip(1);
     // A fault inherited through `base:` counts its entity in the base's file, not this one.
     let position = (tokens.next() == Some("entities") && !first.message.starts_with("in `"))
@@ -90,15 +95,36 @@ fn in_words(finds: &[NumberFind], scene: &ludion_scene::Scene, first: &Diagnosti
     if let Some(position) = position {
         let name = scene.entities.get(position).and_then(|e| e.name.as_deref());
         // Only the fault an infinity or a NaN leaves in the text: another one has its own words.
-        if first.code == code::SCENE_COMPONENT_MISMATCH
-            && first.message.contains("found null")
-            && tokens.next() == Some("components")
+        if tokens.next() == Some("components")
             && let Some(component) = tokens.next()
-            && finds
-                .iter()
-                .any(|find| find.component == component && find.name.as_deref() == name)
         {
-            what = format!("`{component}` holds a number that is not finite");
+            let find = finds
+                .iter()
+                .find(|find| find.component == component && find.name.as_deref() == name);
+            if let Some(find) = find {
+                if first.code == code::SCENE_COMPONENT_MISMATCH
+                    && first.message.contains("found null")
+                {
+                    what = format!("`{component}` holds a number that is not finite");
+                } else if name.is_some() {
+                    // The load's words speak of what the number's absence leaves behind.
+                    if !what.contains(component) {
+                        what = format!("`{component}`: {what}");
+                    }
+                    let lost = if find.fields.is_empty() {
+                        "it holds a number that is not finite".to_owned()
+                    } else {
+                        let fields = crate::save_set::field_names(&find.fields);
+                        format!("its {fields} is not a finite number")
+                    };
+                    what = format!("{what}: {lost}");
+                }
+            }
+            if let Some(lost) =
+                crate::save_set::lost_reference(engine.world(), engine.registry(), component, name)
+            {
+                what = format!("{what}: {lost}");
+            }
         }
         let who = name.map_or_else(|| position.to_string(), |name| format!("`{name}`"));
         what = format!("Entity {who}: {what}");
@@ -110,6 +136,7 @@ fn in_words(finds: &[NumberFind], scene: &ludion_scene::Scene, first: &Diagnosti
 /// load's findings over the text emitted from `scene`; `held` are the refusals the save would
 /// otherwise have made, each with its sentence, so that `force` is not given blind.
 fn unloadable_refusal(
+    engine: &Engine,
     finds: &[NumberFind],
     path: &str,
     scene: &ludion_scene::Scene,
@@ -120,7 +147,7 @@ fn unloadable_refusal(
     let mut message = format!("`{path}` was not saved: the new text will not load");
     let mut help = String::new();
     if let Some(first) = faults.get(at) {
-        let what = in_words(finds, scene, first);
+        let what = in_words(engine, finds, scene, first);
         message = format!("{message}. {what}");
         help = first
             .help
@@ -261,6 +288,7 @@ pub(crate) fn save(
             .into_iter()
             .chain(conflict);
         return Err(unloadable_refusal(
+            engine,
             &unsaveable.finds,
             &params.path,
             &scene,
@@ -277,12 +305,13 @@ pub(crate) fn save(
         if let Some(faults) = &faults
             && let Some(first) = faults.get(crate::commands::primary(faults))
         {
-            let what = in_words(&unsaveable.finds, &scene, first);
+            let what = in_words(engine, &unsaveable.finds, &scene, first);
             refusal.message = format!(
                 "{}. The new text will not load either. {what}",
                 refusal.message
             );
             refusal.related.push(unloadable_refusal(
+                engine,
                 &unsaveable.finds,
                 &params.path,
                 &scene,
@@ -295,7 +324,7 @@ pub(crate) fn save(
     let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
     if let Some(mut first) = faults.into_iter().flatten().find(|d| d.severity.is_error()) {
         diagnostics.retain(|d| (d.code, &d.path) != (first.code, &first.path));
-        let what = in_words(&unsaveable.finds, &scene, &first);
+        let what = in_words(engine, &unsaveable.finds, &scene, &first);
         first.message = format!(
             "`{}` will not load until this is repaired: {what}",
             params.path
@@ -313,6 +342,7 @@ pub(crate) fn save(
     }
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
+    diagnostics.extend(crate::save_set::lost_numbers(&scene, &unsaveable.finds));
     diagnostics.extend(crate::save_set::unsaveable_instances(
         engine.world(),
         &unsaveable.broken,

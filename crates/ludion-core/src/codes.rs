@@ -3101,6 +3101,10 @@ pub mod code {
     /// load. Raised by `ludion-engine`.
     pub const SCENE_SAVE_UNLOADABLE: DiagnosticCode = DiagnosticCode::new("L3061");
 
+    /// `L3062` — a `scene.save` wrote a number that is not finite, in a field that may be absent, as
+    /// absent. The file loads. A warning. Raised by `ludion-engine`.
+    pub const SCENE_SAVE_NUMBER_LOST: DiagnosticCode = DiagnosticCode::new("L3062");
+
     // --- L4xxx: sim (raised by `ludion-sim`) ---
 
     /// `L4001` — a simulation speed factor was not a finite number in `[1/64, 64]`. Raised by
@@ -16104,6 +16108,17 @@ pass `force: true` to replace the file anyway. `force` also skips the changed-on
 and `L3060`, so read what the message says of those before using it.",
     },
     CodeEntry {
+        code: code::SCENE_SAVE_NUMBER_LOST,
+        severity: Severity::Warning,
+        title: "a number that is not finite was saved as absent",
+        explanation: "\
+A field that may be absent held an infinity or a NaN at the `scene.save`, for example a `Sprite`
+`medium` computed by a division by zero. A scene file cannot hold such a number, and the field loads
+as absent, so the file is sound and the number is gone from it.
+
+Fix: set a finite number and save again. The running world still holds the old value.",
+    },
+    CodeEntry {
         code: code::MELEE_SWING_INVALID,
         severity: Severity::Error,
         title: "invalid melee swing",
@@ -17350,6 +17365,7 @@ mod tests {
         code::SCENE_SAVE_WRONG_KIND,
         code::SCENE_SAVE_BASE_LOST,
         code::SCENE_SAVE_UNLOADABLE,
+        code::SCENE_SAVE_NUMBER_LOST,
         // --- L4xxx: sim ---
         code::INVALID_SIM_SPEED,
         code::INPUT_SCRIPT_IO,
@@ -17784,6 +17800,7 @@ mod tests {
             code::SEQUENCE_KEY_DEGRADED,
             code::PAIRED_LOCKSTEP_BROKEN,
             code::SERVER_EVENTS_DROPPED,
+            code::SCENE_SAVE_NUMBER_LOST,
             code::MELEE_SWEEP_FAILED,
             code::MELEE_SUBSTEP_CAP,
             code::MELEE_STEP_NOT_RUN,

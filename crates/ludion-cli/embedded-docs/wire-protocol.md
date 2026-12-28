@@ -47,7 +47,8 @@ changes nothing; a destination that does not parse as a scene keeps its `L3058`,
 too and carries the `L3061`. `force: true` skips the changed-on-disk check (`L3058`), `L3060`, the
 `L1015` of an unreadable base chain, and `L3061`; it never skips `L1267`, `L3059` or `L1852`. A save
 returns the checker's findings over what it wrote in `diagnostics`; they do not block the write, and
-where the text will not load the first one says so. `component.set` and `entity.spawn` take what a scene file
+where the text will not load the first one says so. A number that is not finite in a field that may
+be absent is saved as absent and listed there (`L3062`). `component.set` and `entity.spawn` take what a scene file
 may hold, judging the value as sent and as saved with its defaults filled in: an error refuses it and
 changes nothing; a warning lets it in and goes to the `log` channel at once, once per entity and code
 until the value is repaired. `engine.restore`

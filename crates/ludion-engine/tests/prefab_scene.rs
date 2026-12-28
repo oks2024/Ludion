@@ -16,6 +16,7 @@ use ludion_protocol::command::{
     EntityDestroyParams, PrefabOverridesParams, SceneCheckParams, SceneLoadParams, SceneSaveParams,
 };
 use ludion_protocol::{Command, ResponseBody};
+use ludion_spatial::{Body, Collider};
 
 const PAIR: &str = "\
 format: 1
@@ -566,6 +567,13 @@ fn unpacked_warnings(diagnostics: &[Diagnostic]) -> Vec<&str> {
         .collect()
 }
 
+fn numbers_lost(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "L3062")
+        .collect()
+}
+
 /// The first finding of a file written though it will not load names what holds the value.
 fn says_it_will_not_load(diagnostics: &[Diagnostic], entity: &str, component: &str) {
     let first = &diagnostics[0];
@@ -705,6 +713,20 @@ fn an_infinity_in_a_number_that_may_be_absent_saves_a_file_that_loads() {
 
     let found = save(&mut engine, "main.yaml", false).unwrap();
     assert!(found.iter().all(|d| !d.severity.is_error()), "{found:?}");
+    let codes: Vec<&str> = found
+        .iter()
+        .map(|d| d.code.as_str())
+        .filter(|code| ["L3062", "L1249"].contains(code))
+        .collect();
+    assert_eq!(codes, ["L3062", "L1249"], "{found:?}");
+    let lost = numbers_lost(&found);
+    for said in ["`lamp-a/bulb`", "`Sprite`", "`medium`"] {
+        assert!(
+            lost[0].message.contains(said),
+            "{said}: {}",
+            lost[0].message
+        );
+    }
     let warned = unpacked_warnings(&found);
     assert_eq!(warned.len(), 1, "{found:?}");
     for said in ["`lamp-a`", "`Sprite`", "part `bulb`", "not finite"] {
@@ -741,6 +763,59 @@ fn an_apply_from_an_instance_holding_an_infinity_still_refuses() {
     };
     let diagnostic = instances[0].diagnostic.as_ref().expect("says why");
     assert_eq!(diagnostic.code.as_str(), "L1234", "{diagnostic:?}");
+}
+
+#[test]
+fn a_number_saved_as_absent_on_a_plain_entity_is_said_once() {
+    let dir = ScratchDir::new("prefab-scene-lost-number");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let scene = "format: 1\nentities:\n  - name: flat\n    components:\n      Transform: {}\n      PointLight: {}\n";
+    std::fs::write(dir.join("main.yaml"), scene).unwrap();
+    let mut engine = opened(&dir, "main.yaml").unwrap();
+    change::<PointLight>(&mut engine, "flat", |l| {
+        l.shadow_distance = Some(f32::INFINITY);
+    });
+    let hash = engine.world_hash().unwrap();
+
+    let found = save(&mut engine, "main.yaml", false).unwrap();
+    assert!(found.iter().all(|d| !d.severity.is_error()), "{found:?}");
+    let lost = numbers_lost(&found);
+    assert_eq!(lost.len(), 1, "{found:?}");
+    for said in [
+        "`flat`",
+        "`PointLight` `shadow_distance`",
+        "saved as absent",
+    ] {
+        assert!(
+            lost[0].message.contains(said),
+            "{said}: {}",
+            lost[0].message
+        );
+    }
+    assert_eq!(
+        lost[0].path.as_deref(),
+        Some("/entities/0/components/PointLight/shadow_distance")
+    );
+    assert_eq!(engine.world_hash().unwrap(), hash);
+    let id = index(engine.world_mut())["flat"];
+    let live = engine.world_mut().get::<PointLight>(id).unwrap().unwrap();
+    assert_eq!(live.shadow_distance, Some(f32::INFINITY));
+    let mut again = opened(&dir, "main.yaml").unwrap();
+    let id = index(again.world_mut())["flat"];
+    let read = again.world_mut().get::<PointLight>(id).unwrap().unwrap();
+    assert_eq!(read.shadow_distance, None);
+}
+
+#[test]
+fn a_finite_world_and_a_required_number_give_no_lost_number() {
+    let (_root, mut engine) = lamps("finite");
+    let found = save(&mut engine, "main.yaml", false).unwrap();
+    assert!(numbers_lost(&found).is_empty(), "{found:?}");
+
+    change::<PointLight>(&mut engine, "lamp-a/bulb", |l| l.intensity = f32::INFINITY);
+    let found = save(&mut engine, "main.yaml", true).unwrap();
+    assert_eq!(found[0].severity, Severity::Error, "{found:?}");
+    assert!(numbers_lost(&found).is_empty(), "{found:?}");
 }
 
 // --- a lost number beside a destroyed reference ---------------------------------------------------
@@ -801,10 +876,37 @@ fn under_a_destroyed_group(engine: &mut Engine, names: &[&str]) {
         .unwrap();
 }
 
+fn thickness(engine: &mut Engine, name: &str) -> Option<f32> {
+    let id = index(engine.world_mut())[name];
+    let held = engine.world_mut().get::<UiText>(id).unwrap().unwrap();
+    held.underline.as_ref().unwrap().thickness
+}
+
 fn overflow_underline(engine: &mut Engine, name: &str) {
     change::<UiText>(engine, name, |t| {
         t.underline.as_mut().unwrap().thickness = Some(f32::INFINITY);
     });
+}
+
+#[test]
+fn a_lost_number_beside_a_destroyed_reference_is_named() {
+    let (root, mut engine) = labels("plain");
+    under_a_destroyed_group(&mut engine, &["title"]);
+    overflow_underline(&mut engine, "title");
+
+    let found = save(&mut engine, "main.yaml", false).unwrap();
+    let lost = numbers_lost(&found);
+    assert_eq!(lost.len(), 1, "{found:?}");
+    for said in ["`title`", "`UiText`", "`underline.thickness`"] {
+        assert!(
+            lost[0].message.contains(said),
+            "{said}: {}",
+            lost[0].message
+        );
+    }
+    assert_eq!(thickness(&mut engine, "title"), Some(f32::INFINITY));
+    let mut again = opened(&root, "main.yaml").unwrap();
+    assert_eq!(thickness(&mut again, "title"), None);
 }
 
 #[test]
@@ -821,6 +923,15 @@ fn a_lost_number_beside_a_destroyed_reference_unpacks_its_instance() {
     for said in ["`label-a`", "`UiText`", "part `line`", "not finite"] {
         assert!(warned[0].contains(said), "{said}: {}", warned[0]);
     }
+    let lost = numbers_lost(&found);
+    assert_eq!(lost.len(), 1, "{found:?}");
+    for said in ["`label-a/line`", "`underline.thickness`"] {
+        assert!(
+            lost[0].message.contains(said),
+            "{said}: {}",
+            lost[0].message
+        );
+    }
     let written = text(&root, "main.yaml");
     assert_eq!(entry(&written, "label-a"), None, "{written}");
     assert_eq!(entry(&written, "label-b"), entry(&before, "label-b"));
@@ -833,8 +944,116 @@ fn a_destroyed_reference_alone_loses_no_number() {
     under_a_destroyed_group(&mut engine, &["title", "label-a/line"]);
 
     let found = save(&mut engine, "main.yaml", false).unwrap();
+    assert!(numbers_lost(&found).is_empty(), "{found:?}");
     assert!(unpacked_warnings(&found).is_empty(), "{found:?}");
     let written = text(&root, "main.yaml");
     assert!(entry(&written, "label-a").is_some(), "{written}");
     opened(&root, "main.yaml").unwrap();
+}
+
+// --- the words over a number the load does not call null -------------------------------------------
+
+const FLOOR: &str = "\
+format: 1
+entities:
+  - name: floor
+    components:
+      Transform: {}
+      Collider:
+        shape:
+          sphere:
+            radius: 0.5
+        body: static
+";
+
+const SHADOWED: &str = "\
+format: 1
+entities:
+  - name: lamp
+    components:
+      Transform: {}
+      PointLight:
+        shadow_distance: 10.0
+        shadow_fade: 0.5
+";
+
+/// The refusal of a save over `scene` once `damage` is done, and the forced write's first finding,
+/// each hold all of `said` and none of `unsaid`.
+#[track_caller]
+fn the_words_hold(
+    tag: &str,
+    scene: &str,
+    damage: impl FnOnce(&mut Engine),
+    said: &[&str],
+    unsaid: &[&str],
+) {
+    let dir = ScratchDir::new(&format!("prefab-scene-words-{tag}"));
+    std::fs::create_dir_all(&*dir).unwrap();
+    std::fs::write(dir.join("main.yaml"), scene).unwrap();
+    let mut engine = opened(&dir, "main.yaml").unwrap();
+    damage(&mut engine);
+
+    let refusal = save(&mut engine, "main.yaml", false).unwrap_err();
+    assert_eq!(refusal.code.as_str(), "L3061", "{refusal:?}");
+    assert_eq!(text(&dir, "main.yaml"), scene);
+    let forced = save(&mut engine, "main.yaml", true).unwrap();
+    assert_eq!(forced[0].severity, Severity::Error, "{forced:?}");
+    for message in [&refusal.message, &forced[0].message] {
+        for part in said {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+        for part in unsaid {
+            assert!(!message.contains(part), "{part}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_number_in_a_shape_the_load_cannot_match_is_named() {
+    the_words_hold(
+        "friction",
+        FLOOR,
+        |engine| {
+            change::<Collider>(engine, "floor", |c| match &mut c.body {
+                Body::Static(material) => material.friction = f32::INFINITY,
+                other => panic!("{other:?}"),
+            });
+        },
+        &[
+            "`floor`",
+            "`Collider`",
+            "`body.static.friction`",
+            "is not a finite number",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_number_whose_absence_breaks_another_rule_is_named() {
+    the_words_hold(
+        "distance",
+        SHADOWED,
+        |engine| {
+            change::<PointLight>(engine, "lamp", |l| l.shadow_distance = Some(f32::INFINITY));
+        },
+        &[
+            "`lamp`",
+            "`PointLight`",
+            "`shadow_distance`",
+            "is not a finite number",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_fault_among_finite_numbers_says_no_more_than_the_load() {
+    the_words_hold(
+        "finite",
+        SHADOWED,
+        |engine| change::<PointLight>(engine, "lamp", |l| l.shadow_distance = None),
+        &["shadow_fade"],
+        &["finite number", "not finite"],
+    );
 }
