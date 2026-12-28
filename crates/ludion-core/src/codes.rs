@@ -7287,6 +7287,8 @@ This code covers:
   - an `{ image: x }` input naming no entry of `images:`;
   - a `workflow` that resolves outside the project root — runs and accepted assets record it
     project-relative, so it belongs under the project (`generation/workflows/`);
+  - a `generation/runs` folder that a link leads out of the project (no pointer: it is a folder, not
+    a value): `gen run` writes nothing there and no command reads a run through such a link;
   - any other structured input value — a map that is not the one image-reference form, or a list.
     A recipe sets leaf inputs; rewiring the graph is the workflow's business, so an edge cannot be
     spelled here.
@@ -17968,8 +17970,9 @@ mod tests {
             ),
             (
                 "ludion-cli/src/gen_cmd.rs",
-                1,
-                "L1167: the live check is optional",
+                2,
+                "L1167: the live check is optional; L1162: a run left out of `gen status` does not \
+                 fail the listing of the others",
             ),
             (
                 "ludion-engine/src/probe_bake.rs",

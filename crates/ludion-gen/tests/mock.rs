@@ -623,6 +623,11 @@ fn l1162_names_a_workflow_path_that_does_not_resolve() {
     let diagnostics = ludion_gen::recipe::resolve(&recipe).expect_err("the path does not resolve");
     assert_eq!(codes(&diagnostics), vec!["L1162"]);
     assert_eq!(diagnostics[0].path.as_deref(), Some("/workflow"));
+    let message = &diagnostics[0].message;
+    assert!(
+        message.starts_with("could not read `") && message.contains("nothing.json`: "),
+        "{message}"
+    );
 }
 
 #[test]
@@ -642,6 +647,11 @@ images:
         ludion_gen::recipe::resolve(&project.recipe).expect_err("the image does not resolve");
     assert_eq!(codes(&diagnostics), vec!["L1162"]);
     assert_eq!(diagnostics[0].path.as_deref(), Some("/images/subject"));
+    assert!(
+        diagnostics[0].message.contains("and no file is there"),
+        "{}",
+        diagnostics[0].message
+    );
 }
 
 /// An `images:` entry no override binds would run the workflow's baked-in image: `apply` (the
@@ -2076,4 +2086,254 @@ fn live_smoke_against_a_real_server() {
         stats.comfy_version,
         classes.len()
     );
+}
+
+// --- A runs folder that links out ------------------------------------------------------------
+
+/// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
+fn link_dir(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("the link");
+    #[cfg(windows)]
+    {
+        // `cmd` reads a `/` as the start of a switch.
+        let native = |path: &Path| path.components().collect::<PathBuf>();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([native(link), native(target)])
+            .output()
+            .expect("cmd runs");
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Removes a folder link without touching what it leads to.
+fn unlink_dir(link: &Path) {
+    std::fs::remove_dir(link)
+        .or_else(|_| std::fs::remove_file(link))
+        .expect("the link is removed");
+}
+
+/// Every file and folder below `dir` with each file's bytes.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("the folder lists") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            found.extend(snapshot(&path));
+            found.push((path, Vec::new()));
+        } else {
+            let bytes = std::fs::read(&path).expect("the file reads");
+            found.push((path, bytes));
+        }
+    }
+    found.sort();
+    found
+}
+
+fn assert_runs_refused(diagnostics: &[Diagnostic]) {
+    assert_eq!(codes(diagnostics), vec!["L1162"], "{}", joined(diagnostics));
+    let text = joined(diagnostics);
+    assert!(diagnostics[0].message.contains("runs`"), "{text}");
+    assert!(text.contains("move the whole project"), "{text}");
+}
+
+#[test]
+fn a_run_refuses_a_runs_folder_linked_outside_the_project() {
+    let dir = outside("runs-link");
+    let project = project("runs-link", "txt2img.json", TXT2IMG_RECIPE);
+    let runs = project.root.join("generation/runs");
+    link_dir(&runs, &dir);
+    let before = snapshot(&dir);
+    for wait in [true, false] {
+        let mock = Mock::start(MockConfig::default());
+        let error = ludion_gen::run::run(
+            &resolved(&project),
+            &RunOptions {
+                wait,
+                ..options(&mock.url)
+            },
+        )
+        .expect_err("the run is refused");
+        assert_eq!(mock.state.requests.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "the linked folder is left as it was"
+        );
+        assert_eq!(error.dir, None);
+        assert_runs_refused(&error.diagnostics);
+    }
+    unlink_dir(&runs);
+}
+
+#[test]
+fn a_run_refuses_a_runs_link_that_leads_nowhere() {
+    let project = project("runs-dangling", "txt2img.json", TXT2IMG_RECIPE);
+    let gone = project.root.join("gone");
+    std::fs::create_dir(&gone).expect("the target");
+    let runs = project.root.join("generation/runs");
+    link_dir(&runs, &gone);
+    std::fs::remove_dir(&gone).expect("the target is removed");
+    let mock = Mock::start(MockConfig::default());
+    let error = ludion_gen::run::run(&resolved(&project), &options(&mock.url))
+        .expect_err("the run is refused");
+    assert_eq!(mock.state.requests.load(Ordering::SeqCst), 0);
+    assert!(!gone.exists(), "nothing is created behind the link");
+    assert_runs_refused(&error.diagnostics);
+    unlink_dir(&runs);
+}
+
+#[test]
+fn a_run_follows_a_runs_link_that_stays_inside_the_project() {
+    let mock = Mock::start(MockConfig::default());
+    let project = project("runs-inside", "txt2img.json", TXT2IMG_RECIPE);
+    let store = project.root.join("store");
+    std::fs::create_dir(&store).expect("the store");
+    let runs = project.root.join("generation/runs");
+    link_dir(&runs, &store);
+    let report = ludion_gen::run::run(&resolved(&project), &options(&mock.url))
+        .unwrap_or_else(|d| panic!("the run succeeds:\n{}", joined(&d.diagnostics)));
+    assert!(
+        store
+            .join("idol")
+            .join(&report.run_id)
+            .join("run.json")
+            .is_file()
+    );
+    unlink_dir(&runs);
+}
+
+#[test]
+fn a_fetch_refuses_a_runs_folder_linked_outside_the_project() {
+    let mock = Mock::start(MockConfig::default());
+    let project = project("fetch-link", "txt2img.json", TXT2IMG_RECIPE);
+    let submitted = ludion_gen::run::run(
+        &resolved(&project),
+        &RunOptions {
+            wait: false,
+            ..options(&mock.url)
+        },
+    )
+    .unwrap_or_else(|d| panic!("the run is submitted:\n{}", joined(&d.diagnostics)));
+    let dir = outside("fetch-link");
+    let runs = project.root.join("generation/runs");
+    let moved = dir.join("runs");
+    std::fs::rename(&runs, &moved).expect("the runs folder moves out");
+    link_dir(&runs, &moved);
+    let before = snapshot(&dir);
+    let asked = mock.state.requests.load(Ordering::SeqCst);
+    let outcome = ludion_gen::run::fetch(&submitted.dir, &mock.url);
+    assert_eq!(mock.state.requests.load(Ordering::SeqCst), asked);
+    assert_eq!(
+        snapshot(&dir),
+        before,
+        "the linked folder is left as it was"
+    );
+    assert_runs_refused(&outcome.expect_err("the fetch is refused"));
+    unlink_dir(&runs);
+}
+
+#[test]
+fn a_run_refuses_a_recipe_run_folder_linked_outside_the_project() {
+    let dir = outside("recipe-link");
+    let project = project("recipe-link", "txt2img.json", TXT2IMG_RECIPE);
+    let runs = project.root.join("generation/runs");
+    std::fs::create_dir(&runs).expect("the runs folder");
+    link_dir(&runs.join("idol"), &dir);
+    let before = snapshot(&dir);
+    let mock = Mock::start(MockConfig::default());
+    let outcome = ludion_gen::run::run(&resolved(&project), &options(&mock.url));
+    assert_eq!(
+        snapshot(&dir),
+        before,
+        "the linked folder is left as it was"
+    );
+    assert_eq!(mock.state.requests.load(Ordering::SeqCst), 0);
+    let error = outcome.expect_err("the run is refused");
+    assert_eq!(codes(&error.diagnostics), vec!["L1162"]);
+    let message = &error.diagnostics[0].message;
+    assert!(message.contains("idol`"), "{message}");
+    unlink_dir(&runs.join("idol"));
+}
+
+/// A run of `idol`, then `part` of its folder (`idol` or the run folder) moved out of the project
+/// and linked back.
+fn run_moved_out(name: &str, wait: bool, part: &str) -> (Mock, Project, PathBuf, PathBuf, PathBuf) {
+    let mock = Mock::start(MockConfig::default());
+    let project = project(name, "txt2img.json", TXT2IMG_RECIPE);
+    let report = ludion_gen::run::run(
+        &resolved(&project),
+        &RunOptions {
+            wait,
+            ..options(&mock.url)
+        },
+    )
+    .unwrap_or_else(|d| panic!("the run is made:\n{}", joined(&d.diagnostics)));
+    let link = match part {
+        "idol" => project.root.join("generation/runs/idol"),
+        _ => report.dir.clone(),
+    };
+    let dir = outside(name);
+    let moved = dir.join("moved");
+    std::fs::rename(&link, &moved).expect("the folder moves out");
+    link_dir(&link, &moved);
+    (mock, project, report.dir, dir, link)
+}
+
+#[test]
+fn a_run_folder_that_leads_out_is_neither_fetched_sheeted_nor_accepted() {
+    for part in ["idol", "run"] {
+        let (mock, project, run_dir, dir, link) =
+            run_moved_out(&format!("fetch-{part}"), false, part);
+        let before = snapshot(&dir);
+        let asked = mock.state.requests.load(Ordering::SeqCst);
+        let outcome = ludion_gen::run::fetch(&run_dir, &mock.url);
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "{part}: the folder is left as it was"
+        );
+        assert_eq!(mock.state.requests.load(Ordering::SeqCst), asked, "{part}");
+        assert_eq!(codes(&outcome.expect_err("no fetch")), vec!["L1162"]);
+        unlink_dir(&link);
+        drop(project);
+
+        let (_mock, project, run_dir, dir, link) =
+            run_moved_out(&format!("read-{part}"), true, part);
+        let before = snapshot(&dir);
+        let out = project.root.join("assets/one.png");
+        let accepted = ludion_gen::accept(&run_dir, 0, &out, &ludion_ecs::Registry::new(), false);
+        let sheeted = ludion_gen::sheet::compose(&run_dir, None, None);
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "{part}: the folder is left as it was"
+        );
+        assert!(!out.exists(), "{part}: nothing is accepted");
+        assert_eq!(codes(&accepted.expect_err("no accept")), vec!["L1162"]);
+        assert_eq!(codes(&sheeted.expect_err("no sheet")), vec!["L1162"]);
+        unlink_dir(&link);
+    }
+}
+
+#[test]
+fn a_run_report_linked_outside_the_project_is_not_read() {
+    let mock = Mock::start(MockConfig::default());
+    let project = project("report-link", "txt2img.json", TXT2IMG_RECIPE);
+    let report = ludion_gen::run::run(&resolved(&project), &options(&mock.url))
+        .unwrap_or_else(|d| panic!("the run succeeds:\n{}", joined(&d.diagnostics)));
+    let path = report.dir.join("run.json");
+    let moved = outside("report-link").join("run.json");
+    std::fs::rename(&path, &moved).expect("the report moves out");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&moved, &path).expect("the link");
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(&moved, &path) {
+        eprintln!("skipped: this system makes no file link ({error})");
+        return;
+    }
+    let diagnostics = ludion_gen::run::read_report(&report.dir).expect_err("not read");
+    assert_eq!(codes(&diagnostics), vec!["L1162"]);
+    std::fs::remove_file(&path).expect("the link is removed");
 }

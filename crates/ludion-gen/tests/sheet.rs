@@ -163,3 +163,16 @@ fn l1171_refuses_a_mesh_run_and_points_at_the_model_stage() {
         diagnostics[0].message
     );
 }
+
+#[test]
+fn a_missing_candidate_is_named_as_unreadable() {
+    let dir = run_folder("missing-candidate", "image", &[(8, [255, 0, 0, 255])]);
+    std::fs::remove_file(dir.join("0000.png")).expect("the candidate");
+    let diagnostics = ludion_gen::sheet::compose(&dir, None, None).expect_err("no sheet");
+    assert_eq!(diagnostics[0].code.as_str(), "L1172");
+    let message = &diagnostics[0].message;
+    assert!(
+        message.starts_with("could not read candidate `") && message.contains("0000.png`: "),
+        "{message}"
+    );
+}

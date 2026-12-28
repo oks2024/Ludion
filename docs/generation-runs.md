@@ -97,7 +97,7 @@ the `origin` block and its fields: `ludion docs generation-accept`.
 |---|---|
 | `L1038` | A run folder, candidate, `run.json`, contact sheet or accepted file could not be written or encoded. |
 | `L1161` | Recipe structure — a missing or wrong-typed key, an unrecognized `kind`, an unknown key with its nearest match. |
-| `L1162` | Recipe data — `count < 1`, a negative seed, a non-finite number, an unresolvable `workflow`/`images` path, a reference to an undeclared image, a value that is neither a scalar nor that form, a `workflow` that resolves outside the project root (runs record it project-relative). |
+| `L1162` | Recipe data — `count < 1`, a negative seed, a non-finite number, an unresolvable `workflow`/`images` path, a reference to an undeclared image, a value that is neither a scalar nor that form, a `workflow` that resolves outside the project root (runs record it project-relative), a `generation/runs` folder that a link leads out of the project (nothing is sent, read or written there). |
 | `L1163` | The workflow is not API format — a UI export. Names **File → Export (API)**. |
 | `L1164` | A node class the server does not have; names it and the nearest installed match. |
 | `L1165` | A required input unset, or an override the input's declared type or enum refuses. |

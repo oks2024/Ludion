@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ludion_assets::real_path_within;
 use ludion_core::atomic::write_atomic;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, JobState, OutputFile, upload_name};
 use crate::clock::Stamp;
-use crate::recipe::{Resolved, content_hash, real_path_within, relative_to, workflow_outside_root};
+use crate::recipe::{Resolved, content_hash, project_root, relative_to, workflow_outside_root};
 use crate::workflow::{Graph, OutputKind, SeedUse, apply, graph_hash, with_seed};
 
 /// The `--timeout` a run takes when none is given. A diffusion candidate is seconds; a mesh chain
@@ -411,6 +412,10 @@ pub fn run(resolved: &Resolved, opts: &RunOptions) -> Result<RunReport, RunError
     if !unbound.is_empty() {
         return Err(unbound.into());
     }
+    let root = resolved.project_root();
+    let runs = root.join(RUNS_DIR).join(sanitize(&resolved.name()));
+    // Before anything is sent, so that no finished picture has nowhere to go.
+    check_runs_path(&root, &runs).map_err(one)?;
     let client = Client::new(&opts.url);
     let stats = client.system_stats().map_err(one)?;
     let object_info = client.object_info().map_err(one)?;
@@ -421,7 +426,6 @@ pub fn run(resolved: &Resolved, opts: &RunOptions) -> Result<RunReport, RunError
         return Err(diagnostics.into());
     }
 
-    let root = resolved.project_root();
     let images = image_sources(resolved, opts.image.as_deref())?;
     let mut uploaded = BTreeMap::new();
     let mut image_records = Vec::with_capacity(images.len());
@@ -443,10 +447,7 @@ pub fn run(resolved: &Resolved, opts: &RunOptions) -> Result<RunReport, RunError
     let workflow = relative_to(&root, &resolved.workflow_path)
         .ok_or_else(|| vec![workflow_outside_root(&resolved.doc.workflow)])?;
     let stamp = Stamp::now();
-    let (dir, run_id) = create_run_dir(
-        &root.join(RUNS_DIR).join(sanitize(&resolved.name())),
-        &format!("{}-{}", stamp.compact, &hash[..8]),
-    )?;
+    let (dir, run_id) = create_run_dir(&runs, &format!("{}-{}", stamp.compact, &hash[..8]))?;
     // Until the first job is accepted nothing is on the server, so a folder this call created has
     // nothing to recover and every failure in between removes it.
     let discard = |diagnostics: Vec<Diagnostic>| {
@@ -592,6 +593,51 @@ impl From<Vec<Diagnostic>> for RunError {
     }
 }
 
+/// Refuses `path`, a place under `root`'s `generation/runs`, when a link leads it out of the
+/// project. A run writes its folder and `gen fetch` downloads there, and every command reads a
+/// run's report there. A link that stays inside the project is followed, and a path that does not
+/// exist passes.
+///
+/// # Errors
+/// [`code::GENERATION_DATA`], naming the link.
+///
+/// # Example
+/// ```
+/// let project = std::env::temp_dir();
+/// let runs = project.join(ludion_gen::run::RUNS_DIR);
+/// assert!(ludion_gen::run::check_runs_path(&project, &runs).is_ok());
+/// ```
+pub fn check_runs_path(root: &Path, path: &Path) -> Result<(), Diagnostic> {
+    let problem = match real_path_within(root, path) {
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) => "a link that leads out of the project, or to nothing".to_string(),
+        Err(error) => format!("a folder that cannot be checked: {error}"),
+    };
+    Err(Diagnostic::new(
+        code::GENERATION_DATA,
+        format!("`{}` is {problem}", display_path(&first_link(root, path))),
+    )
+    .with_help(
+        "nothing was sent, read or written there. Make it a folder, or a link to one inside the \
+         project; to keep runs on a larger disk, move the whole project there",
+    ))
+}
+
+/// The link nearest to `root` on the way down to `path`, or `path` when there is none.
+fn first_link(root: &Path, path: &Path) -> PathBuf {
+    let (root, path) = if path.starts_with(root) {
+        (root.to_path_buf(), path.to_path_buf())
+    } else {
+        let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        (absolute(root), absolute(path))
+    };
+    path.ancestors()
+        .take_while(|at| *at != root && !at.as_os_str().is_empty())
+        .filter(|at| at.is_symlink())
+        .last()
+        .map_or_else(|| path.clone(), Path::to_path_buf)
+}
+
 /// Reads a run folder's `run.json` and asks the server where its jobs are. A finalized run is
 /// final: its record is reported as written, since after a server restart every job would read
 /// lost.
@@ -665,9 +711,16 @@ pub fn fetch(run_dir: &Path, url: &str) -> Result<RunReport, Vec<Diagnostic>> {
 ///
 /// # Errors
 /// [`code::GENERATION_ACCEPT_REFUSED`] when the folder is missing, holds no report, or holds one
-/// that will not parse or names a candidate by anything but a file name.
+/// that will not parse or names a candidate by anything but a file name;
+/// [`check_runs_path`]'s refusal, before anything is read, for a report that a link leads out of
+/// the run's project.
 pub fn read_report(run_dir: &Path) -> Result<RunReport, Vec<Diagnostic>> {
     let path = run_dir.join(REPORT_FILE);
+    let root = project_root(run_dir);
+    // A path that cannot be looked at is left to the read, which says why.
+    if let Ok(None) = real_path_within(&root, &path) {
+        check_runs_path(&root, &path).map_err(one)?;
+    }
     let source = std::fs::read_to_string(&path).map_err(|e| {
         vec![
             Diagnostic::new(
@@ -1107,7 +1160,12 @@ pub(crate) fn project_relative(root: &Path, path: &Path) -> String {
 /// run folder.
 pub(crate) fn candidate_file(run_dir: &Path, source: &Path) -> Result<PathBuf, Diagnostic> {
     let refused = |message| Diagnostic::new(code::GENERATION_ACCEPT_REFUSED, message);
-    match real_path_within(run_dir, source) {
+    // The check passes a missing file, so the look at it is what says that none is there.
+    let found = real_path_within(run_dir, source).and_then(|file| match file {
+        Some(file) => std::fs::metadata(&file).map(|_| Some(file)),
+        None => Ok(None),
+    });
+    match found {
         Ok(Some(file)) => Ok(file),
         Ok(None) => Err(refused(format!(
             "candidate `{}` is a link leading out of its run folder",

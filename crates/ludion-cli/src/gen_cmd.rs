@@ -685,6 +685,16 @@ pub fn run_status(run_dir: Option<&Path>, url: Option<&str>, json: bool) -> Exit
         }
     };
 
+    // Ahead of the queue, so that a refused listing asks the server nothing.
+    let listed = run_dir.is_none().then(find_project_root);
+    let refused = listed.as_deref().and_then(|root| {
+        ludion_gen::run::check_runs_path(root, &root.join(ludion_gen::run::RUNS_DIR)).err()
+    });
+    if let Some(diag) = refused {
+        out.print(&diag);
+        return out.finish(false, none());
+    }
+
     match run_dir {
         Some(run_dir) => match ludion_gen::status(run_dir, &server_url) {
             Ok(status) => {
@@ -732,7 +742,10 @@ pub fn run_status(run_dir: Option<&Path>, url: Option<&str>, json: bool) -> Exit
                     return out.finish(false, none());
                 }
             };
-            let runs = latest_runs(&find_project_root());
+            let (runs, left_out) = listed.as_deref().map(latest_runs).unwrap_or_default();
+            for diag in left_out {
+                out.print(&diag.with_severity(Severity::Warning));
+            }
             if !json {
                 let (running, pending) = queue_counts(&queue);
                 println!("queue: {running} running, {pending} pending");
@@ -769,42 +782,39 @@ struct LatestRun {
 }
 
 /// The most recent run folder under every `generation/runs/<recipe>/` beneath `project_root`,
-/// sorted by recipe name. The newest run is the greatest id by `ludion_gen::run::run_order`.
-fn latest_runs(project_root: &Path) -> Vec<LatestRun> {
+/// sorted by recipe name, and a refusal for each recipe folder or run that a link leads out of the
+/// project: those are not read. The newest run is the greatest id by `ludion_gen::run::run_order`.
+fn latest_runs(project_root: &Path) -> (Vec<LatestRun>, Vec<Diagnostic>) {
     let runs_dir = project_root.join(ludion_gen::run::RUNS_DIR);
-    let Ok(recipes) = std::fs::read_dir(&runs_dir) else {
-        return Vec::new();
+    let mut left_out = Vec::new();
+    let mut stays = |path: &Path| {
+        ludion_gen::run::check_runs_path(project_root, path)
+            .map_err(|diag| left_out.push(diag))
+            .is_ok()
     };
     let mut out = Vec::new();
-    let mut recipe_dirs: Vec<PathBuf> = recipes
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
-    recipe_dirs.sort();
-    for recipe_dir in recipe_dirs {
+    for recipe_dir in folders_and_links(&runs_dir) {
+        if !stays(&recipe_dir) || !recipe_dir.is_dir() {
+            continue;
+        }
         let Some(recipe) = recipe_dir
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
         else {
             continue;
         };
-        let Ok(entries) = std::fs::read_dir(&recipe_dir) else {
-            continue;
-        };
-        let latest = entries
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
-            .max_by(|a, b| {
-                let name = |path: &PathBuf| {
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                ludion_gen::run::run_order(&name(a), &name(b))
-            });
+        let mut run_dirs = folders_and_links(&recipe_dir);
+        // The report's path covers a linked run folder and a linked `run.json` alike.
+        run_dirs.retain(|run| stays(&run.join(ludion_gen::run::REPORT_FILE)) && run.is_dir());
+        let latest = run_dirs.into_iter().max_by(|a, b| {
+            let name = |path: &PathBuf| {
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            ludion_gen::run::run_order(&name(a), &name(b))
+        });
         let Some(latest) = latest else { continue };
         if let Ok(report) = ludion_gen::run::read_report(&latest) {
             out.push(LatestRun {
@@ -814,7 +824,27 @@ fn latest_runs(project_root: &Path) -> Vec<LatestRun> {
             });
         }
     }
-    out
+    (out, left_out)
+}
+
+/// The folders and links in `dir`, sorted; none when it cannot be listed. A loose file, such as
+/// the `.DS_Store` a file browser leaves, is neither a recipe's folder nor a run.
+fn folders_and_links(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        // The entry's own type: a link is one whatever it leads to.
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() || kind.is_symlink())
+        })
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
 }
 
 /// The nearest folder, from the current one upward, holding `generation/`, or the current one when

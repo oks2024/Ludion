@@ -1547,3 +1547,175 @@ fn status_of_a_submitted_run_with_no_server_still_carries_its_report() {
     assert_eq!(codes_of(&value), vec!["L1167"]);
     assert_eq!(value["report"]["status"], "submitted");
 }
+
+/// `gen status` without a path and `gen fetch` read and write nothing below a runs folder that
+/// links out of the project, and ask the server nothing.
+#[test]
+fn status_and_fetch_refuse_a_runs_folder_linked_outside_the_project() {
+    let mock = Mock::start(MockConfig::default());
+    let root = mock_project("runs-link");
+    let recipe = recipe_of(&root);
+    let output = ludion(&[
+        "gen",
+        "run",
+        &recipe,
+        "--url",
+        &mock.url,
+        "--no-wait",
+        "--json",
+    ]);
+    let submitted = one_object(&output);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let dir = dir_of(&submitted);
+    let run_id = submitted["run_id"].as_str().unwrap().to_string();
+
+    let outside =
+        std::env::temp_dir().join(format!("ludion-cli-gen-outside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    let runs = root.join("generation").join("runs");
+    let moved = outside.join("runs");
+    std::fs::rename(&runs, &moved).expect("the runs folder moves out");
+    link_dir(&runs, &moved);
+    let report = moved.join("idol").join(&run_id).join("run.json");
+    let before = std::fs::read(&report).unwrap();
+    let asked = mock
+        .state
+        .requests
+        .load(std::sync::atomic::Ordering::SeqCst);
+
+    for args in [
+        vec!["gen", "status", "--url", &mock.url, "--json"],
+        vec!["gen", "fetch", &dir, "--url", &mock.url, "--json"],
+    ] {
+        let output = ludion_in(&root, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stdout(&output)
+        );
+        assert_eq!(codes_of(&one_object(&output)), vec!["L1162"], "{args:?}");
+        assert!(
+            !stdout(&output).contains(&run_id) || args[1] == "fetch",
+            "{args:?}"
+        );
+        assert!(
+            stderr(&output).contains("move the whole project"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        mock.state
+            .requests
+            .load(std::sync::atomic::Ordering::SeqCst),
+        asked
+    );
+    assert_eq!(std::fs::read(&report).unwrap(), before);
+    unlink_dir(&runs);
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+/// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
+fn link_dir(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // `cmd` reads a `/` as the start of a switch.
+        let native = |path: &Path| path.components().collect::<PathBuf>();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([native(link), native(target)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Removes a folder link without touching what it leads to.
+fn unlink_dir(link: &Path) {
+    std::fs::remove_dir(link)
+        .or_else(|_| std::fs::remove_file(link))
+        .unwrap();
+}
+
+/// `gen status` without a path names a recipe folder or run that leads out of the project, reads
+/// neither, and lists the rest.
+#[test]
+fn status_names_what_leads_out_and_lists_the_other_runs() {
+    let mock = Mock::start(MockConfig::default());
+    let root = mock_project("status-links");
+    let output = ludion(&[
+        "gen",
+        "run",
+        &recipe_of(&root),
+        "--url",
+        &mock.url,
+        "--json",
+    ]);
+    let run_id = one_object(&output)["run_id"].as_str().unwrap().to_string();
+
+    let outside = std::env::temp_dir().join(format!(
+        "ludion-cli-gen-outside-status-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outside);
+    let other = outside.join("zed").join("99990101T000000Z-aaaaaaaa");
+    std::fs::create_dir_all(&other).unwrap();
+    let report = root
+        .join("generation/runs/idol")
+        .join(&run_id)
+        .join("run.json");
+    let text = std::fs::read_to_string(report)
+        .unwrap()
+        .replace(&run_id, "99990101T000000Z-aaaaaaaa");
+    std::fs::write(other.join("run.json"), text).unwrap();
+    let recipe_link = root.join("generation").join("runs").join("zed");
+    let run_link = root
+        .join("generation")
+        .join("runs")
+        .join("idol")
+        .join("99990101T000000Z-bbbbbbbb");
+    link_dir(&recipe_link, &outside.join("zed"));
+    link_dir(&run_link, &other);
+    // Loose files at both levels are passed over without a word.
+    for folder in ["generation/runs", "generation/runs/idol"] {
+        std::fs::write(root.join(folder).join(".DS_Store"), "x").unwrap();
+    }
+
+    let output = ludion_in(&root, &["gen", "status", "--url", &mock.url, "--json"]);
+    let value = one_object(&output);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let runs = value["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{value}");
+    assert_eq!(runs[0]["run_id"], run_id.as_str());
+    assert_eq!(codes_of(&value), vec!["L1162", "L1162"]);
+    let named = stderr(&output);
+    for name in ["zed`", "99990101T000000Z-bbbbbbbb`"] {
+        assert!(named.contains(name), "{named}");
+    }
+
+    unlink_dir(&recipe_link);
+    unlink_dir(&run_link);
+    std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[test]
+fn a_run_folder_that_does_not_exist_is_named_as_unreadable() {
+    let dir = std::env::temp_dir().join(format!("ludion-cli-gen-nope-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for run in ["nope", "nope/x"] {
+        let output = ludion_in(
+            &dir,
+            &["gen", "fetch", run, "--url", UNREACHABLE_URL, "--json"],
+        );
+        assert_eq!(codes_of(&one_object(&output)), vec!["L1172"], "{run}");
+        let text = stderr(&output);
+        assert!(
+            text.contains("could not read `") && text.contains("run.json`"),
+            "{text}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use ludion_assets::real_path_within;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_scene::GenerationDocument;
@@ -204,19 +205,6 @@ fn is_picture(header: &[u8]) -> bool {
                 .any(|known: &u32| size == known.to_le_bytes())
         });
     webp || bmp || MAGIC.iter().any(|magic| header.starts_with(magic))
-}
-
-/// The real path of `path`, links followed, when it sits below `root`'s real path; `None` when it
-/// does not. An empty `root` is the working directory. The result is for opening only: it is
-/// absolute and machine-specific, so nothing records or prints it.
-pub(crate) fn real_path_within(root: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
-    let root = if root.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        root
-    };
-    let real = path.canonicalize()?;
-    Ok(real.starts_with(root.canonicalize()?).then_some(real))
 }
 
 /// The project a recipe or run folder at `path` belongs to, walking up from it: the first folder

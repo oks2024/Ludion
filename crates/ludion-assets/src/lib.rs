@@ -417,6 +417,75 @@ fn plain_drive(path: PathBuf) -> PathBuf {
     }
 }
 
+/// The real path of `path`, links followed, when it sits below `root`'s real path: the check that
+/// keeps a path named by a project's files inside the project. A path that does not exist yet
+/// resolves from the nearest existing folder above it, so it can be checked before it is written.
+///
+/// `Ok(None)` for a path that leads out of `root`, and for one that runs through a link that cannot
+/// be followed, such as a link whose target is missing: a write would go through it.
+///
+/// An empty `root` is the working directory. The result is for opening only: it is absolute and
+/// machine-specific, so nothing records or prints it. It does not say that a file is there.
+///
+/// # Errors
+/// The filesystem's own, for a `root` that does not resolve or a path it cannot look at.
+///
+/// # Example
+/// ```
+/// use ludion_assets::real_path_within;
+/// let dir = std::env::temp_dir().join(format!("ludion-doc-within-{}", std::process::id()));
+/// std::fs::create_dir_all(dir.join("project"))?;
+/// let project = dir.join("project");
+/// assert!(real_path_within(&project, &project.join("out/a.png"))?.is_some());
+/// assert!(real_path_within(&project, &dir.join("a.png"))?.is_none());
+/// std::fs::remove_dir_all(&dir)?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn real_path_within(root: &Path, path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let root = if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    };
+    let root = root.canonicalize()?;
+    Ok(real_path(path)?.filter(|real| real.starts_with(&root)))
+}
+
+/// `path` with its links followed, what does not exist appended to the nearest folder above that
+/// does; `None` when a link on the way cannot be followed or a `..` comes after a missing folder.
+fn real_path(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    for existing in path.ancestors() {
+        let spelled = if existing.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            existing
+        };
+        // Not `exists()`: it follows links, and calls one with a missing target "not there".
+        let entry = match std::fs::symlink_metadata(spelled) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let mut real = match spelled.canonicalize() {
+            Ok(real) => real,
+            Err(_) if entry.is_symlink() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Ok(missing) = path.strip_prefix(existing) else {
+            return Ok(None);
+        };
+        for part in missing.components() {
+            match part {
+                std::path::Component::Normal(name) => real.push(name),
+                std::path::Component::CurDir => {}
+                _ => return Ok(None),
+            }
+        }
+        return Ok(Some(real));
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
 /// Reads `reader` to its end, or `Ok(None)` when it holds more than `cap` bytes. The read is cut at
 /// `cap + 1` so a source whose length metadata lies, or that never ends, cannot fill memory.
 fn read_capped(reader: impl std::io::Read, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
@@ -1163,6 +1232,133 @@ mod tests {
         std::fs::write(dir.join("project/ludion.toml"), "name = \"p\"\n").unwrap();
         assert_eq!(project_climb(&scenes), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
+    fn link_dir(link: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            // `cmd` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.components().collect::<PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(link), native(target)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    /// A file link, or `false` with a line saying why the test is skipped: Windows makes one only
+    /// for an administrator or in developer mode.
+    fn link_file(link: &Path, target: &Path) -> bool {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(target, link) {
+            eprintln!("skipped: this system makes no file link ({error})");
+            return false;
+        }
+        true
+    }
+
+    /// Takes the links out first, so that removing the scratch tree follows none of them.
+    fn remove_tree(dir: &Path, links: &[&str]) {
+        for link in links {
+            let link = dir.join(link);
+            std::fs::remove_dir(&link)
+                .or_else(|_| std::fs::remove_file(&link))
+                .unwrap();
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A `project` beside an `outside` folder, each holding a file.
+    fn link_tree(name: &str) -> PathBuf {
+        let dir = project_tree(name);
+        std::fs::create_dir_all(dir.join("project/inner")).unwrap();
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::fs::write(dir.join("project/inner/in.bin"), b"in").unwrap();
+        std::fs::write(dir.join("outside/out.bin"), b"out").unwrap();
+        dir
+    }
+
+    fn within(dir: &Path, path: &str) -> Option<PathBuf> {
+        real_path_within(&dir.join("project"), &dir.join("project").join(path))
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    #[test]
+    fn a_link_to_an_outside_file_is_refused() {
+        let dir = link_tree("real-file-out");
+        if link_file(&dir.join("project/l.bin"), &dir.join("outside/out.bin")) {
+            assert_eq!(within(&dir, "l.bin"), None);
+            remove_tree(&dir, &["project/l.bin"]);
+        }
+    }
+
+    #[test]
+    fn a_link_to_an_outside_folder_is_refused() {
+        let dir = link_tree("real-folder-out");
+        link_dir(&dir.join("project/l"), &dir.join("outside"));
+        for path in ["l", "l/out.bin"] {
+            assert_eq!(within(&dir, path), None, "{path}");
+        }
+        remove_tree(&dir, &["project/l"]);
+    }
+
+    #[test]
+    fn a_link_that_stays_inside_the_project_is_followed() {
+        let dir = link_tree("real-inside");
+        link_dir(&dir.join("project/l"), &dir.join("project/inner"));
+        let real = std::fs::canonicalize(dir.join("project/inner/in.bin")).unwrap();
+        assert_eq!(within(&dir, "l/in.bin"), Some(real));
+        remove_tree(&dir, &["project/l"]);
+    }
+
+    #[test]
+    fn a_missing_path_resolves_from_the_folder_above_it() {
+        let dir = link_tree("real-missing");
+        let inner = std::fs::canonicalize(dir.join("project/inner")).unwrap();
+        assert_eq!(
+            within(&dir, "inner/new/file.bin"),
+            Some(inner.join("new").join("file.bin"))
+        );
+        remove_tree(&dir, &[]);
+    }
+
+    #[test]
+    fn a_missing_file_below_an_outside_link_is_refused() {
+        let dir = link_tree("real-missing-out");
+        link_dir(&dir.join("project/l"), &dir.join("outside"));
+        assert_eq!(within(&dir, "l/new/file.bin"), None);
+        remove_tree(&dir, &["project/l"]);
+    }
+
+    #[test]
+    fn a_link_whose_target_is_missing_is_refused() {
+        let dir = link_tree("real-dangling");
+        std::fs::create_dir(dir.join("project/gone")).unwrap();
+        link_dir(&dir.join("project/l"), &dir.join("project/gone"));
+        std::fs::remove_dir(dir.join("project/gone")).unwrap();
+        for path in ["l", "l/file.bin"] {
+            assert_eq!(within(&dir, path), None, "{path}");
+        }
+        remove_tree(&dir, &["project/l"]);
+    }
+
+    #[test]
+    fn a_project_reached_through_a_link_holds_its_own_files() {
+        let dir = link_tree("real-root-link");
+        link_dir(&dir.join("alias"), &dir.join("project"));
+        for path in ["inner/in.bin", "inner/new.bin"] {
+            let found =
+                real_path_within(&dir.join("alias"), &dir.join("alias").join(path)).unwrap();
+            assert!(found.is_some(), "{path}");
+        }
+        remove_tree(&dir, &["alias"]);
     }
 
     #[cfg(windows)]
