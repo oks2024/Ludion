@@ -176,7 +176,8 @@ fn is_program(file: &Path) -> bool {
 }
 
 /// The file a program name stands for: `name` itself when absolute, else the first match in the
-/// absolute entries of `path`. On Windows a name is also tried with each `pathext` extension.
+/// absolute entries of `path`. On Windows each folder is tried with each `pathext` extension before
+/// the bare name, which beside a batch file is a shell script Windows cannot start.
 fn find_program(name: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<PathBuf> {
     if Path::new(name).is_absolute() {
         return Some(PathBuf::from(name));
@@ -184,7 +185,7 @@ fn find_program(name: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<Pat
     if name.chars().any(std::path::is_separator) {
         return None;
     }
-    let mut names = vec![OsString::from(name)];
+    let mut names = Vec::new();
     if cfg!(windows) {
         let pathext = pathext.and_then(OsStr::to_str).unwrap_or(".EXE");
         names.extend(
@@ -194,16 +195,89 @@ fn find_program(name: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<Pat
                 .map(|e| OsString::from(format!("{name}{e}"))),
         );
     }
+    names.push(OsString::from(name));
     std::env::split_paths(path)
         .filter(|dir| dir.is_absolute())
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
         .find(|file| is_program(file))
 }
 
+/// What a batch file's `cmd` cuts an argument at, or reads as its own syntax.
+const CMD_SYNTAX: [char; 9] = ['\n', '\r', '"', '%', '&', '|', '<', '>', '^'];
+
+/// What Windows starts for the `name` found as `file`. A batch file runs under `cmd`, which does
+/// not pass every argument on as written. npm installs `claude` as one, beside the package's own
+/// program, so that program is started instead. Any other batch file is refused such an argument.
+fn windows_start(name: &str, file: PathBuf, args: &[String]) -> Result<PathBuf, PtyError> {
+    let is = |ext: &str| {
+        file.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    };
+    if !is("cmd") && !is("bat") {
+        return Ok(file);
+    }
+    if is("cmd") && name.eq_ignore_ascii_case("claude") {
+        let package = Path::new("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        let mut program = file.clone();
+        program.pop();
+        program.extend(package.components());
+        if is_program(&program) {
+            return Ok(program);
+        }
+    }
+    if args.iter().any(|arg| arg.contains(CMD_SYNTAX)) {
+        return Err(PtyError::Spawn(format!(
+            "`{}` is a batch file: Windows would cut or run parts of the text this terminal \
+             passes to it, so it was not started. Install the program's native build (for claude, \
+             the native installer), then restart the editor.",
+            file.display()
+        )));
+    }
+    Ok(file)
+}
+
+/// What a claude session puts in the environment of what it starts, to tie it to itself: a socket
+/// and a token among them. They go because the terminal is the user's own session, not a part of
+/// the one the editor was started from. A fixed list, so that the user's claude settings
+/// (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_*`), keys and proxy stay.
+const CLAUDE_SESSION: [&str; 12] = [
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+];
+
+/// A command for `program` holding the editor's own environment, less the claude session the editor
+/// may itself have been started from. On Windows the builder would read the variables from the
+/// registry, dropping what the editor was started with.
+fn editor_command(program: &str) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(program);
+    if cfg!(windows) {
+        cmd.env_clear();
+        for (key, value) in std::env::vars_os() {
+            cmd.env(key, value);
+        }
+    }
+    if cmd.get_env("CLAUDECODE").is_some() {
+        for name in CLAUDE_SESSION {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
+}
+
 /// Keep the folder a child starts in from choosing what runs: `cmd`'s program becomes an absolute
 /// file found in `PATH`, and the child (with whatever it starts in turn) gets no relative `PATH`
 /// entry and, on Windows, no current-folder lookup.
-fn pin_program(cmd: &mut CommandBuilder, name: &str) -> Result<(), PtyError> {
+fn pin_program(cmd: &mut CommandBuilder, name: &str, args: &[String]) -> Result<(), PtyError> {
     let path = cmd.get_env("PATH").unwrap_or_default().to_os_string();
     let file = find_program(name, &path, cmd.get_env("PATHEXT")).ok_or_else(|| {
         PtyError::Spawn(format!(
@@ -211,6 +285,11 @@ fn pin_program(cmd: &mut CommandBuilder, name: &str) -> Result<(), PtyError> {
              not searched). Install it or add its folder to PATH, then restart the editor."
         ))
     })?;
+    let file = if cfg!(windows) {
+        windows_start(name, file, args)?
+    } else {
+        file
+    };
     cmd.get_argv_mut()[0] = file.into_os_string();
 
     let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
@@ -373,8 +452,7 @@ impl<S: PtyEventSink> PtyRegistry<S> {
     }
 
     pub fn spawn(&self, opts: SpawnOpts) -> Result<(), PtyError> {
-        let cmd = CommandBuilder::new(&opts.program);
-        self.spawn_from(cmd, opts)
+        self.spawn_from(editor_command(&opts.program), opts)
     }
 
     /// [`Self::spawn`] on a builder that already names the program and holds its base environment.
@@ -396,7 +474,7 @@ impl<S: PtyEventSink> PtyRegistry<S> {
             put_first_on_path(&mut cmd, first)?;
         }
         // Before the pseudoconsole: a refusal must not leave one to close.
-        pin_program(&mut cmd, &opts.program)?;
+        pin_program(&mut cmd, &opts.program, &opts.args)?;
 
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -855,13 +933,15 @@ mod tests {
     fn cmdline_check_runs_before_anything_is_allocated() {
         let (s, _rx) = sink();
         let registry = PtyRegistry::new(s);
+        let nowhere = std::env::temp_dir().join("ludion-pty-no-such-folder");
+        let nowhere = nowhere.to_string_lossy().into_owned();
         let err = registry
             .spawn(SpawnOpts {
                 id: "too-long".to_string(),
                 program: "claude".to_string(),
                 args: vec!["x".repeat(CMDLINE_LIMIT + 1)],
                 cwd: String::new(),
-                env: EnvVars::default(),
+                env: EnvVars::Pairs(vec![("PATH".to_string(), nowhere)]),
                 path_first: None,
                 cols: 80,
                 rows: 24,
@@ -898,11 +978,34 @@ mod tests {
             program: program.to_string(),
             args,
             cwd: String::new(),
-            env: EnvVars::default(),
+            env: EnvVars::Pairs(vec![("PATH".to_string(), system_path())]),
             path_first: None,
             cols: 80,
             rows: 24,
         }
+    }
+
+    /// The folder of the system's own programs, the only one some spawns may search.
+    fn system_path() -> String {
+        if cfg!(windows) {
+            let root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+            root.join("System32").to_string_lossy().into_owned()
+        } else {
+            "/bin".to_string()
+        }
+    }
+
+    /// Wait for session `id` to end, answering ConPTY's cursor query: a short-lived child can
+    /// stall until it is answered.
+    fn run_to_the_end(reg: &PtyRegistry<TestSink>, rx: &Receiver<Ev>, id: &str) -> bool {
+        let mut answered = false;
+        wait_for(rx, Duration::from_secs(20), |e| {
+            if matches!(e, Ev::Output(_)) && !answered {
+                answered = reg.write(id, "\x1b[1;1R").is_ok();
+            }
+            matches!(e, Ev::Exit(_))
+        })
+        .is_some()
     }
 
     /// Block until an event satisfying `pred` arrives (returning it), or time out.
@@ -1043,6 +1146,8 @@ mod tests {
         bin: PathBuf,
         /// The spawn's `path_first`.
         first: Option<String>,
+        /// Variables of the spawn beside `PATH` and the home.
+        extra: Vec<(String, String)>,
     }
 
     impl Lookup {
@@ -1059,6 +1164,7 @@ mod tests {
                 project,
                 bin,
                 first: None,
+                extra: Vec::new(),
             }
         }
 
@@ -1072,31 +1178,42 @@ mod tests {
                 program: program.to_string(),
                 args: args.iter().map(|a| a.to_string()).collect(),
                 cwd: self.project.to_string_lossy().into_owned(),
-                env: EnvVars::Pairs(vec![
-                    ("PATH".to_string(), path.to_string_lossy().into_owned()),
-                    ("HOME".to_string(), home.clone()),
-                    ("USERPROFILE".to_string(), home),
-                ]),
+                env: EnvVars::Pairs(
+                    [
+                        ("PATH".to_string(), path.to_string_lossy().into_owned()),
+                        ("HOME".to_string(), home.clone()),
+                        ("USERPROFILE".to_string(), home),
+                    ]
+                    .into_iter()
+                    .chain(self.extra.clone())
+                    .collect(),
+                ),
                 path_first: self.first.clone(),
                 cols: 80,
                 rows: 24,
             };
+            // Nothing but a scratch program, or the system's shell, may be what this starts.
+            let first = self.first.iter().map(PathBuf::from);
+            let searched = std::env::join_paths(first.chain(std::env::split_paths(path))).unwrap();
+            let pathext = std::env::var_os("PATHEXT");
+            if let Some(file) = find_program(program, &searched, pathext.as_deref()) {
+                assert!(
+                    file.starts_with(&self.base) || file.starts_with(system_path()),
+                    "`{program}` resolves outside the scratch: {}",
+                    file.display()
+                );
+            }
             // Some shells that run tests already set this; the editor's environment does not.
-            let mut base = CommandBuilder::new(program);
+            let mut base = editor_command(program);
             base.env_remove("NoDefaultCurrentDirectoryInExePath");
             {
                 let _fork = crate::children::tests::forking();
                 reg.spawn_from(base, opts)?;
             }
-            let mut answered = false;
-            let exit = wait_for(&rx, Duration::from_secs(20), |e| {
-                if matches!(e, Ev::Output(_)) && !answered {
-                    // ConPTY's cursor query; a short-lived child can stall until it is answered.
-                    answered = reg.write("lookup", "\x1b[1;1R").is_ok();
-                }
-                matches!(e, Ev::Exit(_))
-            });
-            assert!(exit.is_some(), "`{program}` did not exit");
+            assert!(
+                run_to_the_end(&reg, &rx, "lookup"),
+                "`{program}` did not exit"
+            );
             Ok(())
         }
     }
@@ -1159,7 +1276,7 @@ mod tests {
             plant(&dir, planted);
             plant(&t.bin, installed);
             // Read by a planted or installed `.exe`; a script ignores them.
-            let marker = ["/d", "/c", "echo ran>ran.txt"];
+            let marker = ["/d", "/c", "copy nul ran.txt"];
             let mut args: Vec<&str> = Vec::new();
             let program = if through_cmd {
                 args.extend(["/d", "/c", stem]);
@@ -1263,6 +1380,247 @@ mod tests {
         let err = t.run("claude", &[], &path).unwrap_err().to_string();
         assert!(err.contains("`claude` was not found in PATH"), "{err}");
         assert!(!t.project.join("ran.txt").exists());
+    }
+
+    /// The arguments that make a copy of this test binary run [`probe_child`]; what follows them
+    /// is left to it.
+    const PROBE: [&str; 4] = ["--exact", "pty::tests::probe_child", "--nocapture", "--"];
+
+    /// A terminal's program for the tests: writes what it was started with to the file that
+    /// `LUDION_PTY_PROBE` names.
+    #[test]
+    fn probe_child() {
+        let Some(out) = std::env::var_os("LUDION_PTY_PROBE") else {
+            return;
+        };
+        let args: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
+        let var = |name| std::env::var(name).unwrap_or_default();
+        let seen = serde_json::json!({
+            "args": args,
+            "PATH": var("PATH"),
+            "mark": var("LUDION_PTY_MARK"),
+            "claude": std::env::vars()
+                .filter(|(name, _)| {
+                    SESSION.contains(&name.as_str()) || KEPT.contains(&name.as_str())
+                })
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        });
+        std::fs::write(out, seen.to_string()).unwrap();
+    }
+
+    /// Copy this test binary to `file`.
+    fn probe_at(file: &Path) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), file).unwrap();
+    }
+
+    fn seen(dir: &Path) -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.join("seen.json")).expect("the program ran");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// `claude` as npm installs it in `bin`: a shell script, the batch file Windows runs, and,
+    /// with `exe`, the package's program. The batch file leaves `ran.txt` when it runs.
+    #[cfg(windows)]
+    fn npm_claude(t: &mut Lookup, exe: bool) {
+        std::fs::write(t.bin.join("claude"), "#!/bin/sh\nexit 1\n").unwrap();
+        plant(&t.bin, "claude.cmd");
+        if exe {
+            probe_at(
+                &t.bin
+                    .join("node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+            );
+        }
+        t.extra = vec![("LUDION_PTY_PROBE".to_string(), "seen.json".to_string())];
+    }
+
+    /// Arguments of the kinds `cmd` cuts or reads as its own syntax.
+    #[cfg(windows)]
+    const HOSTILE_TO_CMD: [&str; 7] = [
+        "--append-system-prompt",
+        "one\r\ntwo\nthree \"four\" & five",
+        "--mcp-config",
+        r#"{"mcpServers":{"a":{"command":"b c"}}}"#,
+        "--settings",
+        "100% %PATH% | < > ^ !",
+        "--last",
+    ];
+
+    #[cfg(windows)]
+    #[test]
+    fn an_npm_claude_receives_every_argument_unchanged() {
+        let mut t = Lookup::new("npm");
+        npm_claude(&mut t, true);
+        let path = paths(&t)[0].1.clone();
+        let args: Vec<&str> = PROBE.into_iter().chain(HOSTILE_TO_CMD).collect();
+        t.run("claude", &args, &path).unwrap();
+        assert_eq!(seen(&t.project)["args"], serde_json::json!(HOSTILE_TO_CMD));
+        assert!(!t.bin.join("ran.txt").exists(), "the batch file ran");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_npm_claude_without_its_program_is_refused_those_arguments() {
+        let mut t = Lookup::new("npm-bare");
+        npm_claude(&mut t, false);
+        let path = paths(&t)[0].1.clone();
+        let err = t.run("claude", &HOSTILE_TO_CMD, &path).unwrap_err();
+        let err = err.to_string();
+        assert!(
+            err.contains("claude.cmd") || err.contains("claude.CMD"),
+            "{err}"
+        );
+        assert!(err.contains("native installer"), "{err}");
+        assert!(!t.bin.join("ran.txt").exists(), "the batch file ran");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_is_refused_each_character_cmd_would_act_on() {
+        for file in ["tool.cmd", "tool.bat"] {
+            let t = Lookup::new(&format!("batch-{file}"));
+            plant(&t.bin, file);
+            let path = paths(&t)[0].1.clone();
+            for bad in ['\n', '\r', '"', '%', '&', '|', '<', '>', '^'] {
+                let arg = format!("a{bad}b");
+                let err = t.run("tool", &["fine", &arg], &path);
+                assert!(err.is_err(), "{file} took {bad:?}");
+                assert!(!t.bin.join("ran.txt").exists(), "{file} ran with {bad:?}");
+            }
+            t.run("tool", &["two words", "--flag=1"], &path).unwrap();
+            assert!(t.bin.join("ran.txt").exists(), "{file} did not run");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_extension_is_tried_before_the_bare_name_in_each_folder() {
+        let t = Lookup::new("order");
+        let (a, b) = (t.base.join("a"), t.base.join("b"));
+        for dir in [&a, &b] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(a.join("tool"), "").unwrap();
+        std::fs::write(b.join("tool.cmd"), "").unwrap();
+        let path = std::env::join_paths([&a, &b]).unwrap();
+        let find = || find_program("tool", &path, Some(OsStr::new(".EXE;.cmd"))).unwrap();
+        assert_eq!(find(), a.join("tool"), "the folders keep their order");
+        std::fs::write(a.join("tool.cmd"), "").unwrap();
+        assert_eq!(find(), a.join("tool.cmd"));
+    }
+
+    /// What a claude session puts in the environment of what it starts, `CLAUDECODE` first.
+    const SESSION: [&str; 12] = [
+        "CLAUDECODE",
+        "CLAUDE_PID",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_CHILD_NOTES_DIR",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+    ];
+
+    /// The user's own settings among what a claude user sets: these stay.
+    const KEPT: [&str; 3] = ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "HTTPS_PROXY"];
+
+    /// What a terminal's program sees when the editor was started with a marker, a `PATH` holding
+    /// that program, a user's claude setting and the variables of a claude session, `CLAUDECODE`
+    /// among them only when `in_claude`. Every value of the session is a stand-in.
+    fn seen_from_an_editor(t: &Lookup, in_claude: bool) -> (serde_json::Value, OsString) {
+        let probe = format!("ludion-env-probe{}", std::env::consts::EXE_SUFFIX);
+        probe_at(&t.bin.join(probe));
+        let path = std::env::join_paths([t.bin.clone(), PathBuf::from(system_path())]).unwrap();
+        let home = t.base.join("home");
+        let mut editor =
+            crate::children::tests::child_of("pty::tests::editor_child", "LUDION_PTY_EDITOR");
+        editor
+            .env("PATH", &path)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LUDION_PTY_PROJECT", &t.project)
+            .env("LUDION_PTY_PROBE", "seen.json")
+            .env("LUDION_PTY_MARK", "set for the editor");
+        for name in KEPT.into_iter().chain(SESSION) {
+            editor.env(name, "stand-in");
+        }
+        if !in_claude {
+            editor.env_remove("CLAUDECODE");
+        }
+        let out = crate::children::HostChildren::default()
+            .run(editor, Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(
+            out.code,
+            Some(0),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (seen(&t.project), path)
+    }
+
+    /// The terminal's program is found through, and sees, the `PATH` and the variables of the
+    /// editor's own process.
+    #[test]
+    fn a_terminal_gets_the_environment_the_editor_was_started_with() {
+        let t = Lookup::new("env");
+        let (seen, path) = seen_from_an_editor(&t, false);
+        assert_eq!(seen["mark"], "set for the editor");
+        assert_eq!(seen["PATH"], path.to_str().unwrap());
+        // Outside a claude session these are the user's own.
+        assert_eq!(seen["claude"]["CLAUDE_CODE_SESSION_ID"], "stand-in");
+    }
+
+    /// An editor started from a claude session does not pass that session on to its terminal; the
+    /// user's claude settings stay.
+    #[test]
+    fn a_terminal_takes_over_no_outer_claude_session() {
+        let t = Lookup::new("session");
+        let (seen, _) = seen_from_an_editor(&t, true);
+        assert_eq!(
+            seen["claude"],
+            serde_json::json!({
+                "ANTHROPIC_API_KEY": "stand-in",
+                "CLAUDE_CONFIG_DIR": "stand-in",
+                "HTTPS_PROXY": "stand-in",
+            })
+        );
+    }
+
+    /// The editor of [`a_terminal_gets_the_environment_the_editor_was_started_with`].
+    #[test]
+    fn editor_child() {
+        let Some(project) = std::env::var_os("LUDION_PTY_PROJECT") else {
+            return;
+        };
+        if std::env::var_os("LUDION_PTY_EDITOR").is_none() {
+            return;
+        }
+        let path = std::env::var_os("PATH").unwrap();
+        let pathext = std::env::var_os("PATHEXT");
+        if let Some(file) = find_program("ludion-env-probe", &path, pathext.as_deref()) {
+            let scratch = Path::new(&project).parent().unwrap();
+            assert!(file.starts_with(scratch), "{}", file.display());
+        }
+        let (s, rx) = sink();
+        let reg = PtyRegistry::new(s);
+        let opts = SpawnOpts {
+            id: "env".to_string(),
+            program: "ludion-env-probe".to_string(),
+            args: PROBE.iter().map(|a| a.to_string()).collect(),
+            cwd: project.to_string_lossy().into_owned(),
+            env: EnvVars::default(),
+            path_first: None,
+            cols: 80,
+            rows: 24,
+        };
+        spawn_guarded(&reg, opts).unwrap();
+        assert!(run_to_the_end(&reg, &rx, "env"), "the program did not exit");
     }
 
     const TEST_MANIFEST: &str = "name = \"t\"\ndefault_scene = \"scenes/main.yaml\"\n";

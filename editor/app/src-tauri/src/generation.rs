@@ -244,8 +244,16 @@ fn stop_note(verb: &str, building: bool, output: &RunOutput, deadline: Duration)
     }
 }
 
+/// How long each of the two programs of a [`run_gen`] may run.
+#[derive(Clone, Copy)]
+struct Limits {
+    build: Duration,
+    verb: Duration,
+}
+
 /// Build `ludion` with `build`, then run the command `verb` makes of it, both under `ticket`. The
-/// result is the last program that ran, its stderr under the build's, a stop note at the end.
+/// result is the last program that ran, its stderr under the build's, a stop note at the end. A
+/// build that did not end by itself starts no verb.
 fn run_gen(
     children: &HostChildren,
     tickets: &GenTickets,
@@ -253,7 +261,7 @@ fn run_gen(
     name: &str,
     build: Command,
     verb: impl FnOnce(&Path) -> Command,
-    deadline: Duration,
+    limits: Limits,
 ) -> Result<RunOutput, String> {
     if let Some(ticket) = ticket {
         tickets.begin(ticket);
@@ -268,7 +276,7 @@ fn run_gen(
         |what: &str, e: std::io::Error| format!("could not run `ludion gen {name}`: {what}: {e}.");
 
     let mut built = children
-        .run_with(build, BUILD_ALLOWANCE, started)
+        .run_with(build, limits.build, started)
         .map_err(|e| {
             could_not(
                 "`cargo build` did not start; check that cargo is on PATH",
@@ -287,18 +295,18 @@ fn run_gen(
                 built.code = None;
             }
             built.stdout.clear();
-            if let Some(note) = stop_note(name, true, &built, BUILD_ALLOWANCE) {
+            if let Some(note) = stop_note(name, true, &built, limits.build) {
                 built.stderr.extend_from_slice(note.as_bytes());
             }
             return Ok(built);
         }
     };
     let mut output = children
-        .run_with(command, deadline, started)
+        .run_with(command, limits.verb, started)
         .map_err(|e| could_not("the built `ludion` did not start", e))?;
     let mut stderr = built.stderr;
     stderr.append(&mut output.stderr);
-    if let Some(note) = stop_note(name, false, &output, deadline) {
+    if let Some(note) = stop_note(name, false, &output, limits.verb) {
         stderr.extend_from_slice(note.as_bytes());
     }
     output.stderr = stderr;
@@ -337,7 +345,10 @@ pub fn gen_invoke(
         &verb,
         build_command(&state.repo_root, "ludion-cli", "ludion"),
         |program| verb_command(program, project, &argv),
-        gen_deadline(&argv),
+        Limits {
+            build: BUILD_ALLOWANCE,
+            verb: gen_deadline(&argv),
+        },
     )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(GenResult {
@@ -604,7 +615,7 @@ mod tests {
             "status",
             t.build(),
             |program| verb_command(program, &t.project, &argv),
-            Duration::from_secs(60),
+            MINUTE,
         )
         .unwrap();
         for name in ["rustc-wrapper", "runner"] {
@@ -646,7 +657,7 @@ mod tests {
                 verb.env("LUDION_CHILDREN_MARKER", &marker);
                 verb
             },
-            Duration::from_secs(60),
+            MINUTE,
         )
         .unwrap();
         assert!(out.cancelled);
@@ -694,7 +705,7 @@ mod tests {
                     verb.env("LUDION_GEN_STARTED", &marker);
                     verb
                 },
-                Duration::from_secs(60),
+                MINUTE,
             )
         })
         .unwrap();
@@ -732,7 +743,7 @@ mod tests {
                 "run",
                 build,
                 |_| unreachable!("a stopped build has no program"),
-                Duration::from_secs(60),
+                MINUTE,
             )
         })
         .unwrap();
@@ -743,6 +754,58 @@ mod tests {
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "the build ran on"
+        );
+    }
+
+    /// Ample for both programs of a test's run.
+    const MINUTE: Limits = Limits {
+        build: Duration::from_secs(60),
+        verb: Duration::from_secs(60),
+    };
+
+    /// Reports the program it built, then stays running.
+    #[test]
+    fn slow_build_child() {
+        if std::env::var_os("LUDION_GEN_SLOW_BUILD").is_some() {
+            let message = serde_json::json!({
+                "reason": "compiler-artifact",
+                "target": { "kind": ["bin"] },
+                "executable": "built",
+            });
+            println!("\n{message}");
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn a_build_past_its_limit_is_stopped_and_starts_no_verb() {
+        let build = crate::children::tests::child_of(
+            "generation::tests::slow_build_child",
+            "LUDION_GEN_SLOW_BUILD",
+        );
+        let out = run_gen(
+            &HostChildren::default(),
+            &GenTickets::default(),
+            None,
+            "run",
+            build,
+            |_| unreachable!("a stopped build starts no verb"),
+            Limits {
+                build: Duration::from_secs(1),
+                ..MINUTE
+            },
+        )
+        .unwrap();
+        assert!(out.timed_out);
+        assert_eq!(out.code, None);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("stopped building `ludion` after 1 s"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("`ludion gen run` did not start"),
+            "{stderr}"
         );
     }
 
