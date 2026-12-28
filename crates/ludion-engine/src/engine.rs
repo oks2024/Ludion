@@ -8318,6 +8318,7 @@ impl Engine {
             root,
             &mut |path| base_text(false, root, path),
             &mut |path| reads.resolve(path),
+            false,
         )
         .ok()?;
         built
@@ -8340,6 +8341,7 @@ impl Engine {
             root,
             &mut |path| base_text(false, root, path),
             &mut |path| reads.resolve(path),
+            false,
         )?;
         let physics = built.scene.physics.clone();
         self.prepare_prefab_library(&built.source, physics, self.driver.frame(), reads)
@@ -8955,6 +8957,7 @@ impl Engine {
             &root,
             &mut |path| base_text(replaying, &root, path),
             &mut |path| reads.resolve(path),
+            replaying,
         )?;
         // The data-doc stores are engine configuration derived from committed content, not world
         // state, so they survive the reset. A malformed doc fails the load exactly as a bad scene
@@ -12176,6 +12179,7 @@ pub(crate) fn instantiate_named_world(
     project_root: &Path,
     base: &mut dyn FnMut(&str) -> Result<String, String>,
     resolve: &mut dyn FnMut(&str) -> Result<String, Diagnostic>,
+    replaying: bool,
 ) -> Result<Instantiated, Vec<Diagnostic>> {
     let checked = ludion_scene::check(document, registry)?;
     let based = crate::scene_check::flatten_scene_with(registry, &checked, key, base)?;
@@ -12187,6 +12191,13 @@ pub(crate) fn instantiate_named_world(
                 .map(|d| based.locate(d))
                 .collect::<Vec<_>>()
         })?;
+    // A recording holds the scene it ran, wide entries and all.
+    if !replaying {
+        let wide = crate::scene_check::scene_placement_faults(&expanded);
+        if !wide.is_empty() {
+            return Err(wide.into_iter().map(|d| based.locate(d)).collect());
+        }
+    }
     let unreadable = crate::mesh_check::missing_collider_meshes(project_root, &expanded.scene);
     if !unreadable.is_empty() {
         return Err(unreadable

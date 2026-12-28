@@ -2170,6 +2170,78 @@ pub fn scene_audio_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagno
     diagnostics
 }
 
+/// `L1014` for each `prefab:` entry, nested ones included, whose own `transform` holds a number
+/// outside the `f32` range. A load refuses these; the diagnostics point into the expanded document,
+/// so map each through [`BasedScene::locate`] alone.
+///
+/// # Example
+/// ```
+/// let registry = ludion_engine::builtin_registry();
+/// let source = "format: 1\nentities:\n  - name: far\n    prefab: p.prefab.yaml\n    transform:\n      translation:\n        - 1.0e39\n        - 0.0\n        - 0.0\n";
+/// let scene = ludion_scene::check(source, &registry).unwrap();
+/// let expanded = ludion_scene::expand(&scene, &registry, &mut |_| {
+///     Ok("format: 1\nkind: prefab\nentities:\n  - name: post\n    components: {}\n".to_string())
+/// })
+/// .unwrap();
+/// let faults = ludion_engine::scene_placement_faults(&expanded);
+/// assert_eq!(faults[0].path.as_deref(), Some("/entities/0/transform/translation"));
+/// ```
+pub fn scene_placement_faults(expanded: &ExpandedScene) -> Vec<Diagnostic> {
+    const HELP: &str = "use a number that fits in an f32 (±3.4e38)";
+    let mut faults = Vec::new();
+    for instance in &expanded.instances {
+        let trs = &instance.placement;
+        let field = [
+            ("translation", &trs.translation[..]),
+            ("rotation", &trs.rotation[..]),
+            ("scale", &trs.scale[..]),
+        ]
+        .into_iter()
+        .find(|(_, value)| !value.iter().all(|v| v.is_finite()));
+        let Some((field, _)) = field else {
+            continue;
+        };
+        let wide = format!(
+            "instance `{}`: its own `{field}` is outside the f32 range (±3.4e38)",
+            instance.name
+        );
+        if instance.depth == 0 {
+            faults.push(
+                Diagnostic::new(code::SCENE_COMPONENT_MISMATCH, wide)
+                    .with_path(format!("/entities/{}/transform/{field}", instance.entry))
+                    .with_help(HELP),
+            );
+            continue;
+        }
+        // The entry is written in a prefab: name that file, and point at the scene's own entry.
+        let holds = |depth: usize| {
+            expanded.instances.iter().find(|other| {
+                other.depth == depth
+                    && other.parts.start <= instance.parts.start
+                    && instance.parts.end <= other.parts.end
+            })
+        };
+        let (Some(holder), Some(top)) = (holds(instance.depth - 1), holds(0)) else {
+            continue;
+        };
+        let mut fault = Diagnostic::new(
+            code::SCENE_COMPONENT_MISMATCH,
+            format!("in `{}`: {wide}", holder.source),
+        )
+        .with_path(format!("/entities/{}/prefab", top.entry))
+        .with_help(HELP);
+        fault.related.push(
+            Diagnostic::new(
+                code::SCENE_COMPONENT_MISMATCH,
+                format!("expanded from instance `{}`", top.name),
+            )
+            .with_path(format!("/entities/{}", top.entry)),
+        );
+        faults.push(fault);
+    }
+    faults
+}
+
 /// Every engine pass over an expanded scene, in one list: atlas, font, collider layer, parented
 /// body, physics, physics scale, preload, skin bone, mesh asset, audio and reflection probe diagnostics, errors and warnings together
 /// (`severity` tells them apart). `ludion check-scene`, a game's `--check-scene` and `scene.check` all run exactly

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
+use ludion_core::math::{Trs, quat_to_euler_xyz_degrees};
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{Phase, Registry, World, is_presentation};
 use ludion_scene::{
@@ -24,9 +25,11 @@ use ludion_scene::{
 
 pub use ludion_components::prefab::PrefabInstance;
 
+use serde::Deserialize;
+
 use crate::components::Transform;
 use crate::hierarchy::level_trs;
-use crate::instantiate::EngineHooks;
+use crate::instantiate::{EngineHooks, placed, unstorable_field};
 use crate::scene_check::{
     prefab_singleton_diagnostics, scene_atlas_diagnostics, scene_hierarchy_body_diagnostics,
     scene_layer_diagnostics, scene_motor_diagnostics, scene_motor_lean_diagnostics,
@@ -865,6 +868,177 @@ pub fn prepare_prefab(world: &mut World, path: &str) -> Result<(), Vec<Diagnosti
     library_ready(world, path).map(drop)
 }
 
+/// Whether `world` is replaying a recording: what the recording applied still applies.
+pub(crate) fn replaying(world: &World) -> bool {
+    world
+        .resource::<PrefabLibrary>()
+        .is_some_and(|library| library.source.is_some())
+}
+
+/// `L1014` when the instantiate would bake a number outside `f32` onto a root. Asked before it, as
+/// a spawn taken back has already moved the entity allocator.
+fn refuse_unholdable(
+    expanded: &ExpandedScene,
+    registry: &Registry,
+    placement: Option<&Transform>,
+    key: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    let group = placement
+        .map(level_trs)
+        .filter(|placement| *placement != Trs::IDENTITY);
+    if expanded.instances.is_empty() && group.is_none() {
+        return Ok(());
+    }
+    // The bakes in `instantiate_expanded`'s order: each instance's roots, then the group's.
+    let mut poses: BTreeMap<usize, Transform> = BTreeMap::new();
+    // Per part, the bake at which its pose first stopped being storable.
+    let mut broke: BTreeMap<usize, Broke> = BTreeMap::new();
+    let mut bake = |position: usize, placement: &Trs, instance: Option<usize>| {
+        if *placement == Trs::IDENTITY {
+            return;
+        }
+        let local = poses.get(&position).copied().unwrap_or_else(|| {
+            expanded.scene.entities[position]
+                .components
+                .iter()
+                .find(|(name, _)| name == "Transform")
+                // A value that does not deserialize is the instantiate's error to report.
+                .and_then(|(_, value)| Transform::deserialize(value).ok())
+                .unwrap_or_default()
+        });
+        let baked = placed(&local, placement);
+        if let Some(field) = unstorable_field(&baked) {
+            broke.entry(position).or_insert(Broke {
+                field,
+                instance,
+                before: local,
+            });
+        }
+        poses.insert(position, baked);
+    };
+    for (index, instance) in expanded.instances.iter().enumerate() {
+        for position in expanded.roots(instance, registry) {
+            bake(position, &instance.placement, Some(index));
+        }
+    }
+    if let Some(placement) = &group {
+        for position in expanded.group_roots(registry) {
+            bake(position, placement, None);
+        }
+    }
+    let wide = poses
+        .iter()
+        .find(|(_, pose)| unstorable_field(pose).is_some());
+    let Some((&position, _)) = wide else {
+        return Ok(());
+    };
+    let part = expanded.scene.entities[position]
+        .name
+        .clone()
+        .unwrap_or_else(|| position.to_string());
+    // A final pose is unstorable only after a bake that made it so.
+    let broke = &broke[&position];
+    let diagnostic = match broke.instance {
+        Some(index) => {
+            let instance = &expanded.instances[index];
+            let by = Transform {
+                translation: instance.placement.translation,
+                rotation: quat_to_euler_xyz_degrees(instance.placement.rotation),
+                scale: instance.placement.scale,
+            };
+            unholdable(key, &part, broke, &by, Some(&instance.name))
+        }
+        None => unholdable(
+            key,
+            &part,
+            broke,
+            placement.expect("a group bake has a placement"),
+            None,
+        ),
+    };
+    Err(vec![diagnostic])
+}
+
+/// Where a part's pose first stopped being storable.
+struct Broke {
+    field: &'static str,
+    /// The instance whose placement did it, `None` for the group's.
+    instance: Option<usize>,
+    /// The part's pose just before.
+    before: Transform,
+}
+
+/// The refusal of a part that `by`, the placement of the entry `entry` or else the spawn's own,
+/// cannot place: which of the two holds the number that does it.
+fn unholdable(
+    key: &str,
+    part: &str,
+    broke: &Broke,
+    by: &Transform,
+    entry: Option<&str>,
+) -> Diagnostic {
+    let of = |pose: &Transform, field: &str| match field {
+        "translation" => pose.translation,
+        "rotation" => pose.rotation,
+        _ => pose.scale,
+    };
+    let field = broke.field;
+    let (noun, who) = match entry {
+        None => ("placement", "placement".to_owned()),
+        Some(name) => ("entry", format!("entry `{name}`")),
+    };
+    let (message, help) = if let Some(own) = unstorable_field(by) {
+        let said = match entry {
+            None => format!("the placement's own `{own}`"),
+            Some(name) => format!("the `{own}` of its entry `{name}`"),
+        };
+        (
+            format!(
+                "prefab `{key}`: {said} is not a finite f32: {:?}",
+                of(by, own)
+            ),
+            format!("give the {noun} finite numbers; nothing was spawned"),
+        )
+    } else if let Some(own) = unstorable_field(&broke.before) {
+        (
+            format!(
+                "prefab `{key}`: part `{part}` has a `{own}` that is not a finite f32: {:?}",
+                of(&broke.before, own)
+            ),
+            format!("give the part's `{own}` finite numbers in the prefab; nothing was spawned"),
+        )
+    } else {
+        let (given, held) = (of(by, field), of(&broke.before, field));
+        let sources = match field {
+            "translation" => {
+                let scale = if by.scale == [1.0; 3] {
+                    String::new()
+                } else {
+                    format!(" and `scale` {:?}", by.scale)
+                };
+                format!(
+                    "from the {who}'s `translation` {given:?}{scale} and the part's \
+                     `translation` {held:?}"
+                )
+            }
+            "rotation" => {
+                format!("{who} `rotation` {given:?} and the part's {held:?}, in degrees")
+            }
+            _ => format!("{who} `scale` {given:?} times the part's {held:?}"),
+        };
+        (
+            format!(
+                "prefab `{key}`: part `{part}` would get a `{field}` outside the f32 range \
+                 (±3.4e38): {sources}"
+            ),
+            format!(
+                "use a smaller {noun} or a smaller `{field}` in the prefab; nothing was spawned"
+            ),
+        )
+    };
+    Diagnostic::new(code::SCENE_COMPONENT_MISMATCH, message).with_help(help)
+}
+
 /// Instantiates `expanded` (the flattened prefab `key`) into `world`, then prunes dead instance
 /// records and binds and places the new instance — the tail [`spawn_prefab`] and
 /// `switch_skin_to_ragdoll` share. Bone poses are the caller's to apply.
@@ -887,6 +1061,9 @@ pub(crate) fn spawn_expanded(
             .with_help("spawn prefabs from a system of an engine-built game"),
         ]);
     };
+    if !replaying(world) {
+        refuse_unholdable(expanded, &registry, placement.as_ref(), key)?;
+    }
     let ids = ludion_scene::instantiate_expanded(
         world,
         expanded,

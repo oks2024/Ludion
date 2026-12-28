@@ -499,8 +499,9 @@ pub use scene_check::{
     scene_ground_marker_clip_diagnostics, scene_hierarchy_body_diagnostics,
     scene_layer_diagnostics, scene_light_exposure_diagnostics, scene_local_light_diagnostics,
     scene_motor_diagnostics, scene_motor_lean_diagnostics, scene_physics_diagnostics,
-    scene_prefab_clip_diagnostics, scene_sensor_diagnostics, scene_sun_diagnostics,
-    scene_surface_diagnostics, scene_terrain_diagnostics, scene_thrust_motor_diagnostics,
+    scene_placement_faults, scene_prefab_clip_diagnostics, scene_sensor_diagnostics,
+    scene_sun_diagnostics, scene_surface_diagnostics, scene_terrain_diagnostics,
+    scene_thrust_motor_diagnostics,
 };
 pub use scene_cover::scene_cover_config;
 pub use scene_nav::scene_nav_config;

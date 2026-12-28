@@ -1461,6 +1461,11 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
         document,
         engine.registry(),
     )));
+    found.extend(
+        ludion_engine::scene_placement_faults(&expanded)
+            .into_iter()
+            .map(|d| based.locate(d)),
+    );
     if let Some(exit) = fail_on_errors(scene, &found) {
         return exit;
     }

@@ -553,6 +553,7 @@ fn rebuild(
         &root,
         &mut |path| crate::engine::base_text(replaying, &root, path),
         &mut |path| reads.resolve(path),
+        replaying,
     )
     .map_err(&unresolved)?;
 

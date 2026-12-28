@@ -361,3 +361,113 @@ fn an_override_adding_a_singleton_is_l1229() {
     let errors = ludion_engine::expand_scene(&root, &registry, &scene).unwrap_err();
     assert_eq!(l1229_entries(&errors), ["/entities/0"]);
 }
+
+/// Loads `scene` over `files`; a load that is accepted leaves a world that snapshots and saves.
+fn assert_refused_or_savable(tag: &str, files: &[(&str, &str)], scene: &str) {
+    let dir = ludion_testkit::ScratchDir::new(&format!("prefab-scene-{tag}"));
+    for (rel, text) in files {
+        std::fs::write(dir.join(rel), text).unwrap();
+    }
+    let mut engine = ludion_engine::Engine::with_project_root(&*dir);
+    if engine.load_inline_scene(scene).is_err() {
+        return;
+    }
+    let mut failures = Vec::new();
+    if let Err(d) = engine.execute(ludion_protocol::Command::EngineSnapshot) {
+        failures.push(format!("snapshot {}: {}", d.code, d.message));
+    }
+    match engine.scene_text() {
+        Err(d) => failures.push(format!("save {}: {}", d.code, d.message)),
+        Ok(text) if text.contains("null") => failures.push(format!("the save holds null:\n{text}")),
+        Ok(_) => {}
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+const POINT: &str = "format: 1\nkind: prefab\nname: point\nentities:\n  - name: base\n    components:\n      Transform: {}\n";
+const TOO_WIDE: &str =
+    "    transform:\n      translation:\n        - 1.0e39\n        - 0.0\n        - 0.0\n";
+
+#[test]
+fn a_prefab_entry_placed_beyond_f32_is_refused_or_savable() {
+    let scene =
+        format!("format: 1\nentities:\n  - name: one\n    prefab: point.prefab.yaml\n{TOO_WIDE}");
+    assert_refused_or_savable("wide-entry", &[("point.prefab.yaml", POINT)], &scene);
+}
+
+#[test]
+fn a_nested_prefab_entry_placed_beyond_f32_is_refused_or_savable() {
+    let outer = format!(
+        "format: 1\nkind: prefab\nname: outer\nentities:\n  - name: base\n    components:\n      Transform: {{}}\n  - name: inner\n    prefab: point.prefab.yaml\n{TOO_WIDE}"
+    );
+    assert_refused_or_savable(
+        "wide-nested",
+        &[("point.prefab.yaml", POINT), ("outer.prefab.yaml", &outer)],
+        "format: 1\nentities:\n  - name: one\n    prefab: outer.prefab.yaml\n",
+    );
+}
+
+#[test]
+fn a_wide_entry_is_refused_by_the_load_and_the_check_alike() {
+    let outer = format!(
+        "format: 1\nkind: prefab\nname: outer\nentities:\n  - name: base\n    components:\n      Transform: {{}}\n  - name: inner\n    prefab: point.prefab.yaml\n{TOO_WIDE}"
+    );
+    let plain =
+        format!("format: 1\nentities:\n  - name: one\n    prefab: point.prefab.yaml\n{TOO_WIDE}");
+    let nested = "format: 1\nentities:\n  - name: one\n    prefab: outer.prefab.yaml\n";
+    let dir = ludion_testkit::ScratchDir::new("prefab-scene-wide-words");
+    for (file, text) in [
+        ("point.prefab.yaml", POINT),
+        ("outer.prefab.yaml", &outer),
+        ("plain.yaml", &plain),
+        ("nested.yaml", nested),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut engine = Engine::with_project_root(&*dir);
+    for (file, scene, path, said) in [
+        (
+            "plain.yaml",
+            plain.as_str(),
+            "/entities/0/transform/translation",
+            "instance `one`",
+        ),
+        (
+            "nested.yaml",
+            nested,
+            "/entities/0/prefab",
+            "in `outer.prefab.yaml`: instance `inner`",
+        ),
+    ] {
+        let load = engine.load_inline_scene(scene).unwrap_err();
+        let check = Command::SceneCheck(SceneCheckParams { path: file.into() });
+        let ResponseBody::SceneChecked { valid, diagnostics } = engine.execute(check).unwrap().body
+        else {
+            panic!("expected SceneChecked");
+        };
+        assert!(!valid);
+        for found in [&load[0], &diagnostics[0]] {
+            assert_eq!(found.code.as_str(), "L1014", "{found:?}");
+            assert_eq!(found.path.as_deref(), Some(path));
+            assert!(found.message.contains(said), "{}", found.message);
+        }
+    }
+}
+
+#[test]
+fn a_wide_but_storable_entry_and_an_overflow_by_composition_still_load() {
+    let big = "format: 1\nkind: prefab\nname: big\nentities:\n  - name: base\n    components:\n      Transform:\n        scale:\n          - 4.0\n          - 4.0\n          - 4.0\n";
+    let entry = |prefab: &str, field: &str| {
+        format!(
+            "format: 1\nentities:\n  - name: one\n    prefab: {prefab}.prefab.yaml\n    transform:\n      {field}:\n        - 3.0e38\n        - 3.0e38\n        - 3.0e38\n"
+        )
+    };
+    let dir = ludion_testkit::ScratchDir::new("prefab-scene-wide-kept");
+    std::fs::write(dir.join("point.prefab.yaml"), POINT).unwrap();
+    std::fs::write(dir.join("big.prefab.yaml"), big).unwrap();
+    let mut engine = Engine::with_project_root(&*dir);
+    engine
+        .load_inline_scene(&entry("point", "translation"))
+        .unwrap();
+    engine.load_inline_scene(&entry("big", "scale")).unwrap();
+}

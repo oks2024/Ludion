@@ -80,8 +80,17 @@ pub(crate) fn spawn(
     );
     // Drain on the error path too: the text was read, and the Command record follows this one.
     engine.drain_prefab_texts();
-    let entities = spawned.map_err(collapse)?;
+    let entities = spawned.map_err(|found| at_param(collapse(found), "/params/transform"))?;
     Ok(ResponseBody::PrefabSpawned { entities })
+}
+
+/// Points a pathless refusal of the placed pose at the parameter that placed it.
+fn at_param(diagnostic: Diagnostic, path: &str) -> Diagnostic {
+    if diagnostic.code == code::SCENE_COMPONENT_MISMATCH && diagnostic.path.is_none() {
+        diagnostic.with_path(path)
+    } else {
+        diagnostic
+    }
 }
 
 /// `map.spawn` — instantiate the `kind: map` file at `map` as a room, all-or-nothing, with the same
@@ -114,7 +123,7 @@ pub(crate) fn spawn_map(
     let spawned = crate::spawn_map(engine.world_mut(), &params.map, spawn);
     // Drain on the error path too: the map and kit texts were read, and the Command record follows.
     engine.drain_prefab_texts();
-    let entities = spawned.map_err(collapse)?;
+    let entities = spawned.map_err(|found| at_param(collapse(found), "/params/placement"))?;
     Ok(ResponseBody::PrefabSpawned { entities })
 }
 

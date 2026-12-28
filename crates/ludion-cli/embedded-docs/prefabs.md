@@ -91,7 +91,7 @@ Everything else is the scene's own validation — `L1014` for a bad component va
 - **`placement`** (the `Transform` argument; `transform` over the wire, translation / degrees / scale) is composed onto every **root** part — one with no in-prefab `Parent` — as `placement ∘ local`. There is no synthetic root: a prefab that wants one authors a part for it and parents the rest. `None` leaves the poses as authored.
 - **`name`** makes the parts `<name>/<part>`; `None` keeps the bare part names.
 - **The ids** come back in the prefab's part order, so `ids[i]` is part `i` and `ids[0]` is the instance's first part.
-- **All-or-nothing.** A refused prefab spawns nothing; the `Err` carries every diagnostic.
+- **All-or-nothing.** A refused prefab spawns nothing; the `Err` carries every diagnostic. A placement whose composed pose would not fit in an `f32` is such a refusal (`L1014`).
 - **Paths resolve against the document they are written in.** A prefab's asset fields, overrides and nested `prefab:` entries are relative to the prefab file, `..` allowed; an absolute, drive or scheme path is `L1311`. `prefab.create` and `prefab.apply` write prefab-relative paths (one that cannot be written relative is `L1236` / `L1237`). `spawn_prefab`'s path argument stays content-root-relative.
 - **A fault on a named part reports once per `(source, part)`**, not once per instance: spawning the same faulty prefab twenty times logs one line, naming the first instance.
 - **Read once.** The file is read and validated once per path per world, and every later spawn reuses it. Live instances never change when the file does.

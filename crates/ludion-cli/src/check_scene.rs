@@ -365,6 +365,11 @@ fn run_scene(
             .map(|d| based.locate(d)),
     );
     found.extend(located(ludion_scene::value_warnings(scene, &registry)));
+    found.extend(
+        ludion_engine::scene_placement_faults(&expanded)
+            .into_iter()
+            .map(|d| based.locate(d)),
+    );
     if let Some(exit) = fail_or_warn(&mut reporter, found) {
         return exit;
     }

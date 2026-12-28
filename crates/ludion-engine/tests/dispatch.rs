@@ -4413,6 +4413,82 @@ fn a_save_never_replaces_a_good_file_with_one_that_does_not_load() {
 
 // --- a computed number that leaves the range of a scene number -------------------------------------
 
+/// `engine` still snapshots, and its save loads.
+fn assert_snapshots_and_reloads(engine: &mut Engine, root: &std::path::Path) {
+    let snapshot = dispatch(engine, Command::EngineSnapshot);
+    let text = engine.scene_text();
+    let mut failures = Vec::new();
+    if let Err(d) = snapshot {
+        failures.push(format!("snapshot {}: {}", d.code, d.message));
+    }
+    match text {
+        Err(d) => failures.push(format!("save {}: {}", d.code, d.message)),
+        Ok(text) => {
+            if text.contains("null") {
+                failures.push(format!("the save holds null:\n{text}"));
+            }
+            if let Err(d) = Engine::with_project_root(root).load_inline_scene(&text) {
+                failures.push(format!("load {}: {}", d[0].code, d[0].message));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn a_spawn_whose_composed_scale_overflows_leaves_a_world_that_saves() {
+    let root = temp_project();
+    std::fs::write(
+        root.join("big.prefab.yaml"),
+        "format: 1\nkind: prefab\nname: big\nentities:\n  - name: base\n    components:\n      Transform:\n        scale:\n          - 4.0\n          - 4.0\n          - 4.0\n",
+    )
+    .unwrap();
+    let mut engine = Engine::with_project_root(root.path());
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    let _ = dispatch(
+        &mut engine,
+        Command::PrefabSpawn(ludion_protocol::command::PrefabSpawnParams {
+            path: "big.prefab.yaml".into(),
+            transform: Some(ludion_protocol::command::Placement {
+                translation: [0.0; 3],
+                rotation: [0.0; 3],
+                scale: [3e38; 3],
+            }),
+            name: Some("big-1".into()),
+            presentation: false,
+        }),
+    );
+    assert_snapshots_and_reloads(&mut engine, root.path());
+}
+
+#[test]
+fn a_reparent_keeping_an_unholdable_world_pose_leaves_a_world_that_saves() {
+    let root = temp_project();
+    let mut engine = Engine::with_project_root(root.path());
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    let parent = spawn_with(
+        &mut engine,
+        "parent",
+        "Transform",
+        json!({"scale": [1e-20, 1e-20, 1e-20]}),
+    );
+    let child = spawn_with(
+        &mut engine,
+        "child",
+        "Transform",
+        json!({"translation": [1e25, 0.0, 0.0]}),
+    );
+    let _ = dispatch(
+        &mut engine,
+        Command::EntityReparent(ludion_protocol::command::EntityReparentParams {
+            entity: child,
+            parent: Some(parent),
+            keep: ludion_protocol::command::ReparentKeep::World,
+        }),
+    );
+    assert_snapshots_and_reloads(&mut engine, root.path());
+}
+
 #[test]
 fn a_sight_target_without_points_is_refused_or_saves_a_scene_that_loads() {
     let boot = || {
@@ -5067,4 +5143,311 @@ fn a_refused_save_keeps_the_first_faults_own_words() {
         "{}",
         refused.message
     );
+}
+
+// --- a pose that cannot be stored is refused ------------------------------------------------------
+
+/// `one.prefab.yaml` of scale 1 and `big.prefab.yaml` of scale 4.
+fn pose_project() -> ScratchDir {
+    let root = temp_project();
+    std::fs::write(
+        root.join("off.prefab.yaml"),
+        "format: 1\nkind: prefab\nname: off\nentities:\n  - name: base\n    components:\n      Transform:\n        translation:\n          - 10.0\n          - 0.0\n          - 0.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("outer.prefab.yaml"),
+        "format: 1\nkind: prefab\nname: outer\nentities:\n  - name: inner\n    prefab: big.prefab.yaml\n    transform:\n      scale:\n        - 1e38\n        - 1e38\n        - 1e38\n",
+    )
+    .unwrap();
+    for (name, scale) in [("one", "1.0"), ("big", "4.0")] {
+        std::fs::write(
+            root.join(format!("{name}.prefab.yaml")),
+            format!(
+                "format: 1\nkind: prefab\nname: {name}\nentities:\n  - name: base\n    components:\n      Transform:\n        scale:\n          - {scale}\n          - {scale}\n          - {scale}\n"
+            ),
+        )
+        .unwrap();
+    }
+    root
+}
+
+fn over_empty(root: &std::path::Path) -> Engine {
+    let mut engine = Engine::with_project_root(root);
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    engine
+}
+
+fn spawn_scaled(path: &str, scale: f32) -> Command {
+    Command::PrefabSpawn(ludion_protocol::command::PrefabSpawnParams {
+        path: path.into(),
+        transform: Some(ludion_protocol::command::Placement {
+            translation: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: [scale; 3],
+        }),
+        name: None,
+        presentation: false,
+    })
+}
+
+#[test]
+fn a_refused_spawn_names_the_part_and_leaves_the_allocator() {
+    let root = pose_project();
+    let mut engine = over_empty(root.path());
+    let mut fresh = over_empty(root.path());
+    let hash = engine.world_hash().unwrap();
+    let refused = dispatch(&mut engine, spawn_scaled("big.prefab.yaml", 3e38)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L1014", "{refused:?}");
+    assert_eq!(refused.path.as_deref(), Some("/params/transform"));
+    assert!(
+        refused.message.contains("part `base` would get a `scale`"),
+        "{}",
+        refused.message
+    );
+    for said in ["[3e38, 3e38, 3e38]", "[4.0, 4.0, 4.0]"] {
+        assert!(refused.message.contains(said), "{}", refused.message);
+    }
+    let offset = dispatch(&mut engine, spawn_scaled("off.prefab.yaml", 3e38)).unwrap_err();
+    for said in [
+        "would get a `translation`",
+        "`scale` [3e38, 3e38, 3e38]",
+        "[10.0, 0.0, 0.0]",
+    ] {
+        assert!(offset.message.contains(said), "{}", offset.message);
+    }
+    let nested = dispatch(&mut engine, spawn_scaled("outer.prefab.yaml", 1.0)).unwrap_err();
+    for said in ["entry `inner`", "[1e38, 1e38, 1e38]", "[4.0, 4.0, 4.0]"] {
+        assert!(nested.message.contains(said), "{}", nested.message);
+    }
+    let adrift = ludion_engine::Transform {
+        translation: [f32::INFINITY, 0.0, 0.0],
+        ..Default::default()
+    };
+    let endless = ludion_engine::spawn_prefab(
+        engine.world_mut(),
+        "one.prefab.yaml",
+        Some(adrift),
+        None,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        endless[0].message.contains("placement's own `translation`")
+            && !endless[0].message.contains("part"),
+        "{}",
+        endless[0].message
+    );
+    assert_eq!(engine.world_hash().unwrap(), hash);
+    let good = spawn_scaled("big.prefab.yaml", 1.0);
+    assert_eq!(ok(&mut engine, good.clone()), ok(&mut fresh, good));
+    ok(&mut engine, spawn_scaled("one.prefab.yaml", 3e38));
+}
+
+#[test]
+fn a_reparent_to_an_unholdable_local_is_refused_and_keep_local_is_not() {
+    let root = temp_project();
+    let mut engine = over_empty(root.path());
+    let transform = "Transform";
+    let tiny = spawn_with(
+        &mut engine,
+        "tiny",
+        transform,
+        json!({"scale": [1e-20, 1e-20, 1e-20]}),
+    );
+    let huge = spawn_with(
+        &mut engine,
+        "huge",
+        transform,
+        json!({"scale": [1e20, 1e20, 1e20]}),
+    );
+    let far = json!({"translation": [1e25, 0.0, 0.0]});
+    let child = spawn_with(&mut engine, "child", transform, far.clone());
+    let other = spawn_with(&mut engine, "other", transform, far);
+    let near = spawn_with(
+        &mut engine,
+        "near",
+        transform,
+        json!({"translation": [1.0, 0.0, 0.0]}),
+    );
+    ok(
+        &mut engine,
+        reparent_command(other, Some(huge), ReparentKeep::Local),
+    );
+
+    let hash = engine.world_hash().unwrap();
+    for (entity, parent, said, scale) in [
+        (child, Some(tiny), "keeping the world pose of", "1e-20"),
+        (other, None, "removing the parent of", "1e20"),
+    ] {
+        let command = reparent_command(entity, parent, ReparentKeep::World);
+        let refused = dispatch(&mut engine, command).unwrap_err();
+        assert_eq!(refused.code.as_str(), "L1014", "{refused:?}");
+        assert!(refused.message.contains(said), "{}", refused.message);
+        for said in ["`translation`", "1e25", scale] {
+            assert!(refused.message.contains(said), "{}", refused.message);
+        }
+        assert_eq!(engine.world_hash().unwrap(), hash);
+    }
+    ok(
+        &mut engine,
+        reparent_command(near, Some(tiny), ReparentKeep::World),
+    );
+    ok(
+        &mut engine,
+        reparent_command(other, None, ReparentKeep::Local),
+    );
+    let mut adrift = ludion_engine::Transform::default();
+    adrift.translation[0] = f32::INFINITY;
+    engine.world_mut().insert(near, adrift).unwrap();
+    let command = reparent_command(near, None, ReparentKeep::World);
+    let refused = dispatch(&mut engine, command).unwrap_err();
+    let said = "the child's own `translation` is not a finite f32";
+    assert!(refused.message.contains(said), "{}", refused.message);
+}
+
+/// Records `drive` over `scene`, applies `rewrite` to the header scene and every record, and replays.
+fn replay_rewritten(
+    root: &std::path::Path,
+    scene: &str,
+    drive: impl FnOnce(&mut Engine),
+    rewrite: impl Fn(&mut String, &mut Command),
+) -> u64 {
+    use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter, SceneRef};
+
+    let boot = || Engine::builder().project_root(root);
+    let sink = SharedSink::default();
+    let mut engine = boot().build().expect("boots");
+    engine.load_inline_scene(scene).unwrap();
+    engine.set_recording(sink.clone()).unwrap();
+    drive(&mut engine);
+    recorded(
+        &mut engine,
+        Command::SimStep(SimStepParams {
+            ticks: 1,
+            hash: false,
+        }),
+    );
+    engine.stop_recording().unwrap();
+
+    let recorded = sink.bytes();
+    let reader = ReplayReader::new(&recorded).unwrap();
+    let mut header = reader.header().clone();
+    let SceneRef::Inline { document } = &mut header.scene else {
+        panic!("an inline header");
+    };
+    let original = document.clone();
+    let mut unused = Command::EngineDescribe;
+    rewrite(document, &mut unused);
+    let mut rewritten = *document != original;
+    let mut writer = ReplayWriter::new(Vec::new(), &header).unwrap();
+    for mut record in reader.records().unwrap() {
+        if let ReplayRecord::Command { command, .. } = &mut record {
+            let original = command.clone();
+            rewrite(&mut String::new(), command);
+            rewritten |= *command != original;
+        }
+        writer.write_record(&record).unwrap();
+    }
+    assert!(rewritten, "the rewrite changed nothing");
+    let bytes = writer.into_inner().unwrap();
+    let trace = ludion_engine::replay_hashes_with(boot(), &bytes, root).unwrap();
+    trace.last().unwrap().0.as_u64()
+}
+
+#[test]
+fn a_recording_that_holds_an_unholdable_spawn_replays() {
+    let root = pose_project();
+    let drive = |engine: &mut Engine| {
+        recorded(engine, spawn_scaled("big.prefab.yaml", 2.0));
+    };
+    let frames = replay_rewritten(root.path(), EMPTY_SCENE, drive, |_, command| {
+        if let Command::PrefabSpawn(params) = command {
+            params.transform.as_mut().unwrap().scale = [3e38; 3];
+        }
+    });
+    assert_eq!(frames, 1);
+}
+
+#[test]
+fn a_recording_that_holds_an_unholdable_reparent_replays() {
+    let root = temp_project();
+    let drive = |engine: &mut Engine| {
+        let tiny = json!({"scale": [1e-20, 1e-20, 1e-20]});
+        let mut spawn = |name, transform| match recorded(
+            engine,
+            spawn_components(name, &[("Transform", transform)]),
+        ) {
+            ResponseBody::Spawned { entity } => entity,
+            other => panic!("expected Spawned, got {other:?}"),
+        };
+        let parent = spawn("tiny", tiny);
+        let near = json!({"translation": [1.0, 0.0, 0.0]});
+        let child = spawn("child", near);
+        recorded(
+            engine,
+            reparent_command(child, Some(parent), ReparentKeep::World),
+        );
+    };
+    let frames = replay_rewritten(root.path(), EMPTY_SCENE, drive, |_, command| {
+        if let Command::EntitySpawn(params) = command
+            && params.name.as_deref() == Some("child")
+        {
+            let far = json!({"translation": [1e25, 0.0, 0.0]});
+            params.components.insert("Transform".into(), far);
+        }
+    });
+    assert_eq!(frames, 1);
+}
+
+#[test]
+fn a_recording_whose_scene_holds_a_wide_entry_replays() {
+    let root = pose_project();
+    let scene = "format: 1\nentities:\n  - name: one\n    prefab: one.prefab.yaml\n    transform:\n      translation:\n        - 1.0e30\n        - 0.0\n        - 0.0\n";
+    let frames = replay_rewritten(
+        root.path(),
+        scene,
+        |_| {},
+        |document, _| {
+            *document = document.replace("e30", "e39");
+        },
+    );
+    assert_eq!(frames, 1);
+}
+
+#[test]
+fn a_system_spawn_of_an_unholdable_pose_is_refused_live_and_applied_under_replay() {
+    static SPAWNED: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+    fn spawn_wide(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
+        if ctx.frame.as_u64() == 1 {
+            let at = Transform {
+                scale: [3e38; 3],
+                ..Transform::default()
+            };
+            let spawned =
+                ludion_engine::spawn_prefab(world, "big.prefab.yaml", Some(at), None, false);
+            SPAWNED.lock().unwrap().push(spawned.is_ok());
+        }
+    }
+
+    let root = pose_project();
+    let boot = || {
+        Engine::builder()
+            .project_root(root.path())
+            .system("spawn_wide", spawn_wide)
+    };
+    let sink = SharedSink::default();
+    let mut engine = boot().build().expect("boots");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    engine.set_recording(sink.clone()).unwrap();
+    recorded(
+        &mut engine,
+        Command::SimStep(SimStepParams {
+            ticks: 3,
+            hash: false,
+        }),
+    );
+    engine.stop_recording().unwrap();
+    ludion_engine::replay_hashes_with(boot(), &sink.bytes(), root.path()).unwrap();
+    assert_eq!(*SPAWNED.lock().unwrap(), [false, true]);
 }

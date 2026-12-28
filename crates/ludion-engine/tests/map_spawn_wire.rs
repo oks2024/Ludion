@@ -308,3 +308,23 @@ fn a_map_spawn_session_replays_from_deleted_map_and_kit_files() {
     assert_eq!(replay(&bytes), live, "deleted map and kit files");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_placement_that_overflows_the_room_is_refused() {
+    let root = root("wide-placement");
+    let mut engine = engine(&root);
+    let hash = engine.world_hash().unwrap();
+    let mut wide = params(MAP);
+    wide.placement = Some(Placement {
+        translation: [3e38, 0.0, 0.0],
+        rotation: [0.0; 3],
+        scale: [3e38; 3],
+    });
+    let refused = engine.execute(Command::MapSpawn(wide)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L1014", "{refused:?}");
+    assert_eq!(refused.path.as_deref(), Some("/params/placement"));
+    for said in ["[3e38, 0.0, 0.0]", "[3e38, 3e38, 3e38]", "the part's"] {
+        assert!(refused.message.contains(said), "{}", refused.message);
+    }
+    assert_eq!(engine.world_hash().unwrap(), hash);
+}

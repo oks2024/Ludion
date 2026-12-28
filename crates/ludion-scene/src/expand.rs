@@ -153,6 +153,15 @@ impl ExpandedScene {
             .collect()
     }
 
+    /// The positions no `Parent` link ties to another entity of the scene: the roots of the whole
+    /// group, which [`InstantiateOptions::placement`](crate::InstantiateOptions) places.
+    pub fn group_roots(&self, registry: &Registry) -> Vec<usize> {
+        let all = 0..self.scene.entities.len();
+        all.clone()
+            .filter(|&position| !links_into(&self.scene.entities[position], registry, &all))
+            .collect()
+    }
+
     /// Whether `position` is a root of any instance that holds it, so a placement is baked onto its
     /// stored `Transform`.
     pub fn is_placed(&self, position: usize, registry: &Registry) -> bool {
@@ -959,10 +968,8 @@ pub(crate) fn instantiate_expanded(
         }
     }
     if let Some(placement) = &options.placement {
-        for (entity, &id) in entities.iter().zip(&ids) {
-            if !links_into(entity, registry, &(0..entities.len())) {
-                options.hooks.place(world, id, placement);
-            }
+        for position in expanded.group_roots(registry) {
+            options.hooks.place(world, ids[position], placement);
         }
     }
     Ok(ids)

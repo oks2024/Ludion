@@ -475,3 +475,32 @@ fn a_scene_that_only_warns_passes_and_lists_the_warning() {
         "{object}"
     );
 }
+
+/// A `prefab:` entry with a number outside `f32` fails the check, as it fails a load.
+#[test]
+fn a_prefab_entry_placed_beyond_f32_fails_the_check() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-scene-wide-entry");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("point.prefab.yaml"),
+        "format: 1\nkind: prefab\nname: point\nentities:\n  - name: base\n    components:\n      Transform: {}\n",
+    )
+    .unwrap();
+    let scene = dir.join("wide.yaml");
+    std::fs::write(
+        &scene,
+        "format: 1\nentities:\n  - name: one\n    prefab: point.prefab.yaml\n    transform:\n      translation:\n        - 1.0e39\n        - 0.0\n        - 0.0\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
+        .arg("check-scene")
+        .arg(&scene)
+        .output()
+        .expect("failed to run the ludion binary");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("L1014") && stderr.contains("outside the f32 range"),
+        "stderr was: {stderr}"
+    );
+}

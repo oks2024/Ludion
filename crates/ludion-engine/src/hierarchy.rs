@@ -28,6 +28,7 @@ use ludion_spatial::{Body, Collider, ParentPose};
 use crate::components::{Fade, Mesh};
 use crate::components::{Transform, Visibility};
 use crate::entity_list::EntityList;
+use crate::instantiate::unstorable_field;
 
 /// The most ancestors a chain may have before the entity is treated as a root.
 pub const MAX_HIERARCHY_DEPTH: usize = 64;
@@ -737,7 +738,8 @@ pub enum Keep {
 /// Re-points `child`'s `Parent` at `parent` (`None` removes it), refusing what the hierarchy rules
 /// forbid: a dead entity (`L0002`), a cycle (`L1224`), a chain deeper than the limit (`L1260`), a sim
 /// child under a presentation parent (`L1225`), a rigid or static solver-claimed body under a parent
-/// (`L1221`/`L1222`). A refused call mutates nothing.
+/// (`L1221`/`L1222`), a `Keep::World` local outside the `f32` range (`L1014`, except under replay).
+/// A refused call mutates nothing.
 pub fn reparent(
     world: &mut World,
     child: EntityId,
@@ -770,6 +772,19 @@ pub fn reparent(
         _ => None,
     }
     .flatten();
+    if let Some(transform) = &new_local
+        && let Some(field) = unstorable_field(transform)
+        && !crate::prefab::replaying(world)
+    {
+        let what = match parent {
+            Some(parent) => format!("keeping the world pose of {child} under {parent}"),
+            None => format!("removing the parent of {child}"),
+        };
+        let (why, help) = unholdable_reparent(world, child, parent, field);
+        return Err(
+            Diagnostic::new(code::SCENE_COMPONENT_MISMATCH, format!("{what}{why}")).with_help(help),
+        );
+    }
 
     match parent {
         Some(parent) => {
@@ -783,6 +798,62 @@ pub fn reparent(
         world.insert(child, transform)?;
     }
     Ok(())
+}
+
+/// Why keeping `child`'s world pose under `parent` would give it an unstorable `field`, to follow
+/// the words for the attempt, and what to change: the pose it has now is already too large, or the
+/// new parent makes it so.
+fn unholdable_reparent(
+    world: &World,
+    child: EntityId,
+    parent: Option<EntityId>,
+    field: &str,
+) -> (String, &'static str) {
+    let of = |pose: &Transform, field: &str| match field {
+        "translation" => pose.translation,
+        "rotation" => pose.rotation,
+        _ => pose.scale,
+    };
+    let under = |parent: EntityId, field: &str| {
+        let trs = chain_pose(world, parent).map_or(Trs::IDENTITY, |p| p.trs);
+        let mut said = format!("under a parent with world `scale` {:?}", trs.scale);
+        if field == "translation" && trs.translation != [0.0; 3] {
+            said.push_str(&format!(" and `translation` {:?}", trs.translation));
+        }
+        said
+    };
+    let own = local(world, child).unwrap_or_default();
+    if let Some(broken) = unstorable_field(&own) {
+        return (
+            format!(
+                ": the child's own `{broken}` is not a finite f32: {:?}",
+                of(&own, broken)
+            ),
+            "give the child's `Transform` finite numbers; nothing was changed",
+        );
+    }
+    let present = world_pose_transform(world, child).unwrap_or_default();
+    let held = world.get::<Parent>(child).ok().flatten().map(|p| p.0);
+    if let (Some(broken), Some(held)) = (unstorable_field(&present), held) {
+        return (
+            format!(
+                ": the child's present world `{broken}` is outside the f32 range (±3.4e38): its own {:?} {}",
+                of(&own, broken),
+                under(held, broken)
+            ),
+            "use `keep: local`, or change the present parent's `Transform`; nothing was changed",
+        );
+    }
+    let new_parent = parent.map_or_else(String::new, |p| format!(" {}", under(p, field)));
+    (
+        format!(
+            " needs a `{field}` outside the f32 range (±3.4e38): the child's world `{field}` \
+             {:?}{new_parent}",
+            of(&present, field)
+        ),
+        "the new parent's scale is too small or its pose too large: use `keep: local`, or change \
+         that parent's `Transform`; nothing was changed",
+    )
 }
 
 /// The entity a [`check_parent`] call vets a `Parent` for.

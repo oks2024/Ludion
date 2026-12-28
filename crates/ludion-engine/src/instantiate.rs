@@ -9,6 +9,31 @@ use ludion_scene::InstanceHooks;
 use crate::components::{Name, Transform};
 use crate::hierarchy::level_trs;
 
+/// The local `Transform` a root authored as `local` gets when its instance is placed at
+/// `placement`.
+pub(crate) fn placed(local: &Transform, placement: &Trs) -> Transform {
+    let composed = placement.mul_trs(&level_trs(local));
+    // The bake's `-0.0` is noise (a saved `0.0` must reload as itself): `+ 0.0` makes it `0.0`.
+    let unsigned = |v: [f32; 3]| v.map(|v| v + 0.0);
+    Transform {
+        translation: unsigned(composed.translation),
+        rotation: unsigned(quat_to_euler_xyz_degrees(composed.rotation)),
+        scale: unsigned(composed.scale),
+    }
+}
+
+/// The first field of `transform` holding a number that cannot be stored.
+pub(crate) fn unstorable_field(transform: &Transform) -> Option<&'static str> {
+    [
+        ("translation", transform.translation),
+        ("rotation", transform.rotation),
+        ("scale", transform.scale),
+    ]
+    .into_iter()
+    .find(|(_, value)| !value.iter().all(|v| v.is_finite()))
+    .map(|(field, _)| field)
+}
+
 /// The engine's [`InstanceHooks`]: names parts with [`Name`] and places roots through
 /// [`Transform`]. For hosts that instantiate an expanded scene themselves.
 pub struct EngineHooks;
@@ -32,18 +57,8 @@ impl InstanceHooks for EngineHooks {
             .flatten()
             .copied()
             .unwrap_or_default();
-        let composed = placement.mul_trs(&level_trs(&local));
-        // The bake's `-0.0` is noise (a saved `0.0` must reload as itself): `+ 0.0` makes it `0.0`.
-        let unsigned = |v: [f32; 3]| v.map(|v| v + 0.0);
         world
-            .insert(
-                root,
-                Transform {
-                    translation: unsigned(composed.translation),
-                    rotation: unsigned(quat_to_euler_xyz_degrees(composed.rotation)),
-                    scale: unsigned(composed.scale),
-                },
-            )
+            .insert(root, placed(&local, placement))
             .expect("the entity was just instantiated and is alive");
     }
 }

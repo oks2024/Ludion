@@ -93,7 +93,7 @@ fn grab_and_release(world: &mut World, ctx: &SystemCtx) {
     let mut released = None;
     if ctx.frame.0 == RELEASE {
         let before = world_position(world, prop);
-        reparent(world, prop, None, Keep::World).expect("un-parenting never refuses");
+        reparent(world, prop, None, Keep::World).expect("the pose in the hand is finite");
         if let Ok(Some(collider)) = world.get_mut::<Collider>(prop) {
             collider.body = Body::Rigid(RigidBody::default());
         }

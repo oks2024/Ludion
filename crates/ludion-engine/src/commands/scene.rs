@@ -752,6 +752,11 @@ fn check_document(engine: &Engine, document: &str, key: &str) -> (bool, Vec<Diag
                 .map(|(_, fault)| fault)
                 .collect();
             diagnostics.extend(
+                crate::scene_check::scene_placement_faults(&expanded)
+                    .into_iter()
+                    .map(|d| based.locate(d)),
+            );
+            diagnostics.extend(
                 crate::scene_check::scene_engine_diagnostics(root, &expanded.scene)
                     .into_iter()
                     .map(|d| based.locate(expanded.locate(d))),
