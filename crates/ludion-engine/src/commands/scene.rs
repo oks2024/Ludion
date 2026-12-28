@@ -78,36 +78,136 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
     Ok(count)
 }
 
+/// A load fault over the text emitted from `scene`, naming its entity.
+fn in_words(engine: &Engine, scene: &ludion_scene::Scene, first: &Diagnostic) -> String {
+    let mut tokens = first.path.as_deref().unwrap_or("").split('/').skip(1);
+    // A fault inherited through `base:` counts its entity in the base's file, not this one.
+    let position = (tokens.next() == Some("entities") && !first.message.starts_with("in `"))
+        .then(|| tokens.next()?.parse::<usize>().ok())
+        .flatten();
+    let mut what = first.message.clone();
+    if let Some(position) = position {
+        let name = scene.entities.get(position).and_then(|e| e.name.as_deref());
+        // Only the fault an infinity or a NaN leaves in the text: another one has its own words.
+        if first.code == code::SCENE_COMPONENT_MISMATCH
+            && first.message.contains("found null")
+            && tokens.next() == Some("components")
+            && let Some(component) = tokens.next()
+            && holds_non_finite(engine, component, name)
+        {
+            what = "holds a number that is not finite".to_string();
+        }
+        let who = name.map_or_else(|| position.to_string(), |name| format!("`{name}`"));
+        what = format!("Entity {who}: {what}");
+    }
+    what
+}
+
+/// The refusal of a save that would replace a scene with text that will not load. `faults` are the
+/// load's findings over the text emitted from `scene`; `held` are the refusals the save would
+/// otherwise have made, each with its sentence, so that `force` is not given blind.
+fn unloadable_refusal(
+    engine: &Engine,
+    path: &str,
+    scene: &ludion_scene::Scene,
+    faults: &[Diagnostic],
+    held: Vec<(String, Diagnostic)>,
+) -> Diagnostic {
+    let at = crate::commands::primary(faults);
+    let mut message = format!("`{path}` was not saved: the new text will not load");
+    let mut help = String::new();
+    if let Some(first) = faults.get(at) {
+        let what = in_words(engine, scene, first);
+        message = format!("{message}. {what}");
+        help = first
+            .help
+            .as_ref()
+            .map_or_else(String::new, |h| format!("{h}; "));
+    }
+    help.push_str(
+        "repair it and save again; to keep the work now, save under a new name, or pass \
+         `force: true` to replace the file anyway (also skips the changed-on-disk check)",
+    );
+    if !held.is_empty() {
+        help.push_str("; `force: true` also overwrites that");
+    }
+    for (sentence, _) in &held {
+        message = format!("{message}. {sentence}");
+    }
+    let mut refusal = Diagnostic::new(code::SCENE_SAVE_UNLOADABLE, message)
+        .with_path("/params/path")
+        .with_help(help);
+    refusal
+        .related
+        .extend(held.into_iter().map(|(_, held)| held));
+    let rest = faults.iter().enumerate().filter(|&(i, _)| i != at);
+    refusal.related.extend(
+        faults
+            .get(at)
+            .into_iter()
+            .chain(rest.map(|(_, fault)| fault))
+            .take(8)
+            .cloned(),
+    );
+    refusal
+}
+
+/// Whether a live entity named `name` holds a number that is not finite in `component`, which the
+/// load's own words for the written text (`found null`) do not say.
+fn holds_non_finite(engine: &Engine, component: &str, name: Option<&str>) -> bool {
+    let world = engine.world();
+    let Some(info) = engine.registry().get(component) else {
+        return false;
+    };
+    world
+        .entities()
+        .chain(world.presentation_entities())
+        .filter(|&id| {
+            let held = world.get::<crate::components::Name>(id).ok().flatten();
+            held.map(|held| held.0.as_str()) == name
+        })
+        .any(|id| {
+            info.serialize_erased(world, id)
+                .ok()
+                .flatten()
+                .is_some_and(|value| ludion_sim::non_finite_count(value).is_ok_and(|n| n > 0))
+        })
+}
+
 /// `scene.save` — write the current world to `path` through the canonical YAML writer. Every
 /// refusal comes before any write, in this order: the path must stay below the content root
 /// (`L3040`); the world must convert to a scene; a loaded scene bearing `generated_from:` is
 /// write-only generator output (`L1267`). Then the destination is read: a `kind:` document there is
 /// `L3059`, and a scene there bearing `generated_from:` is `L1267` — both even with `force`. Unless
 /// `force`, a destination whose text differs from both the output and the text this session last
-/// loaded or saved there is `L3058`. A world whose base record is gone (after `engine.restore`, a
-/// checkpoint of another scene or a restart) is never written over a file of the current scene's
-/// base chain (`L1852`, even with `force`), and without `force` is `L3060` where writing it would
+/// loaded or saved there is `L3058`, and so is one that changed between that read and the write. A
+/// world whose base record is gone (after `engine.restore`, a checkpoint of another scene or a
+/// restart) is never written over a file of the current scene's base chain (`L1852`, even with
+/// `force`), and without `force` is `L3060` where writing it would
 /// flatten a derived scene or replace a base, except over an unchanged full copy this process
 /// wrote that no known chain names. A plain scene saved onto a derived one is `L3060` too. A
 /// session loaded through `base:` saves the derived scene: its
 /// `base:` and its own entities only, refusing a save onto a file of the base chain (`L1852`), an
 /// edited or destroyed inherited entity (`L1856`) and an own entity referencing an inherited one
-/// (`L1857`); the session's own text stays the flattened scene. Checker findings over the written text ride the response and
-/// never block the write: refusing would strand live work. When a load would refuse the written
-/// text, the first finding says it will not load; a faulty data document of the project also fails
-/// a load, but is not in this text and is not judged here.
+/// (`L1857`); the session's own text stays the flattened scene.
+///
+/// Unless `force`, a save onto a scene is refused (`L3061`) with nothing changed when the new text
+/// will not load. That refusal is made ahead of `L3058`, `L3060` and the `L1015` of a base chain,
+/// naming whichever of them also applies. A destination that does not parse as a scene keeps its
+/// `L3058`, which then says the new text will not load and carries the `L3061`. Checker findings over
+/// the written text ride the response and never block the write: refusing would strand live work.
+/// When a load would refuse text that is written all the same (a new path, or `force`), the first
+/// finding says it will not load; a faulty data document of the project also fails a load, but is not
+/// in this text and is not judged here.
 pub(crate) fn save(
     engine: &mut Engine,
     params: SceneSaveParams,
 ) -> Result<ResponseBody, Diagnostic> {
     let resolved = resolve_in_root(engine, &params.path)?;
     let (scene, chain) = prepare_save(engine, &params.path)?;
-    let existing = match std::fs::read(&resolved) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(write_failure(&resolved, &error)),
-    };
+    let existing = read_destination(&resolved)?;
     let mut destination_based = false;
+    let mut scene_stands = false;
     if let Some(Ok(text)) = existing.as_deref().map(std::str::from_utf8) {
         if let Some(kind) = ludion_scene::peek_kind(text) {
             let mut refusal = Diagnostic::new(
@@ -132,22 +232,27 @@ pub(crate) fn save(
                 return Err(generated_refusal(&params.path, &generator));
             }
             destination_based = scene.base.is_some();
+            scene_stands = true;
         }
     }
     // What the session knows of a file counts too: it may since have gone or lost its `base:`.
     destination_based |= engine
         .scene_base(&resolved)
         .is_some_and(|text| base_of(text).is_some());
-    if !params.force && engine.base_provenance().is_none() {
+    // Held, not returned: a text that will not load is refused first and names them.
+    let lost = if !params.force && engine.base_provenance().is_none() {
         let destination = Destination {
             path: &params.path,
             resolved: &resolved,
             exists: existing.is_some(),
             based: destination_based,
         };
-        refuse_lost_base(engine, &destination, chain)?;
-    }
+        refuse_lost_base(engine, &destination, chain).err()
+    } else {
+        None
+    };
     let yaml = ludion_scene::emit(&scene, engine.registry());
+    let mut conflict = None;
     if !params.force
         && let Some(bytes) = &existing
         && bytes.as_slice() != yaml.as_bytes()
@@ -160,30 +265,69 @@ pub(crate) fn save(
                 } else {
                     "was never loaded by this session"
                 };
-                return Err(Diagnostic::new(
-                    code::SCENE_SAVE_CONFLICT,
-                    format!(
-                        "`{}` {why}; saving would overwrite text this session has not seen",
-                        params.path
-                    ),
-                )
-                .with_path("/params/path")
-                .with_help(
-                    "`scene.load` the file to see it, or pass `force: true` to overwrite it",
-                ));
+                let refusal = save_conflict(&params.path, why);
+                conflict = Some((format!("The file also {why}"), refusal));
             }
         }
     }
-    let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
-    if let Err(faults) = engine.would_load(&yaml, &params.path)
-        && let Some(mut first) = faults.into_iter().find(|d| d.severity.is_error())
+    let faults = engine.would_load(&yaml, &params.path).err();
+    if !params.force
+        && scene_stands
+        && let Some(faults) = &faults
     {
+        let held = lost
+            .map(|refusal| (refusal.message.clone(), refusal))
+            .into_iter()
+            .chain(conflict);
+        return Err(unloadable_refusal(
+            engine,
+            &params.path,
+            &scene,
+            faults,
+            held.collect(),
+        ));
+    }
+    if let Some(refusal) = lost {
+        return Err(refusal);
+    }
+    if let Some((_, mut refusal)) = conflict {
+        // A destination that does not parse is no scene to protect, so this is the answer; the
+        // caller who goes on to force it still has to hear what would be written.
+        if let Some(faults) = &faults
+            && let Some(first) = faults.get(crate::commands::primary(faults))
+        {
+            let what = in_words(engine, &scene, first);
+            refusal.message = format!(
+                "{}. The new text will not load either. {what}",
+                refusal.message
+            );
+            refusal.related.push(unloadable_refusal(
+                engine,
+                &params.path,
+                &scene,
+                faults,
+                Vec::new(),
+            ));
+        }
+        return Err(refusal);
+    }
+    let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
+    if let Some(mut first) = faults.into_iter().flatten().find(|d| d.severity.is_error()) {
         diagnostics.retain(|d| (d.code, &d.path) != (first.code, &first.path));
         first.message = format!(
             "`{}` will not load until this is repaired: {}",
             params.path, first.message
         );
         diagnostics.insert(0, first);
+    }
+    if !params.force {
+        let now = read_destination(&resolved)?;
+        if changed_under_save(existing.as_deref(), now.as_deref(), yaml.as_bytes()) {
+            return Err(save_conflict(
+                &params.path,
+                "changed on disk while it was being saved",
+            ));
+        }
     }
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
@@ -207,6 +351,31 @@ pub(crate) fn save(
         path: params.path,
         diagnostics,
     })
+}
+
+/// The destination's bytes; `None` where there is no file.
+fn read_destination(resolved: &std::path::Path) -> Result<Option<Vec<u8>>, Diagnostic> {
+    match std::fs::read(resolved) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(write_failure(resolved, &error)),
+    }
+}
+
+/// Whether writing `text` over what the destination holds `now` would lose a change made since the
+/// save `first` read it. A file that has gone is written as a new one.
+fn changed_under_save(first: Option<&[u8]>, now: Option<&[u8]>, text: &[u8]) -> bool {
+    now.is_some_and(|bytes| now != first && bytes != text)
+}
+
+/// The `L3058` of a destination holding text this session has not seen.
+fn save_conflict(path: &str, why: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::SCENE_SAVE_CONFLICT,
+        format!("`{path}` {why}; saving would overwrite text this session has not seen"),
+    )
+    .with_path("/params/path")
+    .with_help("`scene.load` the file to see it, or pass `force: true` to overwrite it")
 }
 
 /// The scene a save to `path` writes, with every refusal that precedes the destination read.
@@ -613,5 +782,30 @@ fn check_document(engine: &Engine, document: &str, key: &str) -> (bool, Vec<Diag
             )
         }
         Err(diagnostics) => (false, diagnostics),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_under_save;
+
+    #[test]
+    fn a_save_loses_no_change_made_since_its_first_read() {
+        let (old, theirs, ours) = (&b"old"[..], &b"theirs"[..], &b"ours"[..]);
+        for (first, now, changed) in [
+            (Some(old), Some(old), false),
+            (Some(old), Some(theirs), true),
+            (Some(old), Some(ours), false),
+            (Some(old), None, false),
+            (None, None, false),
+            (None, Some(theirs), true),
+            (None, Some(ours), false),
+        ] {
+            assert_eq!(
+                changed_under_save(first, now, ours),
+                changed,
+                "{first:?} {now:?}"
+            );
+        }
     }
 }

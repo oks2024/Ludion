@@ -3096,6 +3096,10 @@ pub mod code {
     /// derived scene or replace a base. Raised by `ludion-engine`.
     pub const SCENE_SAVE_BASE_LOST: DiagnosticCode = DiagnosticCode::new("L3060");
 
+    /// `L3061` — `scene.save` refused: a scene stands at the destination and the new text would not
+    /// load. Raised by `ludion-engine`.
+    pub const SCENE_SAVE_UNLOADABLE: DiagnosticCode = DiagnosticCode::new("L3061");
+
     // --- L4xxx: sim (raised by `ludion-sim`) ---
 
     /// `L4001` — a simulation speed factor was not a finite number in `[1/64, 64]`. Raised by
@@ -16080,6 +16084,20 @@ over it, and also skips the changed-on-disk check. For a plain scene, use anothe
 `force: true` to replace the file.",
     },
     CodeEntry {
+        code: code::SCENE_SAVE_UNLOADABLE,
+        severity: Severity::Error,
+        title: "scene save would replace a scene with one that will not load",
+        explanation: "\
+`scene.save` built the text it was about to write the way a load builds it, reading the bases,
+prefabs and collider meshes it names from disk, and the load would refuse it. A scene already stands
+at the destination, so nothing was written. The message names the first fault; the rest are
+`related`. A broken file the scene names counts too: the saved scene would not open.
+
+Fix: repair what the message names and save again. To keep the work now, save under a new name, or
+pass `force: true` to replace the file anyway. `force` also skips the changed-on-disk check (`L3058`)
+and `L3060`, so read what the message says of those before using it.",
+    },
+    CodeEntry {
         code: code::MELEE_SWING_INVALID,
         severity: Severity::Error,
         title: "invalid melee swing",
@@ -17325,6 +17343,7 @@ mod tests {
         code::SCENE_SAVE_CONFLICT,
         code::SCENE_SAVE_WRONG_KIND,
         code::SCENE_SAVE_BASE_LOST,
+        code::SCENE_SAVE_UNLOADABLE,
         // --- L4xxx: sim ---
         code::INVALID_SIM_SPEED,
         code::INPUT_SCRIPT_IO,

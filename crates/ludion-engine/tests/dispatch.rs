@@ -4826,3 +4826,245 @@ fn a_recording_that_holds_a_value_refused_since_replays() {
     let spawn = spawn_components("e", &[("Perceiver", json!({}))]);
     assert!(dispatch(&mut live, spawn).is_err());
 }
+
+// --- a save that would replace a scene with text that will not load ------------------------------
+
+const LEVEL: &str = "format: 1\nentities:\n  - name: mover\n    components:\n      Transform: {}\n";
+
+/// An engine over `level.yaml`, loaded from a root of its own, and that file's bytes.
+fn over_level() -> (Scratched<Engine>, EntityId, String) {
+    let root = temp_project();
+    std::fs::write(root.join("level.yaml"), LEVEL).unwrap();
+    let mut engine = Engine::with_project_root(root.path());
+    let load = Command::SceneLoad(SceneLoadParams {
+        path: "level.yaml".into(),
+    });
+    ok(&mut engine, load);
+    let mover = engine.world().entities().next().expect("the mover");
+    (root.holding(engine), mover, LEVEL.to_string())
+}
+
+fn lose_the_number(engine: &mut Engine, entity: EntityId) {
+    let transform = Transform {
+        translation: [f32::INFINITY, 0.0, 0.0],
+        ..Transform::default()
+    };
+    engine.world_mut().insert(entity, transform).unwrap();
+}
+
+fn on_disk(engine: &Engine, file: &str) -> String {
+    std::fs::read_to_string(engine.project_root().join(file)).unwrap()
+}
+
+fn first_finding(engine: &mut Engine, path: &str, force: bool) -> Diagnostic {
+    match ok(engine, save_cmd(path, force)) {
+        ResponseBody::SceneSaved { diagnostics, .. } => {
+            diagnostics.into_iter().next().expect("one")
+        }
+        other => panic!("expected SceneSaved, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_save_of_a_number_that_is_not_finite_leaves_the_file_and_the_base() {
+    let (mut engine, mover, before) = over_level();
+    lose_the_number(&mut engine, mover);
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(refused.message.contains("`mover`"), "{}", refused.message);
+    assert!(
+        refused.message.contains("not finite"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(on_disk(&engine, "level.yaml"), before);
+
+    engine
+        .world_mut()
+        .insert(mover, Transform::default())
+        .unwrap();
+    ok(&mut engine, save_cmd("level.yaml", false));
+}
+
+#[test]
+fn a_new_path_and_a_forced_save_write_text_that_will_not_load_and_say_so() {
+    let (mut engine, mover, before) = over_level();
+    lose_the_number(&mut engine, mover);
+    for (path, force) in [("copy.yaml", false), ("level.yaml", true)] {
+        let finding = first_finding(&mut engine, path, force);
+        assert!(
+            finding.message.contains("will not load"),
+            "{}",
+            finding.message
+        );
+        assert_ne!(on_disk(&engine, path), before);
+    }
+}
+
+#[test]
+fn a_save_refused_over_a_changed_file_names_both() {
+    let (mut engine, mover, before) = over_level();
+    let theirs = format!("{before}  - name: theirs\n    components: {{}}\n");
+    std::fs::write(engine.project_root().join("level.yaml"), &theirs).unwrap();
+    lose_the_number(&mut engine, mover);
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused.message.contains("also changed on disk"),
+        "{}",
+        refused.message
+    );
+    assert!(refused.related.iter().any(|d| d.code.as_str() == "L3058"));
+    assert_eq!(on_disk(&engine, "level.yaml"), theirs);
+}
+
+#[test]
+fn a_lost_skin_is_refused_over_a_scene_and_written_elsewhere() {
+    let (mut engine, _, before) = over_level();
+    let skin = spawn_named(&mut engine, "plain");
+    spawn_with(
+        &mut engine,
+        "part",
+        "SkinBone",
+        json!({"skin": skin, "bone": "root"}),
+    );
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused.related.iter().any(|d| d.code.as_str() == "L1194"),
+        "{refused:?}"
+    );
+    assert_eq!(on_disk(&engine, "level.yaml"), before);
+    for (path, force) in [("copy.yaml", false), ("level.yaml", true)] {
+        let finding = first_finding(&mut engine, path, force);
+        assert!(
+            finding.message.contains("will not load"),
+            "{}",
+            finding.message
+        );
+    }
+}
+
+#[test]
+fn a_save_whose_preload_will_not_load_is_refused_over_a_scene() {
+    let root = temp_project();
+    let prefab =
+        "format: 1\nkind: prefab\nname: p\nentities:\n  - name: base\n    components: {}\n";
+    std::fs::write(root.join("p.prefab.yaml"), prefab).unwrap();
+    std::fs::write(root.join("a.yaml"), LEVEL).unwrap();
+    let preloading = "format: 1\npreload:\n  - p.prefab.yaml\nentities: []\n";
+    std::fs::write(root.join("b.yaml"), preloading).unwrap();
+    let mut engine = Engine::with_project_root(root.path());
+    for path in ["a.yaml", "b.yaml"] {
+        let load = Command::SceneLoad(SceneLoadParams { path: path.into() });
+        ok(&mut engine, load);
+    }
+    std::fs::write(
+        root.join("p.prefab.yaml"),
+        prefab.replace("components: {}", "components:\n      Nothing: {}"),
+    )
+    .unwrap();
+
+    let refused = dispatch(&mut engine, save_cmd("a.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused.message.contains("p.prefab.yaml"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(on_disk(&engine, "a.yaml"), LEVEL);
+    let finding = first_finding(&mut engine, "new.yaml", false);
+    assert!(
+        finding.message.contains("will not load"),
+        "{}",
+        finding.message
+    );
+}
+
+#[test]
+fn a_conflict_over_a_file_that_does_not_parse_says_the_new_text_will_not_load() {
+    let (mut engine, mover, _) = over_level();
+    let theirs = "format: 1\nentities: [\n";
+    std::fs::write(engine.project_root().join("level.yaml"), theirs).unwrap();
+    lose_the_number(&mut engine, mover);
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3058", "{refused:?}");
+    assert!(
+        refused.message.contains("will not load either") && refused.message.contains("`mover`"),
+        "{}",
+        refused.message
+    );
+    assert!(refused.related.iter().any(|d| d.code.as_str() == "L3061"));
+    assert_eq!(on_disk(&engine, "level.yaml"), theirs);
+}
+
+#[test]
+fn findings_that_a_load_accepts_do_not_refuse_the_save() {
+    let (mut engine, _, _) = over_level();
+    spawn_with(&mut engine, "hud", "UiRect", warned_rect());
+    let parent = spawn_named(&mut engine, "parent");
+    let rigid = spawn_with(&mut engine, "rigid", "Collider", RIGID_BOX());
+    force_parent(&mut engine, rigid, parent);
+    ok(&mut engine, save_cmd("level.yaml", false));
+    ok(&mut engine, save_cmd("level.yaml", false));
+}
+
+#[test]
+fn a_broken_data_document_does_not_refuse_the_save() {
+    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone)]
+    struct Weapon {
+        damage: f32,
+    }
+
+    let root = temp_project();
+    std::fs::write(root.join("level.yaml"), LEVEL).unwrap();
+    let mut engine = Engine::builder()
+        .project_root(root.path())
+        .doc_kind::<Weapon>("weapon")
+        .build()
+        .expect("boots");
+    let load = Command::SceneLoad(SceneLoadParams {
+        path: "level.yaml".into(),
+    });
+    ok(&mut engine, load);
+    let bad = "format: 1\nkind: weapon\ndamage: fast\n";
+    std::fs::write(root.join("bad.yaml"), bad).unwrap();
+    ok(&mut engine, save_cmd("level.yaml", false));
+}
+
+#[test]
+fn a_refused_save_keeps_the_first_faults_own_words() {
+    let root = temp_project();
+    std::fs::write(root.join("level.yaml"), LEVEL).unwrap();
+    let mut engine = every_feature()
+        .project_root(root.path())
+        .build()
+        .expect("boots");
+    let load = Command::SceneLoad(SceneLoadParams {
+        path: "level.yaml".into(),
+    });
+    ok(&mut engine, load);
+    // Two unnamed entities: one without sample points, then one with an infinity.
+    for (points, visibility) in [
+        (json!([]), 1.0),
+        (json!([{"offset": [0.0, 1.0, 0.0]}]), f32::INFINITY),
+    ] {
+        let value = json!({"class": "player", "points": points});
+        let mut target: ludion_engine::SightTarget = serde_json::from_value(value).unwrap();
+        target.visibility = visibility;
+        let entity = engine.world_mut().spawn();
+        engine.world_mut().insert(entity, target).unwrap();
+    }
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused.message.contains("holds 0 sample points"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        !refused.message.contains("not finite"),
+        "{}",
+        refused.message
+    );
+}

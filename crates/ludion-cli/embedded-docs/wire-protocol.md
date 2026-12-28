@@ -37,14 +37,17 @@ A browser page served from another origin is refused at the upgrade with HTTP 40
 clients (CLI, MCP, Node, your own probe) send no `Origin` header and connect as above. `scene.load`,
 `scene.save` and `scene.check` take a path relative to the content root; an absolute, drive-prefixed or
 `..` path is `L3040`. `scene.save` refuses a world or destination bearing `generated_from:` (`L1267`;
-edit the map and regenerate) and a destination that is a `kind:` document (`L3059`). It also refuses a
-destination whose text differs from what this session loaded or last saved there (`L3058`: `scene.load`
-it, or pass `force: true`, which skips that check). When the record of a `base:` cannot be rebuilt (a
-restored world whose base changed since, or that names no scene), an unforced save that would flatten a
-derived scene or replace a base is `L3060`, and one that cannot read a file of the chain is `L1015`;
-`force` skips both, never the refusal to write onto the current scene's base (`L1852`). It returns the
-checker's findings over what it wrote in `diagnostics`; they never block the write, and when the written
-text will not load the first of them says so. `component.set` and `entity.spawn` take what a scene file
+edit the map and regenerate), a destination that is a `kind:` document (`L3059`) and a write onto the
+current scene's base (`L1852`). It also refuses a destination whose text differs from what this session
+loaded or last saved there, or that changes while it is being saved (`L3058`: `scene.load` it). When the
+record of a `base:` cannot be rebuilt (a restored world whose base changed since, or that names no
+scene), a save that would flatten a derived scene or replace a base is `L3060`, and one that cannot read
+a file of the chain is `L1015`. A save onto a scene whose new text will not load is refused (`L3061`) and
+changes nothing; a destination that does not parse as a scene keeps its `L3058`, which then says that
+too and carries the `L3061`. `force: true` skips the changed-on-disk check (`L3058`), `L3060`, the
+`L1015` of an unreadable base chain, and `L3061`; it never skips `L1267`, `L3059` or `L1852`. A save
+returns the checker's findings over what it wrote in `diagnostics`; they do not block the write, and
+where the text will not load the first one says so. `component.set` and `entity.spawn` take what a scene file
 may hold, judging the value as sent and as saved with its defaults filled in: an error refuses it and
 changes nothing; a warning lets it in and goes to the `log` channel at once, once per entity and code
 until the value is repaired. `engine.restore`

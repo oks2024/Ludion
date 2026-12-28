@@ -2579,3 +2579,63 @@ fn a_based_scene_loaded_inline_saves_after_a_load_by_path() {
     restore(&mut engine, taken);
     help_followed(&mut engine, &root);
 }
+
+fn lose_the_crate(engine: &mut Engine) {
+    let id = id_of(engine, "crate");
+    let transform = ludion_engine::Transform {
+        translation: [f32::INFINITY, 0.0, 0.0],
+        ..Default::default()
+    };
+    engine.world_mut().insert(id, transform).unwrap();
+}
+
+#[test]
+fn a_text_that_will_not_load_is_refused_ahead_of_a_lost_base() {
+    let root = save_root("lost-unloadable");
+    // Without instances: with one, collapsing the world refuses the number before the text is judged.
+    for (file, text, lamp) in [
+        (
+            "sbase.yaml",
+            SBASE,
+            "  - name: lamp-a\n    prefab: pair.prefab.yaml\n",
+        ),
+        (
+            "svariant.yaml",
+            SVARIANT,
+            "  - name: lamp-b\n    prefab: pair.prefab.yaml\n",
+        ),
+    ] {
+        assert!(text.contains(lamp));
+        std::fs::write(root.join(file), text.replace(lamp, "")).unwrap();
+    }
+    let mut engine = loaded(&root, &["svariant.yaml"]);
+    let flat = engine.scene_text().unwrap();
+    engine.load_inline_scene(&flat).unwrap();
+    refused(&mut engine, &root, "svariant.yaml", false, BASE_LOST);
+    lose_the_crate(&mut engine);
+    let before = read(&root, "svariant.yaml");
+    let refusal = save(&mut engine, "svariant.yaml").unwrap_err();
+    assert_eq!(refusal.code.as_str(), "L3061", "{refusal:?}");
+    assert!(
+        refusal.related.iter().any(|d| d.code.as_str() == BASE_LOST),
+        "{refusal:?}"
+    );
+    assert_eq!(read(&root, "svariant.yaml"), before);
+}
+
+#[test]
+fn a_base_broken_on_disk_refuses_the_save_and_is_named() {
+    let root = save_root("broken-base");
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    let broken = "format: 1\nentities:\n  - components:\n      Nope: {}\n";
+    std::fs::write(root.join("sbase.yaml"), broken).unwrap();
+    let refusal = save(&mut engine, "svariant.yaml").unwrap_err();
+    assert_eq!(refusal.code.as_str(), "L3061", "{refusal:?}");
+    assert!(
+        refusal.message.contains("sbase.yaml"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
+}
