@@ -9,8 +9,10 @@ export interface ChoiceRequest {
   readonly title: string;
   readonly message: string;
   readonly buttons: readonly ChoiceButton[];
-  /** The button Escape presses and the dialog opens focused on. */
+  /** The button Escape presses, and the one the dialog opens focused on without `initial`. */
   readonly cancel: string;
+  /** The button the dialog opens focused on, which is what Enter presses. */
+  readonly initial?: string;
 }
 
 export interface ChoiceBroker {

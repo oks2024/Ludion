@@ -12,7 +12,8 @@ export function ChoiceDialog({ request, onAnswer }: ChoiceDialogProps) {
 
   useEffect(() => {
     const before = document.activeElement;
-    buttons()[request.buttons.findIndex((b) => b.id === request.cancel)]?.focus();
+    const first = request.initial ?? request.cancel;
+    buttons()[request.buttons.findIndex((b) => b.id === first)]?.focus();
     return () => {
       if (before instanceof HTMLElement) {
         before.focus();

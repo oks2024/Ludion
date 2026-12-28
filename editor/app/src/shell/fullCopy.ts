@@ -10,14 +10,20 @@ export function isTaken(path: string, taken: readonly string[]): boolean {
   return taken.some((other) => key(other) === key(path));
 }
 
-/** `a.yaml`, then `a-full.yaml`, `a-full-2.yaml`, ... beside it: the first name that is neither in
- *  `taken` nor `path` itself. A copy of a copy counts on from the same stem. */
-export function freeCopyPath(path: string, taken: readonly string[]): string {
-  const stem = path.replace(/\.ya?ml$/i, '').replace(/(?<=[^\\/])-full(-\d+)?$/i, '');
+/** What a copy holds: every entity with no base, or a scene that will not load as it is. */
+export type CopyKind = 'full' | 'unloadable';
+
+export type CopySuffix = 'full' | 'copy';
+
+/** `a.yaml`, then `a-full.yaml`, `a-full-2.yaml`, ... beside it (`-copy` for that suffix): the first
+ *  name that is neither in `taken` nor `path` itself. A copy of a copy counts on from the same stem. */
+export function freeCopyPath(path: string, taken: readonly string[], suffix: CopySuffix = 'full'): string {
+  const counted = new RegExp(`(?<=[^\\\\/])-${suffix}(-\\d+)?$`, 'i');
+  const stem = path.replace(/\.ya?ml$/i, '').replace(counted, '');
   const used = [...taken, path];
-  let copy = `${stem}-full.yaml`;
+  let copy = `${stem}-${suffix}.yaml`;
   for (let n = 2; isTaken(copy, used); n += 1) {
-    copy = `${stem}-full-${n}.yaml`;
+    copy = `${stem}-${suffix}-${n}.yaml`;
   }
   return copy;
 }
@@ -38,8 +44,15 @@ export function fullCopyQuestion(original: string, copy: string): ChoiceRequest 
 }
 
 /** What to show after a copy: where it went, ahead of nothing or behind the save's finding. */
-export function savedCopyNotice(findings: DiagnosticView | null, copy: string): DiagnosticView {
-  const where = `Saved a full copy to ${copy}. Save now writes that file.`;
+export function savedCopyNotice(
+  findings: DiagnosticView | null,
+  copy: string,
+  kind: CopyKind = 'full',
+): DiagnosticView {
+  const where =
+    kind === 'full'
+      ? `Saved a full copy to ${copy}. Save now writes that file.`
+      : `Saved a copy to ${copy}. It will not open until this is repaired; Save now writes that file.`;
   return findings === null
     ? { code: null, message: where, help: null }
     : { ...findings, message: `${findings.message} ${where}` };

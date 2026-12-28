@@ -298,3 +298,16 @@ A project whose default scene `main.yaml` has `base:`, served by `ludion dev`, t
 - [ ] Save again, **Save a full copy**: `main-full.yaml` exists with no `base:`, `main.yaml` is untouched, the banner names the copy, the scene picker label follows it and the unsaved mark is gone.
 - [ ] Move an entity and Save: `main-full.yaml` changes, and nothing is asked about the base.
 - [ ] Load `main.yaml`, repeat the edit and restart, then close the window: **Save**, then **Save a full copy**. The window closes, `main-full-2.yaml` holds the edit, `main.yaml` is untouched.
+
+## A save that would not open again
+A project with a plain scene `main.yaml` in the editor, Level Designer view, and a second client on the same game (`ludion-mcp` or any wire client). Keep a copy of `main.yaml`. To break the scene, the second client sends `component.set` with `component: SkinBone`, `value: {skin: <id of a plain entity>, bone: root}` on another entity. Move an object in the editor as well.
+1. [ ] Ctrl+S (**Save anyway** if asked about the played world): the question **This scene would not open again** names the object and the reason. **Save a copy** has the focus. `main.yaml` is unchanged.
+2. [ ] Escape: the question closes, `main.yaml` is unchanged, the scene still shows unsaved, Ctrl+Z still works.
+3. [ ] Ctrl+S, then Enter: `main-copy.yaml` exists, `main.yaml` is unchanged, the message says the copy will not open until repaired, the path shown is the copy.
+4. [ ] Load `main.yaml`, break it again, Ctrl+S, **Replace anyway**: `main.yaml` now holds the broken scene. Put your copy of the file back and load it.
+5. [ ] Break it again, change `main.yaml` in a text editor, Ctrl+S: the question also says that the file changed on disk. **Cancel**: the text editor's change is still in the file.
+6. [ ] Change `main.yaml` in a text editor with a sound scene in the editor, Ctrl+S: the usual banner. Now break the scene, then **Keep mine**: the question comes, nothing is written before the answer.
+7. [ ] With the broken scene, close the window, **Save**, then **Cancel**: the window stays and the edit is there. Close again: it asks again.
+8. [ ] Close, **Save**, **Save a copy**: the window closes and the copy holds the edit.
+9. [ ] Make the scene folder read-only (or the disk full), close, **Save**, **Save a copy**: an error is shown and the window stays.
+10. [ ] Remove the `SkinBone` with the second client, Ctrl+S: saves with no question.

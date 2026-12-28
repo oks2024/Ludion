@@ -5,6 +5,7 @@ import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './le
 import { INITIAL_SESSION, reduceSession, type SessionEvent } from './session';
 import { pickScene } from './sceneList';
 import { createSceneSaver, type SaveResult } from './sceneSave';
+import { SCENE_SAVE_UNLOADABLE_CODE } from './saveResult';
 import { ProtocolError } from '../protocol/client';
 import { UnsavedList, type UnsavedEntry } from './unsaved';
 
@@ -373,5 +374,122 @@ describe('leaving a scene whose base is lost', () => {
     expect(await createLeave(deps)('close')).toBe(leaves);
     expect(asked.map((q) => q.title)).toEqual(['Close the editor?', 'Save a full copy?']);
     expect(saved).toHaveLength(leaves ? 2 : 1);
+  });
+});
+
+describe('leaving a scene that would not open again', () => {
+  /** A real saver over an engine that refuses the plain save of `level.yaml`. */
+  function unloadable(
+    answers: (string | null)[],
+    over: { forced?: Error; listing?: () => Promise<string[]> } = {},
+  ) {
+    const made = rig(answers);
+    const { deps, dispatch } = made;
+    const saved: unknown[] = [];
+    const reported: unknown[] = [];
+    let id = 0;
+    const saver = createSceneSaver();
+    deps.save.mockImplementation(async (playedAccepted) => {
+      const result = await saver(
+        {
+          path: deps.session().savePath,
+          generator: { kind: 'none' },
+          dirty: true,
+          startFrame: () => 40,
+          scene: deps.scene,
+          settleCompare: async () => {},
+          load: async () => {},
+          call: async (command, onRequestId) => {
+            onRequestId?.(++id);
+            if (command.method === 'scene.save') {
+              saved.push(command.params);
+              if ((command.params as { force?: boolean }).force !== true) {
+                throw new ProtocolError({ code: SCENE_SAVE_UNLOADABLE_CODE, message: 'will not load' });
+              }
+              if (over.forced !== undefined) throw over.forced;
+            }
+            const body =
+              command.method === 'scene.check'
+                ? { kind: 'scene_checked', valid: false, diagnostics: [{ code: 'L1015' }] }
+                : { kind: 'ack' };
+            return { body: body as never, frame: 40 };
+          },
+          choose: deps.choose,
+          onSaveStarted: (requestId, path) => {
+            dispatch({ type: 'sent', id: requestId, path });
+            return () => dispatch({ type: 'rejected', id: requestId });
+          },
+          onPlayedConfirmed: () => {},
+          takenPaths: over.listing ?? (async () => ['level.yaml']),
+        },
+        { playedAccepted },
+      );
+      if (result.kind === 'saved') dispatch({ type: 'saved', id });
+      else reported.push(result);
+      return result;
+    });
+    dispatch({ type: 'edit' });
+    return { ...made, saved, reported };
+  }
+
+  it.each([
+    ['copy', true, 2],
+    ['replace', true, 3],
+    ['cancel', false, 1],
+  ])('Save, then %s: the way out is taken %s', async (second, leaves, sends) => {
+    const { deps, asked, saved } = unloadable(['save', second]);
+    expect(await createLeave(deps)('close')).toBe(leaves);
+    expect(asked.map((q) => q.title)).toEqual(['Close the editor?', 'This scene would not open again']);
+    expect(saved).toHaveLength(sends);
+  });
+
+  it('after Cancel, closing again asks again', async () => {
+    const { deps, asked } = unloadable(['save', 'cancel', 'cancel']);
+    const leave = createLeave(deps);
+    expect(await leave('close')).toBe(false);
+    expect(await leave('close')).toBe(false);
+    expect(asked).toHaveLength(3);
+  });
+
+  it('stays and shows why when the name was taken meanwhile', async () => {
+    let listed = 0;
+    const { deps, reported } = unloadable(['save', 'copy'], {
+      listing: async () => (++listed === 1 ? [] : ['level-copy.yaml']),
+    });
+    expect(await createLeave(deps)('close')).toBe(false);
+    expect(reported).toMatchObject([{ kind: 'refused' }]);
+  });
+
+  it.each(['copy', 'replace'])('stays and shows the error when the %s fails', async (second) => {
+    const forced = new Error('read-only');
+    const { deps, reported } = unloadable(['save', second], { forced });
+    expect(await createLeave(deps)('close')).toBe(false);
+    expect(reported).toEqual([{ kind: 'failed', error: forced }]);
+  });
+
+  it('a second close while the question is open keeps the window, and the save still lands', async () => {
+    const { deps, saved } = unloadable([]);
+    let answerCopy: (id: string) => void = () => {};
+    let open = false;
+    let asked = 0;
+    deps.choose = async (request) => {
+      if (open) return null;
+      asked += 1;
+      if (request.title === 'Close the editor?') return asked === 1 ? 'save' : 'cancel';
+      open = true;
+      return new Promise<string>((resolve) => {
+        answerCopy = (answer) => {
+          open = false;
+          resolve(answer);
+        };
+      });
+    };
+    const leave = createLeave(deps);
+    const first = leave('close');
+    await vi.waitFor(() => expect(open).toBe(true));
+    expect(await leave('close')).toBe(false);
+    answerCopy('copy');
+    expect(await first).toBe(false);
+    expect(saved).toHaveLength(2);
   });
 });

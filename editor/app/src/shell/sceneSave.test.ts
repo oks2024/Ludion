@@ -8,6 +8,7 @@ import { ProtocolError } from '../protocol/client';
 import { clientChanged } from './clientChange';
 import { sceneChangeOutcome } from './sceneChange';
 import { INITIAL_SESSION, isDirty, reduceSession, type SessionEvent } from './session';
+import { SCENE_SAVE_CONFLICT_CODE, SCENE_SAVE_UNLOADABLE_CODE } from './saveResult';
 
 const ACK = { kind: 'ack' } as unknown as ResponseBody;
 
@@ -803,5 +804,185 @@ describe('the copy never lands on a file the engine sees', () => {
     });
     await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'refused', reason: expect.stringContaining('changed') });
     expect(saves()).toHaveLength(1);
+  });
+});
+
+const refusal = (code: string, ...related: string[]) =>
+  new ProtocolError({ code, message: code, related: related.map((r) => ({ code: r, message: r })) } as never);
+
+/** An engine that answers the plain save of `main.yaml` with `plain`, and takes any forced save. */
+function refusing(
+  plain: Error | null | ((nth: number) => Error | null),
+  over: Parameters<typeof rig>[0] & { forced?: Error } = {},
+) {
+  const sent: Command[] = [];
+  const undone: string[] = [];
+  const { forced, ...rest } = over;
+  let plains = 0;
+  const made = rig({
+    answer: 'copy',
+    call: (command, onRequestId) => {
+      sent.push(command);
+      onRequestId?.(sent.length);
+      if (command.method === 'scene.check') {
+        return Promise.resolve({ body: ABSENT, frame: 40 });
+      }
+      if (command.method === 'scene.save') {
+        const force = (command.params as { force?: boolean }).force === true;
+        const error = force ? forced : typeof plain === 'function' ? plain((plains += 1)) : plain;
+        if (error) return Promise.reject(error);
+      }
+      return Promise.resolve({ body: ACK, frame: 40 });
+    },
+    onSaveStarted: (_id, path) => () => undone.push(path),
+    ...rest,
+  });
+  const saves = () => sent.filter((c) => c.method === 'scene.save').map((c) => c.params);
+  return { ...made, saves, undone };
+}
+
+const UNLOADABLE = refusal(SCENE_SAVE_UNLOADABLE_CODE);
+const PLAIN = { path: 'main.yaml' };
+const FORCED = { path: 'main.yaml', force: true };
+const COPIED = { path: 'main-copy.yaml', force: true };
+
+describe('a save refused because the scene would not open', () => {
+  it('copy forces only the copy', async () => {
+    const { deps, saves } = refusing(UNLOADABLE);
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({
+      kind: 'saved',
+      copyPath: 'main-copy.yaml',
+      copyKind: 'unloadable',
+    });
+    expect(saves()).toEqual([PLAIN, COPIED]);
+  });
+
+  it('replace forces the scene itself, after the answer', async () => {
+    const { deps, saves } = refusing(UNLOADABLE, { answer: 'replace' });
+    const result = await createSceneSaver()(deps);
+    expect(result).toMatchObject({ kind: 'saved' });
+    expect(result).not.toHaveProperty('copyPath');
+    expect(saves()).toEqual([PLAIN, PLAIN, FORCED]);
+  });
+
+  /** The first plain save is refused as unloadable, the one after "Replace anyway" with `second`. */
+  const then = (second: Error | null) => (nth: number) => (nth === 1 ? UNLOADABLE : second);
+
+  it('replace after a repair is the plain save', async () => {
+    const { deps, saves } = refusing(then(null), { answer: 'replace' });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'saved' });
+    expect(saves()).toEqual([PLAIN, PLAIN]);
+  });
+
+  it.each([
+    ['unloadable over a changed file', refusal(SCENE_SAVE_UNLOADABLE_CODE, SCENE_SAVE_CONFLICT_CODE)],
+    ['a conflict', refusal(SCENE_SAVE_CONFLICT_CODE)],
+  ])('replace forces nothing when the file changed while asking: %s', async (_what, second) => {
+    const { deps, saves } = refusing(then(second), { answer: 'replace' });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({
+      kind: 'refused',
+      reason: 'main.yaml changed on disk while the question was open. Nothing was written; save again.',
+    });
+    expect(saves()).toEqual([PLAIN, PLAIN]);
+  });
+
+  it('replace fails with the error of the second plain save', async () => {
+    const error = new Error('busy');
+    const { deps, saves } = refusing(then(error), { answer: 'replace' });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'failed', error });
+    expect(saves()).toEqual([PLAIN, PLAIN]);
+  });
+
+  it('replace forces at once when the question said that the file changed', async () => {
+    const { deps, saves } = refusing(refusal(SCENE_SAVE_UNLOADABLE_CODE, SCENE_SAVE_CONFLICT_CODE), {
+      answer: 'replace',
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'saved' });
+    expect(saves()).toEqual([PLAIN, FORCED]);
+  });
+
+  it.each(['cancel', null])('%s sends nothing more', async (answer) => {
+    const { deps, saves } = refusing(UNLOADABLE, { answer });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'cancelled' });
+    expect(saves()).toEqual([PLAIN]);
+  });
+
+  it.each(['copy', 'replace'])('writes nothing when the world is replaced while asking (%s)', async (answer) => {
+    let scene = 0;
+    const { deps, saves } = refusing(UNLOADABLE, {
+      scene: () => scene,
+      choose: () => {
+        scene += 1;
+        return Promise.resolve(answer);
+      },
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({ kind: 'refused' });
+    expect(saves()).toEqual([PLAIN]);
+  });
+
+  it('writes nothing when the name is taken meanwhile', async () => {
+    let listed = 0;
+    const { deps, saves } = refusing(UNLOADABLE, {
+      takenPaths: () => Promise.resolve(++listed === 1 ? [] : ['main-copy.yaml']),
+    });
+    await expect(createSceneSaver()(deps)).resolves.toMatchObject({
+      kind: 'refused',
+      reason: expect.stringContaining('main-copy.yaml'),
+    });
+    expect(saves()).toEqual([PLAIN]);
+  });
+
+  it.each(['copy', 'replace'])('a failed %s is failed with its own error and unregistered', async (answer) => {
+    const forced = new Error('disk full');
+    const { deps, undone } = refusing(UNLOADABLE, { answer, forced });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'failed', error: forced });
+    const sent = answer === 'copy' ? ['main-copy.yaml'] : ['main.yaml', 'main.yaml'];
+    expect(undone).toEqual(['main.yaml', ...sent]);
+  });
+
+  it('without a listing asks with two buttons', async () => {
+    const { deps, asked, saves } = refusing(UNLOADABLE, {
+      answer: 'cancel',
+      takenPaths: () => Promise.reject(new Error('no folder')),
+    });
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'cancelled' });
+    expect(asked[0]?.buttons.map((b) => b.id)).toEqual(['replace', 'cancel']);
+    expect(saves()).toEqual([PLAIN]);
+  });
+
+  it('Keep mine over a loadable text sends plain, then forced', async () => {
+    const { deps, asked, saves } = refusing(refusal(SCENE_SAVE_CONFLICT_CODE));
+    await expect(createSceneSaver()(deps, { force: true })).resolves.toMatchObject({ kind: 'saved' });
+    expect(asked).toEqual([]);
+    expect(saves()).toEqual([PLAIN, FORCED]);
+  });
+
+  const UNPARSEABLE = () => refusal(SCENE_SAVE_CONFLICT_CODE, SCENE_SAVE_UNLOADABLE_CODE);
+
+  it('a conflict that also will not load shows the banner first', async () => {
+    const { deps, asked, saves } = refusing(UNPARSEABLE());
+    await expect(createSceneSaver()(deps)).resolves.toEqual({ kind: 'conflict' });
+    expect(asked).toEqual([]);
+    expect(saves()).toEqual([PLAIN]);
+  });
+
+  it('Keep mine on it asks, and forces nothing until Replace anyway', async () => {
+    const cancelled = refusing(UNPARSEABLE(), { answer: 'cancel' });
+    await expect(createSceneSaver()(cancelled.deps, { force: true })).resolves.toEqual({ kind: 'cancelled' });
+    expect(cancelled.asked[0]?.message).toContain('changed on disk');
+    expect(cancelled.saves()).toEqual([PLAIN]);
+
+    const replaced = refusing(UNPARSEABLE(), { answer: 'replace' });
+    await expect(createSceneSaver()(replaced.deps, { force: true })).resolves.toMatchObject({ kind: 'saved' });
+    expect(replaced.saves()).toEqual([PLAIN, FORCED]);
+  });
+
+  it('Keep mine over an unloadable text asks before any force', async () => {
+    const { deps, asked, saves } = refusing(refusal(SCENE_SAVE_UNLOADABLE_CODE, SCENE_SAVE_CONFLICT_CODE), {
+      answer: 'cancel',
+    });
+    await expect(createSceneSaver()(deps, { force: true })).resolves.toEqual({ kind: 'cancelled' });
+    expect(asked[0]?.message).toContain('changed on disk');
+    expect(saves()).toEqual([PLAIN]);
   });
 });

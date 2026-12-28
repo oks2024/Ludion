@@ -1167,7 +1167,7 @@ export default function App() {
           setSessionError(
             result.copyPath === undefined
               ? saveFindings(result.body)
-              : savedCopyNotice(saveFindings(result.body), result.copyPath),
+              : savedCopyNotice(saveFindings(result.body), result.copyPath, result.copyKind),
           );
           if (sentId !== null) {
             dispatchWork({ type: 'saved', id: sentId });

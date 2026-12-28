@@ -1,14 +1,16 @@
 // The one way the main session's scene is written. A generated scene is refused before any call; a
 // held comparison is restored first, so the authored value is what gets saved; a world that has run
-// is saved only when the human says so; and a scene that lost its base can be saved as a copy.
+// is saved only when the human says so; and a scene that lost its base, or that would not open
+// again, can be saved as a copy.
 
 import type { Command, ResponseBody } from '@ludion/protocol';
 import type { ChoiceRequest } from './choice';
-import { freeCopyPath, fullCopyQuestion, isTaken } from './fullCopy';
+import { freeCopyPath, fullCopyQuestion, isTaken, type CopyKind, type CopySuffix } from './fullCopy';
 import { worldPlayed, type StartFrame } from './playedWorld';
 import { saveGate, type GeneratorState } from './sceneList';
-import { isBaseLost, isSaveConflict } from './saveResult';
-import { toDiagnostic } from '../viewer/diagnostic';
+import { alsoChanged, isBaseLost, isSaveConflict, isUnloadable, isUnloadableConflict } from './saveResult';
+import { unloadableQuestion } from './unloadableSave';
+import { toDiagnostic, type DiagnosticView } from '../viewer/diagnostic';
 
 export type SaveResult =
   | {
@@ -17,6 +19,8 @@ export type SaveResult =
       readonly frame: number | null;
       /** Set when the world went to a new file instead of `path`. */
       readonly copyPath?: string;
+      /** Set with `copyPath`. */
+      readonly copyKind?: CopyKind;
     }
   | { readonly kind: 'conflict' }
   | { readonly kind: 'failed'; readonly error: unknown }
@@ -116,10 +120,14 @@ async function engineSeesNoFile(deps: SceneSaveDeps, path: string): Promise<bool
 }
 
 /** A name free both in the listing and for the engine; null when none of the tries was. */
-async function pickCopyPath(deps: SceneSaveDeps, taken: readonly string[]): Promise<string | null> {
+async function pickCopyPath(
+  deps: SceneSaveDeps,
+  taken: readonly string[],
+  suffix: CopySuffix,
+): Promise<string | null> {
   const used = [...taken];
   for (let tries = 0; tries < COPY_TRIES; tries += 1) {
-    const copy = freeCopyPath(deps.path, used);
+    const copy = freeCopyPath(deps.path, used, suffix);
     if (await engineSeesNoFile(deps, copy)) {
       return copy;
     }
@@ -128,25 +136,86 @@ async function pickCopyPath(deps: SceneSaveDeps, taken: readonly string[]): Prom
   return null;
 }
 
-/** Offers a full copy after `refusal`. Only the copy is forced: the engine refuses any unforced
- *  save that drops a base, and `force` on `deps.path` would flatten the scene itself. */
-async function saveFullCopy(deps: SceneSaveDeps, scene: number, refusal: unknown): Promise<SaveResult> {
-  let listed: readonly string[];
-  try {
-    listed = await deps.takenPaths();
-  } catch {
-    return { kind: 'failed', error: refusal };
+/** `force` on `deps.path`, only once the human has read what it overwrites. */
+async function overwrite(deps: SceneSaveDeps, scene: number): Promise<SaveResult> {
+  if (deps.scene() !== scene) {
+    return { kind: 'refused', reason: REPLACED };
   }
-  let copy: string | null;
   try {
-    copy = await pickCopyPath(deps, listed);
+    const reply = await send(deps, deps.path, true);
+    return { kind: 'saved', body: reply.body, frame: reply.frame };
   } catch (error) {
     return { kind: 'failed', error };
   }
-  if (copy === null) {
-    return { kind: 'refused', reason: `Found no free name for a copy of ${deps.path}. Nothing was written.` };
+}
+
+/** "Replace anyway". The file may have changed while the question was open, so unless the question
+ *  already said that it had, the engine is asked again before anything is forced. */
+async function replaceUnloadable(deps: SceneSaveDeps, scene: number, asked: DiagnosticView): Promise<SaveResult> {
+  if (alsoChanged(asked)) {
+    return overwrite(deps, scene);
   }
-  if ((await deps.choose(fullCopyQuestion(deps.path, copy))) !== 'copy') {
+  if (deps.scene() !== scene) {
+    return { kind: 'refused', reason: REPLACED };
+  }
+  try {
+    const reply = await send(deps, deps.path, false);
+    return { kind: 'saved', body: reply.body, frame: reply.frame };
+  } catch (error) {
+    const view = toDiagnostic(error);
+    if (isUnloadable(view) && !alsoChanged(view)) {
+      return overwrite(deps, scene);
+    }
+    if (isUnloadable(view) || isSaveConflict(view)) {
+      const reason = `${deps.path} changed on disk while the question was open. Nothing was written; save again.`;
+      return { kind: 'refused', reason };
+    }
+    return { kind: 'failed', error };
+  }
+}
+
+interface CopyOffer {
+  readonly kind: CopyKind;
+  readonly suffix: CopySuffix;
+  readonly question: (copy: string | null) => ChoiceRequest;
+  /** What the answer `replace` does. Without it, nothing is asked when there is no name to copy to. */
+  readonly replace?: () => Promise<SaveResult>;
+}
+
+/** Offers a copy after `refusal`. Only the copy is forced here: `force` on `deps.path` would
+ *  flatten a based scene, or write one that does not open. */
+async function offerCopy(
+  deps: SceneSaveDeps,
+  scene: number,
+  refusal: unknown,
+  offer: CopyOffer,
+): Promise<SaveResult> {
+  let copy: string | null = null;
+  let without: SaveResult | null = null;
+  let listed: readonly string[] | null = null;
+  try {
+    listed = await deps.takenPaths();
+  } catch {
+    without = { kind: 'failed', error: refusal };
+  }
+  if (listed !== null) {
+    try {
+      copy = await pickCopyPath(deps, listed, offer.suffix);
+    } catch (error) {
+      return { kind: 'failed', error };
+    }
+    if (copy === null) {
+      without = { kind: 'refused', reason: `Found no free name for a copy of ${deps.path}. Nothing was written.` };
+    }
+  }
+  if (without !== null && offer.replace === undefined) {
+    return without;
+  }
+  const answer = await deps.choose(offer.question(copy));
+  if (answer === 'replace' && offer.replace !== undefined) {
+    return offer.replace();
+  }
+  if (answer !== 'copy' || copy === null) {
     return { kind: 'cancelled' };
   }
   let taken: readonly string[];
@@ -173,7 +242,7 @@ async function saveFullCopy(deps: SceneSaveDeps, scene: number, refusal: unknown
   }
   try {
     const reply = await send(deps, copy, true);
-    return { kind: 'saved', body: reply.body, frame: reply.frame, copyPath: copy };
+    return { kind: 'saved', body: reply.body, frame: reply.frame, copyPath: copy, copyKind: offer.kind };
   } catch (error) {
     return { kind: 'failed', error };
   }
@@ -210,16 +279,46 @@ async function guardedSave(deps: SceneSaveDeps, options: SaveOptions): Promise<S
   if (confirmed !== null) {
     deps.onPlayedConfirmed(confirmed);
   }
+  // Unforced even for "Keep mine": `force` would also write a scene that does not open, unasked.
   try {
-    const reply = await send(deps, deps.path, options.force === true);
+    const reply = await send(deps, deps.path, false);
     return { kind: 'saved', body: reply.body, frame: reply.frame };
   } catch (error) {
     const view = toDiagnostic(error);
-    if (isBaseLost(view)) {
-      return saveFullCopy(deps, scene, error);
+    if (isUnloadable(view)) {
+      return offerCopy(deps, scene, error, unloadable(deps, scene, view));
     }
-    return isSaveConflict(view) ? { kind: 'conflict' } : { kind: 'failed', error };
+    if (isBaseLost(view)) {
+      return offerCopy(deps, scene, error, fullCopy(deps));
+    }
+    if (!isSaveConflict(view)) {
+      return { kind: 'failed', error };
+    }
+    if (options.force !== true) {
+      return { kind: 'conflict' };
+    }
+    if (isUnloadableConflict(view)) {
+      return offerCopy(deps, scene, error, unloadable(deps, scene, view));
+    }
+    return overwrite(deps, scene);
   }
+}
+
+function fullCopy(deps: SceneSaveDeps): CopyOffer {
+  return {
+    kind: 'full',
+    suffix: 'full',
+    question: (copy) => fullCopyQuestion(deps.path, copy ?? ''),
+  };
+}
+
+function unloadable(deps: SceneSaveDeps, scene: number, view: DiagnosticView): CopyOffer {
+  return {
+    kind: 'unloadable',
+    suffix: 'copy',
+    question: (copy) => unloadableQuestion(deps.path, copy, view),
+    replace: () => replaceUnloadable(deps, scene, view),
+  };
 }
 
 /** One saver per app: a call while another is running starts nothing. */
