@@ -347,7 +347,10 @@ pub(crate) fn save(
         engine.world(),
         &unsaveable.broken,
     ));
-    diagnostics.extend(crate::save_set::lost_skins(engine.world()));
+    diagnostics.extend(crate::save_set::lost_skins(
+        engine.world(),
+        &unsaveable.broken,
+    ));
     if engine.base_provenance().is_some() {
         engine.set_full_copy(&resolved, false);
     } else if params.force {

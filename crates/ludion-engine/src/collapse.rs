@@ -203,7 +203,7 @@ struct Layout {
 }
 
 /// Names the instance of a part: `name` is `<instance>/<part>` with a non-empty, slash-free instance.
-fn instance_name<'n>(name: Option<&'n str>, part: &str) -> Option<&'n str> {
+pub(crate) fn instance_name<'n>(name: Option<&'n str>, part: &str) -> Option<&'n str> {
     let instance = name?.strip_suffix(part)?.strip_suffix('/')?;
     (!instance.is_empty() && !instance.contains('/')).then_some(instance)
 }

@@ -268,6 +268,18 @@ impl PrefabLibrary {
         &self.snapshots[index]
     }
 
+    /// Whether the text of `key` the instance rooted at `root` was expanded from ends on a part
+    /// named `name`.
+    pub(crate) fn last_part_is(&self, root: EntityId, key: &str, name: &str) -> bool {
+        let held = self
+            .expanded_from(root, key)
+            .and_then(|index| self.snapshot(index).get(key).cloned());
+        held.or_else(|| self.read(key).ok())
+            .and_then(|text| ludion_scene::parse_prefab(&text).ok())
+            .and_then(|document| document.entities.last()?.name.clone())
+            .is_some_and(|last| last == name)
+    }
+
     /// Binds the instance rooted at `root` to the current snapshot.
     pub(crate) fn bind(&mut self, root: EntityId) {
         self.bound.insert(root, self.snapshots.len() - 1);

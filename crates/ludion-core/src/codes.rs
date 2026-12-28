@@ -1654,8 +1654,9 @@ pub mod code {
     pub const PREFAB_INSTANCE_SAVE: DiagnosticCode = DiagnosticCode::new("L1234");
 
     /// `L1249` — a `scene.save` wrote the parts of a prefab instance as plain entities, without
-    /// their link to the prefab: a part's skin was removed, or a part holds a value an instance
-    /// entry cannot say. Also parts of a removed skin written without their `SkinBone`. A warning.
+    /// their link to the prefab: a part's skin was removed, the parts are a switched ragdoll bound
+    /// to a live skin, or a part holds a value an instance entry cannot say. Also parts of a removed
+    /// skin written without their `SkinBone`. A warning.
     /// Raised by `ludion-engine`.
     pub const PREFAB_SAVED_UNPACKED: DiagnosticCode = DiagnosticCode::new("L1249");
 
@@ -9388,11 +9389,15 @@ The skinned mesh that some `SkinBone` parts follow was removed from the world. A
 removed entity, so those parts were written without `SkinBone`, and an instance they belonged to as
 plain entities.
 
+A skinned mesh was switched to its ragdoll and is still alive. An instance entry cannot bind the
+parts to it, so they were written as plain entities that keep `SkinBone`. After a load, joint limits
+without a `zero` are measured from the saved pose.
+
 The file no longer links such an instance to the prefab, so later edits of the prefab do not reach
 it. The running world keeps the link and is unchanged, so saving it again warns again.
 
 Fix: repair the value the warning names and save again, or remove the parts together with the
-skin.",
+skin. `engine.snapshot` and `engine.restore` keep a switched ragdoll exactly as it runs.",
     },
     CodeEntry {
         code: code::PREFAB_INSTANCE_SAVE,

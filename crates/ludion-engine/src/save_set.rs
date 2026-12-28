@@ -14,7 +14,8 @@ use ludion_scene::{Scene, SceneEntity};
 use serde_json::Value;
 
 use crate::components::{Name, SkinBone};
-use crate::prefab::PrefabInstance;
+use crate::prefab::{PrefabInstance, PrefabLibrary};
+use crate::skin_ragdoll::SKIN_PART;
 
 /// What a save does with a component's reference to an entity that is gone. A component with no
 /// rule keeps it, and the save is refused (`L1018`).
@@ -571,19 +572,74 @@ pub(crate) fn lost_its_skin(world: &World, id: EntityId) -> bool {
         .is_some_and(|bone| !world.is_alive(bone.skin))
 }
 
-/// The roots of the instances among `ids` that a save writes as plain entities: a part that lost its
-/// skin is saved without `SkinBone`, and an instance entry cannot say that.
+/// The roots of the instances among `ids` that a save writes as plain entities, since an instance
+/// entry cannot say what they hold: a part that lost its skin is saved without `SkinBone`, and a
+/// switched ragdoll's parts follow a skin outside the instance.
 pub(crate) fn unpacked_roots(world: &World, ids: &[EntityId]) -> BTreeSet<EntityId> {
-    ids.iter()
+    let mut roots: BTreeSet<EntityId> = ids
+        .iter()
         .filter(|&&id| lost_its_skin(world, id))
         .filter_map(|&id| world.get::<PrefabInstance>(id).ok().flatten())
         .map(|held| held.root)
+        .collect();
+    roots.extend(switched_roots(world, ids));
+    roots
+}
+
+/// The roots of the ragdolls a switch bound to a live skin: no member is the `$skin` part their
+/// prefab ends on, and a part's `SkinBone.skin` is a live entity outside the instance. One with no
+/// part named `<instance>/<part>` is left out: it collapses to plain entities that keep their
+/// provenance.
+fn switched_roots(world: &World, ids: &[EntityId]) -> BTreeSet<EntityId> {
+    let held = |id: EntityId| world.get::<PrefabInstance>(id).ok().flatten();
+    let mut bound: BTreeMap<EntityId, &str> = BTreeMap::new();
+    for &id in ids {
+        let Some(part) = held(id) else {
+            continue;
+        };
+        let outside = world
+            .get::<SkinBone>(id)
+            .ok()
+            .flatten()
+            .is_some_and(|bone| {
+                world.is_alive(bone.skin)
+                    && held(bone.skin).is_none_or(|skin| skin.root != part.root)
+            });
+        if outside {
+            bound.insert(part.root, &part.source);
+        }
+    }
+    for &id in ids {
+        if let Some(part) = held(id)
+            && part.part == SKIN_PART
+        {
+            bound.remove(&part.root);
+        }
+    }
+    let named: BTreeSet<EntityId> = ids
+        .iter()
+        .filter_map(|&id| {
+            let part = held(id)?;
+            let name = world.get::<Name>(id).ok().flatten()?;
+            crate::collapse::instance_name(Some(&name.0), &part.part)?;
+            Some(part.root)
+        })
+        .collect();
+    bound.retain(|root, _| named.contains(root));
+    let Some(library) = world.resource::<PrefabLibrary>() else {
+        return BTreeSet::new();
+    };
+    bound
+        .into_iter()
+        .filter(|&(root, source)| library.last_part_is(root, source, SKIN_PART))
+        .map(|(root, _)| root)
         .collect()
 }
 
-/// What a save of `world` loses with removed skins: one warning per unpacked instance, and one per
-/// removed skin for the parts of no instance.
-pub(crate) fn lost_skins(world: &World) -> Vec<Diagnostic> {
+/// What a save of `world` loses with skins: one warning per instance it unpacks, for a removed
+/// skin or a switched ragdoll's live one, and one per removed skin for the parts of no instance.
+/// An instance [`unsaveable_instances`] already names for `broken` gets no live-skin warning.
+pub(crate) fn lost_skins(world: &World, broken: &Broken) -> Vec<Diagnostic> {
     let ids: Vec<EntityId> = world
         .entities()
         .chain(world.presentation_entities())
@@ -608,10 +664,53 @@ pub(crate) fn lost_skins(world: &World) -> Vec<Diagnostic> {
             None => groups.push((key, vec![id])),
         }
     }
+    let mut switched = switched_roots(world, &ids);
+    for (id, _) in broken.values() {
+        if let Ok(Some(held)) = world.get::<PrefabInstance>(*id) {
+            switched.remove(&held.root);
+        }
+    }
+    // An instance that also lost a part's skin has said so above.
+    for ((instance, root), _) in &groups {
+        if *instance {
+            switched.remove(root);
+        }
+    }
+    let live = switched
+        .into_iter()
+        .map(|root| live_skin_warning(world, &ids, root));
     groups
         .into_iter()
         .map(|((instance, _), parts)| lost_skin_warning(world, instance, &parts))
+        .chain(live)
         .collect()
+}
+
+/// The warning for the switched ragdoll rooted at `root`, whose skin is alive.
+fn live_skin_warning(world: &World, ids: &[EntityId], root: EntityId) -> Diagnostic {
+    let parts: Vec<(EntityId, &PrefabInstance)> = ids
+        .iter()
+        .filter_map(|&id| Some((id, world.get::<PrefabInstance>(id).ok().flatten()?)))
+        .filter(|(_, held)| held.root == root)
+        .collect();
+    let (first, held) = parts[0];
+    let saved = match parts.len() {
+        1 => "1 part was saved as a plain entity, without its".to_owned(),
+        n => format!("{n} parts were saved as plain entities, without their"),
+    };
+    Diagnostic::new(
+        code::PREFAB_SAVED_UNPACKED,
+        format!(
+            "the skin of `{}` is alive; {saved} link to \
+             `{}`; joint limits without a `zero` are measured from the saved pose after a load",
+            instance_name(world, first, Some(held)),
+            held.source
+        ),
+    )
+    .with_help(
+        "this does not stop the file from loading; to keep the running ragdoll exactly, save it \
+         with `engine.snapshot` and bring it back with `engine.restore`",
+    )
 }
 
 fn lost_skin_warning(world: &World, instance: bool, parts: &[EntityId]) -> Diagnostic {
@@ -625,10 +724,11 @@ fn lost_skin_warning(world: &World, instance: bool, parts: &[EntityId]) -> Diagn
     };
     let mut message = format!("the skin of `{name}` was removed: {saved} saved without `SkinBone`");
     if let Some(held) = held {
-        message.push_str(&format!(
-            " as plain entities, without their link to `{}`",
-            held.source
-        ));
+        let plain = match parts.len() {
+            1 => "as a plain entity, without its",
+            _ => "as plain entities, without their",
+        };
+        message.push_str(&format!(" {plain} link to `{}`", held.source));
     }
     Diagnostic::new(code::PREFAB_SAVED_UNPACKED, message).with_help(
         "this does not stop the file from loading; to save without this warning, remove the \

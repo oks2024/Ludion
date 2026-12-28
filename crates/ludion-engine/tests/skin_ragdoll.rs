@@ -457,11 +457,10 @@ fn a_switch_from_a_sim_system_is_deterministic() {
     assert_eq!(trace("sim-a"), trace("sim-b"));
 }
 
-/// `scene.save` of a switched skin is refused with `L1234`: the parts are prefab-instance members and
-/// the save's prefab re-expansion cannot drop `$skin`. The refusal writes no file and leaves the world
-/// untouched; `engine.snapshot` is how a switched skin persists.
+/// `scene.save` of a switched skin writes the parts as plain entities that keep their `SkinBone`,
+/// warns, and leaves the world as it was.
 #[test]
-fn saving_a_switched_skin_is_refused_with_l1234_and_changes_nothing() {
+fn saving_a_switched_skin_writes_plain_parts_warns_and_changes_nothing() {
     let dir = fixture("save");
     let mut engine = engine_with(
         &dir,
@@ -471,16 +470,17 @@ fn saving_a_switched_skin_is_refused_with_l1234_and_changes_nothing() {
     let hash = engine.world_hash().unwrap();
     let entities = engine.world().entity_count();
 
-    let refusal = engine
-        .execute(Command::SceneSave(
-            ludion_protocol::command::SceneSaveParams {
-                path: "switched.yaml".into(),
-                force: false,
-            },
-        ))
-        .expect_err("a switched skin does not save");
-    assert_eq!(refusal.code, code::PREFAB_INSTANCE_SAVE);
-    assert!(!dir.join("switched.yaml").exists(), "nothing is written");
+    assert_eq!(
+        save_losses(&mut engine, "switched.yaml"),
+        [format!(
+            "the skin of `enemy` is alive; 2 parts were saved as plain entities, without their \
+             link to `{PARTS}`; joint limits without a `zero` are measured from the saved pose \
+             after a load"
+        )]
+    );
+    let text = std::fs::read_to_string(dir.join("switched.yaml")).unwrap();
+    assert!(!text.contains("prefab:"), "{text}");
+    assert_eq!(text.matches("SkinBone:").count(), 2, "{text}");
     assert_eq!(engine.world().entity_count(), entities);
     assert_eq!(engine.world_hash().unwrap(), hash);
 }
@@ -1144,4 +1144,390 @@ fn a_held_part_moved_by_a_millionth_is_written() {
     shift(&mut engine, "d/held", [1e-6, 0.0, 0.0], 0.0);
     let text = saved_and_reloaded(&dir, &mut engine);
     assert!(text.contains("held:"), "{text}");
+}
+
+// --- Saving a ragdoll whose skin is alive --------------------------------------------------------
+
+/// A skin under a motor's capsule, above a floor, moving and turning.
+fn falling_scene() -> String {
+    format!(
+        "format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n  - name: enemy\n    components:\n{MESH}{UNIT_TRANSFORM}      Velocity:\n        linear:\n          - 1.0\n          - 0.0\n          - 0.5\n        angular:\n          - 0.0\n          - 0.0\n          - 3.0\n      Parent:\n        index: 1\n        generation: 0\n  - name: boss\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - 3.0\n          - 0.0\n      CharacterMotor: {{}}\n  - name: floor\n    components:\n      Transform:\n        translation:\n          - 0.0\n          - -0.5\n          - 0.0\n      Collider:\n        shape:\n          box:\n            half_extents:\n              - 20.0\n              - 0.5\n              - 20.0\n        body: static\n"
+    )
+}
+
+fn step(engine: &mut Engine, ticks: u64) {
+    engine
+        .execute(Command::SimStep(SimStepParams { ticks, hash: false }))
+        .expect("the sim steps");
+}
+
+/// Every entity that has the component.
+fn holders<T: ludion_ecs::Component>(engine: &Engine) -> usize {
+    let world = engine.world();
+    world.entities().filter(|&id| world.has::<T>(id)).count()
+}
+
+type BodyState = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+
+/// Each part's name, translation, rotation, linear and angular velocity, by name.
+fn bodies(engine: &Engine) -> Vec<BodyState> {
+    let world = engine.world();
+    let mut found: Vec<BodyState> = world
+        .entities()
+        .filter(|&id| world.has::<SkinBone>(id))
+        .map(|id| {
+            let at = transform(engine, id);
+            let moving = world
+                .get::<Velocity>(id)
+                .unwrap()
+                .copied()
+                .unwrap_or_default();
+            let name = world
+                .get::<ludion_engine::Name>(id)
+                .unwrap()
+                .unwrap()
+                .0
+                .clone();
+            (
+                name,
+                at.translation,
+                at.rotation,
+                moving.linear,
+                moving.angular,
+            )
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+fn motor_suspended(engine: &Engine) -> Vec<bool> {
+    let world = engine.world();
+    world
+        .entities()
+        .filter(|&id| world.has::<ludion_physics::CharacterMotor>(id))
+        .map(|id| {
+            world
+                .get::<ludion_physics::CharacterMotorState>(id)
+                .unwrap()
+                .is_some_and(|state| state.suspended)
+        })
+        .collect()
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// The bone matrices the renderer would draw, extracted on the CPU.
+fn palette(engine: &mut Engine) -> Vec<[f32; 16]> {
+    let (scene, _) = engine.extract_present_scene().expect("extracts");
+    scene
+        .bone_palette
+        .iter()
+        .map(|m| m.to_cols_array())
+        .collect()
+}
+
+/// The fixture parts with their joint a ball limited to ±20° per axis.
+fn limited_parts() -> String {
+    let limit = "              - - -20.0\n                - 20.0\n".repeat(3);
+    PARTS_TEXT.replace(
+        "fixed: {}\n",
+        &format!("ball:\n            limits:\n{limit}"),
+    )
+}
+
+#[test]
+fn a_fallen_ragdoll_of_a_live_skin_loads_as_it_was_saved() {
+    let ball = limited_parts();
+    for (tag, parts) in [("fixed", PARTS_TEXT), ("ball", ball.as_str())] {
+        for fallen_for in [20, 300] {
+            let case = format!("{tag} after {fallen_for} ticks");
+            let dir = fixture(&format!("save-live-{tag}-{fallen_for}"));
+            std::fs::write(dir.join(PARTS), parts).unwrap();
+            let mut engine = engine_with(&dir, &falling_scene());
+            let start = named_poses(&mut engine);
+            switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+            step(&mut engine, fallen_for);
+            assert_ne!(
+                named_poses(&mut engine).len(),
+                start.len(),
+                "{case}: switched"
+            );
+
+            let hash = engine.world_hash().unwrap();
+            let entities = engine.world().entity_count();
+            let text = engine.scene_text().expect("the world saves");
+            assert_eq!(engine.world_hash().unwrap(), hash, "{case}");
+            assert_eq!(engine.world().entity_count(), entities, "{case}");
+
+            let mut loaded = engine_with(&dir, &text);
+            assert_eq!(
+                loaded.scene_text().expect("the reload saves"),
+                text,
+                "{case}"
+            );
+            assert_eq!(holders::<Mesh>(&loaded), 1, "{case}: one skin");
+            assert_eq!(holders::<SkinBone>(&loaded), 2, "{case}");
+            assert_eq!(holders::<ludion_spatial::Joint>(&loaded), 1, "{case}");
+            assert_eq!(bodies(&loaded), bodies(&engine), "{case}");
+            assert_eq!(palette(&mut loaded), palette(&mut engine), "{case}");
+            assert_eq!(motor_suspended(&engine), [true], "{case}");
+            assert_eq!(motor_suspended(&loaded), [true], "{case}");
+
+            for tick in 1..=60 {
+                step(&mut engine, 1);
+                step(&mut loaded, 1);
+                for (was, is) in bodies(&engine).iter().zip(bodies(&loaded)) {
+                    let apart = distance(was.1, is.1);
+                    assert!(
+                        apart < 2e-3,
+                        "{case}, tick {tick}: {} is {apart} m off",
+                        was.0
+                    );
+                }
+            }
+            assert_eq!(motor_suspended(&loaded), [true], "{case}: still parked");
+        }
+    }
+}
+
+#[test]
+fn two_ragdolls_of_one_prefab_keep_their_own_skins_beside_an_untouched_instance() {
+    let dir = fixture("save-two");
+    let enemy = |name: &str, x: f32| {
+        format!(
+            "  - name: {name}\n    components:\n{MESH}      Transform:\n        translation:\n          - {x:?}\n          - 2.0\n          - 0.0\n"
+        )
+    };
+    let scene = format!(
+        "format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n{}{}  - name: doll\n    prefab: {PARTS}\n    transform:\n      translation:\n        - 10.0\n        - 2.0\n        - 0.0\n",
+        enemy("a", 0.0),
+        enemy("b", 5.0),
+    );
+    let mut engine = engine_with(&dir, &scene);
+    let skins = |engine: &mut Engine| [named(engine, "a"), named(engine, "b")];
+    for skin in skins(&mut engine) {
+        switch_skin_to_ragdoll(engine.world_mut(), skin, PARTS).expect("switches");
+    }
+    step(&mut engine, 30);
+
+    let warnings = save_losses(&mut engine, "two.yaml");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for name in ["a", "b"] {
+        let said = format!("the skin of `{name}` is alive; 2 parts were");
+        assert_eq!(
+            warnings.iter().filter(|w| w.starts_with(&said)).count(),
+            1,
+            "{warnings:?}"
+        );
+    }
+    let text = std::fs::read_to_string(dir.join("two.yaml")).unwrap();
+    assert_eq!(
+        text.matches("prefab:").count(),
+        1,
+        "the doll stays an entry\n{text}"
+    );
+
+    let mut loaded = engine_with(&dir, &text);
+    for (part, skin) in [
+        ("a/root", "a"),
+        ("a/child", "a"),
+        ("b/root", "b"),
+        ("b/child", "b"),
+        ("doll/root", "doll/$skin"),
+    ] {
+        let (part, skin) = (named(&mut loaded, part), named(&mut loaded, skin));
+        let bone = loaded
+            .world()
+            .get::<SkinBone>(part)
+            .unwrap()
+            .expect("a SkinBone");
+        assert_eq!(bone.skin, skin, "{text}");
+    }
+    assert_eq!(save_losses(&mut loaded, "again.yaml"), Vec::<String>::new());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("again.yaml")).unwrap(),
+        text
+    );
+}
+
+// --- Which switched instances are unpacked --------------------------------------------------------
+
+/// Saves `engine`'s switched ragdoll expecting no warning, loads it and despawns the parts
+/// instance.
+fn saves_as_an_instance(dir: &Path, engine: &mut Engine, parts: [&str; 2]) {
+    assert_eq!(save_losses(engine, "kept.yaml"), Vec::<String>::new());
+    let text = std::fs::read_to_string(dir.join("kept.yaml")).unwrap();
+    assert_eq!(
+        text.matches("source: parts.prefab.yaml").count(),
+        2,
+        "{text}"
+    );
+    let mut loaded = engine_with(dir, &text);
+    let parts = parts.map(|name| named(&mut loaded, name));
+    let gone = ludion_engine::despawn_instance(loaded.world_mut(), parts[0]).expect("despawns");
+    assert_eq!(gone, parts, "{text}");
+}
+
+#[test]
+fn a_ragdoll_of_a_skin_without_a_name_keeps_its_provenance() {
+    let dir = fixture("save-unnamed");
+    let scene = format!(
+        "format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n  - components:\n{MESH}{UNIT_TRANSFORM}"
+    );
+    let mut engine = engine_with(&dir, &scene);
+    switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+    saves_as_an_instance(&dir, &mut engine, ["root", "child"]);
+}
+
+#[test]
+fn a_ragdoll_of_a_skin_that_is_a_prefab_part_keeps_its_provenance() {
+    let dir = fixture("save-nested-skin");
+    std::fs::write(
+        dir.join("host.prefab.yaml"),
+        format!("format: 1\nkind: prefab\nname: host\nentities:\n  - name: body\n    components:\n{MESH}      Transform: {{}}\n"),
+    )
+    .unwrap();
+    let scene = "format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n  - name: n\n    prefab: host.prefab.yaml\n";
+    let mut engine = engine_with(&dir, scene);
+    let skin = named(&mut engine, "n/body");
+    switch_skin_to_ragdoll(engine.world_mut(), skin, PARTS).expect("switches");
+    saves_as_an_instance(&dir, &mut engine, ["n/body/root", "n/body/child"]);
+}
+
+#[test]
+fn a_ragdoll_with_one_part_renamed_is_unpacked_with_one_warning() {
+    let dir = fixture("save-renamed");
+    let mut engine = engine_with(&dir, &skin_scene(&format!("{MESH}{UNIT_TRANSFORM}")));
+    switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+    let child = named(&mut engine, "enemy/child");
+    let name = ludion_engine::Name("tail".to_owned());
+    engine.world_mut().insert(child, name).unwrap();
+    let warnings = save_losses(&mut engine, "renamed.yaml");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("2 parts were"), "{warnings:?}");
+    let text = std::fs::read_to_string(dir.join("renamed.yaml")).unwrap();
+    assert!(!text.contains("PrefabInstance"), "{text}");
+    engine_with(&dir, &text);
+}
+
+#[test]
+fn a_ragdoll_holding_a_number_that_is_not_finite_warns_once() {
+    let dir = fixture("save-not-finite");
+    let mut engine = engine_with(&dir, &skin_scene(&format!("{MESH}{UNIT_TRANSFORM}")));
+    switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+    let child = named(&mut engine, "enemy/child");
+    let mut moving = *engine
+        .world()
+        .get::<Velocity>(child)
+        .unwrap()
+        .expect("a Velocity");
+    moving.linear[0] = f32::NAN;
+    engine.world_mut().insert(child, moving).unwrap();
+    let unpacked: Vec<String> = save_losses(&mut engine, "nan.yaml")
+        .into_iter()
+        .filter(|warning| warning.contains("plain entit"))
+        .collect();
+    assert_eq!(unpacked.len(), 1, "{unpacked:?}");
+}
+
+// --- Joint limits of a ragdoll loaded from a save ------------------------------------------------
+
+/// The child's turn about `+Z` against the root from the rig's rest, in degrees. For the scene of
+/// [`a_loaded_ball_limit_is_measured_from_the_saved_pose_unless_the_joint_has_a_zero`], which turns
+/// both about that axis only.
+fn bend(engine: &mut Engine) -> f32 {
+    let [root, child] = ["enemy/root", "enemy/child"].map(|name| {
+        let id = named(engine, name);
+        let rotation = transform(engine, id).rotation;
+        assert!(
+            rotation[0].abs() < 0.1 && rotation[1].abs() < 0.1,
+            "{rotation:?}"
+        );
+        rotation[2]
+    });
+    (child - root - 45.0 + 540.0) % 360.0 - 180.0
+}
+
+/// Adds a turn of 3 rad/s about `+Z` to the child, around the joint's anchor at the root.
+fn kick(engine: &mut Engine) {
+    let (root, child) = (named(engine, "enemy/root"), named(engine, "enemy/child"));
+    let (at, about) = (
+        transform(engine, child).translation,
+        transform(engine, root).translation,
+    );
+    let mut moving = *engine
+        .world()
+        .get::<Velocity>(child)
+        .unwrap()
+        .expect("a Velocity");
+    let spin = 3.0;
+    moving.linear[0] -= spin * (at[1] - about[1]);
+    moving.linear[1] += spin * (at[0] - about[0]);
+    moving.angular[2] += spin;
+    engine.world_mut().insert(child, moving).unwrap();
+}
+
+/// The largest [`bend`] over half a second.
+fn swing(engine: &mut Engine) -> f32 {
+    (0..30)
+        .map(|_| {
+            step(engine, 1);
+            bend(engine)
+        })
+        .fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn a_loaded_ball_limit_is_measured_from_the_saved_pose_unless_the_joint_has_a_zero() {
+    let [x, y, z, w] = quat_deg_z(45.0);
+    let zeroed = limited_parts().replace(
+        "      Joint:\n",
+        &format!(
+            "      Joint:\n        zero:\n          - {x:?}\n          - {y:?}\n          - {z:?}\n          - {w:?}\n"
+        ),
+    );
+    let at_rest = "      Transform:\n        translation:\n          - 0.0\n          - 5.0\n          - 0.0\n";
+    for (tag, parts, loaded_reach) in [("captured", limited_parts(), 40.0), ("zero", zeroed, 20.0)]
+    {
+        let dir = fixture(&format!("save-limit-{tag}"));
+        std::fs::write(dir.join(PARTS), parts).unwrap();
+        let mut engine = engine_with(&dir, &skin_scene(&format!("{MESH}{at_rest}")));
+        switch_skin_to_ragdoll(engine.world_mut(), skin_id(), PARTS).expect("switches");
+        kick(&mut engine);
+        step(&mut engine, 30);
+        let saved_at = bend(&mut engine);
+        assert!(
+            (saved_at - 20.0).abs() < 1.0,
+            "{tag}: at the limit, {saved_at}"
+        );
+
+        let text = engine.scene_text().expect("the world saves");
+        let mut loaded = engine_with(&dir, &text);
+        for tick in 1..=5 {
+            step(&mut engine, 1);
+            step(&mut loaded, 1);
+            for (was, is) in bodies(&engine).iter().zip(bodies(&loaded)) {
+                let apart = distance(was.1, is.1);
+                assert!(
+                    apart < 2e-3,
+                    "{tag}, tick {tick}: {} is {apart} m off",
+                    was.0
+                );
+            }
+        }
+
+        kick(&mut engine);
+        kick(&mut loaded);
+        let (running, reloaded) = (swing(&mut engine), swing(&mut loaded));
+        println!("{tag}: saved at {saved_at}, then swings to {running} running, {reloaded} loaded");
+        assert!((running - 20.0).abs() < 2.0, "{tag}: running {running}");
+        assert!(
+            (reloaded - loaded_reach).abs() < 2.0,
+            "{tag}: loaded {reloaded}"
+        );
+    }
 }

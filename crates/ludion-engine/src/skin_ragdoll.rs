@@ -32,7 +32,7 @@ use crate::ragdoll::switch_invalid;
 use crate::skin_bone::{apply_bone_poses, mesh_document_path};
 
 /// The reserved name of the parts prefab's last part, standing for the live skin.
-const SKIN_PART: &str = "$skin";
+pub(crate) const SKIN_PART: &str = "$skin";
 
 /// Switches the skinned mesh `skin` into its `SkinBone` ragdoll, spawning the parts prefab `parts`
 /// (relative to the content root) and returning the spawned part ids in prefab order, `$skin`
