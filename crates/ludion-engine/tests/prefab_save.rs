@@ -929,3 +929,90 @@ fn a_component_field_returned_to_its_default_saves_and_reloads() {
     assert_eq!(held.from, "");
     assert_eq!(again.scene_text().unwrap(), saved);
 }
+
+/// An engine on the gallery with a mannequin ragdoll placed as the instance `doll`.
+fn placed_ragdoll() -> (Engine, BTreeMap<String, EntityId>) {
+    let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery");
+    let mut engine = Engine::with_project_root(gallery);
+    engine
+        .load_inline_scene("format: 1\nseed: 1\nphysics:\n  space: free\nentities: []\n")
+        .unwrap();
+    engine
+        .execute(Command::PrefabSpawn(
+            ludion_protocol::command::PrefabSpawnParams {
+                path: "prefabs/mannequin-ragdoll.prefab.yaml".into(),
+                transform: None,
+                name: Some("doll".into()),
+                presentation: false,
+            },
+        ))
+        .unwrap();
+    let parts = named_parts(&mut engine);
+    (engine, parts)
+}
+
+fn named_parts(engine: &mut Engine) -> BTreeMap<String, EntityId> {
+    engine
+        .world_mut()
+        .query_ids::<(&Name,)>()
+        .map(|(id, (name,))| (name.0.clone(), id))
+        .collect()
+}
+
+fn part_poses(engine: &Engine, parts: &BTreeMap<String, EntityId>) -> BTreeMap<String, Transform> {
+    parts
+        .iter()
+        .filter_map(|(name, &id)| {
+            let transform = *engine.world().get::<Transform>(id).unwrap()?;
+            Some((name.clone(), transform))
+        })
+        .collect()
+}
+
+/// The names of the parts whose pose a save and a load do not keep.
+fn moved_by_a_reload(engine: &mut Engine, parts: &BTreeMap<String, EntityId>) -> Vec<String> {
+    let before = part_poses(engine, parts);
+    let text = engine.scene_text().expect("the world saves");
+    engine.load_inline_scene(&text).expect("the save loads");
+    let parts = named_parts(engine);
+    let after = part_poses(engine, &parts);
+    let far = |a: [f32; 3], b: [f32; 3]| (0..3).any(|i| (a[i] - b[i]).abs() > 1e-3);
+    before
+        .iter()
+        .filter(|(name, was)| {
+            after.get(*name).is_none_or(|is| {
+                far(was.translation, is.translation) || far(was.rotation, is.rotation)
+            })
+        })
+        .map(|(name, was)| {
+            format!(
+                "{name}: was {:?}, is {:?}",
+                was.translation,
+                after.get(name).map(|t| t.translation)
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_moved_part_of_a_placed_ragdoll_keeps_its_pose_through_a_save() {
+    let (mut engine, parts) = placed_ragdoll();
+    let head = parts["doll/head"];
+    let mut transform = *engine.world().get::<Transform>(head).unwrap().unwrap();
+    transform.translation = [1.0, 2.0, 3.0];
+    engine.world_mut().insert(head, transform).unwrap();
+    let moved = moved_by_a_reload(&mut engine, &parts);
+    assert!(moved.is_empty(), "{moved:#?}");
+}
+
+#[test]
+fn a_fallen_placed_ragdoll_keeps_its_pose_through_a_save() {
+    let (mut engine, parts) = placed_ragdoll();
+    let start = part_poses(&engine, &parts);
+    for _ in 0..60 {
+        engine.advance_live();
+    }
+    assert_ne!(start, part_poses(&engine, &parts), "it fell");
+    let moved = moved_by_a_reload(&mut engine, &parts);
+    assert!(moved.is_empty(), "{moved:#?}");
+}

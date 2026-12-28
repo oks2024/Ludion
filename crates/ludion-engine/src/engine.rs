@@ -7666,7 +7666,8 @@ impl Engine {
     /// part's component differences from the prefab become overrides merged into the prefab's parts,
     /// and parts the instance lost are deleted from it. `parts` limits the write to those part paths
     /// (`None` writes all). The anchor's `Transform` and a `Parent` onto an entity outside the
-    /// instance are the instance's placement and are never written.
+    /// instance are the instance's placement and are never written. A `SkinBone` part off its spawn
+    /// pose has its `Transform` written only when `parts` names it.
     ///
     /// The session's prefab library takes the new text as a recorded reload, so later spawns use it
     /// and a replay agrees; other live instances are not re-expanded. The file is written after the

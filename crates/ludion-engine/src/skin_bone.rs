@@ -62,26 +62,73 @@ pub(crate) fn apply_bone_poses(world: &mut World, ids: &[EntityId], poses: &[Bon
     // A part under a `Parent` stores its world pose local to that parent's *final* world pose, so
     // ancestors localize first.
     parts.sort_by_key(|(part, _)| crate::hierarchy::ancestor_count(world, *part));
-    for (part, mut transform) in parts {
-        if let Some(Parent(parent)) = world.get::<Parent>(part).ok().flatten().copied()
-            && let Some(parent_pose) = crate::hierarchy::chain_pose(world, parent)
-        {
-            let world_trs = Trs {
-                translation: transform.translation,
-                rotation: euler_xyz_degrees_to_quat(transform.rotation),
-                scale: transform.scale,
-            };
-            let local = parent_pose.trs.localize(&world_trs);
-            transform = Transform {
-                translation: local.translation,
-                rotation: quat_to_euler_xyz_degrees(local.rotation),
-                scale: local.scale,
-            };
-        }
+    for (part, transform) in parts {
+        let transform = local_to_parent(world, part, transform);
         world
             .insert(part, transform)
             .expect("the entity was just instantiated and is alive");
     }
+}
+
+/// `transform`, a world pose, as `part` stores it: local to its `Parent`'s world pose.
+fn local_to_parent(world: &World, part: EntityId, transform: Transform) -> Transform {
+    let Some(Parent(parent)) = world.get::<Parent>(part).ok().flatten().copied() else {
+        return transform;
+    };
+    let Some(parent_pose) = crate::hierarchy::chain_pose(world, parent) else {
+        return transform;
+    };
+    let world_trs = Trs {
+        translation: transform.translation,
+        rotation: euler_xyz_degrees_to_quat(transform.rotation),
+        scale: transform.scale,
+    };
+    let local = parent_pose.trs.localize(&world_trs);
+    Transform {
+        translation: local.translation,
+        rotation: quat_to_euler_xyz_degrees(local.rotation),
+        scale: local.scale,
+    }
+}
+
+/// What posing a part needs of one skin: its joints and their rest model transforms.
+pub(crate) struct Rig {
+    joints: Vec<MeshJoint>,
+    rest: Vec<[f64; 16]>,
+}
+
+/// The [`Rig`] of each skin asked for so far; `None` for one whose joints cannot be read. Kept per
+/// skin, not per mesh path: finding an assembly's mesh path reads the assembly document.
+pub(crate) type RigCache = BTreeMap<EntityId, Option<Rig>>;
+
+fn rig_of(world: &World, project_root: AssetRoot<'_>, skin: EntityId) -> Option<Rig> {
+    let mesh = world.get::<Mesh>(skin).ok().flatten()?;
+    let path = mesh_document_path(project_root, mesh)?.ok()?;
+    let joints = load_mesh_joints(project_root, &path).ok().flatten()?;
+    let rest = ludion_scene::rest_model_matrices(&joints)?;
+    Some(Rig { joints, rest })
+}
+
+/// The `Transform` a `SkinBone` `part` would spawn with on its skin and `Parent` as they stand
+/// now; `None` when it has no live skin, or the skin's joints cannot be read.
+pub(crate) fn live_spawn_pose(
+    world: &World,
+    project_root: AssetRoot<'_>,
+    part: EntityId,
+    rigs: &mut RigCache,
+) -> Option<Transform> {
+    let bone = world.get::<SkinBone>(part).ok().flatten()?;
+    let rig = rigs
+        .entry(bone.skin)
+        .or_insert_with(|| rig_of(world, project_root, bone.skin))
+        .as_ref()?;
+    let index = rig
+        .joints
+        .iter()
+        .position(|joint| joint.name == bone.bone)?;
+    let skin = crate::hierarchy::world_pose_transform(world, bone.skin).unwrap_or_default();
+    let pose = spawn_pose(skin, &rig.rest[index]);
+    Some(local_to_parent(world, part, pose))
 }
 
 /// A `SkinBone` part awaiting its spawn pose: the pose is `skin`'s world transform times `bone`'s

@@ -18,15 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, pointer_token};
 use ludion_core::ids::EntityId;
-use ludion_core::math::{Trs, quat_to_euler_xyz_degrees};
-use ludion_ecs::{Registry, World};
+use ludion_core::math::{Trs, euler_xyz_degrees_to_quat, quat_to_euler_xyz_degrees};
+use ludion_ecs::{Parent, Registry, World};
 use ludion_scene::{
     ExpandedScene, InstanceEntry, InstanceTransform, Scene, SceneEntity, identical,
     normalize_prefab_path, partial_diff,
 };
 use serde_json::Value;
 
-use crate::components::{Name, Transform};
+use crate::components::{Name, SkinBone, Transform};
 use crate::engine::{
     flatten_ids, flatten_world, hierarchy_fault, instantiate_expanded_world, ref_target,
     remap_entity_refs,
@@ -35,6 +35,7 @@ use crate::hierarchy::level_trs;
 use crate::prefab::{PrefabInstance, PrefabLibrary, prefab_key, read_prefab_text};
 use crate::save_set::{SaveSet, saved_value, unpacked_roots};
 use crate::scene_check::expand_scene_with;
+use crate::skin_bone::{RigCache, live_spawn_pose};
 
 /// The registered name of [`PrefabInstance`]; `flatten_world` leaves it out and this module reads it
 /// from the world.
@@ -81,6 +82,8 @@ pub(crate) struct InstanceDiff {
     pub placement_differs: bool,
     /// Per part path, the components the part holds that its prefab part lacks.
     pub gained: Gained,
+    /// The paths of the `SkinBone` parts that stand off their spawn pose.
+    pub moved_bones: Vec<String>,
 }
 
 /// Per part path, the names of the components a live part holds that its prefab part does not.
@@ -142,6 +145,17 @@ struct Group {
     source: String,
     root: EntityId,
     parts: Vec<(usize, String)>,
+}
+
+/// What a live part's pose owes to a skin.
+#[derive(Clone, Copy, PartialEq)]
+enum BonePart {
+    /// Not a `SkinBone` part, or one whose prefab authors its `Transform`.
+    Not,
+    /// Stands where its skin would spawn it, so the save says nothing and the load poses it.
+    Following,
+    /// Stands elsewhere: the save writes its `Transform`.
+    Off,
 }
 
 /// One entry of the document being written.
@@ -245,6 +259,23 @@ fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// How far rounding may part two poses that are the same: absolute up to 1, relative above.
+const POSE_TOLERANCE: f32 = 1e-5;
+
+/// Whether two poses differ by no more than [`POSE_TOLERANCE`], a quaternion by either sign.
+fn near_pose(a: &Transform, b: &Transform) -> bool {
+    let near = |a: &[f32], b: &[f32]| {
+        let close =
+            |(a, b): (&f32, &f32)| (a - b).abs() <= POSE_TOLERANCE * a.abs().max(b.abs()).max(1.0);
+        a.iter().zip(b).all(close)
+    };
+    let turn = euler_xyz_degrees_to_quat(a.rotation);
+    let other = euler_xyz_degrees_to_quat(b.rotation);
+    near(&a.translation, &b.translation)
+        && near(&a.scale, &b.scale)
+        && (near(&turn, &other) || near(&turn, &other.map(|v| -v)))
+}
+
 /// A pose's bits, so a signed zero is a difference.
 fn pose_bits(pose: &Transform) -> [u32; 9] {
     let mut bits = [0; 9];
@@ -309,8 +340,9 @@ fn collapse_diffs(
         .zip(&collapser.group_slot)
         .zip(differs)
         .zip(gained)
+        .enumerate()
         .map(
-            |(((group, &slot), placement_differs), gained)| InstanceDiff {
+            |(g, (((group, &slot), placement_differs), gained))| InstanceDiff {
                 root: group.root,
                 name: group.name.clone(),
                 entry: *entities[slot]
@@ -319,6 +351,7 @@ fn collapse_diffs(
                     .expect("a group slot holds its entry"),
                 placement_differs,
                 gained,
+                moved_bones: std::mem::take(&mut collapser.moved_bones[g]),
             },
         )
         .collect();
@@ -552,7 +585,9 @@ fn plain_key(message: &str) -> String {
 /// `apply/<part>`, so it becomes an entry whether or not its spawn was named.
 ///
 /// What is the instance's context rather than its content never appears: the anchor's `Transform` is
-/// placement, and a `Parent` onto an entity outside the instance is where it hangs.
+/// placement, and a `Parent` onto an entity outside the instance is where it hangs. A `SkinBone`
+/// part off its spawn pose is where its ragdoll lies: its `Transform` appears only when `named` lists
+/// the part.
 ///
 /// # Errors
 /// `L1237` for a component that refers outside the instance (other than that `Parent`); `L1234` and
@@ -563,6 +598,7 @@ pub(crate) fn instance_entry(
     project_root: &std::path::Path,
     parts: &[(EntityId, String)],
     placement: Option<InstanceTransform>,
+    named: &[String],
 ) -> Result<InstanceEntry, Diagnostic> {
     let (flat, ids) = flatten_world(world, registry)?;
     let mut position = BTreeMap::new();
@@ -618,17 +654,22 @@ pub(crate) fn instance_entry(
         stubs: None,
         positions: None,
     };
-    let mut entry = collapse(live, sub_flat, &sub_ids)?
+    let diff = collapse_diffs(live, sub_flat, &sub_ids)
+        .map_err(|refusal| refusal.diagnostic)?
+        .1
         .pop()
-        .and_then(|entity| entity.instance)
-        .map(|entry| *entry)
         .expect("a named instance collapses to one entry");
-    if let Some(anchor) = anchor
-        && let Some(components) = entry.overrides.get_mut(&anchor)
-    {
-        components.retain(|(name, _)| name != TRANSFORM);
-        if components.is_empty() {
-            entry.overrides.remove(&anchor);
+    let mut entry = diff.entry;
+    let unnamed = diff
+        .moved_bones
+        .into_iter()
+        .filter(|path| !named.contains(path));
+    for path in anchor.into_iter().chain(unnamed) {
+        if let Some(components) = entry.overrides.get_mut(&path) {
+            components.retain(|(name, _)| name != TRANSFORM);
+            if components.is_empty() {
+                entry.overrides.remove(&path);
+            }
         }
     }
     Ok(entry)
@@ -664,6 +705,8 @@ struct Collapser<'a> {
     alias: BTreeMap<EntityId, EntityId>,
     /// Each live position's provenance; `None` for a plain entity and for a stub.
     provenance: Vec<Option<PrefabInstance>>,
+    /// Per group, what [`InstanceDiff::moved_bones`] reports.
+    moved_bones: Vec<Vec<String>>,
 }
 
 impl<'a> Collapser<'a> {
@@ -827,6 +870,7 @@ impl<'a> Collapser<'a> {
             namespaced: RefCell::new(BTreeMap::new()),
             alias,
             provenance,
+            moved_bones: Vec::new(),
         })
     }
 
@@ -1340,6 +1384,19 @@ impl<'a> Collapser<'a> {
             .collect();
         let (others, gained) = self.others(&c0, &layout, &live_comps)?;
 
+        let bones = self.bone_parts(&c0, &layout);
+        self.moved_bones = self
+            .groups
+            .iter()
+            .map(|group| {
+                let off = group
+                    .parts
+                    .iter()
+                    .filter(|(at, _)| bones[*at] == BonePart::Off);
+                off.map(|(_, path)| path.clone()).collect()
+            })
+            .collect();
+
         // C1: with the live component differences and the authored poses.
         let c1 = self.build(self.document(&prefabs, &base, &others, true))?;
         let mut settings = base.clone();
@@ -1383,7 +1440,7 @@ impl<'a> Collapser<'a> {
             }
         }
         if !dirty {
-            let exempt = self.exempt(&c1, &layout, &live_comps);
+            let exempt = self.exempt(&c1, &layout, &bones);
             self.verify(&c1, &layout, &live_comps, &exempt)?;
             let entities = self.document(&prefabs, &settings, &others, false);
             return Ok((entities, differs(&settings), gained));
@@ -1428,12 +1485,12 @@ impl<'a> Collapser<'a> {
 
         // C3: the poses the placement does not explain become overrides.
         let c3 = self.build(self.document(&prefabs, &settings, &others, true))?;
-        self.poses(&c3, &layout, &live_comps, &mut settings, None);
+        self.poses(&c3, &layout, &live_comps, &bones, &mut settings, None);
 
         // C4: the candidate as it would be saved. A group whose top-level roots do not land on the
         // live poses is placed at identity, where each root's pose is exact.
         let mut c4 = self.build(self.document(&prefabs, &settings, &others, true))?;
-        let mut exempt = self.exempt(&c4, &layout, &live_comps);
+        let mut exempt = self.exempt(&c4, &layout, &bones);
         if self.live.exact_fallback {
             let failing: Vec<usize> = (0..count)
                 .filter(|&g| {
@@ -1452,14 +1509,87 @@ impl<'a> Collapser<'a> {
                     settings[g].poses.clear();
                 }
                 let c5 = self.build(self.document(&prefabs, &settings, &others, true))?;
-                self.poses(&c5, &layout, &live_comps, &mut settings, Some(&failing));
+                self.poses(
+                    &c5,
+                    &layout,
+                    &live_comps,
+                    &bones,
+                    &mut settings,
+                    Some(&failing),
+                );
                 c4 = self.build(self.document(&prefabs, &settings, &others, true))?;
-                exempt = self.exempt(&c4, &layout, &live_comps);
+                exempt = self.exempt(&c4, &layout, &bones);
             }
         }
         self.verify(&c4, &layout, &live_comps, &exempt)?;
         let entities = self.document(&prefabs, &settings, &others, false);
         Ok((entities, differs(&settings), gained))
+    }
+
+    /// Per live position, what the part's pose owes to its skin. `alone` is the prefabs' own build,
+    /// where a `Transform` the prefab authors is told from one the skin gives.
+    fn bone_parts(&self, alone: &Built, layout: &Layout) -> Vec<BonePart> {
+        let root = ludion_assets::AssetRoot::content(self.live.project_root);
+        let mut rigs = RigCache::new();
+        (0..self.ids.len())
+            .map(|position| {
+                let id = self.ids[position];
+                let entity = &alone.expanded.scene.entities[layout.e_of_live[position]];
+                let named = |name: &str| entity.components.iter().any(|(held, _)| held == name);
+                if !named(SKIN_BONE) || named(TRANSFORM) {
+                    return BonePart::Not;
+                }
+                let live = self.live.world.get::<Transform>(id).ok().flatten();
+                let spawn = live_spawn_pose(self.live.world, root, id, &mut rigs);
+                match (live, spawn) {
+                    (Some(live), Some(spawn)) if pose_bits(live) == pose_bits(&spawn) => {
+                        BonePart::Following
+                    }
+                    // Unmoved bits alone say nothing of where a load would put the part (another
+                    // bone, rig or parent; a skin scaled unevenly and turned), and nearness alone
+                    // would drop a real move too small to clear the tolerance.
+                    (Some(live), Some(spawn))
+                        if near_pose(live, &spawn)
+                            && self.held_unmoved(position, alone, layout) =>
+                    {
+                        BonePart::Following
+                    }
+                    _ => BonePart::Off,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the part hangs under its skin and neither it nor a link between them has moved from
+    /// the prefab's own build. Once the skin moves, rounding can part such a part from its spawn
+    /// pose though nothing touched it.
+    fn held_unmoved(&self, position: usize, alone: &Built, layout: &Layout) -> bool {
+        let world = self.live.world;
+        let unmoved = |position: usize| {
+            let live = world.get::<Transform>(self.ids[position]).ok().flatten();
+            let built = find(&alone.comps[layout.e_of_live[position]], TRANSFORM).and_then(pose_of);
+            live.map(pose_bits) == built.as_ref().map(pose_bits)
+        };
+        let Some(bone) = world.get::<SkinBone>(self.ids[position]).ok().flatten() else {
+            return false;
+        };
+        let mut at = position;
+        for _ in 0..self.ids.len() {
+            if !unmoved(at) {
+                return false;
+            }
+            let Some(Parent(up)) = world.get::<Parent>(self.ids[at]).ok().flatten().copied() else {
+                return false;
+            };
+            if up == bone.skin {
+                return true;
+            }
+            let Some(next) = self.ids.iter().position(|&id| id == up) else {
+                return false;
+            };
+            at = next;
+        }
+        false
     }
 
     /// The `Transform` overrides the placement does not explain, for the groups in `only` (all when
@@ -1469,6 +1599,7 @@ impl<'a> Collapser<'a> {
         built: &Built,
         layout: &Layout,
         live_comps: &[Components],
+        bones: &[BonePart],
         settings: &mut [Setting],
         only: Option<&[usize]>,
     ) {
@@ -1477,18 +1608,25 @@ impl<'a> Collapser<'a> {
                 continue;
             }
             for (position, path) in &group.parts {
-                if find(&live_comps[*position], SKIN_BONE).is_some() {
-                    continue;
-                }
                 let e = layout.e_of_live[*position];
                 let scratch = find(&built.comps[e], TRANSFORM);
                 let Some(live_value) = find(&live_comps[*position], TRANSFORM) else {
                     continue;
                 };
-                if same(scratch, Some(live_value)) {
+                let bone = bones[*position];
+                let matches = same(scratch, Some(live_value));
+                // A bone part's pose without an override comes from the skin the save places, so a
+                // match with a build whose skin has not moved yet proves nothing.
+                if matches && (bone == BonePart::Not || setting.poses.contains_key(path)) {
                     continue;
                 }
-                let diff = if built.expanded.is_placed(e, self.live.registry) {
+                if bone == BonePart::Following {
+                    setting.poses.remove(path);
+                    continue;
+                }
+                let diff = if bone == BonePart::Off {
+                    Some(under_placements(built, self.live.registry, e, live_value))
+                } else if built.expanded.is_placed(e, self.live.registry) {
                     placed_pose(built, e, scratch, live_value)
                 } else {
                     match scratch {
@@ -1525,12 +1663,13 @@ impl<'a> Collapser<'a> {
     }
 
     /// Per flat-candidate position, whether its `Transform` is left out of [`Self::verify`]: a
-    /// `SkinBone` part's pose comes from the skin pipeline, a nested instance's root under a
-    /// non-identity placement is baked through Euler angles, and so are an apply's top-level roots.
-    fn exempt(&self, built: &Built, layout: &Layout, live_comps: &[Components]) -> Vec<bool> {
+    /// `SkinBone` part standing at its spawn pose takes it from the skin, a nested instance's
+    /// root under a non-identity placement is baked through Euler angles, and so are an apply's
+    /// top-level roots.
+    fn exempt(&self, built: &Built, layout: &Layout, bones: &[BonePart]) -> Vec<bool> {
         let registry = self.live.registry;
         let mut exempt: Vec<bool> = (0..built.comps.len())
-            .map(|e| find(&live_comps[layout.live_of_e[e]], SKIN_BONE).is_some())
+            .map(|e| bones[layout.live_of_e[e]] == BonePart::Following)
             .collect();
         for instance in &built.expanded.instances {
             let baked = instance.depth >= 1 && instance.placement != Trs::IDENTITY;
@@ -1832,6 +1971,29 @@ fn placed_pose(built: &Built, e: usize, scratch: Option<&Value>, live: &Value) -
             &[],
         ),
         None => Some(value),
+    }
+}
+
+/// The whole `Transform` that lands on `live` once every placement over part `e` is applied.
+fn under_placements(built: &Built, registry: &Registry, e: usize, live: &Value) -> Value {
+    let Some(mut pose) = pose_of(live).map(|pose| level_trs(&pose)) else {
+        return live.clone();
+    };
+    let mut placed = false;
+    // Instances are listed innermost first, and the outermost placement comes off first.
+    for instance in built.expanded.instances.iter().rev() {
+        if instance.placement != Trs::IDENTITY
+            && built.expanded.roots(instance, registry).contains(&e)
+        {
+            pose = instance.placement.localize(&pose);
+            placed = true;
+        }
+    }
+    // Unplaced, the live value goes in untouched: no round trip through Euler angles.
+    if placed {
+        pose_value(&pose)
+    } else {
+        live.clone()
     }
 }
 

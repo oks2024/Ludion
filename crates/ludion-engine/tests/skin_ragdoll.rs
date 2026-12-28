@@ -7,7 +7,7 @@ use std::path::Path;
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
-use ludion_ecs::{SystemCtx, World};
+use ludion_ecs::{Parent, SystemCtx, World};
 use ludion_engine::{Animation, Engine, Mesh, SkinBone, Transform, switch_skin_to_ragdoll};
 use ludion_protocol::Command;
 use ludion_protocol::command::SimStepParams;
@@ -691,4 +691,457 @@ fn a_save_warns_for_file_written_parts_only_when_their_skin_is_gone() {
         save_losses(&mut engine, "gone.yaml"),
         ["the skin of `enemy/root` was removed: 1 part was saved without `SkinBone`"]
     );
+}
+
+// --- Saving a prefab instance that holds bone parts ----------------------------------------------
+
+/// A skin, a bone part that stands on its own and one held under the skin.
+const DOLL: &str = "\
+format: 1
+kind: prefab
+name: doll
+entities:
+  - name: body
+    components:
+      Mesh:
+        shape:
+          asset: \"meshes/rig.mesh.yaml\"
+      Transform: {}
+  - name: loose
+    components:
+      SkinBone:
+        skin:
+          index: 0
+          generation: 0
+        bone: root
+  - name: held
+    components:
+      SkinBone:
+        skin:
+          index: 0
+          generation: 0
+        bone: child
+      Parent:
+        index: 0
+        generation: 0
+";
+
+const SHELF: &str = "\
+format: 1
+kind: prefab
+name: shelf
+entities:
+  - name: inner
+    prefab: doll.prefab.yaml
+    transform:
+      translation:
+        - 0.0
+        - 3.0
+        - 0.0
+";
+
+fn doll_world(name: &str, prefab: &str) -> (ScratchDir, Engine) {
+    let dir = fixture(name);
+    std::fs::write(dir.join("doll.prefab.yaml"), DOLL).unwrap();
+    std::fs::write(dir.join("shelf.prefab.yaml"), SHELF).unwrap();
+    let scene =
+        format!("format: 1\nseed: 3\nentities:\n  - name: d\n    prefab: {prefab}.prefab.yaml\n");
+    let engine = engine_with(&dir, &scene);
+    (dir, engine)
+}
+
+/// Every named entity's translation and rotation.
+fn named_poses(engine: &mut Engine) -> Vec<(String, [f32; 3], [f32; 3])> {
+    let mut poses: Vec<_> = engine
+        .world_mut()
+        .query::<(&ludion_engine::Name, &Transform)>()
+        .map(|(name, at)| (name.0.clone(), at.translation, at.rotation))
+        .collect();
+    poses.sort_by(|a, b| a.0.cmp(&b.0));
+    poses
+}
+
+fn named(engine: &mut Engine, name: &str) -> EntityId {
+    engine
+        .world_mut()
+        .query_ids::<(&ludion_engine::Name,)>()
+        .find(|(_, (held,))| held.0 == name)
+        .map(|(id, _)| id)
+        .expect("a named part")
+}
+
+fn shift(engine: &mut Engine, name: &str, by: [f32; 3], yaw: f32) {
+    let id = named(engine, name);
+    let mut at = transform(engine, id);
+    for (value, by) in at.translation.iter_mut().zip(by) {
+        *value += by;
+    }
+    at.rotation[1] += yaw;
+    engine.world_mut().insert(id, at).unwrap();
+}
+
+/// Saves, checks the save left the world alone and settles, and reloads: the text and whether every
+/// pose came back.
+fn saved_and_reloaded(dir: &Path, engine: &mut Engine) -> String {
+    let before = named_poses(engine);
+    let hash = engine.world_hash().unwrap();
+    let text = engine.scene_text().expect("the world saves");
+    assert_eq!(engine.world_hash().unwrap(), hash);
+    let mut loaded = engine_with(dir, &text);
+    let after = named_poses(&mut loaded);
+    assert_eq!(after.len(), before.len(), "{text}");
+    for ((name, was_at, was_turned), (_, at, turned)) in before.iter().zip(&after) {
+        for (was, is) in was_at.iter().chain(was_turned).zip(at.iter().chain(turned)) {
+            assert!((was - is).abs() < 1e-3, "{name}: {was} became {is}\n{text}");
+        }
+    }
+    assert_eq!(loaded.scene_text().expect("the reload saves"), text);
+    text
+}
+
+#[test]
+fn an_untouched_instance_with_bone_parts_saves_no_pose() {
+    for prefab in ["doll", "shelf"] {
+        let (dir, mut engine) = doll_world(&format!("save-still-{prefab}"), prefab);
+        let text = saved_and_reloaded(&dir, &mut engine);
+        assert!(!text.contains("overrides"), "{text}");
+    }
+}
+
+#[test]
+fn a_moved_bone_part_whose_prefab_places_it_keeps_its_pose() {
+    let dir = fixture("save-authored-part");
+    let placed = DOLL.replace(
+        "  - name: loose\n    components:\n",
+        "  - name: loose\n    components:\n      Transform: {}\n",
+    );
+    std::fs::write(dir.join("doll.prefab.yaml"), placed).unwrap();
+    let mut engine = engine_with(
+        &dir,
+        "format: 1\nseed: 3\nentities:\n  - name: d\n    prefab: doll.prefab.yaml\n",
+    );
+    shift(&mut engine, "d/loose", [1.0, 2.0, 0.5], 30.0);
+    let text = saved_and_reloaded(&dir, &mut engine);
+    assert!(text.contains("loose:"), "{text}");
+}
+
+#[test]
+fn an_instance_moved_as_a_whole_saves_no_bone_pose() {
+    let (dir, mut engine) = doll_world("save-whole", "doll");
+    shift(&mut engine, "d/body", [4.0, 0.0, 0.0], 0.0);
+    shift(&mut engine, "d/loose", [4.0, 0.0, 0.0], 0.0);
+    let text = saved_and_reloaded(&dir, &mut engine);
+    assert!(!text.contains("overrides"), "{text}");
+}
+
+#[test]
+fn a_skin_moved_alone_leaves_the_loose_part_and_takes_the_held_one() {
+    let (dir, mut engine) = doll_world("save-skin-moved", "doll");
+    shift(&mut engine, "d/body", [0.0, 0.0, 2.0], 0.0);
+    let text = saved_and_reloaded(&dir, &mut engine);
+    assert!(text.contains("loose:"), "{text}");
+    assert!(!text.contains("held:"), "{text}");
+}
+
+#[test]
+fn a_moved_bone_part_of_a_nested_or_turned_instance_keeps_its_pose() {
+    for (prefab, part) in [("shelf", "d/inner/loose"), ("doll", "d/loose")] {
+        let (dir, mut engine) = doll_world(&format!("save-part-{prefab}"), prefab);
+        shift(&mut engine, part, [1.0, 2.0, 0.5], 30.0);
+        let text = saved_and_reloaded(&dir, &mut engine);
+        assert!(text.contains("loose:"), "{text}");
+    }
+
+    let (dir, _) = doll_world("save-turned", "doll");
+    let turned = "format: 1\nseed: 3\nentities:\n  - name: d\n    prefab: doll.prefab.yaml\n    \
+                  transform:\n      translation:\n        - 1.0\n        - 0.0\n        - 0.0\n      \
+                  rotation:\n        - 0.0\n        - 37.0\n        - 0.0\n";
+    let mut engine = engine_with(&dir, turned);
+    shift(&mut engine, "d/loose", [0.3, 1.0, 0.0], 11.0);
+    saved_and_reloaded(&dir, &mut engine);
+}
+
+#[test]
+fn a_held_part_follows_a_moved_skin_whose_bones_are_rotated() {
+    let dir = fixture("save-rotated-bones");
+    let joint = |name: &str, parent: Option<u32>, translation, rotation| MeshJoint {
+        name: name.to_string(),
+        parent,
+        rest: JointRest {
+            translation,
+            rotation,
+            scale: [1.0, 1.0, 1.0],
+        },
+        inverse_bind: identity16(),
+    };
+    let rig = MeshDocument {
+        positions: vec![0.0; 3],
+        skin: Some(MeshSkin {
+            joints: vec![
+                joint("root", None, [0.1, 0.7, 0.3], quat_deg_z(17.0)),
+                joint("child", Some(0), [0.3, 1.1, 0.2], quat_deg_z(45.0)),
+            ],
+            weights: vec![1.0, 0.0, 0.0, 0.0],
+            bone_indices: vec![0, 0, 0, 0],
+        }),
+        ..MeshDocument::default()
+    };
+    std::fs::write(
+        dir.join("meshes/rig.mesh.yaml"),
+        ludion_scene::emit_mesh(&rig),
+    )
+    .unwrap();
+    std::fs::write(dir.join("doll.prefab.yaml"), DOLL).unwrap();
+    let scene = "format: 1\nseed: 3\nentities:\n  - name: d\n    prefab: doll.prefab.yaml\n";
+    let mut engine = engine_with(&dir, scene);
+    shift(&mut engine, "d/body", [4.0, 0.0, 0.0], 0.0);
+    let text = saved_and_reloaded(&dir, &mut engine);
+    assert!(!text.contains("held:"), "{text}");
+}
+
+// --- Applying an instance whose bone parts have fallen -------------------------------------------
+
+/// Two falling bone parts and their skin, the first part the instance's anchor.
+const FALLING: &str = "\
+format: 1
+kind: prefab
+name: falling
+entities:
+  - name: hip
+    components:
+      SkinBone:
+        skin:
+          index: 2
+          generation: 0
+        bone: root
+      Collider:
+        shape:
+          sphere:
+            radius: 0.1
+        body:
+          rigid:
+            mass: 1.0
+  - name: top
+    components:
+      SkinBone:
+        skin:
+          index: 2
+          generation: 0
+        bone: child
+      Collider:
+        shape:
+          sphere:
+            radius: 0.1
+        body:
+          rigid:
+            mass: 1.0
+  - name: body
+    components:
+      Mesh:
+        shape:
+          asset: \"meshes/rig.mesh.yaml\"
+      Transform: {}
+";
+
+const FALLING_SCENE: &str = "format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n  - name: d\n    prefab: falling.prefab.yaml\n";
+
+/// The fallen instance, its prefab file written as an apply writes one, and the root's id.
+fn lying(name: &str) -> (ScratchDir, Engine, EntityId) {
+    let dir = fixture(name);
+    let registry_of = Engine::builder().project_root(&*dir).build().unwrap();
+    let document = ludion_scene::parse_prefab(FALLING).expect("parses");
+    let canonical = ludion_scene::emit_prefab(&document, registry_of.registry());
+    std::fs::write(dir.join("falling.prefab.yaml"), canonical).unwrap();
+    let mut engine = engine_with(&dir, FALLING_SCENE);
+    let start = named_poses(&mut engine);
+    for _ in 0..60 {
+        engine.advance_live();
+    }
+    assert_ne!(start, named_poses(&mut engine), "it fell");
+    let hip = named(&mut engine, "d/hip");
+    (dir, engine, hip)
+}
+
+fn falling_text(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("falling.prefab.yaml")).unwrap()
+}
+
+/// The [`lying`] instance with `top`'s mass changed.
+fn fallen(name: &str) -> (ScratchDir, Engine, EntityId) {
+    let (dir, mut engine, hip) = lying(name);
+    let top = named(&mut engine, "d/top");
+    let heavier: Collider = serde_json::from_value(serde_json::json!({
+        "shape": { "sphere": { "radius": 0.1 } },
+        "body": { "rigid": { "mass": 3.0 } }
+    }))
+    .unwrap();
+    engine.world_mut().insert(top, heavier).unwrap();
+    (dir, engine, hip)
+}
+
+fn mass_of_top(engine: &mut Engine) -> String {
+    let top = named(engine, "d/top");
+    format!(
+        "{:?}",
+        engine.world().get::<Collider>(top).unwrap().unwrap()
+    )
+}
+
+#[test]
+fn applying_a_fallen_instance_writes_the_change_and_no_fallen_pose() {
+    let (dir, mut engine, hip) = fallen("apply-fallen");
+    let before = falling_text(&dir);
+    let applied = engine.apply_prefab(hip, None).expect("applies");
+    assert_eq!(applied.parts, vec!["top".to_owned()]);
+    // `top` is the last part with a mass.
+    let at = before.rfind("mass: 1.0").expect("a mass");
+    let mut expected = before.clone();
+    expected.replace_range(at..at + "mass: 1.0".len(), "mass: 3.0");
+    assert_eq!(falling_text(&dir), expected);
+
+    let mut fresh = engine_with(&dir, FALLING_SCENE);
+    let mut authored = engine_with(&dir, FALLING_SCENE);
+    assert_eq!(named_poses(&mut fresh), named_poses(&mut authored));
+    assert!(
+        (named_poses(&mut fresh)[2].1[1] - 1.0).abs() < 1e-3,
+        "top stands"
+    );
+    assert!(mass_of_top(&mut fresh).contains("3.0"));
+    // The fallen instance keeps its pose as the scene's own.
+    saved_and_reloaded(&dir, &mut engine);
+}
+
+#[test]
+fn an_apply_that_names_a_fallen_part_writes_its_pose() {
+    let (dir, mut engine, hip) = fallen("apply-fallen-named");
+    let lain = named_poses(&mut engine);
+    let applied = engine
+        .apply_prefab(hip, Some(&["top".to_owned()]))
+        .expect("applies");
+    assert_eq!(applied.parts, vec!["top".to_owned()]);
+
+    let mut fresh = engine_with(&dir, FALLING_SCENE);
+    let spawned = named_poses(&mut fresh);
+    for axis in 0..3 {
+        assert!((spawned[2].1[axis] - lain[2].1[axis]).abs() < 1e-3);
+    }
+    saved_and_reloaded(&dir, &mut engine);
+}
+
+#[test]
+fn applying_a_fallen_instance_nobody_edited_leaves_the_prefab_file_alone() {
+    let (dir, mut engine, hip) = lying("apply-fallen-unedited");
+    let before = falling_text(&dir);
+    let applied = engine.apply_prefab(hip, None).expect("applies");
+    assert_eq!(falling_text(&dir), before);
+    assert!(applied.parts.is_empty() && applied.removed.is_empty());
+}
+
+// --- Untouched local bits that a load would not reproduce ----------------------------------------
+
+fn save_doll(name: &str, prefab: &str, text: &str, placed: &str) -> (ScratchDir, Engine) {
+    let dir = fixture(name);
+    std::fs::write(dir.join("doll.prefab.yaml"), text).unwrap();
+    let shelf = SHELF.replace(
+        "        - 0.0\n        - 3.0\n        - 0.0\n",
+        "        - 0.0\n        - 3.0\n        - 0.0\n      scale:\n        - 2.0\n        - 1.0\n        - 0.5\n",
+    );
+    std::fs::write(dir.join("shelf.prefab.yaml"), shelf).unwrap();
+    let scene = format!(
+        "format: 1\nseed: 3\nentities:\n  - name: d\n    prefab: {prefab}.prefab.yaml\n{placed}"
+    );
+    let engine = engine_with(&dir, &scene);
+    (dir, engine)
+}
+
+/// `name`'s `Parent` replaced by `parent`, its local `Transform` kept.
+fn hang(engine: &mut Engine, name: &str, parent: &str) {
+    let (part, parent) = (named(engine, name), named(engine, parent));
+    engine.world_mut().insert(part, Parent(parent)).unwrap();
+}
+
+/// A case's name, its prefab, the doll's text, the entry's placement and the edit.
+type Case = (
+    &'static str,
+    &'static str,
+    String,
+    &'static str,
+    fn(&mut Engine),
+);
+
+#[test]
+fn a_held_part_that_a_load_would_pose_elsewhere_keeps_its_pose() {
+    let linked = DOLL.replace(
+        "  - name: held\n",
+        "  - name: link\n    components:\n      Transform:\n        translation:\n          - 0.4\n          - 0.0\n          - 0.0\n      Parent:\n        index: 0\n        generation: 0\n  - name: held\n",
+    );
+    let linked = linked.replace(
+        "        bone: child\n      Parent:\n        index: 0\n",
+        "        bone: child\n      Parent:\n        index: 2\n",
+    );
+    let away = "    transform:\n      translation:\n        - 3.0\n        - 4.0\n        - 0.0\n";
+    // Without `loose`, the root bone is free for `held` to take.
+    let lone = DOLL.replace(
+        "  - name: loose\n    components:\n      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: root\n",
+        "",
+    );
+    assert_ne!(lone, DOLL);
+    let cases: [Case; 5] = [
+        ("uneven", "shelf", DOLL.to_owned(), "", |engine| {
+            shift(engine, "d/inner/body", [0.0; 3], 30.0);
+        }),
+        ("bone", "doll", lone, "", |engine| {
+            let held = named(engine, "d/held");
+            let mut bone = engine
+                .world()
+                .get::<SkinBone>(held)
+                .unwrap()
+                .unwrap()
+                .clone();
+            bone.bone = "root".to_owned();
+            engine.world_mut().insert(held, bone).unwrap();
+        }),
+        ("mesh", "doll", DOLL.to_owned(), "", |engine| {
+            let body = named(engine, "d/body");
+            let mesh: Mesh = serde_json::from_value(serde_json::json!({
+                "shape": { "asset": "meshes/other.mesh.yaml" }
+            }))
+            .unwrap();
+            engine.world_mut().insert(body, mesh).unwrap();
+        }),
+        ("reparented", "doll", DOLL.to_owned(), away, |engine| {
+            hang(engine, "d/loose", "d/body");
+        }),
+        ("unlinked", "doll", linked, "", |engine| {
+            hang(engine, "d/held", "d/body");
+        }),
+    ];
+    let mut failed = Vec::new();
+    for (case, prefab, text, placed, edit) in cases {
+        let (dir, mut engine) = save_doll(&format!("save-{case}"), prefab, &text, placed);
+        if case == "mesh" {
+            // The same bones, the child one higher.
+            let rig = std::fs::read_to_string(dir.join("meshes/rig.mesh.yaml")).unwrap();
+            let mut other = ludion_scene::parse_mesh(&rig).expect("parses");
+            other.skin.as_mut().unwrap().joints[1].rest.translation = [0.0, 2.2, 0.0];
+            let other = ludion_scene::emit_mesh(&other);
+            std::fs::write(dir.join("meshes/other.mesh.yaml"), other).unwrap();
+        }
+        edit(&mut engine);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            saved_and_reloaded(&dir, &mut engine)
+        }));
+        if outcome.is_err() {
+            failed.push(case);
+        }
+    }
+    assert!(failed.is_empty(), "moved by a reload: {failed:?}");
+}
+
+#[test]
+fn a_held_part_moved_by_a_millionth_is_written() {
+    let (dir, mut engine) = doll_world("save-millionth", "doll");
+    shift(&mut engine, "d/held", [1e-6, 0.0, 0.0], 0.0);
+    let text = saved_and_reloaded(&dir, &mut engine);
+    assert!(text.contains("held:"), "{text}");
 }

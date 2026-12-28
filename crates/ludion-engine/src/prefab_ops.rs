@@ -743,7 +743,8 @@ pub(crate) fn apply(
     let (root, registry) = (library.root().to_path_buf(), Arc::clone(library.registry()));
     // After a restore the placement is unknown and the anchor's live pose recovers it.
     let placement = library.placement(root_id).cloned();
-    let entry = instance_entry(world, &registry, &root, &live, placement).map_err(one)?;
+    let named = parts.unwrap_or_default();
+    let entry = instance_entry(world, &registry, &root, &live, placement, named).map_err(one)?;
     let (mut overrides, mut removed) = (entry.overrides, entry.removed);
 
     if let Some(list) = parts {
