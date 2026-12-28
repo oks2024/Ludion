@@ -5,12 +5,16 @@
 //! the frontend; this module only runs whatever program it is handed and streams
 //! the raw PTY bytes back out through an [`PtyEventSink`].
 //!
+//! A terminal opens in a project folder that may come from a stranger, so a program name is looked
+//! up in `PATH` alone: never in that folder, nor through a relative `PATH` entry.
+//!
 //! The registry ([`PtyRegistry`]) is generic over the sink so its plumbing is
 //! testable without a Tauri `AppHandle` (see the tests at the bottom of the file).
 
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -155,6 +159,73 @@ fn check_cmdline(program: &str, args: &[String]) -> Result<(), PtyError> {
     )))
 }
 
+/// Whether the OS can start `file` as a program.
+fn is_program(file: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        file.is_file()
+    }
+}
+
+/// The file a program name stands for: `name` itself when absolute, else the first match in the
+/// absolute entries of `path`. On Windows a name is also tried with each `pathext` extension.
+fn find_program(name: &str, path: &OsStr, pathext: Option<&OsStr>) -> Option<PathBuf> {
+    if Path::new(name).is_absolute() {
+        return Some(PathBuf::from(name));
+    }
+    if name.chars().any(std::path::is_separator) {
+        return None;
+    }
+    let mut names = vec![OsString::from(name)];
+    if cfg!(windows) {
+        let pathext = pathext.and_then(OsStr::to_str).unwrap_or(".EXE");
+        names.extend(
+            pathext
+                .split(';')
+                .filter(|e| !e.is_empty())
+                .map(|e| OsString::from(format!("{name}{e}"))),
+        );
+    }
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|file| is_program(file))
+}
+
+/// Keep the folder a child starts in from choosing what runs: `cmd`'s program becomes an absolute
+/// file found in `PATH`, and the child (with whatever it starts in turn) gets no relative `PATH`
+/// entry and, on Windows, no current-folder lookup.
+fn pin_program(cmd: &mut CommandBuilder, name: &str) -> Result<(), PtyError> {
+    let path = cmd.get_env("PATH").unwrap_or_default().to_os_string();
+    let file = find_program(name, &path, cmd.get_env("PATHEXT")).ok_or_else(|| {
+        PtyError::Spawn(format!(
+            "`{name}` was not found in PATH (the project folder and relative PATH entries are \
+             not searched). Install it or add its folder to PATH, then restart the editor."
+        ))
+    })?;
+    cmd.get_argv_mut()[0] = file.into_os_string();
+
+    let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if entries.iter().any(|dir| !dir.is_absolute()) {
+        let kept: Vec<&PathBuf> = entries.iter().filter(|dir| dir.is_absolute()).collect();
+        if kept.is_empty() {
+            // An empty `PATH` means the current folder on unix; an unset one does not.
+            cmd.env_remove("PATH");
+        } else {
+            let joined = std::env::join_paths(kept).map_err(|e| PtyError::Spawn(e.to_string()))?;
+            cmd.env("PATH", joined);
+        }
+    }
+    #[cfg(windows)]
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+    Ok(())
+}
+
 /// Receives the raw output/exit stream of every session. Cloned into each
 /// reader thread, so it must be cheap to clone and `Send`.
 pub trait PtyEventSink: Clone + Send + 'static {
@@ -285,11 +356,27 @@ impl<S: PtyEventSink> PtyRegistry<S> {
     }
 
     pub fn spawn(&self, opts: SpawnOpts) -> Result<(), PtyError> {
+        let cmd = CommandBuilder::new(&opts.program);
+        self.spawn_from(cmd, opts)
+    }
+
+    /// [`Self::spawn`] on a builder that already names the program and holds its base environment.
+    fn spawn_from(&self, mut cmd: CommandBuilder, opts: SpawnOpts) -> Result<(), PtyError> {
         let mut sessions = self.sessions.lock().unwrap();
         if sessions.contains_key(&opts.id) {
             return Err(PtyError::AlreadyLive(opts.id));
         }
         check_cmdline(&opts.program, &opts.args)?;
+
+        cmd.args(&opts.args);
+        if !opts.cwd.is_empty() {
+            cmd.cwd(&opts.cwd);
+        }
+        opts.env.for_each(|k, v| {
+            cmd.env(k, v);
+        });
+        // Before the pseudoconsole: a refusal must not leave one to close.
+        pin_program(&mut cmd, &opts.program)?;
 
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -299,15 +386,6 @@ impl<S: PtyEventSink> PtyRegistry<S> {
                 pixel_height: 0,
             })
             .map_err(|e| PtyError::Spawn(e.to_string()))?;
-
-        let mut cmd = CommandBuilder::new(&opts.program);
-        cmd.args(&opts.args);
-        if !opts.cwd.is_empty() {
-            cmd.cwd(&opts.cwd);
-        }
-        opts.env.for_each(|k, v| {
-            cmd.env(k, v);
-        });
 
         let mut child = pair
             .slave
@@ -806,7 +884,11 @@ mod tests {
     }
 
     /// Block until an event satisfying `pred` arrives (returning it), or time out.
-    fn wait_for(rx: &Receiver<Ev>, timeout: Duration, pred: impl Fn(&Ev) -> bool) -> Option<Ev> {
+    fn wait_for(
+        rx: &Receiver<Ev>,
+        timeout: Duration,
+        mut pred: impl FnMut(&Ev) -> bool,
+    ) -> Option<Ev> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200))
@@ -929,6 +1011,191 @@ mod tests {
             Err(PtyError::NoSession(_))
         ));
         assert!(matches!(reg.kill("ghost"), Err(PtyError::NoSession(_))));
+    }
+
+    /// A scratch tree for the program lookup: a project (the terminal's folder), a `bin` folder
+    /// standing for an installed tool, and a home, so that no spawn reaches the owner's tools.
+    struct Lookup {
+        base: PathBuf,
+        project: PathBuf,
+        bin: PathBuf,
+    }
+
+    impl Lookup {
+        fn new(tag: &str) -> Self {
+            let base =
+                std::env::temp_dir().join(format!("ludion-lookup-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let (project, bin) = (base.join("project"), base.join("bin"));
+            for dir in [&project, &bin, &base.join("home")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            Self { base, project, bin }
+        }
+
+        /// Run `program` in a terminal opened in the project, with `path` as its `PATH`, to its end.
+        fn run(&self, program: &str, args: &[&str], path: &OsStr) -> Result<(), PtyError> {
+            let (s, rx) = sink();
+            let reg = PtyRegistry::new(s);
+            let home = self.base.join("home").to_string_lossy().into_owned();
+            let opts = SpawnOpts {
+                id: "lookup".to_string(),
+                program: program.to_string(),
+                args: args.iter().map(|a| a.to_string()).collect(),
+                cwd: self.project.to_string_lossy().into_owned(),
+                env: EnvVars::Pairs(vec![
+                    ("PATH".to_string(), path.to_string_lossy().into_owned()),
+                    ("HOME".to_string(), home.clone()),
+                    ("USERPROFILE".to_string(), home),
+                ]),
+                cols: 80,
+                rows: 24,
+            };
+            // Some shells that run tests already set this; the editor's environment does not.
+            let mut base = CommandBuilder::new(program);
+            base.env_remove("NoDefaultCurrentDirectoryInExePath");
+            {
+                let _fork = crate::children::tests::forking();
+                reg.spawn_from(base, opts)?;
+            }
+            let mut answered = false;
+            let exit = wait_for(&rx, Duration::from_secs(20), |e| {
+                if matches!(e, Ev::Output(_)) && !answered {
+                    // ConPTY's cursor query; a short-lived child can stall until it is answered.
+                    answered = reg.write("lookup", "\x1b[1;1R").is_ok();
+                }
+                matches!(e, Ev::Exit(_))
+            });
+            assert!(exit.is_some(), "`{program}` did not exit");
+            Ok(())
+        }
+    }
+
+    impl Drop for Lookup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    /// A script in `dir` that leaves `ran.txt` beside itself.
+    #[cfg(windows)]
+    fn plant(dir: &Path, file: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        if file.ends_with(".exe") {
+            // A real executable: the shell itself, told by its arguments to leave the marker.
+            let cmd = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+            std::fs::copy(cmd, dir.join(file)).unwrap();
+        } else {
+            std::fs::write(dir.join(file), "@echo off\r\necho ran>\"%~dp0ran.txt\"\r\n").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn plant(dir: &Path, file: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(dir).unwrap();
+        let marker = dir.join("ran.txt");
+        let script = format!("#!/bin/sh\necho ran > '{}'\n", marker.display());
+        std::fs::write(dir.join(file), script).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(dir.join(file), mode).unwrap();
+    }
+
+    /// The `PATH`s a case runs under, each with the project folder that would be run from: a plain
+    /// one, one with `.` and an empty entry, one with a relative folder.
+    fn paths(t: &Lookup) -> [(PathBuf, OsString); 3] {
+        let mut system = vec![t.bin.clone()];
+        if cfg!(windows) {
+            system.push(Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32"));
+        }
+        let with = |first: &[&str]| {
+            let entries = first.iter().map(PathBuf::from).chain(system.clone());
+            std::env::join_paths(entries).unwrap()
+        };
+        [
+            (t.project.clone(), with(&[])),
+            (t.project.clone(), with(&[".", ""])),
+            (t.project.join("tools"), with(&["tools"])),
+        ]
+    }
+
+    /// Start `program` over a project that holds `planted` and assert that only the installed
+    /// `installed` ran.
+    fn only_the_installed_one_runs(planted: &str, installed: &str, through_cmd: bool) {
+        let stem = installed.split('.').next().unwrap();
+        for case in 0..3 {
+            let t = Lookup::new(&format!("{planted}-{through_cmd}-{case}"));
+            let (dir, path) = paths(&t)[case].clone();
+            plant(&dir, planted);
+            plant(&t.bin, installed);
+            // Read by a planted or installed `.exe`; a script ignores them.
+            let marker = ["/d", "/c", "echo ran>ran.txt"];
+            let mut args: Vec<&str> = Vec::new();
+            let program = if through_cmd {
+                args.extend(["/d", "/c", stem]);
+                "cmd.exe"
+            } else {
+                stem
+            };
+            if cfg!(windows) {
+                args.extend(marker);
+            }
+            t.run(program, &args, &path).unwrap();
+            assert!(
+                !dir.join("ran.txt").exists() && !t.project.join("ran.txt").exists(),
+                "the project's `{planted}` ran (PATH case {case}, through cmd: {through_cmd})"
+            );
+            assert!(
+                t.bin.join("ran.txt").exists(),
+                "the installed `{installed}` did not run (PATH case {case}, through cmd: {through_cmd})"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_terminal_never_starts_the_projects_program() {
+        // Windows' direct start takes no file from the terminal's folder by itself; these rows
+        // hold that.
+        for planted in ["claude.cmd", "claude.bat", "claude.exe"] {
+            only_the_installed_one_runs(planted, "claude.cmd", false);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_in_a_terminal_never_starts_the_projects_program() {
+        for planted in ["claude.cmd", "claude.bat", "claude.exe"] {
+            only_the_installed_one_runs(planted, "claude.cmd", true);
+        }
+        for planted in ["opencode.cmd", "opencode.bat"] {
+            only_the_installed_one_runs(planted, "opencode.cmd", true);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_never_starts_the_projects_program() {
+        for name in ["claude", "opencode"] {
+            only_the_installed_one_runs(name, name, false);
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_not_in_path_is_named() {
+        let t = Lookup::new("missing");
+        plant(
+            &t.project,
+            if cfg!(windows) {
+                "claude.cmd"
+            } else {
+                "claude"
+            },
+        );
+        let path = std::env::join_paths([Path::new("."), &t.bin]).unwrap();
+        let err = t.run("claude", &[], &path).unwrap_err().to_string();
+        assert!(err.contains("`claude` was not found in PATH"), "{err}");
+        assert!(!t.project.join("ran.txt").exists());
     }
 
     const TEST_MANIFEST: &str = "name = \"t\"\ndefault_scene = \"scenes/main.yaml\"\n";
