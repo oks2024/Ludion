@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::collapse;
 use crate::engine::{Engine, base_key};
+use crate::save_set::{NumberFind, Unsaveable};
 
 /// Joins a client-supplied `path` onto the content root, refusing anything that is not a plain path
 /// below it (`L3040`). Every scene command resolves through here, so every client gets the rule.
@@ -79,7 +80,7 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
 }
 
 /// A load fault over the text emitted from `scene`, naming its entity.
-fn in_words(engine: &Engine, scene: &ludion_scene::Scene, first: &Diagnostic) -> String {
+fn in_words(finds: &[NumberFind], scene: &ludion_scene::Scene, first: &Diagnostic) -> String {
     let mut tokens = first.path.as_deref().unwrap_or("").split('/').skip(1);
     // A fault inherited through `base:` counts its entity in the base's file, not this one.
     let position = (tokens.next() == Some("entities") && !first.message.starts_with("in `"))
@@ -93,9 +94,11 @@ fn in_words(engine: &Engine, scene: &ludion_scene::Scene, first: &Diagnostic) ->
             && first.message.contains("found null")
             && tokens.next() == Some("components")
             && let Some(component) = tokens.next()
-            && holds_non_finite(engine, component, name)
+            && finds
+                .iter()
+                .any(|find| find.component == component && find.name.as_deref() == name)
         {
-            what = "holds a number that is not finite".to_string();
+            what = format!("`{component}` holds a number that is not finite");
         }
         let who = name.map_or_else(|| position.to_string(), |name| format!("`{name}`"));
         what = format!("Entity {who}: {what}");
@@ -107,7 +110,7 @@ fn in_words(engine: &Engine, scene: &ludion_scene::Scene, first: &Diagnostic) ->
 /// load's findings over the text emitted from `scene`; `held` are the refusals the save would
 /// otherwise have made, each with its sentence, so that `force` is not given blind.
 fn unloadable_refusal(
-    engine: &Engine,
+    finds: &[NumberFind],
     path: &str,
     scene: &ludion_scene::Scene,
     faults: &[Diagnostic],
@@ -117,7 +120,7 @@ fn unloadable_refusal(
     let mut message = format!("`{path}` was not saved: the new text will not load");
     let mut help = String::new();
     if let Some(first) = faults.get(at) {
-        let what = in_words(engine, scene, first);
+        let what = in_words(finds, scene, first);
         message = format!("{message}. {what}");
         help = first
             .help
@@ -152,28 +155,6 @@ fn unloadable_refusal(
     refusal
 }
 
-/// Whether a live entity named `name` holds a number that is not finite in `component`, which the
-/// load's own words for the written text (`found null`) do not say.
-fn holds_non_finite(engine: &Engine, component: &str, name: Option<&str>) -> bool {
-    let world = engine.world();
-    let Some(info) = engine.registry().get(component) else {
-        return false;
-    };
-    world
-        .entities()
-        .chain(world.presentation_entities())
-        .filter(|&id| {
-            let held = world.get::<crate::components::Name>(id).ok().flatten();
-            held.map(|held| held.0.as_str()) == name
-        })
-        .any(|id| {
-            info.serialize_erased(world, id)
-                .ok()
-                .flatten()
-                .is_some_and(|value| ludion_sim::non_finite_count(value).is_ok_and(|n| n > 0))
-        })
-}
-
 /// `scene.save` — write the current world to `path` through the canonical YAML writer. Every
 /// refusal comes before any write, in this order: the path must stay below the content root
 /// (`L3040`); the world must convert to a scene; a loaded scene bearing `generated_from:` is
@@ -204,7 +185,7 @@ pub(crate) fn save(
     params: SceneSaveParams,
 ) -> Result<ResponseBody, Diagnostic> {
     let resolved = resolve_in_root(engine, &params.path)?;
-    let (scene, chain) = prepare_save(engine, &params.path)?;
+    let (scene, chain, unsaveable) = prepare_save(engine, &params.path)?;
     let existing = read_destination(&resolved)?;
     let mut destination_based = false;
     let mut scene_stands = false;
@@ -280,7 +261,7 @@ pub(crate) fn save(
             .into_iter()
             .chain(conflict);
         return Err(unloadable_refusal(
-            engine,
+            &unsaveable.finds,
             &params.path,
             &scene,
             faults,
@@ -296,13 +277,13 @@ pub(crate) fn save(
         if let Some(faults) = &faults
             && let Some(first) = faults.get(crate::commands::primary(faults))
         {
-            let what = in_words(engine, &scene, first);
+            let what = in_words(&unsaveable.finds, &scene, first);
             refusal.message = format!(
                 "{}. The new text will not load either. {what}",
                 refusal.message
             );
             refusal.related.push(unloadable_refusal(
-                engine,
+                &unsaveable.finds,
                 &params.path,
                 &scene,
                 faults,
@@ -314,9 +295,10 @@ pub(crate) fn save(
     let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
     if let Some(mut first) = faults.into_iter().flatten().find(|d| d.severity.is_error()) {
         diagnostics.retain(|d| (d.code, &d.path) != (first.code, &first.path));
+        let what = in_words(&unsaveable.finds, &scene, &first);
         first.message = format!(
-            "`{}` will not load until this is repaired: {}",
-            params.path, first.message
+            "`{}` will not load until this is repaired: {what}",
+            params.path
         );
         diagnostics.insert(0, first);
     }
@@ -331,6 +313,10 @@ pub(crate) fn save(
     }
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
+    diagnostics.extend(crate::save_set::unsaveable_instances(
+        engine.world(),
+        &unsaveable.broken,
+    ));
     diagnostics.extend(crate::save_set::lost_skins(engine.world()));
     if engine.base_provenance().is_some() {
         engine.set_full_copy(&resolved, false);
@@ -387,17 +373,18 @@ pub(crate) fn save_scene(engine: &Engine, path: &str) -> Result<ludion_scene::Sc
 fn prepare_save(
     engine: &Engine,
     path: &str,
-) -> Result<(ludion_scene::Scene, Option<BaseChain>), Diagnostic> {
-    let scene = engine.world_to_scene()?;
+) -> Result<(ludion_scene::Scene, Option<BaseChain>, Unsaveable), Diagnostic> {
+    let (scene, unsaveable) = engine.world_to_scene_unsaveable()?;
     if let Some(generator) = &scene.generated_from {
         return Err(generated_refusal(path, generator));
     }
     let resolved = engine.project_root().join(path);
     if engine.base_provenance().is_some() {
-        return Ok((derive_for_save(engine, scene, path)?, None));
+        let derived = derive_for_save(engine, scene, path, &unsaveable.broken)?;
+        return Ok((derived, None, unsaveable));
     }
     let chain = refuse_replacing_lost_base(engine, path, &resolved)?;
-    Ok((scene, chain))
+    Ok((scene, chain, unsaveable))
 }
 
 /// The scene a save writes: `scene` itself, or for a based session the derived file.
@@ -405,6 +392,7 @@ fn derive_for_save(
     engine: &Engine,
     scene: ludion_scene::Scene,
     path: &str,
+    broken: &crate::save_set::Broken,
 ) -> Result<ludion_scene::Scene, Diagnostic> {
     let Some(held) = engine.base_provenance() else {
         return Ok(scene);
@@ -423,7 +411,7 @@ fn derive_for_save(
              the scene meant, `scene.load` it by its path (unsaved edits are lost)"
         )));
     }
-    let changed = held.changed(engine.world(), engine.registry());
+    let changed = held.changed(engine.world(), engine.registry(), broken);
     if !changed.is_empty() {
         return Err(collapse(changed));
     }

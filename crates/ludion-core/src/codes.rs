@@ -1653,9 +1653,10 @@ pub mod code {
     /// `L1234` — a live prefab instance cannot be saved as an instance entry.
     pub const PREFAB_INSTANCE_SAVE: DiagnosticCode = DiagnosticCode::new("L1234");
 
-    /// `L1249` — a `scene.save` wrote parts whose skin was removed without their `SkinBone`, and
-    /// the parts of a prefab instance as plain entities. The file loads. A warning. Raised by
-    /// `ludion-engine`.
+    /// `L1249` — a `scene.save` wrote the parts of a prefab instance as plain entities, without
+    /// their link to the prefab: a part's skin was removed, or a part holds a value an instance
+    /// entry cannot say. Also parts of a removed skin written without their `SkinBone`. A warning.
+    /// Raised by `ludion-engine`.
     pub const PREFAB_SAVED_UNPACKED: DiagnosticCode = DiagnosticCode::new("L1249");
 
     /// `L1235` — the entity is not part of a prefab instance.
@@ -9372,17 +9373,22 @@ least one part.",
     CodeEntry {
         code: code::PREFAB_SAVED_UNPACKED,
         severity: Severity::Warning,
-        title: "parts of a removed skin were saved without `SkinBone`",
+        title: "saved as plain entities, without the link to the prefab",
         explanation: "\
-A `scene.save` succeeded, but the skinned mesh that some `SkinBone` parts follow was removed from the
-world. A file cannot name a removed entity, so those parts were written as plain entities without
-`SkinBone`. When they belonged to a prefab instance, the whole instance was written as plain
-entities: the file no longer links them to the prefab, so later edits of the prefab do not reach
-them.
+A `scene.save` succeeded, but some parts could not be written as the world holds them.
 
-The saved file loads, and the running world is unchanged, so saving it again warns again.
+A part of a prefab instance holds a value that a load would refuse, or a number that is not finite:
+an instance entry cannot say it, so the whole instance was written as plain entities.
 
-Fix: to save without this warning, remove the parts together with the skin.",
+The skinned mesh that some `SkinBone` parts follow was removed from the world. A file cannot name a
+removed entity, so those parts were written without `SkinBone`, and an instance they belonged to as
+plain entities.
+
+The file no longer links such an instance to the prefab, so later edits of the prefab do not reach
+it. The running world keeps the link and is unchanged, so saving it again warns again.
+
+Fix: repair the value the warning names and save again, or remove the parts together with the
+skin.",
     },
     CodeEntry {
         code: code::PREFAB_INSTANCE_SAVE,

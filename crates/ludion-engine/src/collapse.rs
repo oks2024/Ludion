@@ -33,7 +33,7 @@ use crate::engine::{
 };
 use crate::hierarchy::level_trs;
 use crate::prefab::{PrefabInstance, PrefabLibrary, prefab_key, read_prefab_text};
-use crate::save_set::{SaveSet, saved_value, unpacked_roots};
+use crate::save_set::{Broken, SaveSet, saved_value, unpacked_roots};
 use crate::scene_check::expand_scene_with;
 use crate::skin_bone::{RigCache, live_spawn_pose};
 
@@ -74,6 +74,9 @@ pub(crate) struct Live<'a> {
     /// Each entity's position in the whole world — what a save names an unnamed entity by — when the
     /// collapse is scoped; `None` when the flat order is the world's.
     pub positions: Option<&'a [usize]>,
+    /// The flat values a load would not read back, for a save; an entry that holds one could
+    /// silently mean another value, so its instance is saved unpacked.
+    pub broken: Option<&'a Broken>,
 }
 
 /// What the save would write for one instance.
@@ -690,6 +693,7 @@ pub(crate) fn instance_entry(
         parts: named,
         stubs: None,
         positions: None,
+        broken: None,
     };
     let diff = collapse_diffs(live, sub_flat, &sub_ids)
         .map_err(|refusal| refusal.diagnostic)?
@@ -765,7 +769,14 @@ impl<'a> Collapser<'a> {
                 .copied()
                 .filter(|id| !live.stubs.is_some_and(|stubs| stubs.contains(id)))
                 .collect();
-            let unpacked = unpacked_roots(live.world, &written);
+            let mut unpacked = unpacked_roots(live.world, &written);
+            unpacked.extend(
+                live.broken
+                    .into_iter()
+                    .flat_map(Broken::keys)
+                    .filter_map(|(position, _)| provenance[*position].as_ref())
+                    .map(|held| held.root),
+            );
             for held in &mut provenance {
                 if held.as_ref().is_some_and(|h| unpacked.contains(&h.root)) {
                     *held = None;
@@ -1222,7 +1233,8 @@ impl<'a> Collapser<'a> {
         others: &[BTreeMap<String, Components>],
         candidate: bool,
     ) -> Vec<SceneEntity> {
-        self.slots
+        let mut entities: Vec<SceneEntity> = self
+            .slots
             .iter()
             .zip(&self.plain)
             .map(|(kind, plain)| match *kind {
@@ -1239,7 +1251,26 @@ impl<'a> Collapser<'a> {
                     )
                 }
             })
-            .collect()
+            .collect();
+        if candidate {
+            self.leave_out_broken(&mut entities);
+        }
+        entities
+    }
+
+    /// Takes the broken components off the plain entities of `entities`, one per slot: the checks
+    /// here are of the instances, and the load's refusal of such a value is the save's to make.
+    fn leave_out_broken(&self, entities: &mut [SceneEntity]) {
+        let Some(broken) = self.live.broken.filter(|broken| !broken.is_empty()) else {
+            return;
+        };
+        for (entity, kind) in entities.iter_mut().zip(&self.slots) {
+            if let Slot::Plain(at) = *kind {
+                entity
+                    .components
+                    .retain(|(name, _)| !broken.contains_key(&(at, name.clone())));
+            }
+        }
     }
 
     /// Expands and instantiates the candidate `entities`; the result's components are in
@@ -1965,7 +1996,7 @@ impl<'a> Collapser<'a> {
             }
             instance.removed.retain(|path| paths.contains(path));
         }
-        let whole = Scene {
+        let mut whole = Scene {
             name: None,
             base: None,
             generated_from: None,
@@ -1977,6 +2008,12 @@ impl<'a> Collapser<'a> {
             render_layers: Vec::new(),
             entities: output,
         };
+        let output = self
+            .live
+            .broken
+            .is_some_and(|broken| !broken.is_empty())
+            .then(|| whole.entities.clone());
+        self.leave_out_broken(&mut whole.entities);
         expand_scene_with(self.live.registry, &whole, &mut |path| {
             self.resolve_disk(path)
         })
@@ -1985,7 +2022,7 @@ impl<'a> Collapser<'a> {
         if invalid.iter().any(|d| d.severity.is_error()) {
             return Err(would_not_load(&invalid).into());
         }
-        Ok(whole.entities)
+        Ok(output.unwrap_or(whole.entities))
     }
 
     /// What a save would refuse about the plain entities, by the root of the instance it is about: one

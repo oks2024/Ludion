@@ -10,6 +10,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{ComponentInfo, Registry, World};
+use ludion_scene::{Scene, SceneEntity};
 use serde_json::Value;
 
 use crate::components::{Name, SkinBone};
@@ -266,6 +267,193 @@ pub(crate) fn reserialized(info: &ComponentInfo, value: Value) -> Value {
     value
 }
 
+/// A component of the flat scene that holds a number that is not finite.
+pub(crate) struct NumberFind {
+    pub position: usize,
+    pub id: EntityId,
+    pub name: Option<String>,
+    pub component: String,
+}
+
+/// Per `(flat position, component)`: the entity, and why the value cannot be written as it is.
+pub(crate) type Broken = BTreeMap<(usize, String), (EntityId, String)>;
+
+/// What a flat scene holds that a load would not read back as it is.
+#[derive(Default)]
+pub(crate) struct Unsaveable {
+    pub finds: Vec<NumberFind>,
+    pub broken: Broken,
+}
+
+pub(crate) const NOT_FINITE: &str = "a number that is not finite";
+
+/// The numbers that are not finite among `flat`, the flat entities of `ids`. A written one is `null`
+/// by now, so a value without any is not looked at twice.
+///
+/// That does not hold where the component can hold a reference: clearing a destroyed one reads the
+/// value back, which also drops the `null` of a lost number. Such a component is judged by its live
+/// value.
+fn non_finite(
+    world: &World,
+    registry: &Registry,
+    flat: &[SceneEntity],
+    ids: &[EntityId],
+) -> Vec<NumberFind> {
+    let mut finds = Vec::new();
+    for (position, (entity, &id)) in flat.iter().zip(ids).enumerate() {
+        for (component, value) in &entity.components {
+            let Some(info) = registry.get(component) else {
+                continue;
+            };
+            let live = match info.entity_refs() {
+                [] => None,
+                _ => info.serialize(world, id).ok().flatten(),
+            };
+            let value = live.as_ref().unwrap_or(value);
+            let mut nulls = Vec::new();
+            null_pointers(value, &mut String::new(), &mut nulls);
+            if nulls.is_empty() {
+                continue;
+            }
+            let count = info
+                .serialize_erased(world, id)
+                .ok()
+                .flatten()
+                .and_then(|value| ludion_sim::non_finite_count(value).ok())
+                .unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            finds.push(NumberFind {
+                position,
+                id,
+                name: entity.name.clone(),
+                component: component.clone(),
+            });
+        }
+    }
+    finds
+}
+
+fn null_pointers(value: &Value, at: &mut String, found: &mut Vec<String>) {
+    let length = at.len();
+    match value {
+        Value::Null => found.push(at.clone()),
+        Value::Array(elements) => {
+            for (index, element) in elements.iter().enumerate() {
+                at.push_str(&format!("/{index}"));
+                null_pointers(element, at, found);
+                at.truncate(length);
+            }
+        }
+        Value::Object(map) => {
+            for (key, element) in map {
+                at.push('/');
+                at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                null_pointers(element, at, found);
+                at.truncate(length);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The values of `scene`, the flat scene of `ids`, that its text would not read back: those a load
+/// refuses, and numbers that are not finite, which it may read as absent. The load's checks run only
+/// where the answer can matter.
+pub(crate) fn unsaveable(
+    world: &World,
+    registry: &Registry,
+    scene: &Scene,
+    ids: &[EntityId],
+    instances: bool,
+) -> Unsaveable {
+    let finds = non_finite(world, registry, &scene.entities, ids);
+    if !instances && finds.is_empty() {
+        return Unsaveable::default();
+    }
+    let mut broken = Broken::new();
+    for fault in ludion_scene::validate(scene, registry) {
+        if !fault.severity.is_error() {
+            continue;
+        }
+        let mut tokens = fault.path.as_deref().unwrap_or("").split('/').skip(1);
+        if tokens.next() == Some("entities")
+            && let Some(position) = tokens.next().and_then(|t| t.parse::<usize>().ok())
+            && tokens.next() == Some("components")
+            && let Some(component) = tokens.next()
+            && let Some(&id) = ids.get(position)
+        {
+            let component = component.replace("~1", "/").replace("~0", "~");
+            broken
+                .entry((position, component))
+                .or_insert((id, fault.message));
+        }
+    }
+    for find in &finds {
+        broken.insert(
+            (find.position, find.component.clone()),
+            (find.id, NOT_FINITE.to_owned()),
+        );
+    }
+    Unsaveable { finds, broken }
+}
+
+/// One warning per instance a save writes as plain entities because an entry cannot hold a value of
+/// one of its parts.
+pub(crate) fn unsaveable_instances(world: &World, broken: &Broken) -> Vec<Diagnostic> {
+    // In the order the flat scene has them: the first find names the warning.
+    let mut instances: Vec<(&PrefabInstance, EntityId, &str, &str, usize)> = Vec::new();
+    for ((_, component), (id, why)) in broken {
+        let Ok(Some(held)) = world.get::<PrefabInstance>(*id) else {
+            continue;
+        };
+        match instances.iter_mut().find(|(at, ..)| at.root == held.root) {
+            Some((.., more)) => *more += 1,
+            None => instances.push((held, *id, component, why, 0)),
+        }
+    }
+    instances
+        .into_iter()
+        .map(|(held, id, component, why, more)| {
+            let fault = if why == NOT_FINITE {
+                format!("holds {why}")
+            } else {
+                format!("will not load: {why}")
+            };
+            let more = match more {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            Diagnostic::new(
+                code::PREFAB_SAVED_UNPACKED,
+                format!(
+                    "`{}` was saved as plain entities, without its link to `{}`: `{component}` of \
+                     its part `{}` {fault}{more}",
+                    instance_name(world, id, Some(held)),
+                    held.source,
+                    held.part
+                ),
+            )
+            .with_help(
+                "repair the value and save again: the running world keeps the link, so that save \
+                 writes the instance entry again",
+            )
+        })
+        .collect()
+}
+
+/// The name of the instance `held`, from that of its part `id`; the part's own without one.
+fn instance_name(world: &World, id: EntityId, held: Option<&PrefabInstance>) -> String {
+    match world.get::<Name>(id) {
+        Ok(Some(name)) => held
+            .and_then(|held| name.0.strip_suffix(held.part.as_str())?.strip_suffix('/'))
+            .unwrap_or(&name.0)
+            .to_owned(),
+        _ => id.to_string(),
+    }
+}
+
 /// Whether `id` is a `SkinBone` part whose skin is gone.
 pub(crate) fn lost_its_skin(world: &World, id: EntityId) -> bool {
     world
@@ -322,13 +510,7 @@ fn lost_skin_warning(world: &World, instance: bool, parts: &[EntityId]) -> Diagn
     let first = parts[0];
     let held = world.get::<PrefabInstance>(first).ok().flatten();
     let held = held.filter(|_| instance);
-    let name = match world.get::<Name>(first) {
-        Ok(Some(name)) => held
-            .and_then(|held| name.0.strip_suffix(held.part.as_str())?.strip_suffix('/'))
-            .unwrap_or(&name.0)
-            .to_owned(),
-        _ => first.to_string(),
-    };
+    let name = instance_name(world, first, held);
     let saved = match parts.len() {
         1 => "1 part was".to_owned(),
         n => format!("{n} parts were"),

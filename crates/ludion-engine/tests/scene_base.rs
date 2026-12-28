@@ -6,6 +6,8 @@ use ludion_testkit::ScratchDir;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use ludion_components::LaneConstraint;
+use ludion_core::diagnostics::Severity;
 use ludion_core::ids::EntityId;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
@@ -594,6 +596,167 @@ fn a_save_that_cannot_be_written_as_a_derived_scene_is_refused_before_any_write(
 
     assert_eq!(read(&root, "svariant.yaml"), SVARIANT);
     assert_eq!(read(&root, "sbase.yaml"), SBASE);
+}
+
+const LANE_LAMP: &str = "\
+format: 1
+kind: prefab
+name: lane-lamp
+entities:
+  - name: base
+    components:
+      Transform: {}
+  - name: bulb
+    components:
+      Transform: {}
+      Parent:
+        index: 0
+        generation: 0
+      LaneConstraint: {}
+";
+
+const LANE_BASE: &str = "\
+format: 1
+entities:
+  - name: lamp-a
+    prefab: lane-lamp.prefab.yaml
+  - name: post
+    components:
+      Transform: {}
+      LaneConstraint: {}
+  - name: stone
+    components:
+      Transform: {}
+";
+
+const LANE_VARIANT: &str = "\
+format: 1
+base: lane-base.yaml
+entities:
+  - name: cart
+    components:
+      Transform: {}
+      LaneConstraint: {}
+  - name: lamp-b
+    prefab: lane-lamp.prefab.yaml
+";
+
+fn lanes(tag: &str) -> (ScratchDir, Engine) {
+    let dir = root(tag);
+    for (file, text) in [
+        ("lane-lamp.prefab.yaml", LANE_LAMP),
+        ("lane-base.yaml", LANE_BASE),
+        ("lane-variant.yaml", LANE_VARIANT),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut engine = plain(&dir).build().unwrap();
+    load(&mut engine, "lane-variant.yaml").unwrap();
+    (dir, engine)
+}
+
+fn break_lane(engine: &mut Engine, name: &str, edit: fn(&mut LaneConstraint)) {
+    let id = id_of(engine, name);
+    let world = engine.world_mut();
+    let mut lane = world.get::<LaneConstraint>(id).unwrap().unwrap().clone();
+    edit(&mut lane);
+    world.insert(id, lane).unwrap();
+}
+
+fn lost_place(lane: &mut LaneConstraint) {
+    lane.s = Some(f32::INFINITY);
+}
+
+/// Neither over the file, nor beside it, nor by force.
+#[track_caller]
+fn inherited_value_refused(engine: &mut Engine, root: &Path) {
+    for (path, force) in [
+        ("lane-variant.yaml", false),
+        ("lane-new.yaml", false),
+        ("lane-variant.yaml", true),
+    ] {
+        let refused = save_force(engine, path, force).unwrap_err();
+        assert_eq!(refused.code.to_string(), "L1856", "{refused:?}");
+        for said in ["`LaneConstraint`", "lane-base.yaml"] {
+            assert!(
+                refused.message.contains(said),
+                "{said}: {}",
+                refused.message
+            );
+        }
+        assert_eq!(read(root, "lane-variant.yaml"), LANE_VARIANT);
+        assert!(!root.join("lane-new.yaml").exists());
+    }
+}
+
+#[test]
+fn a_value_that_cannot_be_written_on_a_part_of_an_inherited_instance_refuses_the_save() {
+    let (root, mut engine) = lanes("inherited-part");
+    break_lane(&mut engine, "lamp-a/bulb", lost_place);
+    inherited_value_refused(&mut engine, &root);
+}
+
+#[test]
+fn a_value_that_cannot_be_written_on_an_inherited_entity_refuses_the_save() {
+    let (root, mut engine) = lanes("inherited-plain");
+    break_lane(&mut engine, "post", lost_place);
+    inherited_value_refused(&mut engine, &root);
+}
+
+#[test]
+fn a_value_that_cannot_be_written_on_an_own_entity_keeps_the_scene_derived() {
+    let (root, mut engine) = lanes("inherited-own");
+    let count = engine.world_mut().query_ids::<(&Name,)>().count();
+    break_lane(&mut engine, "cart", lost_place);
+    break_lane(&mut engine, "lamp-b/bulb", lost_place);
+
+    let response = engine
+        .execute(Command::SceneSave(SceneSaveParams {
+            path: "lane-variant.yaml".to_owned(),
+            force: false,
+        }))
+        .unwrap();
+    let ResponseBody::SceneSaved { diagnostics, .. } = response.body else {
+        panic!("expected SceneSaved");
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.code.as_str() == "L1249"),
+        "{diagnostics:?}"
+    );
+    let written = read(&root, "lane-variant.yaml");
+    let scene = ludion_scene::parse(&written).unwrap();
+    assert_eq!(scene.base.as_deref(), Some("lane-base.yaml"), "{written}");
+    for entity in &scene.entities {
+        let name = entity.name.as_deref().unwrap_or("");
+        assert!(
+            !["post", "stone"].contains(&name) && !name.starts_with("lamp-a"),
+            "{written}"
+        );
+        assert!(entity.instance.is_none(), "{written}");
+    }
+    let mut again = plain(&root).build().unwrap();
+    load(&mut again, "lane-variant.yaml").unwrap();
+    assert_eq!(again.world_mut().query_ids::<(&Name,)>().count(), count);
+}
+
+#[test]
+fn a_required_number_that_is_not_finite_on_an_own_entity_is_refused_unless_forced() {
+    let (root, mut engine) = lanes("inherited-required");
+    break_lane(&mut engine, "cart", |lane| lane.offset = f32::INFINITY);
+    let refused = save_force(&mut engine, "lane-variant.yaml", false).unwrap_err();
+    assert_eq!(refused.code.to_string(), "L3061", "{refused:?}");
+    assert_eq!(read(&root, "lane-variant.yaml"), LANE_VARIANT);
+
+    let response = engine
+        .execute(Command::SceneSave(SceneSaveParams {
+            path: "lane-variant.yaml".to_owned(),
+            force: true,
+        }))
+        .unwrap();
+    let ResponseBody::SceneSaved { diagnostics, .. } = response.body else {
+        panic!("expected SceneSaved");
+    };
+    assert_eq!(diagnostics[0].severity, Severity::Error, "{diagnostics:?}");
 }
 
 fn inherited_count(description: &serde_json::Value) -> usize {
@@ -2592,22 +2755,6 @@ fn lose_the_crate(engine: &mut Engine) {
 #[test]
 fn a_text_that_will_not_load_is_refused_ahead_of_a_lost_base() {
     let root = save_root("lost-unloadable");
-    // Without instances: with one, collapsing the world refuses the number before the text is judged.
-    for (file, text, lamp) in [
-        (
-            "sbase.yaml",
-            SBASE,
-            "  - name: lamp-a\n    prefab: pair.prefab.yaml\n",
-        ),
-        (
-            "svariant.yaml",
-            SVARIANT,
-            "  - name: lamp-b\n    prefab: pair.prefab.yaml\n",
-        ),
-    ] {
-        assert!(text.contains(lamp));
-        std::fs::write(root.join(file), text.replace(lamp, "")).unwrap();
-    }
     let mut engine = loaded(&root, &["svariant.yaml"]);
     let flat = engine.scene_text().unwrap();
     engine.load_inline_scene(&flat).unwrap();

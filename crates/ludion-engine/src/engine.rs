@@ -10274,19 +10274,29 @@ impl Engine {
     /// back to the same world; instances whose parts are not so named stay plain entities carrying
     /// their `PrefabInstance`. The `L1234` refusals are in the `collapse` module.
     pub(crate) fn world_to_scene(&self) -> Result<Scene, Diagnostic> {
+        Ok(self.world_to_scene_unsaveable()?.0)
+    }
+
+    /// [`world_to_scene`](Self::world_to_scene), with what the scene holds that a load would not
+    /// read back. An instance with such a value is written as plain entities, and such a value on a
+    /// plain entity stays in the scene for the save to refuse or report.
+    pub(crate) fn world_to_scene_unsaveable(
+        &self,
+    ) -> Result<(Scene, crate::save_set::Unsaveable), Diagnostic> {
         let world = self.driver.world();
         let (mut scene, live, authored) = self.save_inputs()?;
-        if live
+        let instances = live
             .iter()
-            .any(|&id| world.has::<crate::prefab::PrefabInstance>(id))
-        {
-            scene.entities = crate::collapse::collapse(
-                self.save_live(authored),
-                std::mem::take(&mut scene.entities),
-                &live,
-            )?;
+            .any(|&id| world.has::<crate::prefab::PrefabInstance>(id));
+        let unsaveable =
+            crate::save_set::unsaveable(world, &self.registry, &scene, &live, instances);
+        if instances {
+            let mut save = self.save_live(authored);
+            save.broken = Some(&unsaveable.broken);
+            scene.entities =
+                crate::collapse::collapse(save, std::mem::take(&mut scene.entities), &live)?;
         }
-        Ok(scene)
+        Ok((scene, unsaveable))
     }
 
     /// The flat scene of the live world, its entity ids and the authored source document: what a
@@ -10331,6 +10341,7 @@ impl Engine {
             parts: None,
             stubs: None,
             positions: None,
+            broken: None,
         }
     }
 

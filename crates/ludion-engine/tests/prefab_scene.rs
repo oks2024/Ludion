@@ -6,11 +6,15 @@ use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ludion_components::{PointLight, Sprite, UiText};
+use ludion_core::diagnostics::{Diagnostic, Severity};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Parent, World};
 use ludion_engine::hierarchy::world_transform;
 use ludion_engine::{Engine, Name, PrefabInstance, Transform, spawn_prefab};
-use ludion_protocol::command::SceneCheckParams;
+use ludion_protocol::command::{
+    EntityDestroyParams, PrefabOverridesParams, SceneCheckParams, SceneLoadParams, SceneSaveParams,
+};
 use ludion_protocol::{Command, ResponseBody};
 
 const PAIR: &str = "\
@@ -470,4 +474,367 @@ fn a_wide_but_storable_entry_and_an_overflow_by_composition_still_load() {
         .load_inline_scene(&entry("point", "translation"))
         .unwrap();
     engine.load_inline_scene(&entry("big", "scale")).unwrap();
+}
+
+// --- a value that will not load, in a scene with instances ---------------------------------------
+
+const LAMP: &str = "\
+format: 1
+kind: prefab
+name: lamp
+entities:
+  - name: base
+    components:
+      Transform: {}
+  - name: bulb
+    components:
+      Transform: {}
+      Parent:
+        index: 0
+        generation: 0
+      Sprite: {}
+      PointLight: {}
+";
+
+const LAMPS: &str = "\
+format: 1
+entities:
+  - name: wall
+    components:
+      Transform: {}
+  - name: lamp-a
+    prefab: lamp.prefab.yaml
+  - name: lamp-b
+    prefab: lamp.prefab.yaml
+";
+
+fn lamps(tag: &str) -> (ScratchDir, Engine) {
+    let dir = ScratchDir::new(&format!("prefab-scene-lamps-{tag}"));
+    std::fs::create_dir_all(&*dir).unwrap();
+    std::fs::write(dir.join("lamp.prefab.yaml"), LAMP).unwrap();
+    std::fs::write(dir.join("main.yaml"), LAMPS).unwrap();
+    let engine = opened(&dir, "main.yaml").unwrap();
+    (dir, engine)
+}
+
+fn opened(root: &Path, path: &str) -> Result<Engine, Diagnostic> {
+    let mut engine = Engine::builder().project_root(root).build().expect("boots");
+    engine.execute(Command::SceneLoad(SceneLoadParams { path: path.into() }))?;
+    Ok(engine)
+}
+
+fn save(engine: &mut Engine, path: &str, force: bool) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let command = Command::SceneSave(SceneSaveParams {
+        path: path.into(),
+        force,
+    });
+    match engine.execute(command)?.body {
+        ResponseBody::SceneSaved { diagnostics, .. } => Ok(diagnostics),
+        other => panic!("expected SceneSaved, got {other:?}"),
+    }
+}
+
+fn text(root: &Path, path: &str) -> String {
+    std::fs::read_to_string(root.join(path)).unwrap()
+}
+
+fn change<T: ludion_ecs::Component + Clone>(
+    engine: &mut Engine,
+    name: &str,
+    edit: impl FnOnce(&mut T),
+) {
+    let id = index(engine.world_mut())[name];
+    let mut value = engine.world_mut().get::<T>(id).unwrap().unwrap().clone();
+    edit(&mut value);
+    engine.world_mut().insert(id, value).unwrap();
+}
+
+/// The entry of the instance `name`, `None` where the file holds it as plain entities.
+fn entry(text: &str, name: &str) -> Option<ludion_scene::SceneEntity> {
+    let scene = ludion_scene::parse(text).unwrap();
+    scene
+        .entities
+        .into_iter()
+        .find(|entity| entity.name.as_deref() == Some(name) && entity.instance.is_some())
+}
+
+fn unpacked_warnings(diagnostics: &[Diagnostic]) -> Vec<&str> {
+    diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "L1249")
+        .map(|d| d.message.as_str())
+        .collect()
+}
+
+/// The first finding of a file written though it will not load names what holds the value.
+fn says_it_will_not_load(diagnostics: &[Diagnostic], entity: &str, component: &str) {
+    let first = &diagnostics[0];
+    assert_eq!(first.severity, Severity::Error, "{diagnostics:?}");
+    for part in ["will not load", entity, component, "not finite"] {
+        assert!(first.message.contains(part), "{part}: {}", first.message);
+    }
+}
+
+#[test]
+fn an_infinity_on_a_plain_entity_beside_an_instance_is_refused_by_name_or_written() {
+    let (root, mut engine) = lamps("plain");
+    save(&mut engine, "main.yaml", false).unwrap();
+    let before = text(&root, "main.yaml");
+    change::<Transform>(&mut engine, "wall", |t| t.translation[0] = f32::INFINITY);
+
+    let refusal = save(&mut engine, "main.yaml", false).unwrap_err();
+    assert_eq!(refusal.code.as_str(), "L3061", "{refusal:?}");
+    assert!(refusal.message.contains("`wall`"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("not finite"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(text(&root, "main.yaml"), before);
+
+    for (path, force) in [("new.yaml", false), ("main.yaml", true)] {
+        let found = save(&mut engine, path, force).unwrap();
+        says_it_will_not_load(&found, "`wall`", "`Transform`");
+        assert!(unpacked_warnings(&found).is_empty(), "{found:?}");
+        let written = text(&root, path);
+        assert!(written.contains("null"), "{written}");
+        assert_eq!(entry(&written, "lamp-a"), entry(&before, "lamp-a"));
+        assert_eq!(entry(&written, "lamp-b"), entry(&before, "lamp-b"));
+        let refused = opened(&root, path).err().expect("will not load");
+        let at = refused.path.clone().unwrap_or_default();
+        assert!(
+            at.starts_with("/entities/0/components/Transform"),
+            "{refused:?}"
+        );
+    }
+
+    change::<Transform>(&mut engine, "wall", |t| t.translation[0] = 0.0);
+    save(&mut engine, "main.yaml", false).unwrap();
+    assert_eq!(text(&root, "main.yaml"), before);
+    let again = opened(&root, "main.yaml").unwrap();
+    assert_eq!(again.scene_text().unwrap(), engine.scene_text().unwrap());
+}
+
+/// An infinity in `component` of `part`: refused over the scene, written unpacked elsewhere, and
+/// linked again once repaired.
+fn a_broken_part_is_saved_unpacked(
+    tag: &str,
+    component: &str,
+    poison: impl FnOnce(&mut Engine),
+    repair: impl FnOnce(&mut Engine),
+    part: &str,
+) {
+    let (root, mut engine) = lamps(tag);
+    save(&mut engine, "main.yaml", false).unwrap();
+    let before = text(&root, "main.yaml");
+    poison(&mut engine);
+
+    let refusal = save(&mut engine, "main.yaml", false).unwrap_err();
+    assert_eq!(refusal.code.as_str(), "L3061", "{refusal:?}");
+    assert!(
+        refusal.related.iter().all(|d| d.code.as_str() != "L1249"),
+        "{refusal:?}"
+    );
+    assert_eq!(text(&root, "main.yaml"), before);
+
+    for (path, force) in [("copy.yaml", false), ("main.yaml", true)] {
+        let found = save(&mut engine, path, force).unwrap();
+        says_it_will_not_load(
+            &found,
+            &format!("`lamp-a/{part}`"),
+            &format!("`{component}`"),
+        );
+        let warned = unpacked_warnings(&found);
+        assert_eq!(warned.len(), 1, "{found:?}");
+        for said in [
+            "`lamp-a`",
+            "lamp.prefab.yaml",
+            &format!("`{component}`"),
+            &format!("part `{part}`"),
+        ] {
+            assert!(warned[0].contains(said), "{said}: {}", warned[0]);
+        }
+        let written = text(&root, path);
+        assert!(written.contains("null"), "{written}");
+        assert_eq!(entry(&written, "lamp-a"), None, "{written}");
+        assert_eq!(entry(&written, "lamp-b"), entry(&before, "lamp-b"));
+        let refused = opened(&root, path).err().expect("will not load");
+        let at = refused.path.clone().unwrap_or_default();
+        assert!(
+            at.contains(&format!("/components/{component}")),
+            "{refused:?}"
+        );
+    }
+
+    repair(&mut engine);
+    save(&mut engine, "main.yaml", false).unwrap();
+    assert_eq!(text(&root, "main.yaml"), before);
+}
+
+#[test]
+fn an_infinity_in_a_root_parts_transform_saves_the_instance_unpacked() {
+    a_broken_part_is_saved_unpacked(
+        "root-part",
+        "Transform",
+        |e| change::<Transform>(e, "lamp-a/base", |t| t.translation[0] = f32::INFINITY),
+        |e| change::<Transform>(e, "lamp-a/base", |t| t.translation[0] = 0.0),
+        "base",
+    );
+}
+
+#[test]
+fn an_infinity_in_a_parts_number_saves_the_instance_unpacked() {
+    let usual = PointLight::default().intensity;
+    a_broken_part_is_saved_unpacked(
+        "number",
+        "PointLight",
+        |e| change::<PointLight>(e, "lamp-a/bulb", |l| l.intensity = f32::INFINITY),
+        move |e| change::<PointLight>(e, "lamp-a/bulb", |l| l.intensity = usual),
+        "bulb",
+    );
+}
+
+#[test]
+fn an_infinity_in_a_number_that_may_be_absent_saves_a_file_that_loads() {
+    let (root, mut engine) = lamps("absent");
+    save(&mut engine, "main.yaml", false).unwrap();
+    let before = text(&root, "main.yaml");
+    change::<Sprite>(&mut engine, "lamp-a/bulb", |s| {
+        s.medium = Some(f32::INFINITY)
+    });
+
+    let found = save(&mut engine, "main.yaml", false).unwrap();
+    assert!(found.iter().all(|d| !d.severity.is_error()), "{found:?}");
+    let warned = unpacked_warnings(&found);
+    assert_eq!(warned.len(), 1, "{found:?}");
+    for said in ["`lamp-a`", "`Sprite`", "part `bulb`", "not finite"] {
+        assert!(warned[0].contains(said), "{said}: {}", warned[0]);
+    }
+    let written = text(&root, "main.yaml");
+    assert_eq!(entry(&written, "lamp-a"), None, "{written}");
+    assert_eq!(entry(&written, "lamp-b"), entry(&before, "lamp-b"));
+    let mut again = opened(&root, "main.yaml").unwrap();
+    let bulb = index(again.world_mut())["lamp-a/bulb"];
+    let sprite = again.world_mut().get::<Sprite>(bulb).unwrap().unwrap();
+    assert_eq!(sprite.medium, None);
+
+    change::<Sprite>(&mut engine, "lamp-a/bulb", |s| s.medium = None);
+    save(&mut engine, "main.yaml", false).unwrap();
+    assert_eq!(text(&root, "main.yaml"), before);
+}
+
+#[test]
+fn an_apply_from_an_instance_holding_an_infinity_still_refuses() {
+    let (root, mut engine) = lamps("apply");
+    change::<PointLight>(&mut engine, "lamp-a/bulb", |l| l.intensity = f32::INFINITY);
+    let bulb = index(engine.world_mut())["lamp-a/bulb"];
+    let refused = engine.apply_prefab(bulb, None).unwrap_err();
+    assert_eq!(refused[0].code.as_str(), "L1234", "{refused:?}");
+    assert_eq!(text(&root, "lamp.prefab.yaml"), LAMP);
+    let asked = engine
+        .execute(Command::PrefabOverrides(PrefabOverridesParams {
+            instances: Some(vec![bulb]),
+        }))
+        .unwrap();
+    let ResponseBody::PrefabOverrides { instances } = asked.body else {
+        panic!("expected PrefabOverrides");
+    };
+    let diagnostic = instances[0].diagnostic.as_ref().expect("says why");
+    assert_eq!(diagnostic.code.as_str(), "L1234", "{diagnostic:?}");
+}
+
+// --- a lost number beside a destroyed reference ---------------------------------------------------
+
+const LABEL: &str = "\
+format: 1
+kind: prefab
+name: label
+entities:
+  - name: base
+    components:
+      Transform: {}
+  - name: line
+    components:
+      Transform: {}
+      Parent:
+        index: 0
+        generation: 0
+      UiText:
+        underline: {}
+";
+
+const LABELS: &str = "\
+format: 1
+entities:
+  - name: panel
+    components:
+      UiGroup: {}
+  - name: title
+    components:
+      UiText:
+        underline: {}
+  - name: label-a
+    prefab: label.prefab.yaml
+  - name: label-b
+    prefab: label.prefab.yaml
+";
+
+fn labels(tag: &str) -> (ScratchDir, Engine) {
+    let dir = ScratchDir::new(&format!("prefab-scene-labels-{tag}"));
+    std::fs::create_dir_all(&*dir).unwrap();
+    std::fs::write(dir.join("label.prefab.yaml"), LABEL).unwrap();
+    std::fs::write(dir.join("main.yaml"), LABELS).unwrap();
+    let engine = opened(&dir, "main.yaml").unwrap();
+    (dir, engine)
+}
+
+/// Puts the `UiText` of each of `names` in the group `panel`, then destroys `panel`.
+fn under_a_destroyed_group(engine: &mut Engine, names: &[&str]) {
+    let panel = index(engine.world_mut())["panel"];
+    for name in names {
+        change::<UiText>(engine, name, |t| t.group = Some(panel));
+    }
+    engine
+        .execute(Command::EntityDestroy(EntityDestroyParams {
+            entity: panel,
+        }))
+        .unwrap();
+}
+
+fn overflow_underline(engine: &mut Engine, name: &str) {
+    change::<UiText>(engine, name, |t| {
+        t.underline.as_mut().unwrap().thickness = Some(f32::INFINITY);
+    });
+}
+
+#[test]
+fn a_lost_number_beside_a_destroyed_reference_unpacks_its_instance() {
+    let (root, mut engine) = labels("part");
+    save(&mut engine, "main.yaml", false).unwrap();
+    let before = text(&root, "main.yaml");
+    under_a_destroyed_group(&mut engine, &["label-a/line"]);
+    overflow_underline(&mut engine, "label-a/line");
+
+    let found = save(&mut engine, "main.yaml", false).unwrap();
+    let warned = unpacked_warnings(&found);
+    assert_eq!(warned.len(), 1, "{found:?}");
+    for said in ["`label-a`", "`UiText`", "part `line`", "not finite"] {
+        assert!(warned[0].contains(said), "{said}: {}", warned[0]);
+    }
+    let written = text(&root, "main.yaml");
+    assert_eq!(entry(&written, "label-a"), None, "{written}");
+    assert_eq!(entry(&written, "label-b"), entry(&before, "label-b"));
+    opened(&root, "main.yaml").unwrap();
+}
+
+#[test]
+fn a_destroyed_reference_alone_loses_no_number() {
+    let (root, mut engine) = labels("finite");
+    under_a_destroyed_group(&mut engine, &["title", "label-a/line"]);
+
+    let found = save(&mut engine, "main.yaml", false).unwrap();
+    assert!(unpacked_warnings(&found).is_empty(), "{found:?}");
+    let written = text(&root, "main.yaml");
+    assert!(entry(&written, "label-a").is_some(), "{written}");
+    opened(&root, "main.yaml").unwrap();
 }

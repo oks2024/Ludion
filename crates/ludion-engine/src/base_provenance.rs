@@ -12,6 +12,8 @@ use ludion_ecs::{Registry, World};
 use ludion_scene::{BasedScene, ExpandedScene, Scene, SceneEntity};
 use serde_json::Value;
 
+use crate::save_set::{Broken, NOT_FINITE};
+
 /// One entity a base file wrote, as it was at load.
 #[derive(Clone)]
 pub(crate) struct Inherited {
@@ -47,6 +49,20 @@ pub(crate) struct BaseProvenance {
 
 fn presentation(entry: &SceneEntity) -> bool {
     entry.presentation || entry.instance.as_deref().is_some_and(|i| i.presentation)
+}
+
+/// What a save cannot write as it is on `id`, in the words of an `L1856`.
+fn unsaveable_value(id: EntityId, broken: &Broken) -> Option<String> {
+    broken
+        .iter()
+        .find(|(_, (owner, _))| *owner == id)
+        .map(|((_, component), (_, why))| {
+            if why == NOT_FINITE {
+                format!("holds {NOT_FINITE} in `{component}`")
+            } else {
+                format!("has a `{component}` that a load would refuse")
+            }
+        })
 }
 
 /// The registry components of `id` a save compares, by name.
@@ -130,12 +146,22 @@ impl BaseProvenance {
         self.inherited.iter().any(|item| item.id == id)
     }
 
-    /// One `L1856` per inherited entity destroyed or changed since load.
-    pub(crate) fn changed(&self, world: &World, registry: &Registry) -> Vec<Diagnostic> {
+    /// One `L1856` per inherited entity destroyed or changed since load. A value in `broken` is a
+    /// change too: the text cannot show it (an infinity is written as the `null` of an absent
+    /// field), yet it would unpack an inherited instance.
+    pub(crate) fn changed(
+        &self,
+        world: &World,
+        registry: &Registry,
+        broken: &Broken,
+    ) -> Vec<Diagnostic> {
         let mut found: Vec<Diagnostic> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for item in &self.inherited {
-            let Some(what) = self.what_changed(item, world, registry) else {
+            let what = self
+                .what_changed(item, world, registry)
+                .or_else(|| unsaveable_value(item.id, broken));
+            let Some(what) = what else {
                 continue;
             };
             if !seen.insert((item.layer, item.entry)) {
@@ -181,7 +207,8 @@ impl BaseProvenance {
     }
 
     /// Which entries of a saved combined scene are inherited: the first sim entries and the first
-    /// presentation entries, as many as the bases wrote.
+    /// presentation entries, as many as the bases wrote. It counts entries, so an inherited instance
+    /// must never be saved unpacked: [`Self::changed`] refuses first.
     pub(crate) fn inherited_mask(&self, combined: &Scene) -> Vec<bool> {
         let (mut sim, mut present) = self.base_entries;
         combined

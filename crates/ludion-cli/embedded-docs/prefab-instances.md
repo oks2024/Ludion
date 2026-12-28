@@ -66,6 +66,7 @@ A prefab edit reaches every instance **at the next load**. Live instances are no
 - **`SkinBone` parts** save no pose while they stand where their live skin would spawn them. A moved or fallen one saves its whole `Transform`, which then wins over the bone at load; `prefab.apply` writes it into the prefab only when `parts` names the part.
 - **After an apply** the save diffs each instance against the text it was expanded from and writes overrides relative to the current file: an untouched instance saves clean and picks up the applied value on reload. An override on a part the file no longer has is refused; a stale `removed` is dropped.
 - **`L1234`** refuses what an entry cannot express: an outside reference into a part other than the first (author it inside the prefab, or `unpack` the instance), a lost component, a part whose live components the entry cannot reproduce, an unknown or duplicate part path, a duplicate instance name, an instance that would not re-expand to the live world.
+- **A value that will not load** does not stop the save of a scene with instances: over a scene `scene.save` answers `L3061`, and what a new path or `force: true` writes holds that instance as plain entities, without its link to the prefab (`L1249`). The same goes for a number that is not finite in a field that may be absent; that file loads.
 
 ## Editing prefabs from instances
 
