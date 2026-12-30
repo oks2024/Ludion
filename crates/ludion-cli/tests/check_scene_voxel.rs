@@ -651,3 +651,134 @@ fn float_colours_get_a_note_and_hex_colours_none() {
     let output = run_check_scene(&path);
     assert!(!String::from_utf8_lossy(&output.stdout).contains("note:"));
 }
+
+/// Six cubes placed so that no two sides read alike.
+fn elevation(args: &[&str]) -> Output {
+    run_check_scene_args(&voxel_fixture("elevation.voxel.yaml"), args)
+}
+
+/// The printed view of a successful run, without the closing `OK (…)` line.
+fn printed_view(args: &[&str]) -> String {
+    let output = elevation(args);
+    assert!(
+        output.status.success(),
+        "expected success, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (view, ok) = stdout.trim_end().rsplit_once('\n').expect("two lines");
+    assert!(ok.contains(": OK ("), "stdout was: {stdout}");
+    format!("{view}\n")
+}
+
+/// Each side matches what `render --model` shows from there (`bottom`: `--azimuth 180 --pitch -90`).
+#[test]
+fn elevation_prints_each_side() {
+    let sides = [
+        (
+            "front",
+            "elevation front (seen from -Z): x 3..0 left to right, y 2..0 top to bottom, z=0 nearest\n   \
+             3210\n2  ...F\n1  ..ED\n0  C.BA\n",
+        ),
+        (
+            "back",
+            "elevation back (seen from +Z): x 0..3 left to right, y 2..0 top to bottom, z=2 nearest\n   \
+             0123\n2  F...\n1  DE..\n0  BB.C\n",
+        ),
+        (
+            "left",
+            "elevation left (seen from -X): z 0..2 left to right, y 2..0 top to bottom, x=0 nearest\n   \
+             012\n2  ..F\n1  DE.\n0  ABC\n",
+        ),
+        (
+            "right",
+            "elevation right (seen from +X): z 2..0 left to right, y 2..0 top to bottom, x=3 nearest\n   \
+             210\n2  F..\n1  .ED\n0  CBB\n",
+        ),
+        (
+            "top",
+            "elevation top (seen from +Y): x 3..0 left to right, z 2..0 top to bottom, y=2 nearest\n   \
+             3210\n2  C..F\n1  ..EB\n0  ..BD\n",
+        ),
+        (
+            "bottom",
+            "elevation bottom (seen from -Y): x 3..0 left to right, z 0..2 top to bottom, y=0 nearest\n   \
+             3210\n0  ..BA\n1  ..BB\n2  C..F\n",
+        ),
+    ];
+    for (side, expected) in sides {
+        assert_eq!(printed_view(&["--elevation", side]), expected, "{side}");
+    }
+}
+
+/// The renderer's convention: seen from the front, `+X` is on the viewer's left, so the leftmost
+/// column holds the highest x.
+#[test]
+fn front_elevation_puts_the_highest_x_on_the_left() {
+    // The only cell at x = 3 is `C`, on the ground.
+    let view = printed_view(&["--elevation", "front"]);
+    let ground = view.lines().last().expect("a ground row");
+    assert!(ground.starts_with("0  C"), "view was: {view}");
+}
+
+/// Cells outside `--region` count as empty, which shows what stood behind them, and the print is
+/// cropped to the region.
+#[test]
+fn elevation_region_cuts_and_crops() {
+    assert_eq!(
+        printed_view(&["--elevation", "front", "--region", "0,0,1:2,1,2"]),
+        "elevation front (seen from -Z): x 2..0 left to right, y 1..0 top to bottom, z=1 nearest\n   \
+         210\n1  .E.\n0  .BB\n"
+    );
+}
+
+/// `ABC` prints as `B` and the even ramp `DE` as the darker `D`; `F` is in no ramp.
+#[test]
+fn elevation_by_ramp_prints_each_ramp_as_its_middle_glyph() {
+    let view = printed_view(&["--elevation", "front", "--by-ramp"]);
+    assert!(
+        view.ends_with("2  ...F\n1  ..DD\n0  B.BB\n"),
+        "view was: {view}"
+    );
+}
+
+#[test]
+fn elevation_refusals_say_why() {
+    let refused = |output: Output, needle: &str| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "expected failure: {stderr}");
+        assert!(output.stdout.is_empty(), "nothing half-printed");
+        assert!(stderr.contains(needle), "{needle:?} not in: {stderr}");
+    };
+    let front = ["--elevation", "front"];
+    for region in ["0,0,0:4,2,2", "2,0,0:1,2,2"] {
+        let output = elevation(&[front[0], front[1], "--region", region]);
+        refused(output, "valid x is 0..=3, y is 0..=2, z is 0..=2");
+    }
+    refused(
+        elevation(&[front[0], front[1], "--region", "0,0:1,1"]),
+        "--region expects two cells",
+    );
+    refused(elevation(&["--region", "0,0,0:1,1,1"]), "--elevation");
+    refused(elevation(&["--by-ramp"]), "--elevation");
+    refused(
+        elevation(&[front[0], front[1], "--json"]),
+        "--elevation is a text view",
+    );
+    refused(
+        run_check_scene_args(&fixture("good.yaml"), &front),
+        "this document is a scene",
+    );
+    refused(
+        run_check_scene_args(
+            &fixture("good_voxel.voxel.yaml"),
+            &[front[0], front[1], "--by-ramp"],
+        ),
+        "this model declares none",
+    );
+    let temp = std::env::temp_dir().join(format!("ludion-elevation-{}.yaml", std::process::id()));
+    std::fs::write(&temp, "format: 1\nkind: assembly\n").expect("write the document");
+    let output = run_check_scene_args(&temp, &front);
+    std::fs::remove_file(&temp).ok();
+    refused(output, "not an assembly of parts");
+}

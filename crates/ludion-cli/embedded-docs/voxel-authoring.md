@@ -19,7 +19,7 @@ too big to type is `ludion docs voxel-ops`.
    ```
    The `OK (…)` line always carries the **greedy-meshed** `quads / triangles / vertices` — the
    renderer's real cost, and what to decide `budget_exempt:` on (`L1115` counts cells; a flat wall of
-   them is one quad). Four optional views (voxel-only; each prints before the `OK (…)` and never
+   them is one quad). Five optional views (voxel-only; each prints before the `OK (…)` and never
    changes the validation outcome) let you reason about a model as text without holding every layer
    in your head:
    - `--mirror-x` reports left/right symmetry — `symmetric`, or the differing cells clustered into
@@ -30,6 +30,20 @@ too big to type is `ludion docs voxel-ops`.
      `z=0 (front, world -Z)` / `z=<max> (back)` markers; `--slice all` prints every layer bottom-up.
    - `--column <x,z>` prints the vertical profile at one column bottom-up (`y=N: 'G'` / `y=N: .`) plus
      a run-length summary like `filled y: 2-7,9` — what stacks above and below a cell.
+   - `--elevation <front|back|left|right|top|bottom>` (one voxel document, not an assembly) prints
+     the model as `render --model` shows it from that side: per line of sight, the first filled
+     cell's glyph. Use it to check a face, a buckle or a rune with no render. A whole model is one
+     column per cell, so **`--region x,y,z:x,y,z`** (two corners, inclusive) is how you keep it
+     small: only those cells count, and only that window prints. Cutting away what is in front shows
+     what is behind it. With `ramps`, **`--by-ramp`** prints each ramp as its middle glyph, so a
+     shaded model reads as its materials. From the front, `+X` is on the **left**:
+     ```
+     elevation front (seen from -Z): x 3..0 left to right, y 2..0 top to bottom, z=0 nearest
+        3210
+     2  ...F
+     1  ..ED
+     0  C.BA
+     ```
    - `--exposure` reports what of the model can actually be *seen*: the filled / surface /
      fully-enclosed totals, one line per glyph in use (cells, enclosed, up to five enclosed sample
      coordinates), and each emissive glyph's exposed faces by direction in the fixed order

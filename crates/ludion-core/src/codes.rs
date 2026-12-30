@@ -1704,9 +1704,9 @@ pub mod code {
     /// `L1267` — `scene.save` refused: the scene bears `generated_from:`, so it is write-only
     /// output of `ludion generate-map`; the destination file bearing it is refused the same way.
     pub const SCENE_SAVE_GENERATED: DiagnosticCode = DiagnosticCode::new("L1267");
-    /// `L1268` — a voxel view request (`ludion check-scene --slice`/`--column` on a voxel model)
-    /// names a `y`, `x` or `z` outside the model's size; raised by `ludion-scene`'s `render_slice`
-    /// and `render_column`.
+    /// `L1268` — a voxel view request (`ludion check-scene --slice`/`--column`/`--region` on a
+    /// voxel model) names a `y`, `x` or `z` outside the model's size, or an inverted region; raised
+    /// by `ludion-scene`'s `render_slice`, `render_column` and `render_elevation`.
     pub const VOXEL_VIEW_OUT_OF_RANGE: DiagnosticCode = DiagnosticCode::new("L1268");
     /// `L1269` — a `PathFollower`'s `speed` or `phase` is not a finite `f32` (non-finite, or a
     /// number outside `f32` range). A validation error from text; a follower built in Rust is held
@@ -9584,8 +9584,8 @@ Fix: edit the map source, kit or fragment named by `generated_from` and regenera
         severity: Severity::Error,
         title: "voxel view is out of range",
         explanation: "\
-A voxel view request (a slice `y`, or a column `x`/`z`) names a layer or column the model does not
-have. Valid coordinates run from 0 up to one less than the model's size on that axis; the message
+A voxel view request (a slice `y`, a column `x`/`z`, or an elevation `--region`) names cells the
+model does not have, or a region whose first corner is past its second. Valid coordinates run from 0 up to one less than the model's size on that axis; the message
 names the model's size and the valid range. The request is a command-line argument, so the
 diagnostic carries no document path.
 

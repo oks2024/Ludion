@@ -241,7 +241,7 @@ pub use validate::HierarchyCycle;
 pub use voxel::{
     ConnectivityComponent, ConnectivityGap, EmissiveFaces, ExposureReport, ExposureView,
     GAME_VIEW_PITCH_DEG, GameViewFaces, GlyphExposure, MirrorRegion, PaletteEntry,
-    VOXEL_CELL_BUDGET, VOXEL_FORMAT_VERSION, VOXEL_MAX_CELLS, VoxelDocument, VoxelLod,
+    VOXEL_CELL_BUDGET, VOXEL_FORMAT_VERSION, VOXEL_MAX_CELLS, VoxelDocument, VoxelLod, VoxelSide,
     apply_assembly_palette_overrides, apply_palette_overrides,
 };
 pub use voxel_edit::{

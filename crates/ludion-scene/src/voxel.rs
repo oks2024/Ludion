@@ -206,6 +206,54 @@ pub struct ExposureReport {
     pub emissive: Vec<EmissiveFaces>,
 }
 
+/// The side [`VoxelDocument::render_elevation`] looks from, named as the camera of `render --model`
+/// names it: [`Front`](Self::Front) stands on `-Z`, [`Left`](Self::Left) on `-X`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoxelSide {
+    /// From `-Z`, so `+X` is on the viewer's left.
+    Front,
+    /// From `+Z`.
+    Back,
+    /// From `-X`.
+    Left,
+    /// From `+X`.
+    Right,
+    /// From `+Y`, the front toward the bottom of the print.
+    Top,
+    /// From `-Y`, the front toward the top of the print.
+    Bottom,
+}
+
+/// How one side lays the grid on a page: the axis across, down and into it (`0..3` is x, y, z), and
+/// whether each counts down.
+struct ViewAxes {
+    name: &'static str,
+    from: &'static str,
+    across: (usize, bool),
+    down: (usize, bool),
+    depth: (usize, bool),
+}
+
+impl VoxelSide {
+    fn axes(self) -> ViewAxes {
+        let (name, from, across, down, depth) = match self {
+            Self::Front => ("front", "-Z", (0, true), (1, true), (2, false)),
+            Self::Back => ("back", "+Z", (0, false), (1, true), (2, true)),
+            Self::Left => ("left", "-X", (2, false), (1, true), (0, false)),
+            Self::Right => ("right", "+X", (2, true), (1, true), (0, true)),
+            Self::Top => ("top", "+Y", (0, true), (2, true), (1, true)),
+            Self::Bottom => ("bottom", "-Y", (0, true), (2, false), (1, false)),
+        };
+        ViewAxes {
+            name,
+            from,
+            across,
+            down,
+            depth,
+        }
+    }
+}
+
 /// One coarser level of a voxel model's LOD chain (`L1395` on a malformed chain).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoxelLod {
@@ -555,6 +603,132 @@ impl VoxelDocument {
             .filter(|&y| self.glyph_at(x, y, z) != EMPTY_GLYPH)
             .collect();
         out.push_str(&format!("filled y: {}\n", run_length_ranges(&filled)));
+        Ok(out)
+    }
+
+    /// Renders the model as seen from `side`: for each line of sight, the glyph of the first filled
+    /// cell, or `.` where it meets none. A header names the side, both page axes and the nearer
+    /// depth end; a column ruler and row numbers give grid coordinates.
+    ///
+    /// `region` is two inclusive corners. Cells outside it count as empty, and the print is cropped
+    /// to it. `by_ramp` prints every glyph of a ramp as that ramp's middle glyph (the darker of the
+    /// two middles when the ramp is even; the first ramp naming a glyph wins). Call on a
+    /// [`crate::validate_voxel`]-clean document.
+    ///
+    /// # Errors
+    /// `L1268`, naming the valid ranges, when `region` is inverted or leaves the grid.
+    ///
+    /// # Example
+    /// ```
+    /// let source = "format: 1\nkind: voxel\nsize:\n  - 3\n  - 1\n  - 1\npalette:\n  A:\n    \
+    ///               color: \"#ffffff\"\nslices:\n  -\n    - \"A..\"\n";
+    /// let model = ludion_scene::check_voxel(source).expect("the model is valid");
+    /// let print = model
+    ///     .render_elevation(ludion_scene::VoxelSide::Front, None, false)
+    ///     .expect("no region to refuse");
+    /// // Seen from the front, x = 0 is on the right.
+    /// assert!(print.ends_with("   210\n0  ..A\n"), "{print}");
+    /// ```
+    pub fn render_elevation(
+        &self,
+        side: VoxelSide,
+        region: Option<[[u32; 3]; 2]>,
+        by_ramp: bool,
+    ) -> Result<String, Diagnostic> {
+        let size = self.size;
+        let [min, max] = region.unwrap_or([[0; 3], size.map(|n| n.saturating_sub(1))]);
+        if (0..3).any(|axis| min[axis] > max[axis] || max[axis] >= size[axis]) {
+            let [sx, sy, sz] = size;
+            let corner = |[x, y, z]: [u32; 3]| format!("{x},{y},{z}");
+            return Err(Diagnostic::new(
+                code::VOXEL_VIEW_OUT_OF_RANGE,
+                format!(
+                    "region {}:{} is inverted or out of range (size {sx}x{sy}x{sz})",
+                    corner(min),
+                    corner(max)
+                ),
+            )
+            .with_help(format!(
+                "give the lower corner first; valid x is 0..={}, y is 0..={}, z is 0..={}",
+                sx.saturating_sub(1),
+                sy.saturating_sub(1),
+                sz.saturating_sub(1)
+            )));
+        }
+
+        let axes = side.axes();
+        let order = |(axis, descending): (usize, bool)| -> Vec<u32> {
+            let range = min[axis]..=max[axis];
+            if descending {
+                range.rev().collect()
+            } else {
+                range.collect()
+            }
+        };
+        let (columns, rows, depths) = (order(axes.across), order(axes.down), order(axes.depth));
+
+        let mut shown: [char; GLYPH_SLOTS] = std::array::from_fn(|slot| slot as u8 as char);
+        if by_ramp {
+            for ramp in self.ramps.iter().rev() {
+                let glyphs: Vec<char> = ramp.chars().collect();
+                let Some(&middle) = glyphs.get(glyphs.len().saturating_sub(1) / 2) else {
+                    continue;
+                };
+                for &glyph in &glyphs {
+                    if let Some(slot) = shown.get_mut(glyph as usize) {
+                        *slot = middle;
+                    }
+                }
+            }
+        }
+
+        const NAMES: [char; 3] = ['x', 'y', 'z'];
+        let span = |axis: usize, line: &[u32]| {
+            let (first, last) = (line[0], line[line.len() - 1]);
+            format!("{} {first}..{last}", NAMES[axis])
+        };
+        let mut out = format!(
+            "elevation {} (seen from {}): {} left to right, {} top to bottom, {}={} nearest\n",
+            axes.name,
+            axes.from,
+            span(axes.across.0, &columns),
+            span(axes.down.0, &rows),
+            NAMES[axes.depth.0],
+            depths[0],
+        );
+
+        let label_w = max[axes.down.0].to_string().len();
+        let digits = max[axes.across.0].to_string().len() as u32;
+        for place in (0..digits).rev().map(|power| 10u32.pow(power)) {
+            out.push_str(&" ".repeat(label_w + 2));
+            for &column in &columns {
+                out.push(if column >= place || place == 1 {
+                    char::from_digit(column / place % 10, 10).unwrap_or('?')
+                } else {
+                    ' '
+                });
+            }
+            out.truncate(out.trim_end_matches(' ').len());
+            out.push('\n');
+        }
+
+        let occupancy = Occupancy::of(self);
+        for &row in &rows {
+            out.push_str(&format!("{row:>label_w$}  "));
+            for &column in &columns {
+                let mut cell = [0usize; 3];
+                cell[axes.across.0] = column as usize;
+                cell[axes.down.0] = row as usize;
+                let first = depths.iter().find_map(|&depth| {
+                    cell[axes.depth.0] = depth as usize;
+                    occupancy
+                        .is_filled(cell)
+                        .then(|| occupancy.glyphs[occupancy.index(cell)])
+                });
+                out.push(first.map_or(EMPTY_GLYPH, |glyph| shown[glyph as usize]));
+            }
+            out.push('\n');
+        }
         Ok(out)
     }
 
@@ -3347,6 +3521,16 @@ slices:
     }
 
     /// A column profile lists each y bottom-up and summarizes the filled levels as run-length ranges.
+    #[test]
+    fn render_elevation_stacks_the_column_ruler_digits() {
+        let doc = model([12, 1, 1], &[('A', None)], &[&["A..........."]]);
+        let view = doc
+            .render_elevation(VoxelSide::Front, None, false)
+            .expect("no region to refuse");
+        let (_, body) = view.split_once('\n').expect("a header");
+        assert_eq!(body, "   11\n   109876543210\n0  ...........A\n");
+    }
+
     #[test]
     fn render_column_profiles_with_gaps() {
         // 1×5×1 column: filled at y=0,1,2 and y=4 (gap at y=3).

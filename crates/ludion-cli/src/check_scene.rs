@@ -13,9 +13,9 @@ use ludion_ecs::Registry;
 use ludion_engine::Engine;
 use ludion_scene::Scene;
 
-/// The voxel authoring-view flags (`--mirror-x`, `--slice`, `--column`, `--exposure`). They apply
-/// only to `kind: voxel` and `kind: assembly` documents; passing any against another input is a
-/// readable usage error.
+/// The voxel authoring-view flags (`--mirror-x`, `--slice`, `--column`, `--elevation`,
+/// `--exposure`). They apply only to `kind: voxel` and `kind: assembly` documents (`--elevation` to
+/// `kind: voxel` alone); passing any against another input is a readable usage error.
 #[derive(Debug, Default, Clone)]
 pub struct VoxelViews {
     /// `--mirror-x`: report X-mirror symmetry (informational; never changes the exit code).
@@ -24,6 +24,12 @@ pub struct VoxelViews {
     pub slice: Option<String>,
     /// `--column <x,z>`: print the vertical profile at a single column.
     pub column: Option<String>,
+    /// `--elevation <side>`: print the model as seen from that side.
+    pub elevation: Option<ludion_scene::VoxelSide>,
+    /// `--region <x,y,z:x,y,z>`: the cells `--elevation` looks at; the rest count as empty.
+    pub region: Option<String>,
+    /// `--by-ramp`: print each ramp of an `--elevation` as its middle glyph.
+    pub by_ramp: bool,
     /// `--exposure`: report what of the model is visible — the surface/fully-enclosed split per
     /// glyph, and each emissive glyph's exposed faces by direction.
     pub exposure: bool,
@@ -35,7 +41,11 @@ pub struct VoxelViews {
 impl VoxelViews {
     /// Whether any voxel-view flag was requested.
     fn any(&self) -> bool {
-        self.mirror_x || self.slice.is_some() || self.column.is_some() || self.exposure
+        self.mirror_x
+            || self.slice.is_some()
+            || self.column.is_some()
+            || self.elevation.is_some()
+            || self.exposure
     }
 }
 
@@ -186,6 +196,29 @@ pub fn run(
     }
     if rows && bounds_views.json {
         return diagnostic::usage_error("--json prints the summary object; --rows is a text view");
+    }
+    if views.elevation.is_some() {
+        match kind.as_deref() {
+            Some("voxel") => {}
+            Some("assembly") => {
+                return diagnostic::usage_error(
+                    "--elevation reads one voxel document (kind: voxel), not an assembly of parts; \
+                     look at an assembly with `ludion render --model <file> --views front`, or read \
+                     its composed grid with --slice and --column",
+                );
+            }
+            other => {
+                return diagnostic::usage_error(format_args!(
+                    "--elevation applies only to voxel documents (kind: voxel); this document is a {}",
+                    other.unwrap_or("scene")
+                ));
+            }
+        }
+        if bounds_views.json {
+            return diagnostic::usage_error(
+                "--json prints the summary object; --elevation is a text view",
+            );
+        }
     }
     if bounds_views.json {
         match kind.as_deref() {
@@ -1943,9 +1976,9 @@ fn run_character(mut reporter: Reporter, source: &str) -> ExitCode {
     })
 }
 
-/// Prints the requested voxel authoring views (`--mirror-x`, `--slice`, `--column`, `--exposure`, in
-/// that order) to stdout. Returns the first failure: a usage error for a malformed
-/// `--slice`/`--column` argument, or the coded diagnostic for an out-of-range one; `--mirror-x` and
+/// Prints the requested voxel authoring views (`--mirror-x`, `--slice`, `--column`, `--elevation`,
+/// `--exposure`, in that order) to stdout. Returns the first failure: a usage error for a malformed
+/// `--slice`/`--column`/`--region` argument, or the coded diagnostic for an out-of-range one; `--mirror-x` and
 /// `--exposure` never fail. Every view is rendered — so every argument is validated — before
 /// anything prints, so a failure produces the message alone, never a half-rendered view.
 ///
@@ -1974,6 +2007,27 @@ fn print_voxel_views(
     if let Some(request) = views.column.as_deref() {
         let (x, z) = parse_column(request).map_err(ViewFailure::Usage)?;
         blocks.push(voxel.render_column(x, z).map_err(ViewFailure::Coded)?);
+    }
+    if let Some(side) = views.elevation {
+        let region = views
+            .region
+            .as_deref()
+            .map(parse_region)
+            .transpose()
+            .map_err(ViewFailure::Usage)?;
+        if views.by_ramp && voxel.ramps.is_empty() {
+            return Err(ViewFailure::Usage(
+                "--by-ramp needs the palette's `ramps`, and this model declares none; drop the \
+                 flag, or list its dark-to-light glyph runs under `ramps:` (`ludion docs \
+                 voxel-palette`)"
+                    .to_string(),
+            ));
+        }
+        blocks.push(
+            voxel
+                .render_elevation(side, region, views.by_ramp)
+                .map_err(ViewFailure::Coded)?,
+        );
     }
     if views.exposure {
         blocks.push(render_exposure(voxel, views.from, owners));
@@ -2138,6 +2192,24 @@ fn parse_column(value: &str) -> Result<(u32, u32), String> {
         .parse::<u32>()
         .map_err(|_| format!("--column z is not a non-negative integer: `{}`", z.trim()))?;
     Ok((x, z))
+}
+
+/// Parses the `--region` argument: two inclusive `x,y,z` corners joined by `:`.
+fn parse_region(value: &str) -> Result<[[u32; 3]; 2], String> {
+    let corner = |text: &str| -> Option<[u32; 3]> {
+        let mut parts = text.split(',').map(|part| part.trim().parse::<u32>().ok());
+        let cell = [parts.next()??, parts.next()??, parts.next()??];
+        parts.next().is_none().then_some(cell)
+    };
+    value
+        .split_once(':')
+        .and_then(|(from, to)| Some([corner(from)?, corner(to)?]))
+        .ok_or_else(|| {
+            format!(
+                "--region expects two cells `x,y,z:x,y,z` (non-negative integers, both ends \
+                 included), got `{value}`"
+            )
+        })
 }
 
 /// The `--mirror-x` symmetry report as a string: `symmetric`, or the asymmetric-cell total plus one

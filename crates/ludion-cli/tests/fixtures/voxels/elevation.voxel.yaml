@@ -1,0 +1,36 @@
+format: 1
+kind: voxel
+name: elevation
+size:
+  - 4
+  - 3
+  - 3
+palette:
+  A:
+    color: "#e02020"
+  B:
+    color: "#20c020"
+  C:
+    color: "#2040e0"
+  D:
+    color: "#e0e020"
+  E:
+    color: "#e020e0"
+  F:
+    color: "#20e0e0"
+ramps:
+  - ABC
+  - DE
+slices:
+  -
+    - "AB.."
+    - "BB.."
+    - "...C"
+  -
+    - "D..."
+    - ".E.."
+    - "...."
+  -
+    - "...."
+    - "...."
+    - "F..."

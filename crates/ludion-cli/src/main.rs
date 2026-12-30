@@ -228,6 +228,10 @@ enum Command {
     },
     /// Parse and validate a scene file; print L-coded diagnostics with JSON Pointers on failure.
     ///
+    /// For a `kind: voxel` model, `--elevation <side>` prints it as seen from that side, one glyph
+    /// per line of sight; `--region` crops that print to keep it small, and `--by-ramp` folds the
+    /// shade steps of each ramp into one glyph.
+    ///
     /// For a `kind: voxel` model or a `kind: assembly` (over its assembled grid), four authoring
     /// views can be appended (they print before the closing `OK (…)` summary and never change the
     /// validation outcome): `--mirror-x` reports left/right symmetry, `--slice` prints an annotated
@@ -255,6 +259,21 @@ enum Command {
         /// token), plus a run-length summary of the filled y levels.
         #[arg(long, value_name = "x,z")]
         column: Option<String>,
+        /// (voxel only) Print the model as seen from one side, as `render --model` shows it: each
+        /// character is the first filled cell on that line of sight. From the front, +X is on the
+        /// LEFT, so the column ruler counts down. A whole model prints one column per cell; use
+        /// `--region` to keep the print small.
+        #[arg(long, value_enum, value_name = "SIDE")]
+        elevation: Option<CliVoxelSide>,
+        /// (`--elevation`) Look only at the cells between two corners, both included, and print only
+        /// that window. Cells outside count as empty, so cutting away what is in front shows what
+        /// is behind it.
+        #[arg(long, value_name = "x,y,z:x,y,z", requires = "elevation")]
+        region: Option<String>,
+        /// (`--elevation`) Print every glyph of a palette ramp as the ramp's middle glyph, so a
+        /// shaded model reads as its materials. Needs the model's `ramps`.
+        #[arg(long, requires = "elevation")]
+        by_ramp: bool,
         /// (voxel/assembly only) Report what of the model is visible: filled/surface/fully-enclosed
         /// totals, then one line per glyph in use (cells, enclosed, up to five enclosed samples) and
         /// each emissive glyph's exposed faces by direction (+X -X +Y -Y +Z -Z, always that order).
@@ -2089,6 +2108,30 @@ enum MeshCommand {
     },
 }
 
+/// The `--elevation` sides.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum CliVoxelSide {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl From<CliVoxelSide> for ludion_scene::VoxelSide {
+    fn from(side: CliVoxelSide) -> Self {
+        match side {
+            CliVoxelSide::Front => ludion_scene::VoxelSide::Front,
+            CliVoxelSide::Back => ludion_scene::VoxelSide::Back,
+            CliVoxelSide::Left => ludion_scene::VoxelSide::Left,
+            CliVoxelSide::Right => ludion_scene::VoxelSide::Right,
+            CliVoxelSide::Top => ludion_scene::VoxelSide::Top,
+            CliVoxelSide::Bottom => ludion_scene::VoxelSide::Bottom,
+        }
+    }
+}
+
 /// The `check-scene --from` token set. One variant today, and an enum rather than a flag because
 /// the axis is *which* viewpoint: a second one (a fixed pitch, another game's camera) adds a token
 /// here without adding a flag.
@@ -2484,6 +2527,9 @@ fn main() -> std::process::ExitCode {
             mirror_x,
             slice,
             column,
+            elevation,
+            region,
+            by_ramp,
             exposure,
             from,
             bounds,
@@ -2499,6 +2545,9 @@ fn main() -> std::process::ExitCode {
                 mirror_x,
                 slice,
                 column,
+                elevation: elevation.map(Into::into),
+                region,
+                by_ramp,
                 exposure,
                 from: from.map(Into::into).unwrap_or_default(),
             },
@@ -3062,8 +3111,8 @@ mod tests {
         ("explain", "code"),
         (
             "check-scene",
-            "bounds column exposure file from ground_y json mirror_x placement rows sink slice \
-             tolerance",
+            "bounds by_ramp column elevation exposure file from ground_y json mirror_x placement \
+             region rows sink slice tolerance",
         ),
         (
             "map-check",
