@@ -71,6 +71,28 @@ yields a stable, minimal diff whatever order you typed the keys in.
 
 `--set /palette/W/color=#3a7bd5` (and `--sweep`) on `render --model` tries a colour without touching the file.
 
+## Swatch: what a colour will look like
+
+`ludion render --model <doc> --swatch` (voxel or assembly; `--set`, `--rig` and `--out` work; needs a GPU) writes
+`<name>.swatch.png` and prints a table. For the lantern above:
+
+```
+ramp 0 "DW"     authored   lit       shaded
+  D             #4a3020    #836352   #563f35
+  W             #8a6040    #ba987e   #8f715e
+(no ramp)
+  E             #ffd080    #fdf7ea   #fbf4e6   emissive 4.5
+  T             #edcb89    #b4a589   #a49477
+lit = front face, shaded = back face, flat panel, default studio, AgX
+```
+
+`authored` is the palette's colour (`~` = the file's floats are only near that hex); `lit` and `shaded` are the
+pixels the model sheet shows on a flat face turned to the studio's sun and on one turned away. Every ramp is listed
+in order, then the other glyphs. The panel is flat, so these are clean values: **creases on a real model read
+darker**, and bloom from an `emissive` neighbour brighter. Numbers come from this machine's GPU.
+
+To try a whole ramp, `--swatch --set /ramps/0/lightness=0.05`, then copy the `authored` column into the file.
+
 ## Gotchas
 
 - **The float note.** Numbers copied from a colour picker and typed as floats come out much lighter. For float colours

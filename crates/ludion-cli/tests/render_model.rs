@@ -2590,3 +2590,69 @@ fn needs_gpu_an_ik_target_is_echoed_and_analysed() {
             || components_of(&stdout, 0).ends_with("components")
     );
 }
+
+/// `--swatch` lists every ramp in document order, then the glyphs in none. Skips without a GPU.
+#[test]
+fn needs_gpu_swatch_prints_ramps_then_the_rest() {
+    let model = target_tmpdir().join("fixture_swatch.voxel.yaml");
+    std::fs::write(
+        &model,
+        "format: 1\nkind: voxel\nsize:\n  - 3\n  - 1\n  - 1\npalette:\n  A:\n    color: \
+         \"#804020\"\n  B:\n    color:\n      - 0.5\n      - 0.5\n      - 0.5\n      - 1.0\n  \
+         C:\n    color: \"#66ccff\"\n    emissive: 4.5\nramps:\n  - \"BA\"\nslices:\n  -\n    - \
+         \"ABC\"\n",
+    )
+    .expect("fixture writes");
+    let out = target_tmpdir().join("model.swatch.png");
+    let output = run_ludion(&[
+        "render",
+        "--model",
+        model.to_str().unwrap(),
+        "--swatch",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    if !output.status.success() {
+        if is_no_adapter(&output) {
+            return;
+        }
+        panic!(
+            "render --swatch failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let starts: Vec<&str> = stdout
+        .lines()
+        .take(6)
+        .map(|line| line.split("  #").next().unwrap().trim_end())
+        .collect();
+    assert!(starts[0].starts_with("ramp 0 \"BA\""), "{stdout}");
+    assert!(starts[1].starts_with("  B"), "{stdout}");
+    assert!(
+        starts[1].contains("~#"),
+        "an inexact colour is marked: {stdout}"
+    );
+    assert!(starts[2].starts_with("  A"), "{stdout}");
+    assert_eq!(starts[3], "(no ramp)", "{stdout}");
+    assert!(starts[4].starts_with("  C"), "{stdout}");
+    assert!(stdout.contains("emissive 4.5"), "{stdout}");
+    assert!(stdout.contains("default studio, AgX"), "{stdout}");
+    assert!(out.is_file());
+}
+
+#[test]
+fn swatch_refuses_a_sweep() {
+    let model = write_voxel_fixture("fixture_swatch_sweep.voxel.yaml");
+    let output = run_ludion(&[
+        "render",
+        "--model",
+        model.to_str().unwrap(),
+        "--swatch",
+        "--sweep",
+        "/palette/A/emissive=1,2",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}

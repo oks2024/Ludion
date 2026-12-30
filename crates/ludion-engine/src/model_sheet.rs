@@ -2074,7 +2074,13 @@ fn model_stem(file_name: &str) -> String {
 /// leading `/palette/` is dropped (it is the same on every cell) and there is no `=` — the label
 /// stays short.
 fn sweep_label(pointer: &str, value: &Value) -> String {
-    let field = pointer.strip_prefix("/palette/").unwrap_or(pointer);
+    let field = match pointer.strip_prefix("/ramps/") {
+        Some(ramp) => format!("ramp {}", ramp.replacen('/', " ", 1)),
+        None => pointer
+            .strip_prefix("/palette/")
+            .unwrap_or(pointer)
+            .to_string(),
+    };
     let value = match value {
         // A JSON string renders without its quotes: they add width and no information.
         Value::String(text) => text.clone(),
@@ -3707,8 +3713,8 @@ struct Staged {
 
 /// A temp directory removed when the render finishes, however it finishes. Removal is best-effort:
 /// a leftover directory in the system temp is a nuisance, never a failed render.
-struct TempStage {
-    root: PathBuf,
+pub(crate) struct TempStage {
+    pub(crate) root: PathBuf,
 }
 
 impl Drop for TempStage {
@@ -4098,7 +4104,7 @@ fn staged_keys(
 }
 
 /// A fresh, empty staging directory for one render.
-fn temp_stage() -> TempStage {
+pub(crate) fn temp_stage() -> TempStage {
     let guard = TempStage {
         root: std::env::temp_dir().join(format!(
             "ludion-model-sheet-{}-{}",
@@ -4111,7 +4117,11 @@ fn temp_stage() -> TempStage {
 }
 
 /// Writes one staged copy of a model document, creating its directory.
-fn write_staged(root: &Path, file_name: &str, contents: &str) -> Result<(), Vec<Diagnostic>> {
+pub(crate) fn write_staged(
+    root: &Path,
+    file_name: &str,
+    contents: &str,
+) -> Result<(), Vec<Diagnostic>> {
     std::fs::create_dir_all(root)
         .and_then(|()| std::fs::write(root.join(file_name), contents))
         .map_err(|error| stage_io_error(root, error))
@@ -7247,6 +7257,10 @@ indices:
         assert_eq!(
             sweep_label("/palette/S/color/0", &serde_json::json!(0.12)),
             "S/color/0 0.12"
+        );
+        assert_eq!(
+            sweep_label("/ramps/0/lightness", &serde_json::json!(0.05)),
+            "ramp 0 lightness 0.05"
         );
     }
 

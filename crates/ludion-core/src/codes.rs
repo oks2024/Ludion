@@ -14616,6 +14616,12 @@ sweep over a newly-added field would be unusable. That addition is safe because 
 schema that has the last word: a misspelled field name comes back as `L1014` at the same pointer,
 naming the nearest declared field, exactly as the same typo written into the file would.
 
+On a `--model` document the pointers address the palette instead: `/palette/<glyph>/color` (a hex
+string), `/palette/<glyph>/color/<0..3>`, `/palette/<glyph>/emissive`, `/metallic`, `/porosity` and
+`/roughness`; and, to shift many colours at once, `/ramps/<i>/lightness` or
+`/palette/*/lightness` (an offset in -1..=1) and `/ramps/<i>/chroma` or `/palette/*/chroma` (a
+factor, 0 or more). A ramp the model does not have, or an offset or factor out of range, is this code.
+
 `ludion render --sweep <json-pointer>=<v,v,…>` is the same primitive with a list: one pointer, one
 render per value, stitched into a labelled contact sheet. It raises this code for everything below,
 plus its own two spellings — a spec with no values after `=` or an empty value between two commas,

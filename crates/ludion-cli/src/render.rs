@@ -118,6 +118,8 @@ pub struct Request<'a> {
     pub models: &'a [&'a Path],
     /// `--views` (model mode).
     pub views: &'a [ModelView],
+    /// `--swatch` (model mode): the palette swatch instead of the contact sheet.
+    pub swatch: bool,
     /// `--rig` (model mode).
     pub rig: Option<&'a Path>,
     /// `--sprite`: compose one `kind: sprite` document's contact sheet, CPU-only.
@@ -232,6 +234,11 @@ pub fn run(request: &Request) -> ExitCode {
     }
     if let Some(doc) = request.paired {
         return run_paired(request, doc);
+    }
+    if request.swatch
+        && let Some(model) = request.models.first()
+    {
+        return run_swatch(request, model);
     }
     match (request.scene, request.models.first()) {
         (Some(scene), None) => {
@@ -1181,7 +1188,77 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
     }
 }
 
-/// The free angle `--azimuth`/`--pitch` ask for, the one left out being the front's.
+/// `--swatch`: the table of what each palette colour renders as, and its PNG.
+fn run_swatch(request: &Request, model: &Path) -> ExitCode {
+    if request.models.len() > 1 {
+        return crate::diagnostic::usage_error(
+            "`--swatch` reads one palette: pass one `--model` document",
+        );
+    }
+    let overrides = match parse_overrides(request.set) {
+        Ok(overrides) => overrides,
+        Err(diagnostics) => return report(model, &diagnostics),
+    };
+    let swatch = ludion_engine::render_palette_swatch(&ludion_engine::SwatchRequest {
+        model,
+        set: &overrides,
+        rig: request.rig,
+    });
+    let outcome = match swatch {
+        Ok(outcome) => outcome,
+        Err(diagnostics) => return report(model, &diagnostics),
+    };
+    let out = request.out.map_or_else(
+        || PathBuf::from(format!("{}.swatch.png", model_name(model))),
+        Path::to_path_buf,
+    );
+    if let Err(diagnostic) = outcome.image.write_png(&out) {
+        eprintln!("{diagnostic}");
+        return ExitCode::FAILURE;
+    }
+    for applied in &outcome.applied {
+        echo(applied);
+    }
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    for (index, group) in outcome.rows.chunk_by(|a, b| a.ramp == b.ramp).enumerate() {
+        let title = match group[0].ramp {
+            Some(ramp) => format!("ramp {ramp} \"{}\"", outcome.ramps[ramp]),
+            None => "(no ramp)".to_string(),
+        };
+        if group[0].ramp.is_some() || index == 0 {
+            println!("{title:<15} {:<11}{:<10}shaded", "authored", "lit");
+        } else {
+            println!("{title}");
+        }
+        for row in group {
+            let emissive = row
+                .emissive
+                .map_or_else(String::new, |value| format!("   emissive {value}"));
+            println!(
+                "  {:<14}{:<11}{:<10}{}{emissive}",
+                row.glyph,
+                row.authored_hex(),
+                hex(row.lit),
+                hex(row.shaded)
+            );
+        }
+    }
+    let light = request.rig.map_or_else(
+        || "default studio, AgX".to_string(),
+        |rig| format!("rig {}", rig.display()),
+    );
+    println!("lit = front face, shaded = back face, flat panel, {light}");
+    println!(
+        "{}: rendered {}x{} on {}",
+        out.display(),
+        outcome.image.width,
+        outcome.image.height,
+        outcome.adapter
+    );
+    ExitCode::SUCCESS
+}
+
+/// The free angle `--azimuth`/``--pitch` ask for, the one left out being the front's.
 fn view_angle(request: &Request) -> Option<ludion_engine::ViewAngle> {
     let (azimuth, pitch) = (request.framing.azimuth, request.framing.pitch);
     (azimuth.is_some() || pitch.is_some()).then(|| ludion_engine::ViewAngle {
@@ -1294,6 +1371,19 @@ fn join_owners(owners: &[String]) -> String {
     }
 }
 
+/// The document's file stem without its kind suffix: `lantern.voxel.yaml` is `lantern`.
+fn model_name(model: &Path) -> String {
+    let stem = model
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    [".voxel", ".mesh", ".assembly", ".prefab", ".sprite"]
+        .iter()
+        .find_map(|suffix| stem.strip_suffix(suffix))
+        .unwrap_or(stem)
+        .to_string()
+}
+
 /// The default `--out` for model and sprite mode: `<name>.sheet.png` in the current directory, where
 /// `<name>` is the document's file stem with a trailing `.voxel`/`.mesh`/`.assembly`/
 /// `.prefab`/`.sprite` suffix stripped (`lantern.voxel.yaml` -> `lantern.sheet.png`, `ship.sprite.yaml` ->
@@ -1313,18 +1403,7 @@ fn join_owners(owners: &[String]) -> String {
 /// A free angle adds `-az<deg>-p<deg>` and a focus `-focus`, ahead of everything above
 /// (`lantern-az215-p10-focus.sheet.png`).
 fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
-    let stem = model
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("model")
-        .to_string();
-    let name = stem
-        .strip_suffix(".voxel")
-        .or_else(|| stem.strip_suffix(".mesh"))
-        .or_else(|| stem.strip_suffix(".assembly"))
-        .or_else(|| stem.strip_suffix(".prefab"))
-        .or_else(|| stem.strip_suffix(".sprite"))
-        .unwrap_or(&stem);
+    let name = model_name(model);
     if request.steps && request.sprite.is_some() {
         return match request.frame {
             Some(frame) => PathBuf::from(format!("{name}-{frame}.steps.png")),

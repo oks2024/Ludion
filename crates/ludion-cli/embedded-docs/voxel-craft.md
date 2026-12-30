@@ -91,6 +91,7 @@ ludion render --model voxels/model.voxel.yaml --rig examples/gallery/night-stree
 `/palette/<glyph>/color/<0..3>` and
 `/palette/<glyph>/{emissive,metallic,roughness}`, nothing on disk changes, and a sweep takes exactly
 one view because it spends its cells on values instead.
+`--swatch` shows what each colour renders as (`ludion docs voxel-palette`).
 `ludion image-stats model.sheet.png` is the numeric backstop: on a night sheet `clipped_high` above a
 trace means something is blowing out under a rig that should barely light it (an accent may account
 for a little, a body glyph for none), and `clipped_low` climbing as you darken means you overshot.

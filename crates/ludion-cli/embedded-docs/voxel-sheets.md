@@ -120,23 +120,27 @@ out of range. `--look-at`, `--distance` and `--fov` stay `--scene`-only.
 
 ### Calibrating palette values
 
-`--set` and `--sweep` work on a model document too, addressing its **palette** — the loop that
-otherwise costs a re-edit and a re-render per candidate. Nothing on disk changes.
+`--set` and `--sweep` work on a model document too, addressing its **palette**; nothing on disk changes.
 
 ```
 ludion render --model voxels/house-c.voxel.yaml --rig examples/gallery/night-street.yaml \
   --views game --true-size --sweep /palette/G/emissive=1.6,2.2,2.8
 ```
 
-Addressable: `/palette/<glyph>/color/<0..3>` (0 red, 1 green, 2 blue, 3 alpha) and
-`/palette/<glyph>/emissive|metallic|roughness`. Anything else is `L4008`, and so is a `.mesh.yaml`
-model, which has per-vertex colors and no palette. A scalar the entry left unset is created and
-echoed `unset -> <value>`. `--set` composes with any views; `--sweep` spends its cells on values, so
-it takes **exactly one** view. An out-of-range value is still the document's own `L1114`, exactly as
-writing it into the file would be.
+Addressable:
 
-**When you need absolute fidelity**, don't use the sheet at all — render the model *in* a stage scene
-built at game scale, swapping the subject in memory with `--set` (nothing on disk changes):
+- `/palette/<glyph>/color` (`=#rrggbb[aa]`), `/color/<0..3>` (red, green, blue, alpha) and
+  `/palette/<glyph>/emissive|metallic|porosity|roughness`;
+- `/ramps/<i>/lightness` and `/palette/*/lightness` (an OKLab offset, `-1..=1`), `/ramps/<i>/chroma` and
+  `/palette/*/chroma` (a factor, `>= 0`): one ramp or every colour at once.
+
+Anything else is `L4008`, as is a `.mesh.yaml` model (no palette). A scalar left unset is created and echoed
+`unset -> <value>`. `--set` composes with any views; `--sweep` takes **exactly one**. An out-of-range value is the document's own `L1114`.
+
+**Swatch:** `--swatch` prints what each colour renders as, lit and shaded (`ludion docs voxel-palette`).
+
+**For absolute fidelity**, render the model *in* a stage scene built at game scale, swapping the subject in
+memory:
 
 ```
 ludion render --scene scenes/model-stage.yaml \
@@ -145,11 +149,9 @@ ludion render --scene scenes/model-stage.yaml \
   --out lantern-stage.png
 ```
 
-Entity `3` is that scene's `subject` — the index is the entity's position in the file, counting from
-zero, and every applied override is echoed above the summary line so a wrong one is visible
-immediately. The stage carries the game's real torch and moon-fill point lights at their real
-distances, which is the read `--rig` cannot reproduce; what it costs is one camera angle instead of
-six.
+Entity `3` is that scene's `subject` — its position in the file, counting from zero; every applied override is
+echoed. The stage has the game's real torch and moon-fill lights at their real distances,
+which `--rig` cannot reproduce, at the cost of one camera angle instead of six.
 
 ### Isolating one contribution
 

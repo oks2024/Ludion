@@ -4,7 +4,7 @@
 //! linear light. Decoding goes through [`math::powf`](crate::math::powf), so the result is
 //! bit-identical on every platform.
 
-use crate::math::powf;
+use crate::math::{f64::cbrt, powf};
 
 /// Decodes one sRGB-encoded channel in `0..=1` to linear light.
 ///
@@ -110,6 +110,41 @@ pub fn nearest_hex(rgba: [f64; 4]) -> String {
     }
 }
 
+/// Moves a linear RGB colour in OKLab: `lightness` is added to `L`, `chroma` multiplies `a` and
+/// `b`, and each channel of the result is clamped to `0..=1`. `(0, 1)` returns `rgb` unchanged, bit
+/// for bit.
+///
+/// # Example
+///
+/// ```
+/// use ludion_core::color::shift_lightness_chroma;
+/// let brick = [0.3, 0.05, 0.02];
+/// assert_eq!(shift_lightness_chroma(brick, 0.0, 1.0), brick);
+/// assert!(shift_lightness_chroma(brick, 0.1, 1.0)[0] > brick[0]);
+/// ```
+pub fn shift_lightness_chroma(rgb: [f64; 3], lightness: f64, chroma: f64) -> [f64; 3] {
+    if lightness == 0.0 && chroma == 1.0 {
+        return rgb;
+    }
+    let [r, g, b] = rgb;
+    let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    let big_l = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s + lightness;
+    let a = (1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s) * chroma;
+    let b = (0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s) * chroma;
+    let cube = |x: f64| x * x * x;
+    let l = cube(big_l + 0.3963377774 * a + 0.2158037573 * b);
+    let m = cube(big_l - 0.1055613458 * a - 0.0638541728 * b);
+    let s = cube(big_l - 0.0894841775 * a - 1.2914855480 * b);
+    [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ]
+    .map(|channel| channel.clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +195,23 @@ mod tests {
             let c = parse_hex(&text).unwrap().map(f64::from);
             assert_eq!(Some(nearest_hex(c)), hex_of_linear(c));
         }
+    }
+
+    #[test]
+    fn a_shifted_grey_color_stays_grey() {
+        let [r, g, b] = shift_lightness_chroma([0.2; 3], 0.1, 2.0);
+        assert!(r > 0.2 && (r - g).abs() < 1e-6 && (g - b).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lightness_lifts_a_black_color() {
+        assert!(shift_lightness_chroma([0.0; 3], 0.2, 1.0)[0] > 0.0);
+    }
+
+    #[test]
+    fn zero_chroma_makes_a_color_neutral() {
+        let [r, g, b] = shift_lightness_chroma([0.6, 0.2, 0.05], 0.0, 0.0);
+        assert!((r - g).abs() < 1e-6 && (g - b).abs() < 1e-6);
     }
 
     #[test]

@@ -399,6 +399,18 @@ enum Command {
         // with `--model`.
         #[arg(long, value_enum, value_delimiter = ',', conflicts_with = "scene")]
         views: Vec<CliModelView>,
+        /// With `--model`, a palette swatch instead of the contact sheet: for each ramp and glyph of
+        /// a voxel model or assembly, the authored colour beside what the studio (or `--rig`)
+        /// shows on a flat face turned to the sun and on one turned away, as a table on stdout and
+        /// a PNG (`<name>.swatch.png`). Works with `--set`. Needs a GPU adapter; `--width` and
+        /// `--height` do not apply. `ludion docs voxel-palette` has a worked example.
+        #[arg(long, conflicts_with_all = [
+            "scene", "sprite", "atlas", "font", "paired", "sweep", "views", "true_size", "channel",
+            "clip", "time", "strip", "hold", "onion", "crossfade", "blend", "layer", "look", "ik",
+            "root_motion", "azimuth", "pitch", "focus", "look_at", "distance", "fov",
+            "dump_timings", "dump_voxels", "dump_gi", "dump_probes", "frames", "steps", "frame",
+        ])]
+        swatch: bool,
         /// Light the contact sheet with an existing scene's rig instead of the synthesized studio
         /// (shadowed sun, cool fill, dim sky, SSAO): every entity of `<SCENE>` carrying an `Environment`, `PostProcess`,
         /// `DirectionalLight`, `PointLight`, or `SpotLight` is lifted whole into the sheet (a `ground` entity's
@@ -538,9 +550,12 @@ enum Command {
         /// field is created, and a misspelled one is the schema's own `L1014`.
         ///
         /// With `--model` the domain is the model's palette, which is what a value-calibration pass
-        /// tunes: `/palette/<glyph>/color/<0..3>`, `/palette/<glyph>/emissive`,
-        /// `/palette/<glyph>/metallic`, `/palette/<glyph>/roughness`. An `.assembly.yaml` model's one
-        /// `palette:` is the same domain. Anything else is `L4008`, as is a `.mesh.yaml` model (no
+        /// tunes: `/palette/<glyph>/color` (`=#rrggbb` or `#rrggbbaa`),
+        /// `/palette/<glyph>/color/<0..3>`, `/palette/<glyph>/emissive`,
+        /// `/palette/<glyph>/metallic`, `/palette/<glyph>/porosity`, `/palette/<glyph>/roughness`,
+        /// and, to shift many colours at once, `/ramps/<i>/lightness` or `/palette/*/lightness`
+        /// (an offset in -1..=1) and `/ramps/<i>/chroma` or `/palette/*/chroma` (a factor, 0 or
+        /// more). An `.assembly.yaml` model's one `palette:` is the same domain. Anything else is `L4008`, as is a `.mesh.yaml` model (no
         /// palette). A scalar the entry left unset is created.
         ///
         /// With `--sprite` the domain is the sprite document: `/palette/<glyph>/color/<0..3>`,
@@ -2508,6 +2523,7 @@ fn main() -> std::process::ExitCode {
             scene,
             model,
             views,
+            swatch,
             rig,
             sprite,
             atlas,
@@ -2647,6 +2663,7 @@ fn main() -> std::process::ExitCode {
                 scene: scene.as_deref(),
                 models: &models,
                 views: &views,
+                swatch,
                 rig: rig.as_deref(),
                 sprite: sprite.as_deref(),
                 atlas: atlas.as_deref(),

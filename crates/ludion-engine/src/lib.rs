@@ -129,6 +129,7 @@ mod origin_static_tests;
 mod paired;
 mod paired_doc;
 mod paired_sheet;
+mod palette_swatch;
 mod pan_input;
 mod parent_joint;
 pub mod particles;
@@ -400,6 +401,7 @@ pub use paired_sheet::{
     MAX_PAIRED_STRIP, MIN_PAIRED_STRIP, PairedPhase, PairedSheetOutcome, PairedSheetRequest,
     render_paired_sheet,
 };
+pub use palette_swatch::{SwatchOutcome, SwatchRequest, SwatchRow, render_palette_swatch};
 pub use pan_input::{edge_pan_stick, wheel_zoom_pan};
 pub use parent_joint::{posed_joint_world, scene_parent_joint_diagnostics, sim_posed_joint_probe};
 pub use path_follow::{

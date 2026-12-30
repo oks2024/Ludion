@@ -10,8 +10,8 @@
 //! - `L1115` (the cell budget) warns without failing `check_voxel`.
 
 use ludion_scene::{
-    PaletteEntry, VoxelDocument, check_voxel, emit_voxel, parse_voxel, validate_voxel,
-    voxel_budget_warning,
+    PaletteEntry, SceneOverride, VoxelDocument, apply_palette_overrides, check_voxel, emit_voxel,
+    parse_voxel, validate_voxel, voxel_budget_warning,
 };
 use proptest::prelude::*;
 #[path = "support/deterministic.rs"]
@@ -1045,4 +1045,75 @@ fn bad_hex_and_bad_ramps_carry_their_code_and_pointer() {
         let tail = format!("ramps:\n  - \"{ramp}\"\n");
         has(&coloured(" \"#ffffff\"", &tail), "L1114", "/ramps/0");
     }
+}
+
+/// Glyphs `A`, `B` and `*`; `A` and `B` differ in alpha.
+fn group_model(ramps: &str) -> VoxelDocument {
+    let source = format!(
+        "format: 1\nkind: voxel\nsize:\n  - 3\n  - 1\n  - 1\npalette:\n  \"*\":\n    color: \
+         \"#3a7bd5\"\n  A:\n    color: \"#a0522d80\"\n    emissive: 2.0\n  B:\n    color: \
+         \"#406020\"\n{ramps}slices:\n  -\n    - \"AB*\"\n"
+    );
+    check_voxel(&source).unwrap()
+}
+
+fn shifted(doc: &VoxelDocument, spec: &str) -> Result<VoxelDocument, String> {
+    let mut out = doc.clone();
+    match apply_palette_overrides(&mut out, &[SceneOverride::parse(spec).unwrap()]) {
+        Ok(_) => Ok(out),
+        Err(errors) => Err(format!("{errors:?}")),
+    }
+}
+
+fn changed(a: &VoxelDocument, b: &VoxelDocument) -> Vec<String> {
+    a.palette
+        .iter()
+        .zip(&b.palette)
+        .filter(|(a, b)| a != b)
+        .map(|(a, _)| a.glyph.clone())
+        .collect()
+}
+
+#[test]
+fn group_pointers_shift_a_ramp_or_the_whole_palette() {
+    let doc = group_model("ramps:\n  - \"BA\"\n");
+    for spec in ["/ramps/0/lightness=0.1", "/ramps/0/chroma=0.5"] {
+        assert_eq!(
+            changed(&doc, &shifted(&doc, spec).unwrap()),
+            ["A", "B"],
+            "{spec}"
+        );
+    }
+    // With a glyph `*` in the palette, the pointer still means the whole palette.
+    for spec in ["/palette/*/lightness=0.1", "/palette/*/chroma=0"] {
+        let out = shifted(&doc, spec).unwrap();
+        assert_eq!(changed(&doc, &out), ["*", "A", "B"], "{spec}");
+        assert_eq!(
+            out.palette[1].color[3], doc.palette[1].color[3],
+            "alpha stays"
+        );
+        assert_eq!(out.palette[1].emissive, Some(2.0));
+    }
+    for spec in ["/palette/*/lightness=0", "/ramps/0/chroma=1"] {
+        assert_eq!(shifted(&doc, spec).unwrap(), doc, "{spec}");
+    }
+}
+
+#[test]
+fn group_pointers_refuse_bad_ramps_and_values() {
+    let doc = group_model("ramps:\n  - \"BA\"\n");
+    let unknown = shifted(&doc, "/ramps/1/lightness=0.1").unwrap_err();
+    assert!(
+        unknown.contains("L4008") && unknown.contains("0 `BA`"),
+        "{unknown}"
+    );
+    for spec in [
+        "/palette/*/lightness=1.5",
+        "/ramps/0/chroma=-0.1",
+        "/ramps/0/lightness=up",
+    ] {
+        assert!(shifted(&doc, spec).unwrap_err().contains("L4008"), "{spec}");
+    }
+    let none = shifted(&group_model(""), "/ramps/0/lightness=0.1").unwrap_err();
+    assert!(none.contains("/palette/*/lightness"), "{none}");
 }

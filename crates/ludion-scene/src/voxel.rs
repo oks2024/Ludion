@@ -2243,7 +2243,9 @@ pub(crate) fn comment_line(indent: &str, text: &str) -> String {
 const PALETTE_POINTER_SHAPES: &str = "a model override addresses one palette field: \
      `/palette/<glyph>/color` (a hex string), `/palette/<glyph>/color/<0..3>`, \
      `/palette/<glyph>/emissive`, `/palette/<glyph>/metallic`, \
-     `/palette/<glyph>/porosity`, or `/palette/<glyph>/roughness`";
+     `/palette/<glyph>/porosity`, or `/palette/<glyph>/roughness`, or shifts many colours at once: \
+     `/ramps/<i>/lightness` or `/palette/*/lightness` (an offset in -1..=1) and \
+     `/ramps/<i>/chroma` or `/palette/*/chroma` (a factor, 0 or more)";
 
 /// Applies render-time overrides to a parsed voxel document, in order, returning what each changed.
 ///
@@ -2288,7 +2290,7 @@ pub fn apply_palette_overrides(
     doc: &mut VoxelDocument,
     overrides: &[SceneOverride],
 ) -> Result<Vec<AppliedOverride>, Vec<Diagnostic>> {
-    let applied = apply_palette(&mut doc.palette, overrides)?;
+    let applied = apply_palette(&mut doc.palette, &doc.ramps, overrides)?;
     into_result(applied, validate(doc))
 }
 
@@ -2341,7 +2343,7 @@ pub fn apply_assembly_palette_overrides(
     doc: &mut crate::assembly::AssemblyDocument,
     overrides: &[SceneOverride],
 ) -> Result<Vec<AppliedOverride>, Vec<Diagnostic>> {
-    let applied = apply_palette(&mut doc.palette, overrides)?;
+    let applied = apply_palette(&mut doc.palette, &doc.ramps, overrides)?;
     into_result(applied, crate::assembly::validate(doc))
 }
 
@@ -2351,12 +2353,17 @@ pub fn apply_assembly_palette_overrides(
 /// pass and the caller discards the partially overridden palette.
 fn apply_palette(
     palette: &mut [PaletteEntry],
+    ramps: &[String],
     overrides: &[SceneOverride],
 ) -> Result<Vec<AppliedOverride>, Vec<Diagnostic>> {
     let mut applied = Vec::with_capacity(overrides.len());
     let mut diagnostics = Vec::new();
     for over in overrides {
-        match apply_palette_one(palette, over) {
+        let change = match group_of(&over.pointer) {
+            Some((group, field)) => apply_palette_group(palette, ramps, &group, field, over),
+            None => apply_palette_one(palette, over),
+        };
+        match change {
             Ok(change) => applied.push(change),
             Err(diagnostic) => diagnostics.push(diagnostic),
         }
@@ -2366,6 +2373,118 @@ fn apply_palette(
     } else {
         Err(diagnostics)
     }
+}
+
+/// The entries a group pointer shifts.
+enum PaletteGroup {
+    All,
+    /// The ramp index as written, not yet checked against the document.
+    Ramp(String),
+}
+
+#[derive(Clone, Copy)]
+enum GroupField {
+    Lightness,
+    Chroma,
+}
+
+/// Reads `/palette/*/<field>` or `/ramps/<i>/<field>`. No entry has a `lightness` or `chroma`
+/// field, so a palette holding the glyph `*` is not ambiguous.
+fn group_of(pointer: &str) -> Option<(PaletteGroup, GroupField)> {
+    let segments: Vec<String> = pointer.split('/').skip(1).map(unescape).collect();
+    let [root, key, field] = segments.as_slice() else {
+        return None;
+    };
+    let field = match field.as_str() {
+        "lightness" => GroupField::Lightness,
+        "chroma" => GroupField::Chroma,
+        _ => return None,
+    };
+    match root.as_str() {
+        "palette" if key == "*" => Some((PaletteGroup::All, field)),
+        "ramps" => Some((PaletteGroup::Ramp(key.clone()), field)),
+        _ => None,
+    }
+}
+
+/// Shifts the lightness or chroma of every entry in `group`; alpha and material stay.
+fn apply_palette_group(
+    palette: &mut [PaletteEntry],
+    ramps: &[String],
+    group: &PaletteGroup,
+    field: GroupField,
+    over: &SceneOverride,
+) -> Result<AppliedOverride, Diagnostic> {
+    let pointer = over.pointer.as_str();
+    let glyphs = match group {
+        PaletteGroup::All => None,
+        PaletteGroup::Ramp(index) => Some(
+            index
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| ramps.get(i))
+                .ok_or_else(|| unknown_ramp(pointer, index, ramps))?,
+        ),
+    };
+    let value = as_number(pointer, &over.value)?;
+    let (neutral, lightness, chroma, valid, domain) = match field {
+        GroupField::Lightness => (
+            0,
+            value,
+            1.0,
+            (-1.0..=1.0).contains(&value),
+            "lightness is an offset in -1..=1",
+        ),
+        GroupField::Chroma => (
+            1,
+            0.0,
+            value,
+            value >= 0.0 && value.is_finite(),
+            "chroma is a factor, 0 or more",
+        ),
+    };
+    if !valid {
+        return Err(Diagnostic::new(
+            code::SCENE_OVERRIDE_INVALID,
+            format!("the override at `{pointer}` is out of range: {value} ({domain})"),
+        )
+        .with_path(pointer.to_string())
+        .with_help(PALETTE_POINTER_SHAPES));
+    }
+    for entry in palette
+        .iter_mut()
+        .filter(|entry| glyphs.is_none_or(|ramp| ramp.contains(entry.glyph.as_str())))
+    {
+        let [r, g, b, alpha] = entry.color;
+        let [r, g, b] = ludion_core::color::shift_lightness_chroma([r, g, b], lightness, chroma);
+        entry.color = [r, g, b, alpha];
+    }
+    Ok(AppliedOverride {
+        pointer: pointer.to_string(),
+        from: Some(Value::from(neutral)),
+        to: over.value.clone(),
+    })
+}
+
+fn unknown_ramp(pointer: &str, index: &str, ramps: &[String]) -> Diagnostic {
+    let help = if ramps.is_empty() {
+        "this model has no `ramps`; `/palette/*/lightness` and `/palette/*/chroma` shift the whole \
+         palette"
+            .to_string()
+    } else {
+        let listed: Vec<String> = ramps
+            .iter()
+            .enumerate()
+            .map(|(i, ramp)| format!("{i} `{ramp}`"))
+            .collect();
+        format!("this model's ramps are {}", listed.join(", "))
+    };
+    Diagnostic::new(
+        code::SCENE_OVERRIDE_INVALID,
+        format!("override pointer `{pointer}` names ramp `{index}`, which does not exist"),
+    )
+    .with_path(pointer.to_string())
+    .with_help(help)
 }
 
 pub(crate) fn apply_palette_one(
