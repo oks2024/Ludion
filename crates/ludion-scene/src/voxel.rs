@@ -30,6 +30,7 @@ use serde_json::Value;
 use crate::colour::{ParsedColour, emit_color_value, parse_color};
 use crate::envelope;
 use crate::overrides::{AppliedOverride, SceneOverride, unescape};
+use crate::palette::{PaletteInclude, emit_palette_field, parse_palette_field, unresolved};
 use crate::scalar::{format_float, scalar_string};
 use crate::sprite::{emit_ramps, parse_ramps, validate_ramps};
 use crate::voxel_edit::VoxelComments;
@@ -303,7 +304,10 @@ pub struct VoxelDocument {
     /// load as a 2x downsample of the previous one, so only its switch threshold is authored.
     pub lods: Vec<VoxelLod>,
     /// Palette entries, in sorted-glyph order (the canonical order [`crate::emit_voxel`] writes).
+    /// Empty while [`Self::palette_include`] is set.
     pub palette: Vec<PaletteEntry>,
+    /// The shared palette `palette:` names, until [`crate::load_voxel`] merges it in.
+    pub palette_include: Option<PaletteInclude>,
     /// Dark-to-light runs of palette glyphs, one string per ramp.
     pub ramps: Vec<String>,
     /// Slice layers, bottom-up (`slices[y]`), each a sequence of row strings (`slices[y][z]`); the
@@ -1154,8 +1158,8 @@ pub(crate) fn parse(source: &str) -> Result<VoxelDocument, Vec<Diagnostic>> {
             }
             "palette" => {
                 palette_seen = true;
-                doc.palette =
-                    parse_palette(entry, code::VOXEL_DOCUMENT_STRUCTURE, &mut diagnostics);
+                (doc.palette, doc.palette_include) =
+                    parse_palette_field(entry, code::VOXEL_DOCUMENT_STRUCTURE, &mut diagnostics);
             }
             "ramps" => {
                 doc.ramps = parse_ramps(
@@ -1327,12 +1331,21 @@ pub(crate) fn parse_palette(
         );
         return Vec::new();
     };
+    parse_palette_entries(entries, "/palette", structure_code, diagnostics)
+}
+
+/// Parses a mapping of glyph keys to palette entries rooted at `base`, in sorted-glyph order. The one
+/// entry parse behind an inline palette, an include's `overrides` and a `kind: palette` document.
+pub(crate) fn parse_palette_entries(
+    entries: &[MapEntry],
+    base: &str,
+    code: DiagnosticCode,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<PaletteEntry> {
     let mut out = Vec::with_capacity(entries.len());
     for sub in entries {
-        let pointer = format!("/palette/{}", pointer_token(&sub.key));
-        if let Some(entry) =
-            parse_palette_entry(&sub.node, &pointer, &sub.key, structure_code, diagnostics)
-        {
+        let pointer = format!("{base}/{}", pointer_token(&sub.key));
+        if let Some(entry) = parse_palette_entry(&sub.node, &pointer, &sub.key, code, diagnostics) {
             out.push(entry);
         }
     }
@@ -1569,6 +1582,9 @@ fn missing_key(key: &str, help: &str) -> Diagnostic {
 /// Independent of how the document was built — a hand-authored one via [`parse`], or one assembled
 /// programmatically — so this is the one place those invariants are enforced.
 pub(crate) fn validate(doc: &VoxelDocument) -> Vec<Diagnostic> {
+    if let Some(include) = &doc.palette_include {
+        return vec![unresolved(&include.from)];
+    }
     let mut diagnostics = Vec::new();
 
     // The declared intended world scale: metadata, but a zero/negative/non-finite one is a typo,
@@ -1619,6 +1635,7 @@ pub(crate) fn validate(doc: &VoxelDocument) -> Vec<Diagnostic> {
 
     let known = validate_palette(
         &doc.palette,
+        "/palette",
         code::VOXEL_DATA_CONSISTENCY,
         "voxel",
         &mut diagnostics,
@@ -1716,17 +1733,17 @@ pub(crate) fn validate(doc: &VoxelDocument) -> Vec<Diagnostic> {
 /// The value half of the palette contract, shared with the [`crate::assembly`] family whose palette
 /// is exactly this one: `data_code` tags every diagnostic (`L1114` for a voxel document, `L1138`
 /// for an assembly) and `glyph_noun` names the family in the printable-ASCII help, so each family
-/// speaks its own vocabulary while the checks stay single-sourced. Pointers are `/palette/<glyph>`
-/// in both.
+/// speaks its own vocabulary while the checks stay single-sourced. Pointers are `<base>/<glyph>`.
 pub(crate) fn validate_palette(
     palette: &[PaletteEntry],
+    base: &str,
     data_code: DiagnosticCode,
     glyph_noun: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<char> {
     let mut known: Vec<char> = Vec::new();
     for entry in palette {
-        let pointer = format!("/palette/{}", pointer_token(&entry.glyph));
+        let pointer = format!("{base}/{}", pointer_token(&entry.glyph));
         match single_glyph(&entry.glyph) {
             None => diagnostics.push(
                 Diagnostic::new(
@@ -2329,7 +2346,7 @@ pub(crate) fn emit_with_comments(doc: &VoxelDocument, comments: &VoxelComments) 
 
     crate::lod::emit_voxel_lods(&mut out, &doc.lods);
 
-    emit_palette(&mut out, &doc.palette);
+    emit_palette_field(&mut out, &doc.palette, doc.palette_include.as_ref());
     emit_ramps(&mut out, &doc.ramps);
 
     if doc.slices.is_empty() {
@@ -2370,32 +2387,32 @@ pub(crate) fn emit_palette(out: &mut String, palette: &[PaletteEntry]) {
         return;
     }
     out.push_str("palette:\n");
+    emit_palette_entries(out, palette, "  ");
+}
+
+/// Writes palette entries glyph-sorted, each glyph key at `indent` and its fields two spaces deeper.
+pub(crate) fn emit_palette_entries(out: &mut String, palette: &[PaletteEntry], indent: &str) {
+    let inner = format!("{indent}  ");
     let mut palette = palette.to_vec();
     palette.sort_by(|a, b| a.glyph.cmp(&b.glyph));
     for entry in &palette {
-        out.push_str("  ");
+        out.push_str(indent);
         out.push_str(&scalar_string(&entry.glyph));
         out.push_str(":\n");
-        emit_color_value(out, "    ", "color", entry.color, entry.hex);
-        if let Some(emissive) = entry.emissive {
-            out.push_str("    emissive: ");
-            out.push_str(&format_float(emissive));
-            out.push('\n');
-        }
-        if let Some(metallic) = entry.metallic {
-            out.push_str("    metallic: ");
-            out.push_str(&format_float(metallic));
-            out.push('\n');
-        }
-        if let Some(porosity) = entry.porosity {
-            out.push_str("    porosity: ");
-            out.push_str(&format_float(porosity));
-            out.push('\n');
-        }
-        if let Some(roughness) = entry.roughness {
-            out.push_str("    roughness: ");
-            out.push_str(&format_float(roughness));
-            out.push('\n');
+        emit_color_value(out, &inner, "color", entry.color, entry.hex);
+        for (key, value) in [
+            ("emissive", entry.emissive),
+            ("metallic", entry.metallic),
+            ("porosity", entry.porosity),
+            ("roughness", entry.roughness),
+        ] {
+            if let Some(value) = value {
+                out.push_str(&inner);
+                out.push_str(key);
+                out.push_str(": ");
+                out.push_str(&format_float(value));
+                out.push('\n');
+            }
         }
     }
 }

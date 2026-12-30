@@ -69,6 +69,7 @@ pub fn run_new(
         generated_from: None,
         budget_exempt: None,
         palette,
+        palette_include: None,
         ramps,
         slices: vec![vec![".".repeat(sx as usize); sz as usize]; sy as usize],
         rim: None,

@@ -302,7 +302,19 @@ fn an_included_palette_bakes_to_the_inline_bytes() {
         include_dir.join("ship.palette.yaml"),
         ludion_scene::emit_palette(&ludion_scene::PaletteDocument {
             name: Some("ship".to_string()),
-            palette: doc.palette.clone(),
+            palette: doc
+                .palette
+                .iter()
+                .map(|entry| ludion_scene::PaletteEntry {
+                    glyph: entry.glyph.clone(),
+                    color: entry.color,
+                    hex: true,
+                    emissive: entry.emissive,
+                    metallic: None,
+                    porosity: None,
+                    roughness: None,
+                })
+                .collect(),
             ramps: Vec::new(),
         }),
     )

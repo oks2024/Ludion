@@ -941,8 +941,7 @@ fn parse_palette_field(
 
 /// Parses a palette mapping — glyph keys to `{color, emissive?}` entries — rooted at `base`, tagging
 /// every diagnostic with `code`. Returns the entries sorted by glyph (the canonical order). Shared by
-/// a sprite document's inline `palette:` (`L1153`), a `palette:` include's `overrides` (`L1147`), and
-/// a standalone `kind: palette` document (`L1147`, [`crate::palette`]).
+/// a sprite document's inline `palette:` (`L1153`) and a `palette:` include's `overrides` (`L1147`).
 pub(crate) fn parse_palette_entries_map(
     entries: &[MapEntry],
     base: &str,
@@ -2519,8 +2518,7 @@ fn validate_palette_include(include: &SpritePaletteInclude, diagnostics: &mut Ve
 /// Validates a palette's entries — glyph keys single printable-ASCII and unique, colors in `0..=1`,
 /// emissive finite and `>= 0` — rooted at `base`, tagging every diagnostic with `code`. Returns each
 /// accepted glyph once: the membership set frame grids and effect `glyphs:` filters test against.
-/// Shared by a sprite's inline palette, a `palette:` include's overrides, and a `kind: palette`
-/// document.
+/// Shared by a sprite's inline palette and a `palette:` include's overrides.
 pub(crate) fn validate_palette_entries(
     palette: &[SpritePaletteEntry],
     base: &str,

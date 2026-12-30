@@ -73,6 +73,7 @@ use crate::animation::{
 };
 use crate::envelope;
 use crate::fields::parse_number;
+use crate::palette::{PaletteInclude, emit_palette_field, parse_palette_field, unresolved};
 use crate::part::PartDocument;
 use crate::rig_blend::{
     BlendSpace, check_blend_points, emit_blends, parse_blends, validate_blends,
@@ -261,6 +262,8 @@ pub struct AssemblyDocument {
     /// The one palette every part's glyphs resolve against, in sorted-glyph order (the canonical
     /// order `emit` writes) — exactly a [`crate::voxel::VoxelDocument`]'s palette.
     pub palette: Vec<PaletteEntry>,
+    /// The shared palette `palette:` names, until [`crate::load_assembly`] merges it in.
+    pub palette_include: Option<PaletteInclude>,
     /// Dark-to-light runs of palette glyphs, as in [`crate::voxel::VoxelDocument::ramps`].
     pub ramps: Vec<String>,
     /// The placed parts, in **authored** order (never sorted): the hierarchy reads top-down as
@@ -405,11 +408,8 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
             }
             "palette" => {
                 palette_seen = true;
-                doc.palette = crate::voxel::parse_palette(
-                    entry,
-                    code::ASSEMBLY_DOCUMENT_STRUCTURE,
-                    &mut diagnostics,
-                );
+                (doc.palette, doc.palette_include) =
+                    parse_palette_field(entry, code::ASSEMBLY_DOCUMENT_STRUCTURE, &mut diagnostics);
             }
             "ramps" => {
                 ramps_seen = true;
@@ -1449,6 +1449,9 @@ fn missing_key(key: &str, help: &str) -> Diagnostic {
 /// programmatically — so this is the one place those invariants are enforced. A part `file` or clip
 /// path may climb with `..` but is refused when absolute, drive-prefixed or a Windows device.
 pub(crate) fn validate(doc: &AssemblyDocument) -> Vec<Diagnostic> {
+    if let Some(include) = &doc.palette_include {
+        return vec![unresolved(&include.from)];
+    }
     let mut diagnostics = match &doc.mesh {
         Some(mesh) => validate_mesh_path(mesh),
         None => validate_voxel_body(doc),
@@ -1498,6 +1501,7 @@ fn validate_voxel_body(doc: &AssemblyDocument) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let known = crate::voxel::validate_palette(
         &doc.palette,
+        "/palette",
         code::ASSEMBLY_DATA_CONSISTENCY,
         "palette",
         &mut diagnostics,
@@ -2225,6 +2229,7 @@ pub(crate) fn part_voxel(
         budget_exempt: None,
         rim: None,
         palette: assembly.palette.clone(),
+        palette_include: assembly.palette_include.clone(),
         ramps: Vec::new(),
         slices,
         lods: Vec::new(),
@@ -2373,6 +2378,7 @@ pub(crate) fn assembled_grid(assembly: &AssemblyDocument, parts: &[PartDocument]
             budget_exempt: None,
             rim: None,
             palette: assembly.palette.clone(),
+            palette_include: assembly.palette_include.clone(),
             ramps: Vec::new(),
             slices,
             lods: Vec::new(),
@@ -2484,6 +2490,7 @@ fn connected_clusters(size: [u32; 3], cells: &[[u32; 3]]) -> Vec<Vec<[u32; 3]>> 
             porosity: None,
             roughness: None,
         }],
+        palette_include: None,
         ramps: Vec::new(),
         slices,
         lods: Vec::new(),
@@ -2823,7 +2830,7 @@ pub(crate) fn emit(doc: &AssemblyDocument) -> String {
             out.push('\n');
         }
 
-        crate::voxel::emit_palette(&mut out, &doc.palette);
+        emit_palette_field(&mut out, &doc.palette, doc.palette_include.as_ref());
         emit_ramps(&mut out, &doc.ramps);
 
         if doc.parts.is_empty() {

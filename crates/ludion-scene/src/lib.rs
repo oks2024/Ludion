@@ -213,7 +213,7 @@ pub use paired::{
     PAIRED_FORMAT_VERSION, PairedAlign, PairedContact, PairedDocument, PairedEvent, PairedMoves,
     PairedOffset, PairedRole,
 };
-pub use palette::{PALETTE_FORMAT_VERSION, PaletteDocument};
+pub use palette::{PALETTE_FORMAT_VERSION, PaletteDocument, PaletteInclude, PaletteReader};
 pub use part::{PART_FORMAT_VERSION, PartDocument};
 pub use path::{
     PATH_FORMAT_VERSION, PathDocument, PathFrame, PathInterpolation, PathMetric, PathSampler,
@@ -1137,12 +1137,46 @@ pub fn validate_voxel(doc: &VoxelDocument) -> Vec<Diagnostic> {
     voxel::validate(doc)
 }
 
-/// Parses and validates a voxel document in one step: the CLI's `check-scene` voxel path.
+/// Parses and validates a voxel document that stands on its own.
 ///
 /// # Errors
-/// Everything [`parse_voxel`] and [`validate_voxel`] can report.
+/// Everything [`parse_voxel`] and [`validate_voxel`] can report; a document whose palette is a
+/// separate file is refused (`L1147`), so [`load_voxel`] is the way to read one.
 pub fn check_voxel(source: &str) -> Result<VoxelDocument, Vec<Diagnostic>> {
-    let doc = parse_voxel(source)?;
+    load_voxel(source, &mut |from| Err(vec![palette::unresolved(from)]))
+}
+
+/// Parses a voxel document, merges in the palette file it names, and validates the result: the
+/// returned document holds its whole palette inline. `read` is called only for a `palette.from`.
+///
+/// # Errors
+/// Everything [`parse_voxel`] and [`validate_voxel`] can report, whatever `read` returns, and
+/// `L1147` for a bad include or palette file.
+///
+/// # Example
+/// ```
+/// let source = "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\n\
+///     palette:\n  from: world.palette.yaml\nslices:\n  -\n    - \"A\"\n";
+/// let palette = "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n";
+/// let doc = ludion_scene::load_voxel(source, &mut |from| {
+///     assert_eq!(from, "world.palette.yaml");
+///     Ok(palette.to_string())
+/// })
+/// .expect("the model and its palette are valid");
+/// assert_eq!(doc.palette.len(), 1);
+/// assert!(doc.palette_include.is_none());
+/// ```
+pub fn load_voxel(
+    source: &str,
+    read: &mut PaletteReader<'_>,
+) -> Result<VoxelDocument, Vec<Diagnostic>> {
+    let mut doc = parse_voxel(source)?;
+    palette::merge_include(
+        &mut doc.palette,
+        &mut doc.ramps,
+        &mut doc.palette_include,
+        read,
+    )?;
     let diagnostics = validate_voxel(&doc);
     if diagnostics.is_empty() {
         Ok(doc)
@@ -1723,9 +1757,8 @@ pub fn emit_sprite(doc: &SpriteDocument) -> String {
 
 // --- Palette documents (`*.palette.yaml`) -------------------------------------------------------
 //
-// A palette is a standalone glyph palette (`format: 1`, `kind: palette`, a `palette:` map of the same
-// `{color, emissive?}` entries a sprite document's inline palette uses) that many sprites can share
-// instead of copying the same colours into each. A sprite references one with
+// A palette is a standalone glyph palette (`format: 1`, `kind: palette`, a `palette:` map of voxel
+// palette entries) that many documents can share instead of copying the same colours into each. A sprite references one with
 // `palette: { from, overrides? }`; [`resolve_sprite_include`] merges the two into the concrete inline
 // palette the bake consumes, so an inline sprite and an equivalent include bake byte-identically.
 
@@ -1739,8 +1772,7 @@ pub fn parse_palette(source: &str) -> Result<PaletteDocument, Vec<Diagnostic>> {
 }
 
 /// Validates semantic invariants of `doc`: a non-empty palette whose keys are single printable-ASCII
-/// glyphs with colors in `0..=1` and finite non-negative emissives — the same rules a sprite's inline
-/// palette obeys.
+/// glyphs with colors in `0..=1` and material scalars in range.
 ///
 /// # Errors (returned, not `Result`)
 /// `L1147` diagnostics; an empty vector means `doc` is consistent.
@@ -2250,12 +2282,44 @@ pub fn validate_assembly(doc: &AssemblyDocument) -> Vec<Diagnostic> {
     assembly::validate(doc)
 }
 
-/// Parses and validates an assembly document in one step.
+/// Parses and validates an assembly document that stands on its own.
 ///
 /// # Errors
-/// Everything [`parse_assembly`] and [`validate_assembly`] can report.
+/// Everything [`parse_assembly`] and [`validate_assembly`] can report; a document whose palette is a
+/// separate file is refused (`L1147`), so [`load_assembly`] is the way to read one.
 pub fn check_assembly(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
-    let doc = parse_assembly(source)?;
+    load_assembly(source, &mut |from| Err(vec![palette::unresolved(from)]))
+}
+
+/// [`load_voxel`] for an assembly: parses it, merges in the palette file it names, and validates the
+/// result. `read` is called only for a `palette.from`.
+///
+/// # Errors
+/// Everything [`parse_assembly`] and [`validate_assembly`] can report, whatever `read` returns, and
+/// `L1147` for a bad include or palette file.
+///
+/// # Example
+/// ```
+/// let source = "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\n\
+///     palette:\n  from: world.palette.yaml\n\
+///     parts:\n  - name: body\n    file: body.part.yaml\n    pivot:\n      - 0\n      - 0\n      - 0\n    \
+///     place:\n      - 0\n      - 0\n      - 0\n";
+/// let palette = "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n";
+/// let doc = ludion_scene::load_assembly(source, &mut |_| Ok(palette.to_string()))
+///     .expect("the assembly and its palette are valid");
+/// assert_eq!(doc.palette.len(), 1);
+/// ```
+pub fn load_assembly(
+    source: &str,
+    read: &mut PaletteReader<'_>,
+) -> Result<AssemblyDocument, Vec<Diagnostic>> {
+    let mut doc = parse_assembly(source)?;
+    palette::merge_include(
+        &mut doc.palette,
+        &mut doc.ramps,
+        &mut doc.palette_include,
+        read,
+    )?;
     let diagnostics = validate_assembly(&doc);
     if diagnostics.is_empty() {
         Ok(doc)
