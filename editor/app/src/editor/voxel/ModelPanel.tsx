@@ -17,7 +17,7 @@ import { EMPTY_GLYPH, type VoxelDoc } from './doc';
 import type { MaterialField } from './edit';
 import { PaletteEditor } from './PaletteEditor';
 import type { ModelReadout } from './readout';
-import { swatchCss, swatchIsDark, swatchTitle } from './swatch';
+import { entryRgba, swatchCss, swatchIsDark, swatchTitle } from './swatch';
 
 interface ModelPanelProps {
   /** The selected model's `voxels/`-relative path, or `null` when nothing is selected. */
@@ -172,7 +172,7 @@ export function ModelPanel({
               <div className="vx-swatches">
                 {palette.map((entry) => {
                   const classes = ['vx-swatch'];
-                  if (swatchIsDark(entry.color)) {
+                  if (swatchIsDark(entryRgba(entry))) {
                     classes.push('dark');
                   }
                   if (entry.glyph === paintGlyph) {
@@ -183,7 +183,7 @@ export function ModelPanel({
                       type="button"
                       key={entry.glyph}
                       className={classes.join(' ')}
-                      style={{ background: swatchCss(entry.color) }}
+                      style={{ background: swatchCss(entryRgba(entry)) }}
                       title={swatchTitle(entry)}
                       aria-pressed={entry.glyph === paintGlyph}
                       onClick={() => onPaintGlyph(entry.glyph)}

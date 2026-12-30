@@ -33,6 +33,7 @@
 // Pure: no React, no Tauri, no DOM.
 
 import { cellOffset, paletteEntry, sliceRow, type PaletteEntry, type VoxelDoc } from './doc';
+import { hexDigits, swatchHex } from './swatch';
 
 /** One replacement in the source text: `[offset, offset + removed.length)` becomes `inserted`. */
 export interface Splice {
@@ -174,6 +175,9 @@ export function setPaletteColor(doc: VoxelDoc, glyph: string, color: ColorPatch)
   if (entry === null) {
     return fail('no-such-entry', `the palette has no entry for \`${glyph}\``);
   }
+  if (entry.hex !== null) {
+    return setHexColor(doc, glyph, entry.hex, color);
+  }
   // A color is exactly four numbers. Reading any other count means a component is unaddressable —
   // an absent one, or one carrying a trailing comment, which `doc.ts` deliberately does not follow.
   // Editing by index through a short list would write red into green, so refuse instead.
@@ -200,6 +204,44 @@ export function setPaletteColor(doc: VoxelDoc, glyph: string, color: ColorPatch)
     }
   }
   return applied(doc.source, splices);
+}
+
+/** `setPaletteColor` for a hex entry: splices the token, and only when a byte of it changes, so the
+ *  authored letter case survives a no-op. Alpha digits are never rewritten. */
+function setHexColor(
+  doc: VoxelDoc,
+  glyph: string,
+  hex: NonNullable<PaletteEntry['hex']>,
+  color: ColorPatch,
+): VoxelEditResult {
+  const digits = hexDigits(hex.text);
+  if (digits === null) {
+    return fail('no-such-field', `\`${glyph}\` has a \`color\` that is not a hex color; edit it by hand`);
+  }
+  if (color.length > COLOR_COMPONENTS && color.slice(COLOR_COMPONENTS).some((value) => value !== null)) {
+    return fail('no-such-field', `a color has ${COLOR_COMPONENTS} components (r, g, b, a)`);
+  }
+  for (const [index, value] of color.entries()) {
+    if (value !== null && !(value >= 0 && value <= 1)) {
+      return fail('bad-number', `color component ${index} of a hex color must be within 0..1, got ${value}`);
+    }
+  }
+  const alpha = color[3] ?? null;
+  const authoredAlpha = digits.alpha === '' ? 255 : Number.parseInt(digits.alpha, 16);
+  if (alpha !== null && Math.round(alpha * 255) !== authoredAlpha) {
+    return fail('no-such-field', `\`${glyph}\` is a hex color, whose alpha is edited by hand`);
+  }
+  const rgb = [0, 1, 2].map((index) => {
+    const authored = digits.rgb.slice(index * 2, index * 2 + 2);
+    const value = color[index] ?? null;
+    return value === null ? authored : swatchHex([value]).slice(1, 3);
+  });
+  const next = rgb.join('');
+  if (next.toLowerCase() === digits.rgb.toLowerCase()) {
+    return applied(doc.source, []);
+  }
+  const inserted = `#${next.toLowerCase()}${digits.alpha}`;
+  return applied(doc.source, [replacement(doc.source, hex.span, inserted)]);
 }
 
 /**
@@ -249,7 +291,7 @@ export function setPaletteMaterial(
  *
  * HOW IT IS FORMATTED. Indentation is measured from the neighbouring entry, not assumed: the glyph
  * key line's indent, the `color:` key line's indent, and the `- ` item indent are read out of the
- * source, and the file's own line ending is reused. Fields are written in the canonical key order
+ * source, and the file's own line ending is reused. A hex neighbour gets a hex entry. Fields are written in the canonical key order
  * (`color`, `emissive`, `metallic`, `roughness`) and floats through `formatVoxelFloat`. A glyph
  * needing YAML quoting (`#`, `:`, `-`, …) is written double-quoted; a plain one stays bare, as
  * every authored model writes it.
@@ -280,6 +322,9 @@ export function addGlyph(doc: VoxelDoc, entry: NewPaletteEntry): VoxelEditResult
     insertBefore === null
       ? endOfEntry(doc.source, neighbour, layout.keyIndent)
       : startOfEntry(doc.source, insertBefore);
+  if (layout.hex && entry.color.some((value) => value < 0 || value > 1)) {
+    return fail('bad-number', 'a hex color holds components within 0..1');
+  }
   const block = entryBlock(entry, layout);
   // A file that does not end in a newline (a truncated save) needs one before the new block.
   const lead = offset > 0 && doc.source[offset - 1] !== '\n' ? layout.eol : '';
@@ -428,23 +473,32 @@ interface PaletteLayout {
   readonly fieldIndent: number;
   /** Indent of a color sequence item (`      - 0.15`). */
   readonly itemIndent: number;
+  /** The entry measured writes its color as a hex scalar. */
+  readonly hex: boolean;
   readonly eol: string;
 }
 
 /** Reads the layout from `entry`, falling back to any entry that declares a color. */
 function readLayout(doc: VoxelDoc, entry: PaletteEntry): PaletteLayout | null {
-  const anchor = entry.color.length > 0 ? entry : doc.palette.find((e) => e.color.length > 0);
+  const declares = (e: PaletteEntry): boolean => e.hex !== null || e.color.length > 0;
+  const anchor = declares(entry) ? entry : doc.palette.find(declares);
   if (anchor === undefined) {
     return null;
   }
   const source = doc.source;
   const keyIndent = indentAt(source, anchor.keySpan.offset);
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  if (anchor.hex !== null) {
+    const fieldIndent = indentAt(source, anchor.hex.span.offset);
+    return { keyIndent, fieldIndent, itemIndent: fieldIndent + 2, hex: true, eol };
+  }
   const itemIndent = indentAt(source, anchor.color[0].span.offset);
   return {
     keyIndent,
     itemIndent,
     fieldIndent: enclosingIndent(source, anchor.color[0].span.offset, itemIndent) ?? keyIndent + 2,
-    eol: source.includes('\r\n') ? '\r\n' : '\n',
+    hex: false,
+    eol,
   };
 }
 
@@ -453,9 +507,17 @@ function entryBlock(entry: NewPaletteEntry, layout: PaletteLayout): string {
   const key = ' '.repeat(layout.keyIndent);
   const field = ' '.repeat(layout.fieldIndent);
   const item = ' '.repeat(layout.itemIndent);
-  let out = `${key}${glyphKey(entry.glyph)}:${layout.eol}${field}color:${layout.eol}`;
-  for (const value of entry.color) {
-    out += `${item}- ${formatVoxelFloat(value)}${layout.eol}`;
+  let out = `${key}${glyphKey(entry.glyph)}:${layout.eol}${field}color:`;
+  if (layout.hex) {
+    const [r, g, b, a] = entry.color;
+    const byte = Math.round(a * 255);
+    const alpha = byte === 255 ? '' : byte.toString(16).padStart(2, '0');
+    out += ` "${swatchHex([r, g, b])}${alpha}"${layout.eol}`;
+  } else {
+    out += layout.eol;
+    for (const value of entry.color) {
+      out += `${item}- ${formatVoxelFloat(value)}${layout.eol}`;
+    }
   }
   for (const name of MATERIAL_FIELDS) {
     const value = entry[name];
@@ -487,7 +549,7 @@ function startOfEntry(source: string, entry: PaletteEntry): number {
 
 /** The offset just past `entry`'s last line — where a new entry is appended. */
 function endOfEntry(source: string, entry: PaletteEntry, keyIndent: number): number {
-  const last = [...entry.color, entry.emissive, entry.metallic, entry.roughness].reduce(
+  const last = [...entry.color, entry.hex, entry.emissive, entry.metallic, entry.roughness].reduce(
     (end, field) => (field === null ? end : Math.max(end, field.span.offset + field.span.length)),
     entry.keySpan.offset,
   );

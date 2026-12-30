@@ -17,7 +17,7 @@
 
 import type { CSSProperties } from 'react';
 import { EMPTY_GLYPH, type PaletteEntry } from './doc';
-import { swatchCss, swatchIsDark } from './swatch';
+import { entryRgba, swatchCss, swatchIsDark } from './swatch';
 
 /** One palette glyph's look, in the two roles a cell can draw it in. */
 export interface GlyphView {
@@ -48,9 +48,10 @@ export function glyphViews(palette: readonly PaletteEntry[]): GlyphViews {
     if (views.has(entry.glyph)) {
       continue;
     }
-    const css = swatchCss(entry.color);
+    const color = entryRgba(entry);
+    const css = swatchCss(color);
     views.set(entry.glyph, {
-      classes: swatchIsDark(entry.color) ? 'vx-cell filled dark' : 'vx-cell filled',
+      classes: swatchIsDark(color) ? 'vx-cell filled dark' : 'vx-cell filled',
       fill: { background: css },
       ink: { color: css },
     });

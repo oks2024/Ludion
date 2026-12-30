@@ -35,7 +35,7 @@ export function PaletteEditor({ entry, disabled, onColor, onMaterial, onJudgeUnd
     <div className="vx-editor">
       <div className="vx-editor-head">
         <span className="vx-editor-glyph">{entry.glyph}</span>
-        <span className="vx-editor-nums">{entry.color.map((c) => formatVoxelFloat(c.value)).join(' ')}</span>
+        <span className="vx-editor-nums">{entry.hex?.text ?? entry.color.map((c) => formatVoxelFloat(c.value)).join(' ')}</span>
         {onJudgeUnderNight !== null && (
           <button
             type="button"

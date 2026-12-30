@@ -11,6 +11,32 @@
 // Pure: no React, no Tauri, no DOM.
 
 import type { PaletteEntry } from './doc';
+import { hexToLinear } from './palette';
+
+const HEX_COLOR = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i;
+
+/** What a malformed hex shows: a mid grey that claims nothing about the authored colour. */
+const NEUTRAL: readonly number[] = [0.2, 0.2, 0.2, 1];
+
+/** A well-formed hex colour split into its digit runs (`alpha` is `''` for six digits), or `null`. */
+export function hexDigits(text: string): { readonly rgb: string; readonly alpha: string } | null {
+  const match = HEX_COLOR.exec(text);
+  return match === null ? null : { rgb: match[1], alpha: match[2] ?? '' };
+}
+
+/** An entry's colour as linear `r, g, b, a`, whichever way it is authored. A float entry comes back
+ *  as read, so it may be short. */
+export function entryRgba(entry: PaletteEntry): readonly number[] {
+  if (entry.hex === null) {
+    return entry.color.map((c) => c.value);
+  }
+  const digits = hexDigits(entry.hex.text);
+  const rgb = digits === null ? null : hexToLinear(digits.rgb);
+  if (digits === null || rgb === null) {
+    return NEUTRAL;
+  }
+  return [...rgb, digits.alpha === '' ? 1 : Number.parseInt(digits.alpha, 16) / 255];
+}
 
 /** Linear → sRGB, the IEC 61966-2-1 encoding curve, on one channel of a 0..1 value. */
 function encodeSrgb(linear: number): number {
@@ -64,12 +90,13 @@ export function swatchIsDark(color: readonly { readonly value: number }[] | read
 }
 
 /**
- * The swatch's hover title: the glyph, its authored linear color, and whichever material fields the
+ * The swatch's hover title: the glyph, its authored color, and whichever material fields the
  * entry declares. Authored numbers verbatim — the tooltip is how a value judgment turns into a
  * sentence for the persona ("`E` is 0.9/0.75/0.35, emissive 1.4"), so it must not reformat them.
  */
 export function swatchTitle(entry: PaletteEntry): string {
-  const parts = [`${entry.glyph} · ${entry.color.map((c) => c.value).join(' ')}`];
+  const color = entry.hex?.text ?? entry.color.map((c) => c.value).join(' ');
+  const parts = [`${entry.glyph} · ${color}`];
   if (entry.emissive !== null) {
     parts.push(`emissive ${entry.emissive.value}`);
   }

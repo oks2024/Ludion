@@ -68,8 +68,11 @@ export interface PaletteEntry {
   readonly glyph: string;
   /** The key token in the source (inside its quotes, if it was quoted). */
   readonly keySpan: SourceSpan;
-  /** The `color` components in authored order — normally four (r, g, b, a). */
+  /** The `color` components in authored order — normally four (r, g, b, a). Empty for a hex entry. */
   readonly color: readonly NumberField[];
+  /** A `color: "#rrggbb[aa]"` scalar as authored (sRGB), spanning the content inside the quotes.
+   *  Unchecked: it may not be a well-formed hex. */
+  readonly hex: { readonly text: string; readonly span: SourceSpan } | null;
   readonly emissive: NumberField | null;
   readonly metallic: NumberField | null;
   readonly roughness: NumberField | null;
@@ -198,12 +201,15 @@ export function readPalette(raw: readonly RawLine[], entry: MapEntryRead): Palet
   const out: PaletteEntry[] = [];
   for (const glyph of mapEntries(raw, entry.body[0], entry.body[1])) {
     let color: readonly NumberField[] = [];
+    let hex: PaletteEntry['hex'] = null;
     let emissive: NumberField | null = null;
     let metallic: NumberField | null = null;
     let roughness: NumberField | null = null;
     for (const field of mapEntries(raw, glyph.body[0], glyph.body[1])) {
       switch (field.key) {
         case 'color':
+          // Quoted only: a bare inline value is a flow list or a YAML comment, not a hex.
+          hex = field.inline?.quoted ? { text: field.inline.text, span: field.inline.span } : null;
           color = seqItems(raw, field.body[0], field.body[1])
             .map((item) => (item.inline === null ? null : numberField(item.inline)))
             .filter((value): value is NumberField => value !== null);
@@ -221,7 +227,7 @@ export function readPalette(raw: readonly RawLine[], entry: MapEntryRead): Palet
           break;
       }
     }
-    out.push({ glyph: glyph.key, keySpan: glyph.keySpan, color, emissive, metallic, roughness });
+    out.push({ glyph: glyph.key, keySpan: glyph.keySpan, color, hex, emissive, metallic, roughness });
   }
   return out;
 }

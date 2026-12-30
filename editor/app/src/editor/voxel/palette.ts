@@ -27,7 +27,7 @@
 import { quantize } from '../../viewer/slider';
 import type { PaletteEntry } from './doc';
 import type { MaterialField } from './edit';
-import { swatchHex } from './swatch';
+import { entryRgba, hexDigits, swatchHex } from './swatch';
 
 /** The optional material scalars, in the canonical key order `emit_voxel` writes them. */
 export const MATERIAL_FIELDS: readonly MaterialField[] = ['emissive', 'metallic', 'roughness'];
@@ -89,11 +89,20 @@ export type Control<T> = ({ readonly editable: true } & T) | { readonly editable
 /**
  * The color picker's state for an entry.
  *
- * Disabled exactly when `setPaletteColor` would refuse: the entry's `color` is not four addressable
- * numbers (an absent component, or one `doc.ts` could not span). The reason says so in the same
- * words the edit would have, so the panel and the status bar never tell two stories.
+ * Disabled exactly when `setPaletteColor` would refuse: a hex entry whose text is not a hex colour,
+ * or a float `color` that is not four addressable numbers (an absent component, or one `doc.ts` could
+ * not span). The reason says so in the same words the edit would have, so the panel and the status
+ * bar never tell two stories.
  */
 export function colorControl(entry: PaletteEntry): Control<{ readonly hex: string }> {
+  if (entry.hex !== null) {
+    return hexDigits(entry.hex.text) === null
+      ? {
+          editable: false,
+          reason: `\`${entry.glyph}\` has a \`color\` that is not \`#rrggbb\` or \`#rrggbbaa\` — edit it in the file.`,
+        }
+      : { editable: true, hex: swatchHex(entryRgba(entry)) };
+  }
   if (entry.color.length !== 4) {
     return {
       editable: false,
