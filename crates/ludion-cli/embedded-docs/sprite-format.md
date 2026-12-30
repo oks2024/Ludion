@@ -77,8 +77,8 @@ A colour is a quoted `"#rrggbb"` or `"#rrggbbaa"` string, any case: RGB is sRGB 
 alpha is linear `byte / 255`. `#rgb` shorthand is refused. **An unquoted `#` starts a YAML comment**,
 so `color: #a0aabc` parses as an empty value — always quote. The same string is the colour of
 every effect parameter (`from`, `to`, `color`; `ludion docs sprite-effects`). The canonical writer
-and `ludion import` write only hex; an exact-hex colour round-trips as hex. A voxel palette is a
-different format (`ludion docs voxel-format`).
+and `ludion import` write only hex; an exact-hex colour round-trips as hex. Voxel palettes take the same
+hex and `ramps` but keep the authored spelling (`ludion docs voxel-palette`).
 
 ### Mirror
 

@@ -97,7 +97,8 @@ editor — the tight loop is edit → save → look.
 ## Next
 
 - `ludion docs voxel-sheets` — the `render --model` harness the loop's step 3 calls.
-- `ludion docs voxel-format` — the document schema, orientation, and palette.
+- `ludion docs voxel-format` — the document schema and orientation.
+- `ludion docs voxel-palette` — colours, ramps and material fields.
 - `ludion docs voxel-craft` — what to look for once the checks above pass.
 - `ludion docs voxel-ops` — the write side above ~32³.
 - `ludion docs voxel-assemblies` — the same loop over a multi-part model, and its composed grid.

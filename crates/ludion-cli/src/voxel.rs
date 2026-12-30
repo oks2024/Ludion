@@ -24,6 +24,7 @@ use std::process::ExitCode;
 
 use ludion_core::atomic::{create_new_atomic, write_atomic};
 use ludion_core::codes::code;
+use ludion_core::color::{nearest_hex, parse_hex};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_scene::{PaletteEntry, VoxelComments, VoxelDocument};
 
@@ -49,12 +50,12 @@ pub fn run_new(
         ));
     }
 
-    let palette = match palette_from {
+    let (palette, ramps) = match palette_from {
         Some(path) => match read_model(path) {
-            Ok(model) => model.palette,
+            Ok(model) => (model.palette, model.ramps),
             Err(exit) => return exit,
         },
-        None => vec![default_palette_entry()],
+        None => (vec![default_palette_entry()], Vec::new()),
     };
 
     let name = name
@@ -68,6 +69,7 @@ pub fn run_new(
         generated_from: None,
         budget_exempt: None,
         palette,
+        ramps,
         slices: vec![vec![".".repeat(sx as usize); sz as usize]; sy as usize],
         rim: None,
         lods: Vec::new(),
@@ -399,6 +401,7 @@ pub fn run_from_json(
             doc.palette.len(),
             if doc.palette.len() == 1 { "y" } else { "ies" }
         );
+        print_float_colour_note(&doc.palette);
         return ExitCode::SUCCESS;
     }
     let Some(out) = out else {
@@ -422,6 +425,7 @@ pub fn run_from_json(
         doc.palette.len(),
         if doc.palette.len() == 1 { "y" } else { "ies" }
     );
+    print_float_colour_note(&doc.palette);
     match &doc.generated_from {
         Some(script) => {
             println!("  generated_from: {script} (this file is write-only — edit the script)")
@@ -511,13 +515,18 @@ pub fn run_diff(a_path: &Path, b_path: &Path) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let mut differs = false;
+    let mut palette_differs = false;
     for line in palette_diff(&a, &b) {
-        differs = true;
-        println!("{line}");
+        palette_differs |= line.differs;
+        println!("{}", line.text);
     }
-    if a.palette == b.palette {
+    if !palette_differs {
         println!("palette: identical ({} entries)", a.palette.len());
+    }
+    let mut differs = palette_differs;
+    if a.ramps != b.ramps {
+        differs = true;
+        println!("ramps: changed");
     }
 
     let overlap = [
@@ -596,21 +605,44 @@ pub fn run_diff(a_path: &Path, b_path: &Path) -> ExitCode {
     }
 }
 
-/// The palette lines of a diff: entries added, removed, or re-coloured, glyph order.
-fn palette_diff(a: &VoxelDocument, b: &VoxelDocument) -> Vec<String> {
+/// One palette line of a diff. A respelled colour is reported but is not a difference.
+struct PaletteLine {
+    text: String,
+    differs: bool,
+}
+
+/// The palette lines of a diff: entries added, removed, re-coloured or respelled, glyph order.
+fn palette_diff(a: &VoxelDocument, b: &VoxelDocument) -> Vec<PaletteLine> {
     let mut lines = Vec::new();
+    let line = |text: String, differs| PaletteLine { text, differs };
     for entry in &b.palette {
         if !a.palette.iter().any(|other| other.glyph == entry.glyph) {
-            lines.push(format!("palette +{}: added", entry.glyph));
+            lines.push(line(format!("palette +{}: added", entry.glyph), true));
         }
     }
     for entry in &a.palette {
-        match b.palette.iter().find(|other| other.glyph == entry.glyph) {
-            None => lines.push(format!("palette -{}: removed", entry.glyph)),
-            Some(other) if other != entry => {
-                lines.push(format!("palette ~{}: changed", entry.glyph))
-            }
-            Some(_) => {}
+        let glyph = &entry.glyph;
+        let Some(other) = b.palette.iter().find(|other| other.glyph == *glyph) else {
+            lines.push(line(format!("palette -{glyph}: removed"), true));
+            continue;
+        };
+        let respelled = PaletteEntry {
+            hex: entry.hex,
+            ..other.clone()
+        };
+        if entry.color != other.color {
+            let (from, to) = (nearest_hex(entry.color), nearest_hex(other.color));
+            lines.push(line(
+                format!("palette ~{glyph}: changed (color {from} -> {to})"),
+                true,
+            ));
+        } else if *entry != respelled {
+            lines.push(line(format!("palette ~{glyph}: changed"), true));
+        } else if entry.hex != other.hex {
+            lines.push(line(
+                format!("palette ~{glyph}: respelled (same colour)"),
+                false,
+            ));
         }
     }
     lines
@@ -804,13 +836,45 @@ fn read_model(path: &Path) -> Result<VoxelDocument, ExitCode> {
 /// The one-entry neutral-gray palette stub `voxel new` scaffolds when `--palette-from` names
 /// nothing.
 fn default_palette_entry() -> PaletteEntry {
+    // Always `Some`: the literal is well-formed hex.
+    let color = parse_hex("#808080").unwrap_or([0.0; 4]);
     PaletteEntry {
         glyph: "A".to_string(),
-        color: [0.5, 0.5, 0.5, 1.0],
-        emissive: None,
-        metallic: None,
-        porosity: None,
-        roughness: None,
+        color: color.map(f64::from),
+        hex: true,
+        ..PaletteEntry::default()
+    }
+}
+
+/// The note for palette colours typed as linear floats, which someone used to a colour picker
+/// reads as sRGB. `None` when no float colour has a channel where the two readings differ.
+pub(crate) fn float_colour_note(palette: &[PaletteEntry]) -> Option<String> {
+    let mid =
+        |entry: &&PaletteEntry| !entry.hex && entry.color[..3].iter().any(|&v| v > 0.0 && v < 1.0);
+    let first = palette.iter().find(mid)?;
+    let count = palette.iter().filter(mid).count();
+    let subject = if count == 1 {
+        "1 palette colour is a linear float".to_string()
+    } else {
+        format!("{count} palette colours are linear floats")
+    };
+    let [r, g, b, a] = first.color;
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut picker = format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b));
+    if byte(a) != 255 {
+        picker.push_str(&format!("{:02x}", byte(a)));
+    }
+    Some(format!(
+        "  note: {subject}; `{}` [{r:?}, {g:?}, {b:?}] looks like \"{}\" before lighting. If you \
+         meant those numbers as a colour picker shows them, write `color: \"{picker}\"`",
+        first.glyph,
+        nearest_hex(first.color),
+    ))
+}
+
+pub(crate) fn print_float_colour_note(palette: &[PaletteEntry]) {
+    if let Some(note) = float_colour_note(palette) {
+        println!("{note}");
     }
 }
 

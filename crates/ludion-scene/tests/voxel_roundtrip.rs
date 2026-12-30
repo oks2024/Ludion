@@ -116,6 +116,7 @@ fn voxel_doc() -> impl Strategy<Value = VoxelDocument> {
                         metallic,
                         porosity: None,
                         roughness,
+                        ..Default::default()
                     })
                     .collect();
                 let [sx, sy, sz] = size;
@@ -139,6 +140,7 @@ fn voxel_doc() -> impl Strategy<Value = VoxelDocument> {
                     slices,
                     rim: None,
                     lods: Vec::new(),
+                    ..Default::default()
                 }
             },
         )
@@ -321,6 +323,7 @@ fn budget_exempt_suppresses_the_cell_budget_warning() {
         slices: vec![layer; sy as usize],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     assert!(voxel_budget_warning(&doc).is_some());
     doc.budget_exempt = Some(true);
@@ -402,6 +405,7 @@ fn minimal_model_uses_flow_empties() {
         slices: Vec::new(),
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(
         emit_voxel(&doc),
@@ -687,6 +691,7 @@ fn duplicate_palette_glyph_is_l1114() {
                 metallic: None,
                 porosity: None,
                 roughness: None,
+                ..Default::default()
             },
             PaletteEntry {
                 glyph: "A".into(),
@@ -695,11 +700,13 @@ fn duplicate_palette_glyph_is_l1114() {
                 metallic: None,
                 porosity: None,
                 roughness: None,
+                ..Default::default()
             },
         ],
         slices: vec![vec![".".into()]],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     assert!(has_l1114_at(&validate_voxel(&doc), "/palette/A"));
 }
@@ -721,10 +728,12 @@ fn non_finite_color_is_l1114() {
             metallic: None,
             porosity: None,
             roughness: None,
+            ..Default::default()
         }],
         slices: vec![vec!["A".into()]],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     assert!(has_l1114_at(&validate_voxel(&doc), "/palette/A/color/0"));
 }
@@ -841,10 +850,12 @@ fn non_finite_material_scalar_is_l1114() {
             metallic: Some(f64::INFINITY),
             porosity: None,
             roughness: Some(f64::NEG_INFINITY),
+            ..Default::default()
         }],
         slices: vec![vec!["A".into()]],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     let diagnostics = validate_voxel(&doc);
     assert!(has_l1114_at(&diagnostics, "/palette/A/emissive"));
@@ -872,6 +883,7 @@ fn cell_budget_warning_does_not_fail_validation() {
         slices: vec![layer; sy as usize],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     assert!(validate_voxel(&doc).is_empty());
     let warning = voxel_budget_warning(&doc).expect("expected a budget warning");
@@ -892,6 +904,7 @@ fn cell_budget_warning_does_not_fail_validation() {
         slices: vec![vec!["....".into(); 4]; 4],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     assert!(voxel_budget_warning(&small).is_none());
 }
@@ -966,5 +979,70 @@ fn a_non_finite_threshold_is_l1395() {
                     && d.path.as_deref() == Some("/lods/0/screen_size")),
             "{bad} should report L1395, got {diagnostics:?}"
         );
+    }
+}
+
+// --- Hex colours and ramps ----------------------------------------------------------------------
+
+/// A one-row model around `colour` (the text after `color:` of glyph `A`) and `tail`, the lines
+/// between the palette and `slices`.
+fn coloured(colour: &str, tail: &str) -> String {
+    format!(
+        "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\npalette:\n  A:\n    color:{colour}\n  \
+         B:\n    color: \"#000000\"\n{tail}slices:\n  -\n    - \"AB\"\n"
+    )
+}
+
+#[test]
+fn hex_colours_keep_their_spelling_lowercased() {
+    for (authored, written) in [
+        ("#A0522D", "#a0522d"),
+        ("#ffffff", "#ffffff"),
+        ("#3A7BD580", "#3a7bd580"),
+        ("#3a7bd5ff", "#3a7bd5"),
+    ] {
+        let doc = check_voxel(&coloured(&format!(" \"{authored}\""), "")).unwrap();
+        assert!(doc.palette[0].hex);
+        let text = emit_voxel(&doc);
+        assert!(text.contains(&format!("color: \"{written}\"")), "{text}");
+        assert_eq!(check_voxel(&text).unwrap(), doc);
+    }
+}
+
+#[test]
+fn float_white_and_black_stay_floats() {
+    for v in ["1.0", "0.0"] {
+        let floats = format!("\n      - {v}\n      - {v}\n      - {v}\n      - 1.0");
+        let source = coloured(&floats, "");
+        let doc = check_voxel(&source).unwrap();
+        assert!(!doc.palette[0].hex);
+        assert_eq!(emit_voxel(&doc), source);
+    }
+}
+
+#[test]
+fn ramps_round_trip_after_the_palette() {
+    let source = coloured(" \"#ffffff\"", "ramps:\n  - BA\n");
+    let doc = check_voxel(&source).unwrap();
+    assert_eq!(doc.ramps, ["BA"]);
+    assert_eq!(emit_voxel(&doc), source);
+}
+
+#[test]
+fn bad_hex_and_bad_ramps_carry_their_code_and_pointer() {
+    let has = |source: &str, code: &str, pointer: &str| {
+        let diagnostics = check_voxel(source).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code.to_string() == code && d.path.as_deref() == Some(pointer)),
+            "expected {code} at {pointer}, got {diagnostics:?}"
+        );
+    };
+    has(&coloured(" \"#fff\"", ""), "L1113", "/palette/A/color");
+    has(&coloured(" #ff0000", ""), "L1113", "/palette/A/color");
+    for ramp in ["AZ", "AA", "A"] {
+        let tail = format!("ramps:\n  - \"{ramp}\"\n");
+        has(&coloured(" \"#ffffff\"", &tail), "L1114", "/ramps/0");
     }
 }

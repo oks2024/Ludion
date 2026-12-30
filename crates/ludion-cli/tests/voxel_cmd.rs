@@ -1368,3 +1368,97 @@ fn the_double_encoding_lint_is_explainable() {
     assert!(text.contains("PowerShell"), "{text}");
     assert!(text.contains("--in"), "{text}");
 }
+
+#[test]
+fn new_writes_hex_and_diff_ignores_a_respelling() {
+    let dir = scratch("hex");
+    let hex = dir.join("hex.voxel.yaml");
+    let out = ludion(&["voxel", "new", hex.to_str().unwrap(), "--size", "1,1,1"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = read(&hex);
+    assert!(text.contains("color: \"#808080\""), "{text}");
+
+    let linear = ludion_core::color::parse_hex("#808080").unwrap();
+    let floats: String = linear
+        .iter()
+        .map(|&v| format!("\n      - {:?}", f64::from(v)))
+        .collect();
+    let float = dir.join("float.voxel.yaml");
+    write(&float, &text.replace(" \"#808080\"", &floats));
+    let out = ludion(&[
+        "voxel",
+        "diff",
+        hex.to_str().unwrap(),
+        float.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(stdout(&out).contains("palette ~A: respelled (same colour)"));
+    assert!(stdout(&out).contains("palette: identical (1 entries)"));
+
+    let other = dir.join("other.voxel.yaml");
+    write(&other, &text.replace("#808080", "#a06040"));
+    let out = ludion(&[
+        "voxel",
+        "diff",
+        hex.to_str().unwrap(),
+        other.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stdout(&out).contains("palette ~A: changed (color #808080 -> #a06040)"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn ramps_copy_and_diff_and_validate_notes_float_colours() {
+    let dir = scratch("ramps");
+    let source = dir.join("ramped.voxel.yaml");
+    write(
+        &source,
+        &TOTEM.replace("slices:\n", "ramps:\n  - AB\nslices:\n"),
+    );
+    let copy = dir.join("copy.voxel.yaml");
+    let out = ludion(&[
+        "voxel",
+        "new",
+        copy.to_str().unwrap(),
+        "--size",
+        "1,1,1",
+        "--palette-from",
+        source.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(read(&copy).contains("ramps:\n  - AB\n"), "{}", read(&copy));
+
+    let plain = dir.join("plain.voxel.yaml");
+    write(&plain, &read(&copy).replace("ramps:\n  - AB\n", ""));
+    let out = ludion(&[
+        "voxel",
+        "diff",
+        copy.to_str().unwrap(),
+        plain.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("ramps: changed"), "{}", stdout(&out));
+
+    let input = dir.join("float.json");
+    write(
+        &input,
+        &GEM_JSON.replace("[1.0, 0.0, 0.0, 1.0]", "[0.6, 0.4, 0.2, 1.0]"),
+    );
+    let out = ludion(&[
+        "voxel",
+        "from-json",
+        "--in",
+        input.to_str().unwrap(),
+        "--validate",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("note: 1 palette colour is a linear float"),
+        "{}",
+        stdout(&out)
+    );
+}

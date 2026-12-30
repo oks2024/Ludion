@@ -80,6 +80,36 @@ pub fn hex_of_linear(rgba: [f64; 4]) -> Option<String> {
     })
 }
 
+/// The lowercase hex spelling closest to a linear colour: per channel, the byte whose decoded
+/// value is nearest (out-of-range channels clamp). Alpha is dropped when it is `ff`.
+///
+/// # Example
+///
+/// ```
+/// use ludion_core::color::nearest_hex;
+/// assert_eq!(nearest_hex([0.6, 0.4, 0.2, 1.0]), "#cbaa7c");
+/// assert_eq!(nearest_hex([2.0, -1.0, 0.0, 0.0]), "#ff000000");
+/// ```
+pub fn nearest_hex(rgba: [f64; 4]) -> String {
+    let find = |value: f64, decode: fn(u8) -> f32| {
+        (0..=255u8)
+            .min_by(|&a, &b| {
+                let distance = |byte| (f64::from(decode(byte)) - value).abs();
+                distance(a).total_cmp(&distance(b))
+            })
+            .unwrap_or(0)
+    };
+    let rgb = |b: u8| srgb_to_linear(f32::from(b) / 255.0);
+    let alpha = |b: u8| f32::from(b) / 255.0;
+    let [r, g, b] = [0, 1, 2].map(|i| find(rgba[i], rgb));
+    let a = find(rgba[3], alpha);
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +150,15 @@ mod tests {
                 text
             };
             assert_eq!(hex_of_linear(c), Some(expected));
+        }
+    }
+
+    #[test]
+    fn nearest_hex_inverts_parse_hex_for_every_byte() {
+        for b in 0..=255u8 {
+            let text = format!("#{b:02x}{b:02x}{b:02x}{b:02x}");
+            let c = parse_hex(&text).unwrap().map(f64::from);
+            assert_eq!(Some(nearest_hex(c)), hex_of_linear(c));
         }
     }
 

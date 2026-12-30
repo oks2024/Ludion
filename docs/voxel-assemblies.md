@@ -66,7 +66,8 @@ Both documents are strict-subset YAML: **block style only**, one entry per line.
 | `kind` | yes | `assembly` |
 | `name` | no | human label, echoed by `check-scene` |
 | `size` | yes | `[x, y, z]` cells of the assembled grid — the rest pose's extent |
-| `palette` | yes | glyph → entry, exactly a voxel model's palette (`ludion docs voxel-format`) |
+| `palette` | yes | glyph → entry, exactly a voxel model's palette: hex or float `color` (`ludion docs voxel-palette`) |
+| `ramps` | no | dark-to-light glyph strings, as in a voxel model; an unknown glyph is `L1138` |
 | `parts` | yes | the placed parts, in authored order — the order `/parts/<i>` pointers index |
 | `clips` | no | short name → clip document path (`ludion docs voxel-animation`) |
 | `joints` | no | child part name → joint spec, for `switch_to_ragdoll` — see Ragdoll joints below |
@@ -263,6 +264,7 @@ any child.
 ## Next
 
 - `ludion docs voxel-animation` — `kind: animation` clips, the `Animation` component, posed sheets.
-- `ludion docs voxel-format` — the palette entry keys, orientation, and the single-piece document.
+- `ludion docs voxel-format` — orientation and the single-piece document.
+- `ludion docs voxel-palette` — the palette entry keys, colours and ramps.
 - `ludion docs voxel-sheets` — every `render --model` flag an assembly inherits.
 - `ludion docs voxel-craft` — what makes a model read at game scale once it is valid.

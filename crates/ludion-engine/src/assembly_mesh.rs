@@ -780,6 +780,7 @@ mod tests {
             metallic: None,
             porosity: None,
             roughness: None,
+            ..Default::default()
         }
     }
 
@@ -853,6 +854,7 @@ mod tests {
             blends: Vec::new(),
             ik: Vec::new(),
             ground: None,
+            ..Default::default()
         }
     }
 
@@ -1204,6 +1206,7 @@ mod tests {
                 .collect(),
             rim: None,
             lods: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             *data.parts[0].mesh,

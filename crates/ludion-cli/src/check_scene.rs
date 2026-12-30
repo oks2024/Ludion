@@ -707,6 +707,7 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
             mesh.triangles,
             mesh.vertices
         );
+        crate::voxel::print_float_colour_note(&voxel.palette);
     })
 }
 
@@ -1460,6 +1461,7 @@ fn run_assembly(mut reporter: Reporter, views: &VoxelViews) -> ExitCode {
         assembly.clips.len(),
         if assembly.clips.len() == 1 { "" } else { "s" },
     );
+    crate::voxel::print_float_colour_note(&assembly.palette);
     for (entry, &(quads, triangles, vertices)) in assembly.parts.iter().zip(&part_meshes) {
         let [px, py, pz] = entry.place;
         let parent = entry.parent.as_deref().unwrap_or("none (root)");

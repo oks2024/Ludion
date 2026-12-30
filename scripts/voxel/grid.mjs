@@ -894,14 +894,16 @@ export function repeat({ count, start = [0, 0, 0], step = [0, 0, 0] } = {}, fn) 
  *   write-only and enrolls it in the `voxel-drift` gate. Set it unless the output is a one-shot
  *   scaffold you intend to hand-sculpt afterwards.
  * @param {boolean} [model.budgetExempt] `true` to opt out of the L1115 cell-budget warning.
- * @param {Record<string, {color: [number,number,number,number], emissive?: number,
- *   metallic?: number, roughness?: number}>} model.palette
+ * @param {Record<string, {color: string|[number,number,number,number], emissive?: number,
+ *   metallic?: number, roughness?: number}>} model.palette `color` is `"#rrggbb"` / `"#rrggbbaa"`
+ *   (sRGB) or four linear floats.
+ * @param {string[]} [model.ramps] Dark-to-light glyph strings, one per ramp.
  * @param {string[]} [model.header] The header docstring, one entry per line.
  * @param {Record<number|string, string>} [model.layerComments] Layer index to anatomy note.
  * @param {string} [model.out] Write the intermediate to this path instead of printing it to stdout.
  */
 export function emit({
-  grid, name, scale, generatedFrom, budgetExempt, palette, header, layerComments, out,
+  grid, name, scale, generatedFrom, budgetExempt, palette, ramps, header, layerComments, out,
 }) {
   if (!(grid instanceof Grid)) throw new Error('emit() needs a `grid`');
   if (!palette) throw new Error('emit() needs a `palette`');
@@ -912,6 +914,7 @@ export function emit({
   if (generatedFrom !== undefined) doc.generated_from = generatedFrom;
   if (budgetExempt !== undefined) doc.budget_exempt = budgetExempt;
   doc.palette = palette;
+  if (ramps !== undefined) doc.ramps = ramps;
   if (header !== undefined) doc.header = header;
   if (layerComments !== undefined) {
     // JSON object keys are strings; the engine parses them back to layer indices. Sorted

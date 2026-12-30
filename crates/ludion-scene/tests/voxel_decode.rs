@@ -127,6 +127,7 @@ fn decoded_cells_match_palette_index_on_a_wide_mixed_model() {
             metallic: None,
             porosity: None,
             roughness: None,
+            ..Default::default()
         })
         .collect();
     // Every 5th column cycles through the palette, one in five is `?` (defined by no entry), the
@@ -156,6 +157,7 @@ fn decoded_cells_match_palette_index_on_a_wide_mixed_model() {
         ],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
 
     let cells = assert_decode_matches("wide", &doc);

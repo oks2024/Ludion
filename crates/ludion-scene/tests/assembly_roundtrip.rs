@@ -73,6 +73,7 @@ fn palette() -> impl Strategy<Value = Vec<PaletteEntry>> {
                         metallic,
                         porosity: None,
                         roughness,
+                        ..Default::default()
                     },
                 )
                 .collect()
@@ -157,6 +158,7 @@ fn assembly_doc() -> impl Strategy<Value = AssemblyDocument> {
                 blends: Vec::new(),
                 ik: Vec::new(),
                 ground: None,
+                ..Default::default()
             }
         })
 }
@@ -353,6 +355,7 @@ fn empty_collections_use_flow_empties() {
         blends: Vec::new(),
         ik: Vec::new(),
         ground: None,
+        ..Default::default()
     };
     let text = emit_assembly(&doc);
     assert_eq!(
@@ -2296,4 +2299,41 @@ fn mesh_clips_flag_an_unknown_mask_joint() {
     let errors = check_assembly_mesh_clips(&doc, &clips, &["hip", "torso"]);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(has(&errors, "L1138", "/masks/upper/joints/0"));
+}
+
+#[test]
+fn hex_palettes_and_ramps_round_trip_and_are_checked() {
+    let source = |ramp: &str| {
+        format!(
+            "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  A:\n    \
+             color: \"#a0522d\"\n  B:\n    color: \"#3a7bd580\"\nramps:\n  - \"{ramp}\"\nparts:\n  \
+             - name: body\n    file: parts/body.part.yaml\n    place:\n      - 0\n      - 0\n      \
+             - 0\n"
+        )
+    };
+    let doc = check_assembly(&source("AB")).unwrap();
+    let canonical = source("AB").replace("- \"AB\"", "- AB");
+    assert_eq!(emit_assembly(&doc), canonical);
+    for ramp in ["AZ", "AA", "A"] {
+        let diagnostics = check_assembly(&source(ramp)).unwrap_err();
+        assert!(has(&diagnostics, "L1138", "/ramps/0"), "{diagnostics:?}");
+    }
+    let short = source("AB").replace("#a0522d", "#fff");
+    let diagnostics = check_assembly(&short).unwrap_err();
+    assert!(
+        has(&diagnostics, "L1137", "/palette/A/color"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn a_hex_override_reaches_an_assembly_palette() {
+    let source = "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  A:\n    \
+                  color: \"#a0522d\"\nparts:\n  - name: body\n    file: parts/body.part.yaml\n    \
+                  place:\n      - 0\n      - 0\n      - 0\n";
+    let mut doc = check_assembly(source).unwrap();
+    let over = ludion_scene::SceneOverride::parse("/palette/A/color=#3a7bd5").unwrap();
+    let applied = ludion_scene::apply_assembly_palette_overrides(&mut doc, &[over]).unwrap();
+    assert_eq!(applied[0].from, Some("#a0522d".into()));
+    assert_eq!(emit_assembly(&doc), source.replace("#a0522d", "#3a7bd5"));
 }

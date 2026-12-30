@@ -7,9 +7,10 @@
 //! bookkeeping.
 
 use ludion_scene::{
-    MirrorKeep, VoxelAxis, VoxelComments, VoxelDocument, VoxelEdit, VoxelOp, WriteMode,
-    apply_voxel_ops, check_voxel, emit_voxel, emit_voxel_with_comments, extract_voxel_comments,
-    parse_voxel, parse_voxel_ops, upscale_voxel, voxel_budget_warning, voxel_connectivity_warning,
+    MirrorKeep, SceneOverride, VoxelAxis, VoxelComments, VoxelDocument, VoxelEdit, VoxelOp,
+    WriteMode, apply_palette_overrides, apply_voxel_ops, check_voxel, emit_voxel,
+    emit_voxel_with_comments, extract_voxel_comments, parse_voxel, parse_voxel_ops, upscale_voxel,
+    voxel_budget_warning, voxel_connectivity_warning,
 };
 
 // --- Fixtures ---------------------------------------------------------------------------------
@@ -988,6 +989,7 @@ fn emit_with_comments_works_on_a_built_document() {
         slices: vec![vec![".".into()]],
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
     let mut comments = VoxelComments::default();
     comments.header.push("a stub".into());
@@ -1298,4 +1300,72 @@ fn write_verbs_keep_the_lods_chain() {
         up.text
             .contains("lods:\n  - screen_size: 0.25\n  - screen_size: 0.08\n")
     );
+}
+
+/// A hex palette with a ramp, under a comment the surgical path must keep.
+const HEXED: &str = "\
+format: 1
+kind: voxel
+# hex
+size:
+  - 2
+  - 1
+  - 1
+palette:
+  A:
+    color: \"#a0522d\"
+  B:
+    color: \"#ffffff\"
+ramps:
+  - \"AB\"
+slices:
+  -
+    - \"A.\"
+";
+
+#[test]
+fn a_surgical_apply_keeps_hex_and_ramps() {
+    let edit = apply(HEXED, "  - op: set\n    at: \"1,0,0\"\n    glyph: B\n");
+    assert_eq!(edit.text, HEXED.replace("\"A.\"", "\"AB\""));
+}
+
+#[test]
+fn a_reshape_and_an_upscale_keep_hex_and_ramps() {
+    let grown = apply(
+        HEXED,
+        "  - op: grow\n    low: \"0,0,0\"\n    high: \"1,0,0\"\n",
+    );
+    let up = upscale_voxel(HEXED, 2, None).expect("upscales");
+    for text in [&grown.text, &up.text] {
+        assert!(text.contains("color: \"#a0522d\""), "{text}");
+        assert!(text.contains("color: \"#ffffff\""), "{text}");
+        assert!(text.contains("ramps:\n  - AB\n"), "{text}");
+    }
+}
+
+#[test]
+fn a_hex_override_sets_the_colour_and_the_spelling() {
+    let set = |doc: &mut VoxelDocument, spec: &str| {
+        apply_palette_overrides(doc, &[SceneOverride::parse(spec).unwrap()])
+    };
+    let mut doc = check_voxel(HEXED).unwrap();
+    let applied = set(&mut doc, "/palette/A/color=#3A7BD580").unwrap();
+    assert_eq!(applied[0].from, Some("#a0522d".into()));
+    let expected = ludion_core::color::parse_hex("#3a7bd580").unwrap();
+    assert_eq!(doc.palette[0].color, expected.map(f64::from));
+    assert!(doc.palette[0].hex);
+
+    let mut doc = check_voxel(TOTEM).unwrap();
+    doc.palette[0].color = [0.5, 0.0, 0.0, 1.0];
+    let applied = set(&mut doc, "/palette/A/color=#a0522d").unwrap();
+    assert_eq!(applied[0].from, Some(vec![0.5, 0.0, 0.0, 1.0].into()));
+    assert!(doc.palette[0].hex);
+
+    for value in ["red", "#fff", "1.0"] {
+        let mut doc = check_voxel(HEXED).unwrap();
+        let spec = format!("/palette/A/color={value}");
+        let diagnostics = set(&mut doc, &spec).unwrap_err();
+        assert_eq!(diagnostics[0].code.to_string(), "L4008", "{value}");
+        assert_eq!(diagnostics[0].path.as_deref(), Some("/palette/A/color"));
+    }
 }

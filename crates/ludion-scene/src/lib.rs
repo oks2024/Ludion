@@ -111,6 +111,7 @@ mod atlas;
 mod base;
 mod blend_space;
 mod clip_eval;
+mod colour;
 mod cover_block;
 mod doc;
 mod emit;

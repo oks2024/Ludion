@@ -14,8 +14,11 @@ description: kind: voxel in ludion-scene: the document module, the ops/gen write
 it is `mesh.rs`'s sibling: same shared `yaml`/`scalar` layers, no registry, `L1113` for structure and
 `L1114` for data consistency, and a fixed key set that is also the canonical emit order.
 
-Three things about this module are not recoverable from its signatures:
+Four things about this module are not recoverable from its signatures:
 
+- **`PaletteEntry.hex` records how a colour was authored.** The writer emits hex only when it is set and the colour
+  is hex-exact. Sprites infer hex from the value; doing that here would rewrite committed float white and black.
+  Parsing and writing are `colour.rs`, shared with sprites.
 - **`scale`, `generated_from` and `budget_exempt` are metadata the mesher never reads.** All three are
   parsed, validated, emitted, and *never consumed* — which is why adding them moved no golden and no
   replay. The doc's `scale` is authoritative as *intent*, a scene's `Transform` as *fact*, so

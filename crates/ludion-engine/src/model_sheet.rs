@@ -3642,10 +3642,12 @@ fn phase_report(
             metallic: None,
             porosity: None,
             roughness: None,
+            ..Default::default()
         }],
         slices,
         rim: None,
         lods: Vec::new(),
+        ..Default::default()
     };
 
     // The same analysis `check-scene` runs over the rest pose — never a second implementation.
@@ -7480,6 +7482,7 @@ indices:
             slices: Vec::new(),
             rim: None,
             lods: Vec::new(),
+            ..Default::default()
         };
         let (min, max) = voxel_aabb(&doc);
         assert_eq!(min, [-2.0, 0.0, -1.0]);

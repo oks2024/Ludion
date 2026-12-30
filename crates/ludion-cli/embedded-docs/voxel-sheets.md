@@ -198,4 +198,5 @@ the diff report points at one turntable view, not just "the model changed."
 - `ludion docs voxel-animation` — `--clip`/`--time`/`--strip`, the posed forms of this sheet.
 - `ludion docs voxel-authoring` — the loop this harness is step 3 of, and the text checks.
 - `ludion docs voxel-craft` — what to look for in the sheet you just rendered.
-- `ludion docs voxel-format` — the document schema, orientation, and palette.
+- `ludion docs voxel-format` — the document schema and orientation.
+- `ludion docs voxel-palette` — colours, ramps and material fields.

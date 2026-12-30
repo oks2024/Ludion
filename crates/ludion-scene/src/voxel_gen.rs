@@ -28,7 +28,7 @@ use crate::yaml::pointer_token;
 /// converted to JSON cannot be mistaken for one.
 const GEN_KIND: &str = "voxel-gen";
 
-const GEN_KEYS: [&str; 11] = [
+const GEN_KEYS: [&str; 12] = [
     "format",
     "kind",
     "name",
@@ -37,6 +37,7 @@ const GEN_KEYS: [&str; 11] = [
     "generated_from",
     "budget_exempt",
     "palette",
+    "ramps",
     "header",
     "layer_comments",
     "layers",
@@ -104,6 +105,9 @@ pub(crate) fn from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), 
     doc.budget_exempt = optional_bool(&root, "budget_exempt", &mut diagnostics);
     if let Some(node) = require(&root, "palette", "the glyph colors", &mut diagnostics) {
         doc.palette = parse_palette(node, &mut diagnostics);
+    }
+    if let Some(node) = root.get("ramps") {
+        doc.ramps = parse_ramps(node, &mut diagnostics);
     }
     if let Some(node) = require(&root, "layers", "the grid rows", &mut diagnostics) {
         doc.slices = parse_layers(node, &mut diagnostics);
@@ -255,7 +259,7 @@ fn parse_palette(node: &Value, diagnostics: &mut Vec<Diagnostic>) -> Vec<Palette
                     type_phrase(node)
                 ),
             )
-            .with_help("write `\"palette\": {\"A\": {\"color\": [1.0, 1.0, 1.0, 1.0]}}`"),
+            .with_help("write `\"palette\": {\"A\": {\"color\": \"#cc4422\"}}`"),
         );
         return Vec::new();
     };
@@ -285,7 +289,7 @@ fn parse_palette_entry(
                     type_phrase(node)
                 ),
             )
-            .with_help("write `{\"color\": [r, g, b, a]}`"),
+            .with_help("write `{\"color\": \"#cc4422\"}`"),
         );
         return None;
     };
@@ -307,7 +311,7 @@ fn parse_palette_entry(
                     pointer,
                     format!("the palette entry `{glyph}` is missing its required `color`"),
                 )
-                .with_help("add `\"color\": [red, green, blue, alpha]`"),
+                .with_help("add `\"color\": \"#cc4422\"`"),
             );
             None
         }
@@ -334,9 +338,10 @@ fn parse_palette_entry(
     let porosity = scalar("porosity", diagnostics);
     let roughness = scalar("roughness", diagnostics);
 
-    color.map(|color| PaletteEntry {
+    color.map(|(color, hex)| PaletteEntry {
         glyph: glyph.to_string(),
         color,
+        hex,
         emissive,
         metallic,
         porosity,
@@ -344,17 +349,35 @@ fn parse_palette_entry(
     })
 }
 
-fn parse_color(node: &Value, pointer: &str, diagnostics: &mut Vec<Diagnostic>) -> Option<[f64; 4]> {
+/// A hex string or four linear numbers, with whether it was spelled as hex.
+fn parse_color(
+    node: &Value,
+    pointer: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<([f64; 4], bool)> {
+    if let Some(text) = node.as_str() {
+        let parsed = ludion_core::color::parse_hex(text);
+        if parsed.is_none() {
+            diagnostics.push(
+                error(
+                    pointer,
+                    format!("a colour is \"#rrggbb\" or \"#rrggbbaa\" (sRGB hex), found `{text}`"),
+                )
+                .with_help("write all six or eight digits, e.g. `\"#ff8800\"`"),
+            );
+        }
+        return parsed.map(|c| (c.map(f64::from), true));
+    }
     let Some(items) = node.as_array() else {
         diagnostics.push(
             error(
                 pointer,
                 format!(
-                    "`color` must be an array of four numbers, found {}",
+                    "`color` must be a hex string or an array of four numbers, found {}",
                     type_phrase(node)
                 ),
             )
-            .with_help("write `[red, green, blue, alpha]`"),
+            .with_help("write `\"#ff8800\"`, or `[red, green, blue, alpha]` in linear light"),
         );
         return None;
     };
@@ -388,7 +411,42 @@ fn parse_color(node: &Value, pointer: &str, diagnostics: &mut Vec<Diagnostic>) -
             }
         }
     }
-    ok.then_some(out)
+    ok.then_some((out, false))
+}
+
+/// `ramps`: an array of glyph strings. Membership is [`crate::validate_voxel`]'s to check.
+fn parse_ramps(node: &Value, diagnostics: &mut Vec<Diagnostic>) -> Vec<String> {
+    let help = "write one dark-to-light string per ramp, e.g. `\"ramps\": [\"abc\"]`";
+    let Some(items) = node.as_array() else {
+        diagnostics.push(
+            error(
+                "/ramps",
+                format!(
+                    "`ramps` must be an array of glyph strings, found {}",
+                    type_phrase(node)
+                ),
+            )
+            .with_help(help),
+        );
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        match item.as_str() {
+            Some(ramp) => out.push(ramp.to_string()),
+            None => diagnostics.push(
+                error(
+                    format!("/ramps/{index}"),
+                    format!(
+                        "`ramps[{index}]` must be a string of glyphs, found {}",
+                        type_phrase(item)
+                    ),
+                )
+                .with_help(help),
+            ),
+        }
+    }
+    out
 }
 
 /// `layers`: an array of layers, each an array of row strings — `layers[y][z]`, the same
@@ -742,5 +800,53 @@ mod tests {
             .find(|d| d.path.as_deref() == Some("/kind"))
             .expect("a /kind diagnostic");
         assert!(d.message.contains("voxel-gen"), "{}", d.message);
+    }
+
+    #[test]
+    fn hex_colours_and_ramps_reach_the_text_and_float_white_stays_floats() {
+        let source = GEM
+            .replace(
+                "\"palette\": {\"A\": {\"color\": [1.0, 0.0, 0.0, 1.0]}},",
+                "\"palette\": {\"A\": {\"color\": \"#A0522D\"}, \"B\": {\"color\": [1.0, 1.0, 1.0, 1.0]}}, \
+                 \"ramps\": [\"AB\"],",
+            )
+            .replace(".A", ".B");
+        let (doc, _comments) = from_json(&source).expect("the intermediate is well-formed");
+        let text = crate::emit_voxel(&doc);
+        assert!(text.contains("color: \"#a0522d\""), "{text}");
+        assert!(text.contains("    color:\n      - 1.0\n"), "{text}");
+        assert!(text.contains("ramps:\n  - AB\n"), "{text}");
+    }
+
+    #[test]
+    fn bad_colours_and_ramps_carry_their_code_and_pointer() {
+        for (old, new, expected, pointer) in [
+            (
+                "[1.0, 0.0, 0.0, 1.0]",
+                "\"#fff\"",
+                code::VOXEL_GEN_INTERMEDIATE,
+                "/palette/A/color",
+            ),
+            (
+                "\"layers\"",
+                "\"ramps\": \"AB\", \"layers\"",
+                code::VOXEL_GEN_INTERMEDIATE,
+                "/ramps",
+            ),
+            (
+                "\"layers\"",
+                "\"ramps\": [\"AZ\"], \"layers\"",
+                code::VOXEL_DATA_CONSISTENCY,
+                "/ramps/0",
+            ),
+        ] {
+            let diagnostics = from_json(&GEM.replace(old, new)).unwrap_err();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code == expected && d.path.as_deref() == Some(pointer)),
+                "{new}: {diagnostics:?}"
+            );
+        }
     }
 }

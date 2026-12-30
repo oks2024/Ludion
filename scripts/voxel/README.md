@@ -201,13 +201,15 @@ emit({
   generatedFrom: 'hammer-arm.voxel.gen.mjs',
   out: process.argv[2],
   palette: {
-    S: { color: [0.62, 0.4, 0.28, 1.0], roughness: 0.8 },
-    W: { color: [0.3, 0.18, 0.08, 1.0], roughness: 0.9 },
-    I: { color: [0.35, 0.36, 0.4, 1.0], metallic: 1.0, roughness: 0.4 },
+    S: { color: '#ceaa90', roughness: 0.8 },
+    W: { color: '#957650', roughness: 0.9 },
+    I: { color: '#a0a2aa', metallic: 1.0, roughness: 0.4 },
   },
   header: ['An arm raising a hammer. Front = row z=0.'],
 });
 ```
+
+`emit` also takes `ramps: ['WS']` — dark-to-light runs of palette glyphs, written after `palette`.
 
 The primitives of `grid.mjs` stay the simpler choice for anything upright or axis-aligned: a
 `lathe` for a body, `box` and `wedge` for a building, and they match `voxel apply` ops cell for cell.
@@ -230,8 +232,8 @@ emit({
   generatedFrom: 'sapling.voxel.gen.mjs',
   out: process.argv[2],                       // a path writes the file; bare still prints to stdout
   palette: {
-    L: { color: [0.24, 0.52, 0.22, 1.0], roughness: 0.8 },
-    W: { color: [0.32, 0.24, 0.16, 1.0], roughness: 0.9 },
+    L: { color: '#86bf81', roughness: 0.8 },
+    W: { color: '#99866f', roughness: 0.9 },
   },
   header: ['A sapling: one trunk, one canopy. Front = row z=0.'],
   layerComments: { 0: 'trunk base', 9: 'canopy' },

@@ -649,6 +649,7 @@ mod tests {
             metallic: None,
             porosity: None,
             roughness: None,
+            ..Default::default()
         }
     }
 
@@ -668,6 +669,7 @@ mod tests {
                 .collect(),
             rim: None,
             lods: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -1129,6 +1131,7 @@ mod tests {
             slices: vec![layer(0), layer(1), layer(2)],
             rim: None,
             lods: Vec::new(),
+            ..Default::default()
         };
         let data = mesh(&model, 0);
         assert_eq!(
@@ -1431,6 +1434,25 @@ mod tests {
         count
     }
 
+    #[test]
+    fn hex_and_float_spellings_of_a_colour_mesh_alike() {
+        let source = |colour: &str| {
+            format!(
+                "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  A:\n    \
+                 color:{colour}\nslices:\n  -\n    - \"A\"\n"
+            )
+        };
+        let hex = ludion_scene::parse_voxel(&source(" \"#a0522d\"")).unwrap();
+        let floats: String = hex.palette[0]
+            .color
+            .iter()
+            .map(|v| format!("\n      - {v:?}"))
+            .collect();
+        let float = ludion_scene::parse_voxel(&source(&floats)).unwrap();
+        assert!(!float.palette[0].hex);
+        assert_eq!(mesh(&hex, 0).colors, mesh(&float, 0).colors);
+    }
+
     /// A palette entry authoring all three material channels.
     fn entry_mat(glyph: &str, color: [f64; 4], mat: [f64; 3]) -> PaletteEntry {
         PaletteEntry {
@@ -1440,6 +1462,7 @@ mod tests {
             roughness: Some(mat[0]),
             metallic: Some(mat[1]),
             emissive: Some(mat[2]),
+            ..Default::default()
         }
     }
 
@@ -1475,6 +1498,7 @@ mod tests {
                     slices,
                     rim: None,
                     lods: Vec::new(),
+                    ..Default::default()
                 }
             })
         })

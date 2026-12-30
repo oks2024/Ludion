@@ -34,7 +34,7 @@ selection rule, as `Mesh.porosity`, a palette key and a `porosity:` list:
    imported asset mesh, since neither has per-vertex or per-palette-entry material of its own.
 2. **Voxel palette entry keys** — optional `emissive`/`metallic`/`porosity`/`roughness` alongside `color`, one
    value per glyph (every quad of that color gets it). See
-   `ludion docs voxel-format --section Palette`.
+   `ludion docs voxel-palette`.
 3. **`.mesh.yaml` per-vertex lists** — optional `emissive:`/`metallic:`/`porosity:`/`roughness:` flat lists, one
    float per vertex, alongside `positions`/`normals`/`uvs`, for a hand-authored mesh asset that wants
    per-vertex material (`ludion devdocs scene-kind-documents --section "Mesh documents (\`kind: mesh\`)"` has the exact format).

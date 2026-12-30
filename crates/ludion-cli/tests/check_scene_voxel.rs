@@ -617,3 +617,37 @@ fn a_voxel_lod_level_that_halves_to_nothing_is_warned() {
     assert!(stderr.contains("L1398"), "stderr was: {stderr}");
     assert!(stderr.contains("`lods` level 1"), "stderr was: {stderr}");
 }
+
+#[test]
+fn float_colours_get_a_note_and_hex_colours_none() {
+    let path = std::env::temp_dir().join(format!(
+        "ludion-float-note-{}.voxel.yaml",
+        std::process::id()
+    ));
+    let source = |colour: &str| {
+        format!(
+            "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  B:\n    \
+             color:{colour}\nslices:\n  -\n    - \"B\"\n"
+        )
+    };
+    std::fs::write(
+        &path,
+        source("\n      - 0.6\n      - 0.4\n      - 0.2\n      - 1.0"),
+    )
+    .unwrap();
+    let output = run_check_scene(&path);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("note: 1 palette colour is a linear float; `B` [0.6, 0.4, 0.2]")
+            && stdout.contains("\"#cbaa7c\"")
+            && stdout.contains("`color: \"#996633\"`"),
+        "{stdout}"
+    );
+    let json = run_check_scene_args(&path, &["--json"]);
+    assert!(!String::from_utf8_lossy(&json.stdout).contains("linear float"));
+
+    std::fs::write(&path, source(" \"#996633\"")).unwrap();
+    let output = run_check_scene(&path);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("note:"));
+}

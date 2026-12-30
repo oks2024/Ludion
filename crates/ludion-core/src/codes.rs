@@ -5354,18 +5354,19 @@ A voxel document is a strict-subset YAML mapping with a fixed top-level shape:
     - 3
   palette:                 # required, single-glyph keys mapping to a color
     A:
-      color:               # four numbers: red, green, blue, alpha
-        - 1.0
-        - 0.8
-        - 0.2
-        - 1.0
+      color: \"#ffcc33\"     # quoted sRGB hex (\"#rrggbbaa\" adds alpha), or four linear numbers
+    B:
+      color: \"#806020\"
+  ramps:                   # optional, dark-to-light palette glyph strings
+    - BA
   slices:                  # required, one row-string layer per y level, bottom-up (y = 0 first)
     -
       - \"A.A\"            # each layer is `size.z` rows of exactly `size.x` characters
 
 `format` must be `1`; `kind` must be exactly `voxel` (a document with no `kind` key at all is a
 scene, so `ludion check-scene` never reaches this validator for one); `size`, `palette`, and
-`slices` are required, `name` is optional, and no other key is recognized. This one code covers all
+`slices` are required, `name` and `ramps` are optional, and no other key is recognized. A malformed
+hex colour (`#fff`, or unquoted, which YAML reads as empty) is this code too. This one code covers all
 of that shape checking — the voxel analog of the mesh format's `L1110`. The JSON Pointer names the
 offending key or list element; unknown-key messages suggest the nearest valid key when one is
 plausibly a typo.
@@ -5390,9 +5391,10 @@ Specifically, one of:
   - a palette key is not a single printable-ASCII character — it is multi-character, non-ASCII, or
     the reserved `.` (which always means an empty cell);
   - two palette keys name the same glyph;
-  - a palette color component is not finite (`NaN` or `±Infinity`).
+  - a palette color component is not finite (`NaN` or `±Infinity`);
+  - a ramp has fewer than two glyphs, repeats one, or names one the palette does not define.
 
-The JSON Pointer names the offending slice row, palette entry, or color component.
+The JSON Pointer names the offending slice row, palette entry, color component, or ramp.
 
 Fix: make the slice dimensions match `size`, pad empty cells with `.`, add any missing glyph to the
 palette (or correct it), give each glyph a distinct single printable-ASCII character, and replace
@@ -5532,7 +5534,7 @@ The intermediate's shape:
     \"generated_from\": \"brazier.voxel.gen.mjs\",
     \"budget_exempt\": true,
     \"palette\": {
-      \"H\": { \"color\": [0.2, 0.2, 0.2, 1.0], \"emissive\": 2.0, \"metallic\": 0.1,
+      \"H\": { \"color\": \"#7c7c7c\", \"emissive\": 2.0, \"metallic\": 0.1,
               \"roughness\": 0.7 }
     },
     \"header\": [\"one line on the silhouette\", \"Front = row z=0.\"],
@@ -5541,7 +5543,8 @@ The intermediate's shape:
   }
 
 `format`, `kind`, `size`, `palette`, and `layers` are required; `name`, `scale`,
-`generated_from`, `budget_exempt`, `header`, and `layer_comments` are optional. `layers[y][z]` is
+`generated_from`, `budget_exempt`, `ramps`, `header`, and `layer_comments` are optional. A `color`
+is a hex string (`\"#rrggbb\"` / `\"#rrggbbaa\"`) or four linear numbers. `layers[y][z]` is
 one row string per z within layer y — the same orientation as the YAML `slices`, so `layers` can
 be handed straight through. `layer_comments` keys are layer indices written as decimal strings
 (JSON has no integer keys).
@@ -5649,11 +5652,11 @@ clips by short name. It is a strict-subset YAML mapping with a fixed top-level s
     - 8
   palette:                        # required: exactly a voxel document's palette
     S:
-      color:
-        - 0.3
-        - 0.22
-        - 0.18
-        - 1.0
+      color: \"#95816f\"            # quoted sRGB hex, or four linear numbers
+    T:
+      color: \"#c0a890\"
+  ramps:                          # optional: dark-to-light glyph strings, at least two glyphs each
+    - ST                          # (T being a second palette entry)
   parts:                          # required, non-empty, in authored order
     - name: torso                 # required, unique across the assembly
       file: parts/torso.part.yaml # required, a path relative to this document
@@ -5681,7 +5684,8 @@ Note the block-style collections: the crate's strict-YAML subset rejects non-emp
 earlier design sketches wrote them that way — write one entry per line instead.
 
 `format` must be `1`; `kind` must be exactly `assembly`; `size`, `palette`, and `parts` are
-required, `name`, `clips`, `joints` and `masks` are optional, and no other top-level key is
+required, `name`, `ramps`, `clips`, `joints` and `masks` are optional (a malformed hex colour is
+this code), and no other top-level key is
 recognized. A `masks` entry is a mapping with a non-empty `joints` list of part names and optional
 `descendants` and `weights` (one number in [0, 1] per listed part). A part entry
 takes `name`, `file`, `place`, and the optional `parent`, `pivot`, `mirror` — nothing else; in
@@ -5707,6 +5711,7 @@ Within the document itself, one of:
     empty cell), or is defined more than once; a palette color component is not finite; or an
     `emissive`/`metallic`/`roughness` value is non-finite or out of range (the voxel format's
     palette rules, which an assembly's palette shares exactly);
+  - a ramp has fewer than two glyphs, repeats one, or names one the palette does not define;
   - `parts` is empty — an assembly with no parts models nothing;
   - two part entries share a `name`, or a part's `name`/`file` is empty;
   - a `parent` names no part in this assembly (the message suggests the nearest name);
@@ -14646,8 +14651,9 @@ the file would produce.
 ## Against a model (`render --model --set` / `--sweep`)
 
 Both spellings also tune a **voxel model's palette** for the render alone, which is what a value
-calibration pass adjusts. The addressable domain there is exactly four shapes:
+calibration pass adjusts. The addressable domain there is exactly these shapes:
 
+  /palette/<glyph>/color            a hex string, e.g. /palette/G/color=#3a7bd5
   /palette/<glyph>/color/<0..3>     0 red, 1 green, 2 blue, 3 alpha
   /palette/<glyph>/emissive
   /palette/<glyph>/metallic

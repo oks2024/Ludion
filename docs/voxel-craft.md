@@ -87,7 +87,8 @@ ludion render --model voxels/model.voxel.yaml --rig examples/gallery/night-stree
   --views game --true-size --sweep /palette/G/emissive=1.6,2.2,2.8
 ```
 
-— the pointer shapes being `/palette/<glyph>/color/<0..3>` and
+— the pointer shapes being `/palette/<glyph>/color` (hex, `ludion docs voxel-palette`),
+`/palette/<glyph>/color/<0..3>` and
 `/palette/<glyph>/{emissive,metallic,roughness}`, nothing on disk changes, and a sweep takes exactly
 one view because it spends its cells on values instead.
 `ludion image-stats model.sheet.png` is the numeric backstop: on a night sheet `clipped_high` above a
@@ -158,7 +159,7 @@ nothing at ~3 px a face — a metal face is mostly its reflection, and with no t
 only sky and ambient to reflect
 (`ludion docs materials --section "Metals under ambient-only light"`) — so here their real job is
 to hold one glyph apart from another: a `metallic: 1.0`,
-`roughness: 0.25` trim against a rough body, as the palette example in `ludion docs voxel-format`
+`roughness: 0.25` trim against a rough body, as the palette example in `ludion docs voxel-palette`
 does. Spread across a whole model they read as an unexplained value shift. And mind the precedence:
 one entry authoring any material field makes the `Mesh` component's material fields inert model-wide.
 
@@ -176,6 +177,7 @@ look, and it belongs with the game — its voxel-artist persona and its own docs
 
 - `ludion docs voxel-authoring` — the loop and the text checks the rules above lean on.
 - `ludion docs voxel-sheets` — every `render --model` flag the checks above use.
-- `ludion docs voxel-format` — palette, orientation, and the density convention.
+- `ludion docs voxel-format` — orientation and the density convention.
+- `ludion docs voxel-palette` — colours, ramps and material fields.
 - `ludion docs voxel-ops` — re-cutting a shape with ops instead of by hand.
 - `ludion docs voxel-assemblies` — pivots, joint plugs, and the humanoid part convention.

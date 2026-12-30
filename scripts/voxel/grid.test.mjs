@@ -362,6 +362,17 @@ test('emit without `out` still prints the intermediate to stdout and nothing els
   });
 });
 
+test('emit writes a hex palette and ramps verbatim, and adds nothing without ramps', () => {
+  const palette = { A: { color: '#cc4422' }, B: { color: '#ff884480' } };
+  const written = withStreams(() => emit(tinyModel({ palette, ramps: ['AB'] })));
+  const doc = JSON.parse(written.stdout);
+  assert.deepEqual(doc.palette, palette);
+  assert.deepEqual(doc.ramps, ['AB']);
+  assert.deepEqual(Object.keys(doc), ['format', 'kind', 'name', 'size', 'palette', 'ramps', 'layers']);
+  const bare = withStreams(() => emit(tinyModel({ palette }))).stdout;
+  assert.equal(bare, written.stdout.replace(/  "ramps": \[\n    "AB"\n  \],\n/, ''));
+});
+
 test('emit `out` writes the file itself, keeps stdout clean, and round-trips an em-dash', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ludion-grid-emit-'));
   try {

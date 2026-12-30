@@ -27,9 +27,11 @@ use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::suggest;
 use serde_json::Value;
 
+use crate::colour::{ParsedColour, emit_color_value, parse_color};
 use crate::envelope;
 use crate::overrides::{AppliedOverride, SceneOverride, unescape};
 use crate::scalar::{format_float, scalar_string};
+use crate::sprite::{emit_ramps, parse_ramps, validate_ramps};
 use crate::voxel_edit::VoxelComments;
 use crate::yaml::{self, MapEntry, Node, NodeValue, pointer_token};
 
@@ -49,7 +51,7 @@ pub const VOXEL_MAX_CELLS: u64 = 16_777_216;
 /// The reserved glyph meaning "empty cell". It can never name a palette entry.
 const EMPTY_GLYPH: char = '.';
 
-const VOXEL_KEYS: [&str; 11] = [
+const VOXEL_KEYS: [&str; 12] = [
     "format",
     "kind",
     "name",
@@ -60,6 +62,7 @@ const VOXEL_KEYS: [&str; 11] = [
     "rim",
     "lods",
     "palette",
+    "ramps",
     "slices",
 ];
 
@@ -69,13 +72,16 @@ const VOXEL_KEYS: [&str; 11] = [
 /// but held as a `String` so [`crate::validate_voxel`] can diagnose a multi-character, non-ASCII,
 /// or reserved key rather than silently dropping it. Colors are `f64` (text round-trips losslessly; the
 /// renderer narrows to `f32`), so this crate never depends on a GPU type.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct PaletteEntry {
     /// The palette key exactly as authored. Valid keys are one printable-ASCII glyph (`0x21..=0x7E`,
     /// excluding the reserved `.`); [`crate::validate_voxel`] reports anything else as `L1114`.
     pub glyph: String,
     /// Linear RGBA color, four finite components (same convention as `Mesh.color`).
     pub color: [f64; 4],
+    /// The colour was authored as a hex string; the writer keeps that spelling while the colour is
+    /// hex-exact.
+    pub hex: bool,
     /// HDR emissive intensity, an optional finite multiplier (`>= 0`) on the entry's own color —
     /// `None` means the quad takes the default material's emissive (`0.0`) at mesh time.
     pub emissive: Option<f64>,
@@ -250,6 +256,8 @@ pub struct VoxelDocument {
     pub lods: Vec<VoxelLod>,
     /// Palette entries, in sorted-glyph order (the canonical order [`crate::emit_voxel`] writes).
     pub palette: Vec<PaletteEntry>,
+    /// Dark-to-light runs of palette glyphs, one string per ramp.
+    pub ramps: Vec<String>,
     /// Slice layers, bottom-up (`slices[y]`), each a sequence of row strings (`slices[y][z]`); the
     /// character at column `c` of a row is the cell at `x = c`.
     pub slices: Vec<Vec<String>>,
@@ -877,8 +885,7 @@ pub(crate) fn parse(source: &str) -> Result<VoxelDocument, Vec<Diagnostic>> {
             .with_path("")
             .with_help(
                 "a minimal voxel model is:\n  format: 1\n  kind: voxel\n  size:\n    - 1\n    \
-                 - 1\n    - 1\n  palette:\n    A:\n      color:\n        - 1.0\n        - 1.0\n\
-                 \x20       - 1.0\n        - 1.0\n  slices:\n    -\n      - \"A\"",
+                 - 1\n    - 1\n  palette:\n    A:\n      color: \"#cc4422\"\n  slices:\n    -\n      - \"A\"",
             ),
         ]);
     };
@@ -975,6 +982,14 @@ pub(crate) fn parse(source: &str) -> Result<VoxelDocument, Vec<Diagnostic>> {
                 palette_seen = true;
                 doc.palette =
                     parse_palette(entry, code::VOXEL_DOCUMENT_STRUCTURE, &mut diagnostics);
+            }
+            "ramps" => {
+                doc.ramps = parse_ramps(
+                    &entry.node,
+                    "/ramps",
+                    code::VOXEL_DOCUMENT_STRUCTURE,
+                    &mut diagnostics,
+                );
             }
             "slices" => {
                 slices_seen = true;
@@ -1133,7 +1148,7 @@ pub(crate) fn parse_palette(
             .with_path("/palette")
             .with_help(
                 "write `palette` as glyph keys, each mapping to a `color`:\n  palette:\n    A:\n\
-                 \x20     color:\n        - 1.0\n        - 0.0\n        - 0.0\n        - 1.0",
+                 \x20     color: \"#cc4422\"",
             ),
         );
         return Vec::new();
@@ -1174,10 +1189,7 @@ fn parse_palette_entry(
                 ),
             )
             .with_path(pointer.to_string())
-            .with_help(
-                "give the glyph a color:\n      color:\n        - 1.0\n        - 1.0\n        \
-                 - 1.0\n        - 1.0",
-            ),
+            .with_help("give the glyph a color:\n      color: \"#cc4422\""),
         );
         return None;
     };
@@ -1263,12 +1275,13 @@ fn parse_palette_entry(
                 "a palette entry is missing its required `color`",
             )
             .with_path(pointer.to_string())
-            .with_help("add a `color` with four numbers: red, green, blue, alpha"),
+            .with_help("add a colour, e.g. `color: \"#cc4422\"`"),
         );
     }
-    color.map(|color| PaletteEntry {
+    color.map(|color: ParsedColour| PaletteEntry {
         glyph: glyph.to_string(),
-        color,
+        color: color.rgba,
+        hex: color.hex,
         emissive,
         metallic,
         porosity,
@@ -1305,66 +1318,6 @@ fn parse_material_scalar(
             None
         }
     }
-}
-
-/// Parses a `color`: a sequence of exactly four numbers.
-fn parse_color(
-    node: &Node,
-    pointer: &str,
-    structure_code: DiagnosticCode,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<[f64; 4]> {
-    let NodeValue::Sequence(items) = &node.value else {
-        diagnostics.push(
-            Diagnostic::new(
-                structure_code,
-                format!(
-                    "`color` must be a sequence of four numbers, found {} (line {})",
-                    node.value.type_phrase(),
-                    node.line
-                ),
-            )
-            .with_path(pointer.to_string())
-            .with_help("write four numbers (red, green, blue, alpha), one per line"),
-        );
-        return None;
-    };
-    if items.len() != 4 {
-        diagnostics.push(
-            Diagnostic::new(
-                structure_code,
-                format!(
-                    "`color` must have exactly 4 components (red, green, blue, alpha), found {}",
-                    items.len()
-                ),
-            )
-            .with_path(pointer.to_string())
-            .with_help("supply exactly four numbers"),
-        );
-        return None;
-    }
-    let mut out = [0.0f64; 4];
-    let mut ok = true;
-    for (index, item) in items.iter().enumerate() {
-        match &item.value {
-            NodeValue::Scalar(Value::Number(n)) => out[index] = crate::fields::number(n),
-            other => {
-                diagnostics.push(
-                    Diagnostic::new(
-                        structure_code,
-                        format!(
-                            "`color[{index}]` must be a number, found {} (line {})",
-                            other.type_phrase(),
-                            item.line
-                        ),
-                    )
-                    .with_path(format!("{pointer}/{index}")),
-                );
-                ok = false;
-            }
-        }
-    }
-    ok.then_some(out)
 }
 
 /// Parses `slices`: a sequence of layers, each a sequence of row strings.
@@ -1494,6 +1447,12 @@ pub(crate) fn validate(doc: &VoxelDocument) -> Vec<Diagnostic> {
         &doc.palette,
         code::VOXEL_DATA_CONSISTENCY,
         "voxel",
+        &mut diagnostics,
+    );
+    validate_ramps(
+        &doc.ramps,
+        Some(&known),
+        code::VOXEL_DATA_CONSISTENCY,
         &mut diagnostics,
     );
 
@@ -2139,7 +2098,7 @@ impl VoxelDocument {
 
 /// Writes `doc` in canonical form: `format`, `kind`, `name` (optional), `size`, `scale`
 /// (optional), `generated_from` (optional), `budget_exempt` (optional), `palette` (sorted by
-/// glyph), `slices` (one row per line), ryu shortest-round-trip floats — the voxel analog of
+/// glyph), `ramps` (optional), `slices` (one row per line), ryu shortest-round-trip floats — the voxel analog of
 /// [`crate::emit`].
 pub(crate) fn emit(doc: &VoxelDocument) -> String {
     emit_with_comments(doc, &VoxelComments::default())
@@ -2197,6 +2156,7 @@ pub(crate) fn emit_with_comments(doc: &VoxelDocument, comments: &VoxelComments) 
     crate::lod::emit_voxel_lods(&mut out, &doc.lods);
 
     emit_palette(&mut out, &doc.palette);
+    emit_ramps(&mut out, &doc.ramps);
 
     if doc.slices.is_empty() {
         out.push_str("slices: []\n");
@@ -2241,12 +2201,8 @@ pub(crate) fn emit_palette(out: &mut String, palette: &[PaletteEntry]) {
     for entry in &palette {
         out.push_str("  ");
         out.push_str(&scalar_string(&entry.glyph));
-        out.push_str(":\n    color:\n");
-        for component in entry.color {
-            out.push_str("      - ");
-            out.push_str(&format_float(component));
-            out.push('\n');
-        }
+        out.push_str(":\n");
+        emit_color_value(out, "    ", "color", entry.color, entry.hex);
         if let Some(emissive) = entry.emissive {
             out.push_str("    emissive: ");
             out.push_str(&format_float(emissive));
@@ -2285,7 +2241,8 @@ pub(crate) fn comment_line(indent: &str, text: &str) -> String {
 /// The pointer shapes a model override may address, spelled out for every `L4008` this module
 /// raises — a rejected pointer is nearly always a guess at the domain, so the help states it whole.
 const PALETTE_POINTER_SHAPES: &str = "a model override addresses one palette field: \
-     `/palette/<glyph>/color/<0..3>`, `/palette/<glyph>/emissive`, `/palette/<glyph>/metallic`, \
+     `/palette/<glyph>/color` (a hex string), `/palette/<glyph>/color/<0..3>`, \
+     `/palette/<glyph>/emissive`, `/palette/<glyph>/metallic`, \
      `/palette/<glyph>/porosity`, or `/palette/<glyph>/roughness`";
 
 /// Applies render-time overrides to a parsed voxel document, in order, returning what each changed.
@@ -2429,6 +2386,18 @@ pub(crate) fn apply_palette_one(
     let entry = &mut palette[index];
 
     let from = match (segments.get(2).map(String::as_str), segments.len()) {
+        (Some("color"), 3) => {
+            let rgba = over
+                .value
+                .as_str()
+                .and_then(ludion_core::color::parse_hex)
+                .ok_or_else(|| bad_override_hex(pointer, &over.value))?;
+            let from = ludion_core::color::hex_of_linear(entry.color)
+                .map_or_else(|| Value::from(entry.color.to_vec()), Value::from);
+            entry.color = rgba.map(f64::from);
+            entry.hex = true;
+            Some(from)
+        }
         (Some("color"), 4) => {
             let raw = &segments[3];
             let Some(channel) = raw.parse::<usize>().ok().filter(|i| *i < entry.color.len()) else {
@@ -2512,6 +2481,19 @@ fn unknown_glyph(pointer: &str, glyph: &str, palette: &[PaletteEntry]) -> Diagno
     )
     .with_path(pointer.to_string())
     .with_help(help)
+}
+
+fn bad_override_hex(pointer: &str, value: &Value) -> Diagnostic {
+    Diagnostic::new(
+        code::SCENE_OVERRIDE_INVALID,
+        format!(
+            "the override at `{pointer}` expects a \"#rrggbb\" or \"#rrggbbaa\" colour, but the value \
+             is {}",
+            ludion_core::diagnostics::value_phrase(value)
+        ),
+    )
+    .with_path(pointer.to_string())
+    .with_help("write the whole colour as hex, e.g. `/palette/G/color=#3a7bd5`")
 }
 
 fn bad_color_channel(pointer: &str, segment: &str) -> Diagnostic {
@@ -2745,6 +2727,7 @@ slices:
                     metallic: None,
                     porosity: None,
                     roughness: None,
+                    ..Default::default()
                 })
                 .collect(),
             slices: slices
@@ -2835,6 +2818,7 @@ slices:
                 metallic: None,
                 porosity: None,
                 roughness: None,
+                ..Default::default()
             }],
             slices: vec![vec![row.clone(); EXTENT]; EXTENT],
             ..Default::default()
@@ -3164,6 +3148,7 @@ slices:
                     metallic: None,
                     porosity: None,
                     roughness: None,
+                    ..Default::default()
                 },
                 PaletteEntry {
                     glyph: 'S'.to_string(),
@@ -3172,6 +3157,7 @@ slices:
                     metallic: None,
                     porosity: None,
                     roughness: None,
+                    ..Default::default()
                 },
             ],
             slices,

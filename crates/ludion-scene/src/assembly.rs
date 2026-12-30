@@ -80,6 +80,7 @@ use crate::rig_blend::{
 use crate::rig_ik::{IkEntry, IkGround, emit_ground, emit_ik, parse_ground, parse_ik, validate_ik};
 use crate::rig_mask::{RigMask, emit_masks, parse_masks, validate_mask_names};
 use crate::scalar::{format_float, scalar_string};
+use crate::sprite::{emit_ramps, parse_ramps, validate_ramps};
 use crate::voxel::{PaletteEntry, VoxelDocument, single_glyph};
 use crate::yaml::{self, MapEntry, Node, NodeValue, pointer_token};
 
@@ -90,9 +91,9 @@ pub const ASSEMBLY_FORMAT_VERSION: u64 = 1;
 /// assembly's palette reads identically to a voxel model's.
 const EMPTY_GLYPH: char = '.';
 
-const ASSEMBLY_KEYS: [&str; 13] = [
-    "format", "kind", "name", "mesh", "size", "palette", "parts", "clips", "joints", "masks",
-    "blends", "ik", "ground",
+const ASSEMBLY_KEYS: [&str; 14] = [
+    "format", "kind", "name", "mesh", "size", "palette", "ramps", "parts", "clips", "joints",
+    "masks", "blends", "ik", "ground",
 ];
 const CLIP_ENTRY_KEYS: [&str; 3] = ["clip", "speed", "events"];
 const PART_ENTRY_KEYS: [&str; 6] = ["name", "file", "parent", "place", "pivot", "mirror"];
@@ -260,6 +261,8 @@ pub struct AssemblyDocument {
     /// The one palette every part's glyphs resolve against, in sorted-glyph order (the canonical
     /// order `emit` writes) — exactly a [`crate::voxel::VoxelDocument`]'s palette.
     pub palette: Vec<PaletteEntry>,
+    /// Dark-to-light runs of palette glyphs, as in [`crate::voxel::VoxelDocument::ramps`].
+    pub ramps: Vec<String>,
     /// The placed parts, in **authored** order (never sorted): the hierarchy reads top-down as
     /// written, the way a scene's entities do.
     pub parts: Vec<AssemblyPartEntry>,
@@ -299,8 +302,7 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
             .with_path("")
             .with_help(
                 "a minimal assembly is:\n  format: 1\n  kind: assembly\n  size:\n    - 1\n    \
-                 - 1\n    - 1\n  palette:\n    A:\n      color:\n        - 1.0\n        - 1.0\n   \
-                 \x20    - 1.0\n        - 1.0\n  parts:\n    - name: body\n      file: \
+                 - 1\n    - 1\n  palette:\n    A:\n      color: \"#cc4422\"\n  parts:\n    - name: body\n      file: \
                  parts/body.part.yaml\n      place:\n        - 0\n        - 0\n        - 0",
             ),
         ]);
@@ -326,6 +328,7 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
     let mut kind_seen = false;
     let mut size_seen = false;
     let mut palette_seen = false;
+    let mut ramps_seen = false;
     let mut parts_seen = false;
     let mut mesh_seen = false;
     let mut joints_seen = false;
@@ -408,6 +411,15 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
                     &mut diagnostics,
                 );
             }
+            "ramps" => {
+                ramps_seen = true;
+                doc.ramps = parse_ramps(
+                    &entry.node,
+                    "/ramps",
+                    code::ASSEMBLY_DOCUMENT_STRUCTURE,
+                    &mut diagnostics,
+                );
+            }
             "parts" => {
                 parts_seen = true;
                 doc.parts = parse_parts(entry, &mut diagnostics);
@@ -451,17 +463,17 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
         diagnostics.push(missing_key("kind", "add `kind: assembly`"));
     }
     if mesh_seen {
-        if size_seen || palette_seen || parts_seen {
+        if size_seen || palette_seen || ramps_seen || parts_seen {
             diagnostics.push(
                 Diagnostic::new(
                     code::ASSEMBLY_DOCUMENT_STRUCTURE,
-                    "an assembly is either voxel parts (`size`, `palette`, `parts`) or a skinned \
+                    "an assembly is either voxel parts (`size`, `palette`, `ramps`, `parts`) or a skinned \
                      `mesh`, not both",
                 )
                 .with_path("/mesh")
                 .with_help(
-                    "remove `mesh` for a voxel assembly, or remove `size`, `palette` and `parts` \
-                     for a skinned one",
+                    "remove `mesh` for a voxel assembly, or remove `size`, `palette`, `ramps` and \
+                     `parts` for a skinned one",
                 ),
             );
         }
@@ -1484,10 +1496,16 @@ fn validate_mesh_path(mesh: &str) -> Vec<Diagnostic> {
 /// The voxel body's rules: palette, `size`, parts and their hierarchy (`L1138`).
 fn validate_voxel_body(doc: &AssemblyDocument) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    crate::voxel::validate_palette(
+    let known = crate::voxel::validate_palette(
         &doc.palette,
         code::ASSEMBLY_DATA_CONSISTENCY,
         "palette",
+        &mut diagnostics,
+    );
+    validate_ramps(
+        &doc.ramps,
+        Some(&known),
+        code::ASSEMBLY_DATA_CONSISTENCY,
         &mut diagnostics,
     );
 
@@ -2207,6 +2225,7 @@ pub(crate) fn part_voxel(
         budget_exempt: None,
         rim: None,
         palette: assembly.palette.clone(),
+        ramps: Vec::new(),
         slices,
         lods: Vec::new(),
     }
@@ -2354,6 +2373,7 @@ pub(crate) fn assembled_grid(assembly: &AssemblyDocument, parts: &[PartDocument]
             budget_exempt: None,
             rim: None,
             palette: assembly.palette.clone(),
+            ramps: Vec::new(),
             slices,
             lods: Vec::new(),
         },
@@ -2458,11 +2478,13 @@ fn connected_clusters(size: [u32; 3], cells: &[[u32; 3]]) -> Vec<Vec<[u32; 3]>> 
         palette: vec![PaletteEntry {
             glyph: MARKER.to_string(),
             color: [1.0, 1.0, 1.0, 1.0],
+            hex: false,
             emissive: None,
             metallic: None,
             porosity: None,
             roughness: None,
         }],
+        ramps: Vec::new(),
         slices,
         lods: Vec::new(),
     };
@@ -2802,6 +2824,7 @@ pub(crate) fn emit(doc: &AssemblyDocument) -> String {
         }
 
         crate::voxel::emit_palette(&mut out, &doc.palette);
+        emit_ramps(&mut out, &doc.ramps);
 
         if doc.parts.is_empty() {
             out.push_str("parts: []\n");

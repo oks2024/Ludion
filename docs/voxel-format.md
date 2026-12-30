@@ -16,7 +16,7 @@ one file describes one model.
 
 ## Format
 
-Eleven keys, in this order:
+Twelve keys, in this order:
 
 | key | meaning |
 | --- | --- |
@@ -29,7 +29,8 @@ Eleven keys, in this order:
 | `budget_exempt:` | optional, only ever `true` — this model is deliberately over the `L1115` cell budget (`ludion docs voxel-ops`) |
 | `rim:` | optional `{ color, strength, power }` — one view-angle edge for the whole model; wins over `Mesh.rim` (`ludion docs materials`) |
 | `lods:` | optional, up to 3 `{ screen_size }` entries (finite, above 0, strictly falling; `L1395`) — each coarser level is a 2× majority downsample generated at load and drawn by the mesh LOD selection (`ludion docs culling`) |
-| `palette:` | map from a **single glyph** to `{ color: [r, g, b, a] }` |
+| `palette:` | map from a **single glyph** to `{ color }` (`ludion docs voxel-palette`) |
+| `ramps:` | optional — dark-to-light glyph strings (`ludion docs voxel-palette`) |
 | `slices:` | the grid — `y` layers, each a list of `z` row-strings of exactly `x` characters |
 
 `name`, `scale`, `generated_from` and `budget_exempt` are metadata the mesher never reads; a model
@@ -47,17 +48,9 @@ size:
   - 3
 palette:
   C:
-    color:
-      - 0.85
-      - 0.15
-      - 0.12
-      - 1.0
+    color: "#ed6c62"
   S:
-    color:
-      - 0.85
-      - 0.75
-      - 0.55
-      - 1.0
+    color: "#ede1c4"
 slices:
   -
     - "..."
@@ -104,43 +97,8 @@ The grid axes are fixed, and getting them right is the whole game:
 
 ### Palette
 
-Each entry requires `color` — a four-number linear RGBA (`[r, g, b, a]`, the same convention as
-`Mesh.color`; finite, normally `0.0..=1.0`) — and may add any of three optional material scalars,
-the same fields and ranges as `Mesh`'s (`ludion docs materials`):
-`roughness` (`[0, 1]`, absent → `1.0`), `metallic` (`[0, 1]`, absent → `0.0`), and `emissive` (an HDR
-intensity multiplier on the entry's own `color`, `>= 0`, absent → `0.0`).
-
-```yaml
-palette:
-  E:
-    color:
-      - 0.4
-      - 0.8
-      - 1.0
-      - 1.0
-    emissive: 4.5        # glass, bright enough to bloom
-  T:
-    color:
-      - 0.85
-      - 0.6
-      - 0.25
-      - 1.0
-    metallic: 1.0         # metal trim
-    roughness: 0.25
-```
-
-An entry that authors *any* of the three owns its material entirely for every quad drawn in that
-glyph's color — it does not blend with the `Mesh` component's fields. Glyphs must be unique.
-`check-scene` reports each violation with a JSON Pointer, all `L1114`.
-
-The canonical writer sorts entries by glyph and, within an entry, writes `color` first then the
-authored optional fields alphabetically; an absent field stays absent, so re-emitting a model (or
-letting the editor round-trip it) yields a stable, minimal diff whatever order you typed the keys in.
-
-Which values to aim at is `ludion docs voxel-craft`, and you judge them under the light the model
-will be seen in — `--rig` (`ludion docs voxel-sheets`). The plain sheet's studio lifts dark colors
-well above what a night scene shows: a sun-facing face of linear gray `0.05` / `0.2` / `0.5` reads
-about `115` / `170` / `205` out of 255.
+Each entry is a `color` (`"#rrggbb"` hex, or four linear floats) plus optional material scalars, and `ramps` lists
+dark-to-light glyph runs. Spellings, material fields, tint and rain are `ludion docs voxel-palette`.
 
 ### `scale:` — declared intent, not applied size
 
@@ -211,14 +169,6 @@ are **not** connected.
 - **Keep interiors solid.** `.` and a glyph cost the same byte, and the mesher emits faces only where
   filled meets empty — a solid interior adds no geometry, while a hollowed-out one adds invisible
   inward-facing walls.
-- **`Mesh.color` still tints.** Each face is shaded `palette_color × Mesh.color × light`, so a white
-  `Mesh.color` (`[1, 1, 1, 1]`) shows the palette unchanged and a colored one washes the whole model.
-  Material is different: `Mesh.roughness`/`metallic`/`emissive` are inert on a voxel model the moment
-  any one palette entry authors any material field — color always tints, material never blends across
-  the two surfaces.
-- **Rain wets every palette.** Under a `Rain` (`ludion docs weather`) a voxel model's exposed faces darken
-  and gloss by the palette entry's `porosity` (`[0, 1]`, default 0.5). Authoring `porosity` alone makes the entry
-  author a material, so `Mesh.roughness`/`metallic`/`emissive`/`porosity` go inert like they do for any material field.
 
 ## Gotchas
 
@@ -246,6 +196,7 @@ are **not** connected.
 
 ## Next
 
+- `ludion docs voxel-palette` — colours, ramps and material fields.
 - `ludion docs voxel-authoring` — the author → check → render loop and the text checks.
 - `ludion docs voxel-assemblies` — several parts in one model, when one grid can no longer move.
 - `ludion docs voxel-sheets` — the `render --model` contact-sheet harness.
