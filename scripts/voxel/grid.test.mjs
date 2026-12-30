@@ -1,4 +1,4 @@
-// Parity tests for scripts/voxel/grid.mjs — `node --test scripts/voxel/` (wired as the `voxel-kit`
+// Parity tests for scripts/voxel/grid.mjs — `node --test scripts/voxel/*.test.mjs` (wired as the `voxel-kit`
 // step in scripts/check.mjs and .github/workflows/ci.yml).
 //
 // The one property worth a cross-language test: `components()`'s 6-connected flood fill must find
@@ -15,7 +15,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  Grid, components, assertConnected, ellipseCells, repeat, emit, speckle,
+  Grid, components, assertConnected, ellipseCells, repeat, emit, speckle, pruneStrays,
 } from './grid.mjs';
 
 /**
@@ -383,4 +383,110 @@ test('emit `out` writes the file itself, keeps stdout clean, and round-trips an 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- stamp -----------------------------------------------------------------------------------
+
+/** A solid 8x8x8 cube inside a 12-cell grid, spanning 2..9 on every axis. */
+function cube() {
+  const grid = new Grid(12, 12, 12);
+  grid.box([2, 2, 2], [9, 9, 9], 'S');
+  return grid;
+}
+
+/** Every cell holding `g`, as `x,y,z` strings. */
+function cellsOf(grid, g) {
+  const found = [];
+  for (let x = 0; x < grid.w; x++) {
+    for (let y = 0; y < grid.h; y++) {
+      for (let z = 0; z < grid.d; z++) if (grid.get(x, y, z) === g) found.push(`${x},${y},${z}`);
+    }
+  }
+  return found.sort();
+}
+
+test('stamp reads as the viewer of each side sees it', () => {
+  // An L: top-left, bottom-left, bottom-right of a 2x2 pattern.
+  const rows = ['a ', 'bc'];
+  const key = { a: 'A', b: 'B', c: 'C' };
+  const views = {
+    // [top-left, bottom-left, bottom-right]
+    front: [[6, 6, 2], [6, 5, 2], [5, 5, 2]],
+    back: [[5, 6, 9], [5, 5, 9], [6, 5, 9]],
+    left: [[2, 6, 5], [2, 5, 5], [2, 5, 6]],
+    right: [[9, 6, 6], [9, 5, 6], [9, 5, 5]],
+    top: [[6, 9, 6], [6, 9, 5], [5, 9, 5]],
+  };
+  for (const [side, [a, b, c]] of Object.entries(views)) {
+    const grid = cube();
+    assert.deepEqual(grid.stamp(rows, key, { side, at: [5.5, 5.5, 5.5] }), { changed: 3, missed: 0 }, side);
+    assert.deepEqual(
+      ['A', 'B', 'C'].map((g) => cellsOf(grid, g)),
+      [a, b, c].map((cell) => [cell.join(',')]),
+      side,
+    );
+  }
+});
+
+test('stamp depth raises, engraves and paints the floor', () => {
+  const at = [5, 5, 0];
+  const raised = cube();
+  assert.equal(raised.stamp(['#'], { '#': 'R' }, { at, depth: 2 }).changed, 2);
+  assert.deepEqual(cellsOf(raised, 'R'), ['5,5,0', '5,5,1']);
+  assert.equal(raised.get(5, 5, 2), 'S');
+
+  const engraved = cube();
+  assert.equal(engraved.stamp(['#'], { '#': 'E' }, { at, depth: -2 }).changed, 3);
+  assert.deepEqual([2, 3, 4, 5].map((z) => engraved.get(5, 5, z)), ['.', '.', 'E', 'S']);
+
+  const carved = cube();
+  assert.equal(carved.stamp(['#'], { '#': '.' }, { at, depth: -2 }).changed, 2);
+  assert.deepEqual([2, 3, 4].map((z) => carved.get(5, 5, z)), ['.', '.', 'S']);
+});
+
+test('stamp skips transparent characters, misses and glyphs outside `on`', () => {
+  const grid = cube();
+  grid.set(5, 5, 2, 'T');
+  // Columns at x = 11 (off the cube), 6..8 transparent, then on the surface.
+  assert.deepEqual(grid.stamp(['#    ##'], { '#': 'A' }, { at: [8, 5, 0], on: 'S' }), { changed: 1, missed: 2 });
+  assert.deepEqual(cellsOf(grid, 'A'), ['6,5,2']);
+  assert.equal(grid.get(5, 5, 2), 'T');
+});
+
+test('stamp rejects bad arguments', () => {
+  const grid = cube();
+  const at = [5, 5, 5];
+  const key = { '#': 'A' };
+  assert.throws(() => grid.stamp(['##', '#'], key, { at }), /stamp `rows` .*pad with spaces/);
+  assert.throws(() => grid.stamp(['#'], null, { at }), /stamp `key`/);
+  assert.throws(() => grid.stamp(['#'], { '#': 'AB' }, { at }), /stamp `key\['#'\]` .*one character/);
+  assert.throws(() => grid.stamp(['#'], key, { at, side: 'bottom' }), /stamp `side`/);
+  assert.throws(() => grid.stamp(['#'], key), /stamp `at` .*\[x, y, z\]/);
+  assert.throws(() => grid.stamp(['#'], key, { at, depth: 0.5 }), /stamp `depth`/);
+  assert.throws(() => grid.stamp(['#'], key, { at, on: 1 }), /stamp `on`/);
+});
+
+// --- pruneStrays -----------------------------------------------------------------------------
+
+test('pruneStrays removes small pieces and reports them', () => {
+  const grid = fixtureGrid();
+  assert.deepEqual(pruneStrays(grid, { max: 2 }), [
+    { size: 1, sample: [0, 0, 3] },
+    { size: 2, sample: [3, 0, 0] },
+  ]);
+  assertConnected(grid);
+});
+
+test('pruneStrays leaves a loose piece over `max` and never takes the largest', () => {
+  const grid = fixtureGrid();
+  assert.deepEqual(pruneStrays(grid, { max: 1 }), [{ size: 1, sample: [0, 0, 3] }]);
+  assert.equal(components(grid).length, 2);
+  assert.equal(pruneStrays(grid).length, 1);
+  assert.deepEqual(pruneStrays(grid), []);
+  assert.equal(components(grid)[0].size, 3);
+  assert.deepEqual(pruneStrays(new Grid(2, 2, 2)), []);
+});
+
+test('pruneStrays rejects a bad `max`', () => {
+  assert.throws(() => pruneStrays(new Grid(1, 1, 1), { max: -1 }), /pruneStrays `max`/);
 });

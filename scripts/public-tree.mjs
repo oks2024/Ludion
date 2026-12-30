@@ -122,7 +122,7 @@ ${add.stderr}`);
 }
 
 const NODE_TESTS = [
-  ['scripts/voxel/grid.test.mjs'],
+  ['scripts/voxel/grid.test.mjs', 'scripts/voxel/shapes.test.mjs'],
   ['scripts/commit.test.mjs', 'scripts/mirror-lib.test.mjs', 'scripts/public-tree.test.mjs', 'scripts/deps-prune.test.mjs'],
   ['scripts/physics-pin-ritual.test.mjs'],
   ['ci/scripts/gate-scripts.test.mjs', 'scripts/check-lanes.test.mjs', 'scripts/replay-diff.test.mjs'],

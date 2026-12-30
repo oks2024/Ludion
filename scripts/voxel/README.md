@@ -66,6 +66,9 @@ scratch only when there is no low-resolution ancestor to grow.
 | `grid.wedge({from, to, axis, ridge, eaves}, g, {mode})` | **The architectural primitive**: a sloped extrusion — gable (`ridge: 'center'`) or shed (`'min'`/`'max'`). |
 | `repeat({count, start, step}, fn)` | An arithmetic march: `fn(i, x, y, z)` per iteration, numeric returns summed. |
 | `grid.mirrorX({keep})` | Copy one half across x; makes symmetry true, not approximate. Returns `{changed, overwritten, glyphs}` and warns when it discarded deliberate writes. |
+| `grid.fill(shape, glyph, {mode, on})` | Every cell inside a shape; see [Free-placed shapes](#free-placed-shapes). |
+| `grid.stamp(rows, key, {side, at, on, depth})` | A small glyph pattern projected onto the surface seen from one side. |
+| `pruneStrays(grid, {max})` | Removes loose pieces of at most `max` cells (12), never the largest; returns them. |
 | `grid.layers()` | The grid as `layers` row strings. |
 | `components(grid)` | The grid's 6-connected pieces: `{size, sample}[]`, smallest (likeliest-stray) first — matches `check-scene`'s `L1129` checker cell for cell. |
 | `assertConnected(grid)` | Throws, naming every piece, when `components(grid)` finds more than one — the pre-emit one-liner. |
@@ -142,6 +145,72 @@ Get it wrong and `mirrorX` says so on `console.warn`, and returns
 `{changed, overwritten, glyphs}` — `overwritten` counts the deliberate writes it discarded and
 `glyphs` names them. It is a warning, not a throw, matching `L1134` on the ops-file path: a mirror
 squaring off hand-placed detail is legal, just rarely what was meant.
+
+## Free-placed shapes
+
+`shapes.mjs` holds what the primitives above cannot place: angled and tapered limbs, smooth joins,
+anything turned off the axes. A shape is a function `(x, y, z) => distance`, negative inside, so
+shapes compose before anything is written, and `grid.fill` writes the cells inside.
+
+| Export | Shape |
+|---|---|
+| `sphere(center, r)`, `ellipsoid(center, radii)` | Round solids. |
+| `box(center, half, {round})`, `slab(from, to, {round})` | A box by half sizes, or by an inclusive cell range. |
+| `capsule(a, b, ra, rb)`, `rod(a, b, ra, rb)` | Tapered limb between two points: round ends, or flat. |
+| `torus(center, axis, R, r)` | A ring around an axis name or vector. |
+| `tube(points, {samples})` | A curve through `[x, y, z, radius]` points. |
+| `union(...)`, `subtract(a, ...b)`, `intersect(...)` | Boolean combiners. |
+| `blend(k, ...)`, `inflate(shape, r)` | Smooth union (`k` cells wide, order-free); grow or shrink. |
+| `move(shape, offset)`, `rotate(shape, {about, axis, degrees})` | Placement, right-hand rule. |
+
+`fill` takes a glyph, `.` to carve, or `(x, y, z) => glyph | null`. `mode: 'paint'` writes only over
+filled cells, `'empty'` only into empty ones, and `on: 'AB'` only over those glyphs.
+
+`stamp` draws rows as the viewer of `side` (`front`, `back`, `left`, `right`, `top`, the views
+`ludion render --model` names) reads them, centred on `at`. `depth` 0 paints, `n > 0` raises n
+cells, `n < 0` engraves n cells. It returns `{changed, missed}`: check `missed` is 0 when every
+pattern cell was meant to land. An even-sized pattern centres on a half cell.
+
+A posed arm holding a hammer:
+
+```js
+import { Grid, assertConnected, emit, pruneStrays } from '../../scripts/voxel/grid.mjs';
+import { blend, box, capsule, rod, rotate } from '../../scripts/voxel/shapes.mjs';
+
+const grid = new Grid(32, 32, 24);
+const shoulder = [6, 8, 12];
+const elbow = [13, 7, 12];
+const hand = [18, 13, 10];
+
+grid.fill(blend(2, capsule(shoulder, elbow, 4, 2.5), capsule(elbow, hand, 2.5, 2)), 'S');
+
+const about = { about: hand, axis: 'z', degrees: -20 };
+grid.fill(rotate(rod([18, 8, 10], [18, 23, 10], 1.2), about), 'W');       // haft
+grid.fill(rotate(box([18, 24, 10], [6, 3, 3], { round: 1 }), about), 'I'); // head
+grid.fill(capsule(hand, hand, 2.5), 'S');                                  // fist over the haft
+
+grid.stamp(['#.#', '.#.', '#.#'], { '#': 'W' }, { at: [21, 23, 0], on: 'I', depth: -1 });
+
+pruneStrays(grid);
+assertConnected(grid);
+
+emit({
+  grid,
+  name: 'hammer-arm',
+  scale: 0.05,
+  generatedFrom: 'hammer-arm.voxel.gen.mjs',
+  out: process.argv[2],
+  palette: {
+    S: { color: [0.62, 0.4, 0.28, 1.0], roughness: 0.8 },
+    W: { color: [0.3, 0.18, 0.08, 1.0], roughness: 0.9 },
+    I: { color: [0.35, 0.36, 0.4, 1.0], metallic: 1.0, roughness: 0.4 },
+  },
+  header: ['An arm raising a hammer. Front = row z=0.'],
+});
+```
+
+The primitives of `grid.mjs` stay the simpler choice for anything upright or axis-aligned: a
+`lathe` for a body, `box` and `wedge` for a building, and they match `voxel apply` ops cell for cell.
 
 ## A complete generator
 

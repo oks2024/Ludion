@@ -41,6 +41,10 @@ ops file's shape primitives, `mirrorX`, a seeded `speckle`, `lathe` (interpolate
 cross-sections, the organic primitive a creature wants), `wedge` (its architectural counterpart, the
 sloped extrusion a roof or ramp is), `repeat` (an arithmetic march, for the quoin/corbel/tread
 rhythm that is otherwise a hand-indexed loop) and `emit()`.
+For angled limbs, smooth joins and turned parts, `scripts/voxel/shapes.mjs` adds free-placed shapes
+(`capsule`, `rod`, `tube`, `blend`, `rotate` and more) that `grid.fill` writes; `grid.stamp` projects a
+small glyph pattern onto a surface and `pruneStrays` sweeps the loose cells carving leaves. The
+axis-aligned primitives stay the simpler choice for upright parts.
 `scripts/voxel/README.md` is the reference; `examples/voxel-gen/brazier.voxel.gen.mjs` is the
 runnable worked example, its committed output the drift gate's standing proof. Both live in the
 **engine checkout** (the library is build tooling, not a shipped crate), so a script's `import` is

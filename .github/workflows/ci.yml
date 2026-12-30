@@ -235,7 +235,7 @@ jobs:
       # implementations of 6-connected component finding cannot silently diverge. Mirrors
       # scripts/check.mjs `voxel-kit`.
       - name: voxel generator kit tests
-        run: node --test scripts/voxel/grid.test.mjs
+        run: node --test scripts/voxel/grid.test.mjs scripts/voxel/shapes.test.mjs
 
       # The commit wrapper's own tests (scripts/commit.test.mjs): pure Node plus git, against
       # scratch repositories and a fake `lore` — alternating machines stay linear on the remote,
