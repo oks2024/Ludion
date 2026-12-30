@@ -27,10 +27,11 @@ voxel that is a **~2.9 × 2.7 px** top face at standard density (~11 px at the s
 px for one unit of *depth*, so **top faces carry the read** and side faces compress about 2.5×.
 
 **The contact sheet flatters, and `--true-size` is the correction.** `render --model` normalizes its
-subject to the unit bounding sphere, so the subject fills about half a sheet cell *whatever the grid
-size* — roughly `320 / N` px per voxel for an N-cell dimension on the default six-view sheet. A 32³
-model looks exactly as big there as a 9³ one, and its voxels get ~10 px against ~3 px in game: the
-sheet flatters detail by 3–7×. **It also flatters a 12-unit building exactly as much as a 2-unit
+subject and fits each view to it, so the subject fills its sheet cell *whatever the grid size* —
+roughly `500 / N` px per voxel, N being the cells along the longer on-screen dimension, on the default
+six-view sheet. A 32³ model looks exactly as big there as a 9³ one, and its voxels get ~15 px against
+~3 px in game: the sheet flatters its detail about 5× (about 10× for a 16-cell prop). **It also
+flatters a 12-unit building exactly as much as a 2-unit
 character**, which is the dangerous case — judged at the same cell size, a building's detail looks
 like waste and the honest conclusion is to throw good work away.
 
@@ -109,7 +110,7 @@ lineup answers proportion as well as value. Up to 8 models, one view, `--out` re
 
 **Spend cells on the largest features first, and cut anything below one voxel of top-face relief.**
 At standard density a voxel's top face is ~2.9 px, so a one-cell notch is a ~3 px feature: crisp on
-the sheet at ~10 px per voxel, absent in game. Under that threshold detail does not read as detail,
+the sheet at ~15 px per voxel (a 32-cell model), absent in game. Under that threshold detail does not read as detail,
 it reads as noise, and it spends the cells a feature that *would* have read was going to need. Pick
 the resolution from the smallest feature that must survive — the density
 convention (`ludion docs voxel-format`) came out of exactly that judgement, a lantern authored at
@@ -118,7 +119,7 @@ several vertical registers and picked by eye at the 32-tall one.
 **The check:** `ludion check-scene voxels/model.voxel.yaml --exposure`, whose per-glyph enclosed
 counts price the detail that can never be seen from any angle — on a detail glyph those are cells to
 reclaim, on the structural glyph they are the ordinary solid interior. Then do the arithmetic: a
-feature under about two voxels across lands under ~6 px in game however sharp it looks at `320 / N`.
+feature under about two voxels across lands under ~6 px in game however sharp it looks at `500 / N`.
 
 ### Proportion and pose
 
@@ -129,7 +130,7 @@ forward hunch or an extended arm — depth, not height — survives intact. A vo
 mesh: its whole attitude is in the cell layout, and there is no pose to add later.
 
 **The check:** `--views game,iso` on the sheet — `game` is the gameplay angle, `iso` the closest of
-the default six to it — and read the proportions there, not in `front`.
+the default six to it, both on the front — and read the proportions there, not in `front`.
 `ludion check-scene <model> --mirror-x` then separates a *deliberate* asymmetry (a dropped shoulder,
 one raised hand) from stray cells that merely make a model lopsided: the intended one is a short
 readable list of differing cells, the accidental one is scattered. `--column x,z` shows where the

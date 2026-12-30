@@ -3,7 +3,7 @@
 //! [`render_model_sheet`] takes a single `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`,
 //! or `.prefab.yaml` document,
 //! synthesizes a standard turntable scene around it (a normalized model, a ground plane, a per-view
-//! camera, and a neutral key + fill light rig), renders each requested [`ModelView`], and stitches
+//! camera, and a studio light rig), renders each requested [`ModelView`], and stitches
 //! the cells into **one** RGBA8 [`RenderedImage`]. It collapses the voxel/mesh authoring loop to
 //! `check-scene` → `render --model` → look at one image (`Plan/roadmap-voxel-mesh-pbr.md`). An
 //! assembly renders at its **rest pose** unless [`ModelSheetRequest::clip`] names one of its clips
@@ -26,34 +26,34 @@
 //! translated so its AABB bottom-center sits at the world origin — one hand-tuned camera/light rig
 //! then serves every model. The look-at target `C` is the scaled box center `[0, k*(max_y-min_y)/2, 0]`.
 //!
-//! **Camera.** Per view, the camera sits in a fixed unit direction from `C` (front `−Z`, back `+Z`,
-//! left `−X`, right `+X`, top straight up, iso a normalized `(1, 0.75, 1)`, and the opt-in `game` a
-//! 58°-down steep top-down over the front) and looks at `C` with a
-//! 45° vertical FOV. Its distance `D` fits the unit sphere in the (possibly non-square) cell: with
-//! aspect `a = cell_w/cell_h`, the limiting half-angle is `min(fov_y/2, atan(tan(fov_y/2)·a))` and
-//! `D = 1.1 / sin(limiting)` (a 10% margin). The camera `Transform.rotation` is the Euler-XYZ
-//! decomposition of the `look_at` pose, so the render matches the intended framing exactly. `near`
-//! is `NEAR`, `far` is `FAR` — comfortably bracketing `D ± (sphere + ground)`.
+//! **Camera.** Per view, the camera looks along a fixed world direction (front `−Z`, back `+Z`,
+//! left `−X`, right `+X`, top straight up, iso 35° off the front toward `+X` and 24° up, and the
+//! opt-in `game` a 58°-down steep top-down over the front) with a 45° vertical FOV. Its position is
+//! solved so the **drawn geometry** (every vertex of the models, posed and skinned, the union of a
+//! strip's phases) touches the inset frame on its limiting axis and is centred on the other. The
+//! insets are `FRAME_MARGIN` on each side, plus the label band at the top and, in a row, the caption
+//! band at the bottom. The camera `Transform.rotation` is the Euler-XYZ decomposition of the
+//! `look_at` pose, and the position is snapped to `1/4096`, so two routes to one hull frame alike.
+//! `near` is `NEAR`, `far` is `FAR`. Under `--true-size` the camera is instead fitted to the unit
+//! bounding sphere ([`fit_distance_for_aspect`]), because the cell size is solved from it.
 //!
-//! **Lights.** The engine has only ambient + [`PointLight`], so the two-light rig
-//! is placed **per view, relative to the camera** (a world-fixed rig would leave the back view
-//! unlit): a neutral-warm key up-and-left of the view direction and a dimmer cool fill low-and-right,
-//! both at `LIGHT_RANGE_FACTOR`·D range so attenuation never clips. Offsets and intensities
-//! (`KEY_INTENSITY`/`FILL_INTENSITY`) are hand-tuned for obvious face-to-face shading contrast.
+//! **Lights.** One world-fixed studio rig serves every view ([`studio_rig`]): a shadowed sun from
+//! the front-right and above, a cool fill from the back-left, a dim sky for ambient and image-based
+//! light, SSAO, and a dark grey ground.
 //!
 //! # Borrowed rigs (`--rig`)
 //!
-//! The synthesized rig above is a bright neutral one — deliberately, since it must read every model.
-//! A game whose content is consumed under a night sky needs the other read, so [`render_model_sheet`]
-//! optionally **lifts** the lighting and grade out of an existing scene: every entity carrying any of
-//! [`Environment`], [`PostProcess`],
-//! [`DirectionalLight`](crate::DirectionalLight), [`PointLight`], or
-//! [`SpotLight`](crate::SpotLight) is copied
-//! whole (its `Transform` included) into the sheet scene, re-emitted through the canonical writer so
-//! no second YAML emitter exists. A rig carrying any light replaces the synthesized key + fill
-//! outright — a mixed rig would read as neither. A rig entity named `ground` with a `Mesh` also
-//! donates its color to the sheet's ground plane (the plane's own transform is the sheet's), so a
-//! palette value is judged against the floor it will sit on.
+//! The studio is deliberately neutral, since it must read every model. A game whose content is
+//! consumed under a night sky needs the other read, so [`render_model_sheet`] optionally **lifts**
+//! the lighting and grade out of an existing scene: every entity carrying any of
+//! [`Environment`], [`PostProcess`], [`DirectionalLight`], [`PointLight`], or
+//! [`SpotLight`](crate::SpotLight) is copied whole (its `Transform` included) into the sheet scene,
+//! re-emitted through the canonical writer so no second YAML emitter exists. A rig carrying any
+//! light replaces the whole studio — a mixed rig would read as neither. A rig without a light keeps
+//! the studio's sun and fill, and the studio's sky and post stack only where it brings none itself. A
+//! rig entity named `ground` with a `Mesh` also donates its color to the sheet's ground plane (the
+//! plane's own transform is the sheet's), so a palette value is judged against the floor it will sit
+//! on.
 //!
 //! **The scale tension is real and is the price of the feature.** A rig is authored for game-scale
 //! subjects while the sheet subject is normalized to a unit sphere. `Environment` and
@@ -62,7 +62,7 @@
 //! unit-radius one it reads as a much closer or much further lamp than the game shows. `PostProcess`
 //! is lifted verbatim for the same reason it is worth lifting — it is the game's grade — but its
 //! distance-coupled terms (`fog_*`, `dof`/`focus_distance`) were tuned for game camera distances and
-//! land wherever they land on a sheet camera sitting ~3 units out. If borrowed sheets prove
+//! land wherever they land on a sheet camera sitting a few units out. If borrowed sheets prove
 //! unreadable in practice, the recorded fallback is to drop `PostProcess` from the keep-list and
 //! lift lighting alone.
 //!
@@ -177,7 +177,7 @@ use ludion_core::math::{
 };
 use ludion_core::time::{FrameIndex, SimTime, TickRate};
 use ludion_ecs::Schedule;
-use ludion_renderer::{FrameSize, QualityParams, RenderedImage, Renderer};
+use ludion_renderer::{FrameSize, MeshShape, QualityParams, RenderScene, RenderedImage, Renderer};
 use ludion_scene::{
     AnimationDocument, AppliedOverride, AssembledGrid, AssemblyDocument, MeshDocument,
     PaletteEntry, SceneOverride, VoxelDocument,
@@ -199,11 +199,11 @@ use crate::prefab_clips::PrefabClipData;
 use crate::root_motion::{rot_y, window_delta};
 use crate::sweep::MAX_SWEEP_CELLS;
 use crate::{
-    Anchor, Animation, Camera, Environment, Mesh, MeshSource, PointLight, PostProcess, Projection,
-    Transform, UiText,
+    Anchor, Animation, Camera, DirectionalLight, Environment, Mesh, MeshSource, PointLight,
+    PostProcess, Projection, Transform, UiText,
 };
 use ludion_components::animation_layers::MAX_ANIMATION_LAYERS;
-use ludion_components::{IkTarget, IkTargets, Look};
+use ludion_components::{IkTarget, IkTargets, Look, TextShadow};
 
 /// A turntable view. [`ALL`](ModelView::ALL) is the canonical sheet order;
 /// [`DEFAULT`](ModelView::DEFAULT) is the set an empty request expands to.
@@ -226,7 +226,8 @@ pub enum ModelView {
     Right,
     /// Looking straight down from above.
     Top,
-    /// A three-quarter view from a normalized `(1, 0.75, 1)`.
+    /// A three-quarter view of the authored front, slightly from above: camera on `−Z`, turned 35°
+    /// toward `+X` and 24° up.
     Iso,
     /// The steep top-down "game camera": pitched 58° down, framing the authored front three-quarter
     /// from above — the angle real gameplay sees. Opt-in (`--views game`); not in
@@ -295,7 +296,7 @@ impl ModelView {
             ModelView::Left => "LEFT -X",
             ModelView::Right => "RIGHT +X",
             ModelView::Top => "TOP Y",
-            ModelView::Iso => "ISO",
+            ModelView::Iso => "ISO +X -Z",
             ModelView::Game => "GAME 58",
         }
     }
@@ -313,7 +314,7 @@ impl ModelView {
             // Looking straight down, world up is degenerate; use +Z so the authored front (world −Z)
             // reads toward the bottom of the cell (floor-plan convention).
             ModelView::Top => (Vec3::Y, Vec3::Z),
-            ModelView::Iso => (Vec3::new(1.0, 0.75, 1.0).normalize(), Vec3::Y),
+            ModelView::Iso => (Vec3::new(0.7, 0.55, -1.0).normalize(), Vec3::Y),
             // The vigil district camera's pitch (58° down) — the common tilted top-down game
             // perspective; hardcoded, not a knob. The horizontal aim points at the authored front
             // (world −Z) with a slight +X three-quarter, so gameplay-facing occlusion (e.g. eyes
@@ -398,7 +399,7 @@ pub struct ModelSheetRequest<'a> {
     /// already spends the sheet's cells.
     pub sweep: Option<ModelSweep<'a>>,
     /// Size the cell so the subject renders at the pixel coverage its declared `scale:` earns under
-    /// the vertical slice's gameplay camera, instead of the unit-sphere fit that renders every model
+    /// the vertical slice's gameplay camera, instead of the fitted framing that renders every model
     /// the same size. In a lineup the tallest model earns the pixels and the rest stay honest
     /// against it.
     pub true_size: bool,
@@ -961,13 +962,14 @@ pub(crate) const NEAR: f32 = 0.05;
 pub(crate) const FAR: f32 = 100.0;
 /// Smallest bounding-sphere radius, so a degenerate (empty / single-point) model still frames.
 const MIN_RADIUS: f32 = 1e-3;
-/// Point-light range as a multiple of the camera distance `D`, so attenuation never clips the model.
-const LIGHT_RANGE_FACTOR: f32 = 5.0;
-/// Key-light intensity (premultiplied into its color by the renderer). Tuned for a clear mid-tone
-/// read on the gallery-gray ground under the ranged, squared attenuation of `mesh.wgsl`.
-pub(crate) const KEY_INTENSITY: f32 = 3.0;
-/// Fill-light intensity — dimmer than the key, to soften shadows without flattening the shading.
-pub(crate) const FILL_INTENSITY: f32 = 1.5;
+/// The studio's ground plane: a dark grey that no pale or dark model sinks into.
+pub(crate) const STUDIO_GROUND: [f32; 4] = [0.07, 0.07, 0.072, 1.0];
+/// The ground plane's edge, wide enough that no view sees its far edge.
+const GROUND_SCALE: f32 = 40.0;
+/// The margin kept clear on each side of a fitted cell, as a fraction of its half-extent.
+const FRAME_MARGIN: f32 = 0.04;
+/// The grid a fitted camera position snaps to, so hulls that differ by a rounding error frame alike.
+const CAMERA_SNAP: f32 = 4096.0;
 /// Solid fill for a grid cell with no view (only `N = 5`), a deliberately dark neutral gray.
 pub(crate) const UNUSED_CELL: [u8; 4] = [24, 26, 30, 255];
 /// Orientation-label glyph cell height, in the 1080-tall UI canvas units the overlay measures in
@@ -979,7 +981,7 @@ pub(crate) const LABEL_OFFSET: f32 = 8.0;
 /// Vertical pixels one world unit of subject earns under the vertical slice's gameplay camera at
 /// 1080p. `docs/voxel-craft.md` is the source of truth for the measurement: the 2.16-unit statue
 /// covers 106 px there. `--true-size` sizes a cell so the subject renders at exactly that, instead
-/// of the unit-sphere fit under which a 12-unit building and a 2-unit character are the same size.
+/// of the fitted framing under which a 12-unit building and a 2-unit character are the same size.
 const PX_PER_WORLD_UNIT: f32 = 106.0 / 2.16;
 /// Largest `--true-size` cell edge in pixels, so an outsized declared `scale:` cannot ask for a
 /// render target nothing can allocate.
@@ -1143,11 +1145,6 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
             .map(|model| model_stem(&model.bounds.file_name))
             .collect(),
     };
-    let captions = if row {
-        lineup_captions(&labels, &subject, views[0], &layout)
-    } else {
-        Vec::new()
-    };
     // The `Animation` each entity carries: one `started` frame per phase, so a single extract at the
     // shared `now` reads every phase at its own clip time (`crate::extract::clip_elapsed`).
     let animations: Vec<Option<AnimationSpec>> = match &posed {
@@ -1178,6 +1175,32 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
         TickRate::DEFAULT,
     );
 
+    // A fitted camera frames what is drawn, so one probe extract of every model and phase comes
+    // first: every view fits these points, and every sweep cell shares one camera.
+    let cell = (layout.cell_w, layout.cell_h);
+    let prefab = matches!(bounds[0].kind, ModelKind::Prefab(_));
+    let points = if true_size.is_some() {
+        Vec::new()
+    } else {
+        probe_points(
+            &bounds,
+            &names,
+            &subject,
+            &animations,
+            &staged.roots[0],
+            cell,
+            now,
+        )?
+    };
+    let insets = Insets::of_cell(row);
+    let camera_of =
+        |view: ModelView| CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets);
+    let captions = if row {
+        lineup_captions(&labels, &subject, views[0], &camera_of(views[0]), &layout)
+    } else {
+        Vec::new()
+    };
+
     // Synthesize, validate, and extract every cell's scene up front — a `check` failure here is an
     // internal bug (our own YAML), surfaced raw rather than swallowed. Extraction is CPU-only.
     let mut render_scenes = Vec::with_capacity(staged.roots.len());
@@ -1193,33 +1216,13 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
             &names,
             &subject,
             lift.as_ref(),
-            view,
+            &camera_of(view),
             &label,
             &captions,
             &animations,
-            layout.cell_w,
-            layout.cell_h,
             request.channel,
         );
-        let scene = ludion_scene::check(&yaml, &builtin_registry())?;
-        // A prefab is an instance entry, not a mesh shape, so its cell expands before it spawns.
-        let world = if matches!(bounds[0].kind, ModelKind::Prefab(_)) {
-            crate::render::expanded_world(root, &builtin_registry(), &scene)?.1
-        } else {
-            ludion_scene::instantiate(&scene, &builtin_registry())?
-        };
-        let mut driver = SimDriver::new(world, Schedule::new(), SimConfig::default());
-        driver.run_ticks(0);
-        // `now` is tick 0 for every un-posed sheet, which is exactly what `extract()` passes — so a
-        // rest-pose sheet extracts byte-identically to what it always did.
-        let render_scene = extract_at(
-            driver.world(),
-            (layout.cell_w, layout.cell_h),
-            ludion_assets::AssetRoot::local_document_unconfined(root),
-            now,
-            QualityParams::FULL.particle_density,
-        )?;
-        render_scenes.push(render_scene);
+        render_scenes.push(extract_cell(&yaml, root, prefab, cell, now)?);
     }
 
     // --- GPU work: one renderer, reused across every cell. ---
@@ -1290,6 +1293,51 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
             phases: posed.reports,
         }),
     })
+}
+
+/// The points the sheet's models draw at `now`, resolved against `root` — what a fitted camera
+/// frames.
+fn probe_points(
+    models: &[&ModelBounds],
+    names: &[String],
+    subject: &Subject,
+    animations: &[Option<AnimationSpec>],
+    root: &Path,
+    viewport: (u32, u32),
+    now: SimTime,
+) -> Result<Vec<Vec3>, Vec<Diagnostic>> {
+    let probe = emit_entities(model_entities(models, names, subject, animations));
+    let prefab = matches!(models[0].kind, ModelKind::Prefab(_));
+    Ok(drawn_points(&extract_cell(
+        &probe, root, prefab, viewport, now,
+    )?))
+}
+
+/// Checks, instantiates and extracts one synthesized scene at `now`, resolving its assets against
+/// `root`. A prefab is an instance entry, not a mesh shape, so its scene expands before it spawns.
+fn extract_cell(
+    yaml: &str,
+    root: &Path,
+    prefab: bool,
+    viewport: (u32, u32),
+    now: SimTime,
+) -> Result<RenderScene, Vec<Diagnostic>> {
+    let scene = ludion_scene::check(yaml, &builtin_registry())?;
+    let world = if prefab {
+        crate::render::expanded_world(root, &builtin_registry(), &scene)?.1
+    } else {
+        ludion_scene::instantiate(&scene, &builtin_registry())?
+    };
+    let mut driver = SimDriver::new(world, Schedule::new(), SimConfig::default());
+    driver.run_ticks(0);
+    // `now` is tick 0 for every un-posed sheet, which is exactly what `extract()` passes.
+    extract_at(
+        driver.world(),
+        viewport,
+        ludion_assets::AssetRoot::local_document_unconfined(root),
+        now,
+        QualityParams::FULL.particle_density,
+    )
 }
 
 /// A lineup answers one question — how do these models read *against each other* — so it spends its
@@ -1654,16 +1702,16 @@ fn lineup_captions(
     labels: &[String],
     subject: &Subject,
     view: ModelView,
+    camera: &CellCamera,
     layout: &SheetLayout,
 ) -> Vec<Caption> {
     let stems = labels;
     let aspect = layout.cell_w as f32 / layout.cell_h as f32;
     let canvas_w = UI_CANVAS_HEIGHT * aspect;
 
-    let view_rig = ViewRig::compute(view, subject, layout.cell_w, layout.cell_h);
     let (_, up) = view.direction_and_up();
     let clip = Mat4::perspective_rh(FOV_Y_DEG.to_radians(), aspect, NEAR, FAR)
-        * Mat4::look_at_rh(view_rig.position, subject.target, up);
+        * Mat4::look_at_rh(camera.position, camera.target, up);
     let centers: Vec<f32> = subject
         .placements
         .iter()
@@ -2154,17 +2202,6 @@ fn prefab_aabb(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
 ) -> Result<([f32; 3], [f32; 3]), Vec<Diagnostic>> {
-    /// The corners of the unit primitives: cube, plane and sphere all span ±0.5.
-    const UNIT_CORNERS: [[f32; 3]; 8] = [
-        [-0.5, -0.5, -0.5],
-        [0.5, -0.5, -0.5],
-        [-0.5, 0.5, -0.5],
-        [0.5, 0.5, -0.5],
-        [-0.5, -0.5, 0.5],
-        [0.5, -0.5, 0.5],
-        [-0.5, 0.5, 0.5],
-        [0.5, 0.5, 0.5],
-    ];
     let registry = builtin_registry();
     let probe = emit_entities(vec![ludion_scene::SceneEntity {
         name: Some("subject".to_string()),
@@ -2183,34 +2220,14 @@ fn prefab_aabb(
         SimTime::from_ticks(0, TickRate::DEFAULT),
         QualityParams::FULL.particle_density,
     )?;
-    let mut points: Vec<[f32; 3]> = Vec::new();
-    for instance in &rendered.meshes {
-        let to_world = |p: Vec3| instance.model.transform_point3(p).to_array();
-        match instance.shape {
-            ludion_renderer::MeshShape::Asset(index) => {
-                if let Some(asset) = rendered.mesh_assets.get(index) {
-                    points.extend(
-                        asset
-                            .positions
-                            .chunks_exact(3)
-                            .map(|v| to_world(Vec3::new(v[0], v[1], v[2]))),
-                    );
-                }
-            }
-            _ => points.extend(
-                UNIT_CORNERS
-                    .iter()
-                    .map(|corner| to_world(Vec3::from_array(*corner))),
-            ),
-        }
-    }
+    let points = drawn_points(&rendered);
     if points.is_empty() {
         return Err(refuse_clip(
             format!("prefab `{rel}` draws no mesh, so there is nothing to frame"),
             "give a part a `Mesh` component (`ludion docs prefabs`)",
         ));
     }
-    Ok(points_aabb(points.into_iter()))
+    Ok(points_aabb(points.into_iter().map(vec3_array)))
 }
 
 // --- Posed sheets, strips, and the per-phase gap analysis (decision 11) ------------------------
@@ -3823,11 +3840,15 @@ const RIG_COMPONENTS: [&str; 5] = [
 struct RigLift {
     /// The kept entities, ready to append to the synthesized scene as they are.
     entities: Vec<ludion_scene::SceneEntity>,
-    /// Whether any kept entity carries a light. The synthesized key + fill are then skipped
-    /// entirely: mixing a borrowed rig with the neutral one reads as neither.
+    /// Whether any kept entity carries a light. The whole studio is then skipped: mixing a
+    /// borrowed rig with the neutral one reads as neither.
     has_light: bool,
+    /// Whether a kept entity carries an `Environment`: the studio's would conflict with it.
+    has_environment: bool,
+    /// Whether a kept entity carries a `PostProcess`: the studio's would conflict with it.
+    has_post: bool,
     /// The color of a rig entity named `ground` that carries a `Mesh`, if any — it replaces the
-    /// sheet ground plane's gallery gray (the plane keeps the sheet's own transform).
+    /// studio ground grey (the plane keeps the sheet's own transform).
     ground_color: Option<[f32; 4]>,
 }
 
@@ -3858,6 +3879,7 @@ fn load_rig(path: &Path) -> Result<RigLift, Vec<Diagnostic>> {
 fn lift(scene: &ludion_scene::Scene, path: &Path) -> Result<RigLift, Vec<Diagnostic>> {
     let mut kept = Vec::new();
     let mut has_light = false;
+    let (mut has_environment, mut has_post) = (false, false);
     let mut ground_color = None;
     for entity in &scene.entities {
         if entity.name.as_deref() == Some("ground") {
@@ -3868,6 +3890,8 @@ fn lift(scene: &ludion_scene::Scene, path: &Path) -> Result<RigLift, Vec<Diagnos
             continue;
         }
         has_light |= carries("DirectionalLight") || carries("PointLight") || carries("SpotLight");
+        has_environment |= carries("Environment");
+        has_post |= carries("PostProcess");
         kept.push(entity.clone());
     }
 
@@ -3892,8 +3916,20 @@ fn lift(scene: &ludion_scene::Scene, path: &Path) -> Result<RigLift, Vec<Diagnos
     Ok(RigLift {
         entities: kept,
         has_light,
+        has_environment,
+        has_post,
         ground_color,
     })
+}
+
+impl RigLift {
+    /// Whether the sheet still carries this studio entity beside the borrowed ones.
+    fn keeps(&self, studio: &ludion_scene::SceneEntity) -> bool {
+        let is = |name: &str| component(studio, name).is_some();
+        !(self.has_light
+            || self.has_environment && is("Environment")
+            || self.has_post && is("PostProcess"))
+    }
 }
 
 /// An entity's component value by name, or `None` when it does not carry that component.
@@ -4172,8 +4208,8 @@ impl Subject {
 /// ground plane**.
 ///
 /// Two properties come out of that one choice. The row reads left-to-right in the order the models
-/// were given, whatever the view — `game` and `front` see world `+X` on the left where `iso` and
-/// `back` see it on the right, so a fixed world axis would silently reverse. And the row is broadside
+/// were given, whatever the view — `front`, `iso` and `game` see world `+X` on the left where `back`
+/// sees it on the right, so a fixed world axis would silently reverse. And the row is broadside
 /// to the camera, so neighbours never partly hide one another: a row along `+X` seen from the `game`
 /// camera's 24°-off yaw has each model creeping in front of the next, which is exactly what a
 /// side-by-side comparison must not do.
@@ -4194,46 +4230,190 @@ fn row_direction(view: ModelView) -> Vec3 {
     }
 }
 
-/// The camera pose and light positions for one view, all pure functions of `(view, C, D)`.
-pub(crate) struct ViewRig {
-    pub(crate) position: Vec3,
-    pub(crate) rotation_deg: [f32; 3],
-    pub(crate) key_position: Vec3,
-    pub(crate) fill_position: Vec3,
-    pub(crate) range: f32,
+/// The part of a cell the subject may cover, as NDC half-extents from the centre: what is left
+/// after the margin, the label band and the caption band.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Insets {
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+    pub(crate) top: f32,
 }
 
-impl ViewRig {
-    pub(crate) fn compute(view: ModelView, subject: &Subject, cell_w: u32, cell_h: u32) -> ViewRig {
-        let target = subject.target;
-        let distance = fit_distance(cell_w, cell_h);
-        let (direction, up) = view.direction_and_up();
-        let position = target + direction * distance;
+impl Insets {
+    /// The insets of a labelled cell, with a caption band at the bottom when `captions`. A sheet
+    /// with no burned-in text keeps the same ones, so its cells align with the labelled sheet's.
+    pub(crate) fn of_cell(captions: bool) -> Insets {
+        let band = |canvas_units: f32| 2.0 * canvas_units / UI_CANVAS_HEIGHT;
+        let side = 1.0 - FRAME_MARGIN;
+        let bottom = if captions {
+            1.0 - band(CAPTION_MAX_SIZE + 2.0 * CAPTION_MARGIN)
+        } else {
+            side
+        };
+        Insets {
+            left: side,
+            right: side,
+            bottom,
+            top: 1.0 - band(2.0 * LABEL_OFFSET + LABEL_SIZE),
+        }
+    }
+}
 
-        // Euler-XYZ decomposition of the look-at pose, so the extracted camera matches the framing
-        // (extract rebuilds the view through the same `ludion_core::math` pair).
+/// One cell's camera pose, and the point on its centre ray it looks at.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellCamera {
+    pub(crate) position: Vec3,
+    pub(crate) rotation_deg: [f32; 3],
+    pub(crate) target: Vec3,
+}
+
+impl CellCamera {
+    /// The camera at `position` looking at `target`, its rotation the Euler-XYZ decomposition of
+    /// that pose — extract rebuilds the view through the same `ludion_core::math` pair.
+    fn looking(position: Vec3, target: Vec3, up: Vec3) -> CellCamera {
         #[allow(clippy::disallowed_methods)] // render-side: GPU matrix, never reaches a hash
         let model = Mat4::look_at_rh(position, target, up).inverse();
         let (_scale, rotation, _translation) = model.to_scale_rotation_translation();
         let (rx, ry, rz) = rotation.to_euler(EulerRot::XYZ);
-        let rotation_deg = [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()];
-
-        // Camera basis, for a rig that reads clearly from every view.
-        let forward = (target - position).normalize();
-        let right = forward.cross(up).normalize();
-        let cam_up = right.cross(forward).normalize();
-        let key_position = position + (cam_up * 0.9 - right * 0.8 + forward * 0.2) * distance;
-        let fill_position = position + (-cam_up * 0.6 + right * 0.9 + forward * 0.2) * distance;
-
-        ViewRig {
+        CellCamera {
             position,
-            rotation_deg,
-            key_position,
-            fill_position,
-            range: LIGHT_RANGE_FACTOR * distance,
+            rotation_deg: [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()],
+            target,
         }
     }
+
+    /// The camera that fits the unit bounding sphere about the subject's target — scale-true, which
+    /// is what `--true-size` solves its cell size from.
+    pub(crate) fn sphere(
+        view: ModelView,
+        subject: &Subject,
+        cell_w: u32,
+        cell_h: u32,
+    ) -> CellCamera {
+        let (direction, up) = view.direction_and_up();
+        let distance = fit_distance(cell_w, cell_h);
+        let target = subject.target;
+        CellCamera::looking(target + direction * distance, target, up)
+    }
+
+    /// The camera looking from `direction` whose frame holds every point of `points` within
+    /// `insets`: touching both edges of the limiting axis and centred on the other. `None` for no
+    /// points.
+    pub(crate) fn fit(
+        direction: Vec3,
+        up: Vec3,
+        points: &[Vec3],
+        cell_w: u32,
+        cell_h: u32,
+        insets: Insets,
+    ) -> Option<CellCamera> {
+        if points.is_empty() {
+            return None;
+        }
+        let back = direction;
+        let right = up.cross(back).normalize();
+        let lift = back.cross(right);
+        let half_y = (FOV_Y_DEG * 0.5).to_radians();
+        let tangent = math::tan(half_y);
+        let aspect = cell_w as f32 / cell_h as f32;
+        let (to_right, to_left) = (
+            tangent * aspect * insets.right,
+            tangent * aspect * insets.left,
+        );
+        let (to_top, to_bottom) = (tangent * insets.top, tangent * insets.bottom);
+
+        let none = f32::NEG_INFINITY;
+        let (mut a, mut c, mut e, mut f) = (none, none, none, none);
+        let (mut near_z, mut far_z) = (f32::NEG_INFINITY, f32::INFINITY);
+        for point in points {
+            let (x, y, z) = (point.dot(right), point.dot(lift), point.dot(back));
+            a = a.max(x + z * to_right);
+            c = c.max(-x + z * to_left);
+            e = e.max(y + z * to_top);
+            f = f.max(-y + z * to_bottom);
+            near_z = near_z.max(z);
+            far_z = far_z.min(z);
+        }
+        let cz = ((a + c) / (to_right + to_left))
+            .max((e + f) / (to_top + to_bottom))
+            .max(near_z + 2.0 * NEAR);
+        let cx = 0.5 * ((a - cz * to_right) + (cz * to_left - c));
+        let cy = 0.5 * ((e - cz * to_top) + (cz * to_bottom - f));
+        let snap = |v: f32| (v * CAMERA_SNAP).round() / CAMERA_SNAP;
+        let position = right * cx + lift * cy + back * cz;
+        let position = Vec3::new(snap(position.x), snap(position.y), snap(position.z));
+        let target = position - back * (cz - 0.5 * (near_z + far_z));
+        Some(CellCamera::looking(position, target, up))
+    }
+
+    /// [`fit`](Self::fit) for a sheet view, falling back to [`sphere`](Self::sphere) with no points.
+    pub(crate) fn frame(
+        view: ModelView,
+        subject: &Subject,
+        points: &[Vec3],
+        cell_w: u32,
+        cell_h: u32,
+        insets: Insets,
+    ) -> CellCamera {
+        let (direction, up) = view.direction_and_up();
+        CellCamera::fit(direction, up, points, cell_w, cell_h, insets)
+            .unwrap_or_else(|| CellCamera::sphere(view, subject, cell_w, cell_h))
+    }
 }
+
+/// The world-space points `scene` draws: every mesh vertex under its instance transform, skinned
+/// ones through the bone palette, and a primitive as the corners of its unit box.
+pub(crate) fn drawn_points(scene: &RenderScene) -> Vec<Vec3> {
+    let mut points = Vec::new();
+    let instances = scene
+        .meshes
+        .iter()
+        .chain(scene.blended.iter().map(|blended| &blended.instance));
+    for instance in instances {
+        let asset = match instance.shape {
+            MeshShape::Asset(index) => scene.mesh_assets.get(index),
+            _ => {
+                points.extend(
+                    UNIT_CORNERS
+                        .iter()
+                        .map(|corner| instance.model.transform_point3(Vec3::from_array(*corner))),
+                );
+                continue;
+            }
+        };
+        let Some(asset) = asset else { continue };
+        for (vertex, position) in asset.positions.chunks_exact(3).enumerate() {
+            let mut local = Vec3::new(position[0], position[1], position[2]);
+            if instance.bone_offset != 0 {
+                let first = instance.bone_offset as usize - 1;
+                let skinned: Vec3 = (0..4)
+                    .filter_map(|lane| {
+                        let weight = *asset.weights.get(vertex * 4 + lane)?;
+                        let bone = *asset.bone_indices.get(vertex * 4 + lane)? as usize;
+                        let matrix = scene.bone_palette.get(first + bone)?;
+                        Some(matrix.transform_point3(local) * weight)
+                    })
+                    .sum();
+                local = skinned;
+            }
+            points.push(instance.model.transform_point3(local));
+        }
+    }
+    points
+}
+
+/// The corners of the unit primitives: cube, plane and sphere all span ±0.5.
+const UNIT_CORNERS: [[f32; 3]; 8] = [
+    [-0.5, -0.5, -0.5],
+    [0.5, -0.5, -0.5],
+    [-0.5, 0.5, -0.5],
+    [0.5, 0.5, -0.5],
+    [-0.5, -0.5, 0.5],
+    [0.5, -0.5, 0.5],
+    [-0.5, 0.5, 0.5],
+    [0.5, 0.5, 0.5],
+];
 
 /// The camera one whole-model sheet cell is drawn with, and the normalization that put the model in
 /// front of it.
@@ -4275,34 +4455,45 @@ pub struct ModelCamera {
 }
 
 /// The camera [`render_model_sheet`] draws one whole-model cell with, as a pure function of the
-/// view, the model's model-space AABB and the cell's pixel size.
+/// view, the model's vertex positions and the cell's pixel size.
 ///
 /// This is the one definition: the sheet's own cells are framed by exactly this arithmetic, so a
 /// caller that rebuilds a pick ray, a projection or an overlay from it is looking at the picture the
 /// author is looking at rather than at a second camera that agrees today.
 ///
-/// `min`/`max` are the model's own vertex bounds — what `check-scene <model>.mesh.yaml --bounds`
-/// prints. `cell_w`/`cell_h` are the **cell's** pixels, not the sheet's: a one-view sheet
-/// (`--views front`) makes the cell the whole image, and a six-view sheet divides it.
+/// `positions` are the model's own vertices, as its document lists them. `cell_w`/`cell_h` are the
+/// **cell's** pixels, not the sheet's: a one-view sheet (`--views front`) makes the cell the whole
+/// image, and a six-view sheet divides it.
 ///
 /// Framing is scale-blind, exactly as the sheet is — a document's declared `scale:` never moves it.
 pub fn model_camera(
     view: ModelView,
-    min: [f32; 3],
-    max: [f32; 3],
+    positions: &[[f32; 3]],
     cell_w: u32,
     cell_h: u32,
 ) -> ModelCamera {
+    let (min, max) = points_aabb(positions.iter().copied());
     let subject = Subject::from_box(min, max, 1.0);
-    let rig = ViewRig::compute(view, &subject, cell_w, cell_h);
     let placement = &subject.placements[0];
+    let drawn: Vec<Vec3> = positions
+        .iter()
+        .map(|&position| Vec3::from(position) * placement.scale + Vec3::from(placement.translation))
+        .collect();
+    let camera = CellCamera::frame(
+        view,
+        &subject,
+        &drawn,
+        cell_w,
+        cell_h,
+        Insets::of_cell(false),
+    );
     ModelCamera {
-        translation: vec3_array(rig.position),
-        rotation_deg: rig.rotation_deg,
+        translation: vec3_array(camera.position),
+        rotation_deg: camera.rotation_deg,
         fov_y_deg: FOV_Y_DEG,
         near: NEAR,
         far: FAR,
-        target: vec3_array(subject.target),
+        target: vec3_array(camera.target),
         normalize_scale: placement.scale,
         normalize_translation: placement.translation,
         label: view.label(),
@@ -4327,39 +4518,13 @@ pub fn fit_distance_for_aspect(aspect: f32) -> f32 {
     FIT_MARGIN / math::sin(limiting)
 }
 
-/// Builds the scene for one cell: every normalized model, a ground plane, the camera, and the key +
-/// fill lights, as typed components written by [`ludion_scene::emit`]. A pure function of the
-/// inputs.
-///
-/// `label` is the text burned into the cell's top-left corner — the view's orientation on an
-/// ordinary sheet, the swept value on a sweep sheet, where the orientation is the same in every cell
-/// and the value is the only thing worth reading. `captions` name the individual models of a lineup
-/// and is empty otherwise, which is what keeps a one-model sheet byte-identical.
-///
-/// A `lift` borrows the ground color, replaces the key + fill when it carries a light, and appends
-/// its own entities after the labels.
-///
-/// `animations` is one entry per model, `Some` only for a posed sheet or a strip: the model entity
-/// then carries an `Animation` and the caller extracts at the matching `now`.
-///
-/// A `channel` replaces the neutral rig with a diagnostic composition of this same scene — see
-/// [`ModelChannel`]. `None` is the ordinary sheet, byte for byte.
-#[allow(clippy::too_many_arguments)]
-fn synthesize_scene(
+/// One entity per model (or phase), standing where `subject` places it.
+fn model_entities(
     models: &[&ModelBounds],
     names: &[String],
     subject: &Subject,
-    lift: Option<&RigLift>,
-    view: ModelView,
-    label: &str,
-    captions: &[Caption],
     animations: &[Option<AnimationSpec>],
-    cell_w: u32,
-    cell_h: u32,
-    channel: Option<ModelChannel>,
-) -> String {
-    let view_rig = ViewRig::compute(view, subject, cell_w, cell_h);
-
+) -> Vec<ludion_scene::SceneEntity> {
     let mut entities: Vec<ludion_scene::SceneEntity> = Vec::new();
 
     // The normalized models, in the order they were given — a row's own order.
@@ -4423,16 +4588,89 @@ fn synthesize_scene(
         }
         entities.push(entity(components));
     }
+    entities
+}
 
-    // The ground plane (gallery gray, or a rig's own floor color).
-    let ground_color = lift
-        .and_then(|lift| lift.ground_color)
-        .unwrap_or([0.5, 0.55, 0.6, 1.0]);
-    entities.push(entity(vec![
+/// Builds the scene for one cell: every normalized model, a ground plane, the camera, and the
+/// studio rig, as typed components written by [`ludion_scene::emit`]. A pure function of the
+/// inputs.
+///
+/// `label` is the text burned into the cell's top-left corner — the view's orientation on an
+/// ordinary sheet, the swept value on a sweep sheet, where the orientation is the same in every cell
+/// and the value is the only thing worth reading. `captions` name the individual models of a lineup
+/// and is empty otherwise.
+///
+/// A `lift` borrows the ground color, replaces the studio entities it brings and appends its own
+/// after the labels.
+///
+/// `animations` is one entry per model, `Some` only for a posed sheet or a strip: the model entity
+/// then carries an `Animation` and the caller extracts at the matching `now`.
+///
+/// A `channel` replaces the studio with a diagnostic composition of this same scene — see
+/// [`ModelChannel`].
+#[allow(clippy::too_many_arguments)]
+fn synthesize_scene(
+    models: &[&ModelBounds],
+    names: &[String],
+    subject: &Subject,
+    lift: Option<&RigLift>,
+    camera: &CellCamera,
+    label: &str,
+    captions: &[Caption],
+    animations: &[Option<AnimationSpec>],
+    channel: Option<ModelChannel>,
+) -> String {
+    let mut entities = model_entities(models, names, subject, animations);
+    entities.push(ground_entity(
+        lift.and_then(|lift| lift.ground_color)
+            .unwrap_or(STUDIO_GROUND),
+    ));
+    entities.push(camera_entity(camera));
+
+    if channel == Some(ModelChannel::Emissive) {
+        entities.push(emissive_channel_entity());
+        return emit_entities(entities);
+    }
+
+    entities.extend(
+        studio_rig()
+            .into_iter()
+            .filter(|studio| lift.is_none_or(|lift| lift.keeps(studio))),
+    );
+
+    // The burned-in label — a screen-space `UiText` in the cell's top-left corner, so an author
+    // never again mistakes which face a cell shows.
+    entities.push(text_entity(
+        Anchor::TopLeft,
+        [LABEL_OFFSET, LABEL_OFFSET],
+        label.to_string(),
+        LABEL_SIZE,
+    ));
+
+    // A lineup's per-model captions, each centered under the model it names.
+    for caption in captions {
+        entities.push(text_entity(
+            Anchor::TopCenter,
+            caption.offset,
+            caption.text.clone(),
+            caption.size,
+        ));
+    }
+
+    if let Some(lift) = lift {
+        entities.extend(lift.entities.iter().cloned());
+    }
+
+    emit_entities(entities)
+}
+
+/// The sheet's ground plane in `color`.
+pub(crate) fn ground_entity(color: [f32; 4]) -> ludion_scene::SceneEntity {
+    entity(vec![
         typed(
             "Transform",
             &Transform {
-                scale: [8.0, 1.0, 8.0],
+                scale: [GROUND_SCALE, 1.0, GROUND_SCALE],
                 ..Transform::default()
             },
         ),
@@ -4440,19 +4678,21 @@ fn synthesize_scene(
             "Mesh",
             &Mesh {
                 shape: MeshSource::Plane,
-                color: ground_color,
+                color,
                 ..Mesh::default()
             },
         ),
-    ]));
+    ])
+}
 
-    // The camera.
-    entities.push(entity(vec![
+/// A sheet cell's perspective camera.
+pub(crate) fn camera_entity(camera: &CellCamera) -> ludion_scene::SceneEntity {
+    entity(vec![
         typed(
             "Transform",
             &Transform {
-                translation: vec3_array(view_rig.position),
-                rotation: view_rig.rotation_deg,
+                translation: vec3_array(camera.position),
+                rotation: camera.rotation_deg,
                 ..Transform::default()
             },
         ),
@@ -4467,65 +4707,74 @@ fn synthesize_scene(
                 ..Camera::default()
             },
         ),
-    ]));
+    ])
+}
 
-    if channel == Some(ModelChannel::Emissive) {
-        entities.push(emissive_channel_entity());
-        return emit_entities(entities);
-    }
-
-    // Key light (neutral-warm) and fill light (dimmer, cool) — skipped whole when a rig brought its
-    // own lighting.
-    if !lift.is_some_and(|lift| lift.has_light) {
-        entities.push(light_entity(
-            view_rig.key_position,
-            [1.0, 0.97, 0.9],
-            KEY_INTENSITY,
-            view_rig.range,
-        ));
-        entities.push(light_entity(
-            view_rig.fill_position,
-            [0.7, 0.78, 0.95],
-            FILL_INTENSITY,
-            view_rig.range,
-        ));
-    }
-
-    // The burned-in label — a screen-space `UiText` in the cell's top-left corner, so an author
-    // never again mistakes which face a cell shows. Warm yellow reads over both the gallery-gray
-    // ground and a light model; the top-left corner keeps it clear of the centered model.
-    entities.push(entity(vec![typed(
+/// One line of burned-in cell text: warm yellow over a dark drop shadow, so it reads on mid-grey.
+pub(crate) fn text_entity(
+    anchor: Anchor,
+    offset: [f32; 2],
+    text: String,
+    size: f32,
+) -> ludion_scene::SceneEntity {
+    entity(vec![typed(
         "UiText",
         &UiText {
-            anchor: Anchor::TopLeft,
-            offset: [LABEL_OFFSET, LABEL_OFFSET],
-            text: label.to_string(),
-            size: LABEL_SIZE,
+            anchor,
+            offset,
+            text,
+            size,
             color: [1.0, 0.9, 0.25, 1.0],
+            shadow: Some(TextShadow {
+                offset: [3.0, 3.0],
+                color: [0.0, 0.0, 0.0, 0.9],
+                softness: 0.0,
+            }),
             ..UiText::default()
         },
-    )]));
+    )])
+}
 
-    // A lineup's per-model captions, each centered under the model it names.
-    for caption in captions {
-        entities.push(entity(vec![typed(
-            "UiText",
-            &UiText {
-                anchor: Anchor::TopCenter,
-                offset: caption.offset,
-                text: caption.text.clone(),
-                size: caption.size,
-                color: [1.0, 0.9, 0.25, 1.0],
-                ..UiText::default()
+/// The studio every sheet is lit by, fixed in the world so all views share one light: a shadowed
+/// sun from the front-right and above, a cool fill from the back-left, a dim neutral sky, and SSAO.
+pub(crate) fn studio_rig() -> Vec<ludion_scene::SceneEntity> {
+    vec![
+        entity(vec![typed(
+            "DirectionalLight",
+            &DirectionalLight {
+                direction: [-0.35, -0.8, 0.65],
+                color: [1.0, 0.95, 0.87],
+                intensity: 2.4,
+                shadow_extent: 3.0,
+                shadow_near: -10.0,
+                shadow_far: 10.0,
+                shadow_bias: 0.006,
+                angular_radius: 2.0,
+                ..DirectionalLight::default()
             },
-        )]));
-    }
-
-    if let Some(lift) = lift {
-        entities.extend(lift.entities.iter().cloned());
-    }
-
-    emit_entities(entities)
+        )]),
+        light_entity(Vec3::new(-3.0, 1.6, 2.6), [0.8, 0.87, 1.0], 1.4, 14.0),
+        entity(vec![typed(
+            "Environment",
+            &Environment {
+                sky_zenith: [0.26, 0.3, 0.37],
+                sky_horizon: [0.2, 0.21, 0.23],
+                sky_ground: [0.1, 0.095, 0.09],
+                ibl_intensity: 1.8,
+                ..Environment::default()
+            },
+        )]),
+        entity(vec![typed(
+            "PostProcess",
+            &PostProcess {
+                ssao: 1.0,
+                ssao_radius: 0.18,
+                ssao_bias: 0.004,
+                ssao_direct: 0.3,
+                ..PostProcess::default()
+            },
+        )]),
+    ]
 }
 
 /// The canonical text of a scene holding exactly these entities.
@@ -5051,12 +5300,10 @@ mod tests {
                 &names,
                 &subject,
                 None,
-                ModelView::Front,
+                &sphere(ModelView::Front, &subject, 200, 200),
                 "front",
                 &[],
                 &[Some(animation)],
-                200,
-                200,
                 None,
             )
         };
@@ -5163,12 +5410,10 @@ mod tests {
                 &names,
                 subject,
                 None,
-                ModelView::Front,
+                &sphere(ModelView::Front, subject, 200, 200),
                 "front",
                 &[],
                 &[None],
-                200,
-                200,
                 None,
             )
         };
@@ -5609,8 +5854,8 @@ entities:
           voxel: \"voxels/statue.voxel.yaml\"
 ";
 
-    /// The exact synthesized scene of one view with no rig — pinned so `--rig` cannot silently move
-    /// the default sheet. Every existing model golden is a function of this text.
+    /// The exact synthesized scene of one view with no rig, over the sphere camera — pinned so
+    /// `--rig` cannot silently move the default sheet's lighting.
     const BASELINE_FRONT: &str = "\
 format: 1
 entities:
@@ -5630,15 +5875,15 @@ entities:
   - components:
       Transform:
         scale:
-          - 8.0
+          - 40.0
           - 1.0
-          - 8.0
+          - 40.0
       Mesh:
         shape: plane
         color:
-          - 0.5
-          - 0.55
-          - 0.6
+          - 0.07
+          - 0.07
+          - 0.072
           - 1.0
   - components:
       Transform:
@@ -5657,31 +5902,55 @@ entities:
         near: 0.05
         far: 100.0
   - components:
-      Transform:
-        translation:
-          - 2.2995508
-          - 3.3887782
-          - -2.2995508
-      PointLight:
+      DirectionalLight:
+        direction:
+          - -0.35
+          - -0.8
+          - 0.65
         color:
           - 1.0
-          - 0.97
-          - 0.9
-        intensity: 3.0
-        range: 14.372192
+          - 0.95
+          - 0.87
+        intensity: 2.4
+        shadow_extent: 3.0
+        shadow_near: -10.0
+        shadow_far: 10.0
+        shadow_bias: 0.006
+        angular_radius: 2.0
   - components:
       Transform:
         translation:
-          - -2.5869946
-          - -0.92287946
-          - -2.2995508
+          - -3.0
+          - 1.6
+          - 2.6
       PointLight:
         color:
-          - 0.7
-          - 0.78
-          - 0.95
-        intensity: 1.5
-        range: 14.372192
+          - 0.8
+          - 0.87
+          - 1.0
+        intensity: 1.4
+        range: 14.0
+  - components:
+      Environment:
+        sky_zenith:
+          - 0.26
+          - 0.3
+          - 0.37
+        sky_horizon:
+          - 0.2
+          - 0.21
+          - 0.23
+        sky_ground:
+          - 0.1
+          - 0.095
+          - 0.09
+        ibl_intensity: 1.8
+  - components:
+      PostProcess:
+        ssao: 1.0
+        ssao_radius: 0.18
+        ssao_bias: 0.004
+        ssao_direct: 0.3
   - components:
       UiText:
         anchor: top_left
@@ -5695,6 +5964,15 @@ entities:
           - 0.9
           - 0.25
           - 1.0
+        shadow:
+          offset:
+            - 3.0
+            - 3.0
+          color:
+            - 0.0
+            - 0.0
+            - 0.0
+            - 0.9
 ";
 
     /// The 4×6×2 L-shape bounds the pinned baseline was captured from.
@@ -5707,6 +5985,11 @@ entities:
             scale: 1.0,
             emissive_texture: false,
         }
+    }
+
+    /// A sheet camera that needs no geometry.
+    fn sphere(view: ModelView, subject: &Subject, cell_w: u32, cell_h: u32) -> CellCamera {
+        CellCamera::sphere(view, subject, cell_w, cell_h)
     }
 
     /// Lifts `source` as a rig, panicking on any diagnostic.
@@ -5733,12 +6016,10 @@ entities:
             &names,
             &subject,
             lift,
-            ModelView::Front,
+            &sphere(ModelView::Front, &subject, 200, 200),
             ModelView::Front.label(),
             &[],
             &[None],
-            200,
-            200,
             channel,
         )
     }
@@ -5776,12 +6057,10 @@ entities:
                 &names,
                 &subject,
                 None,
-                ModelView::Front,
+                &sphere(ModelView::Front, &subject, 200, 200),
                 "front",
                 &[],
                 &[Some(animation)],
-                200,
-                200,
                 None,
             );
             let scene = ludion_scene::parse(&yaml).expect("the sheet parses");
@@ -5841,7 +6120,7 @@ entities:
             std::slice::from_ref(&bounds.file_name),
             &subject,
             None,
-            ModelView::Front,
+            &sphere(ModelView::Front, &subject, 200, 200),
             "front",
             &[],
             &[Some(AnimationSpec {
@@ -5853,8 +6132,6 @@ entities:
                 ik: None,
                 look: None,
             })],
-            200,
-            200,
             None,
         );
         let scene = ludion_scene::parse(&yaml).expect("the sheet parses");
@@ -5882,12 +6159,10 @@ entities:
             &names,
             &subject,
             None,
-            ModelView::Front,
+            &sphere(ModelView::Front, &subject, 200, 200),
             "front",
             &[],
             &[None],
-            200,
-            200,
             None,
         );
         let diagnostics = ludion_scene::check(&yaml, &builtin_registry()).unwrap_err();
@@ -5944,7 +6219,10 @@ entities:
     #[test]
     fn the_emissive_channel_zeroes_every_other_contribution() {
         let yaml = front_of(&mesh_bounds(true), None, Some(ModelChannel::Emissive));
-        assert!(!yaml.contains("PointLight"), "no lights: {yaml}");
+        assert!(
+            !yaml.contains("PointLight") && !yaml.contains("DirectionalLight"),
+            "no lights: {yaml}"
+        );
         assert!(!yaml.contains("UiText"), "no caption: {yaml}");
         for zeroed in ["sky_zenith", "sky_horizon", "sky_ground", "ambient"] {
             let block =
@@ -5975,34 +6253,87 @@ entities:
         }
     }
 
+    /// A lopsided tetrahedron, whose corners are nowhere near its box's.
+    const WEDGE_MESH: &str = "\
+format: 1
+kind: mesh
+positions:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 2.0
+  - 0.3
+  - 0.1
+  - 0.4
+  - 0.0
+  - 1.7
+  - 1.6
+  - 2.5
+  - 0.6
+indices:
+  - 0
+  - 2
+  - 1
+  - 0
+  - 1
+  - 3
+  - 1
+  - 2
+  - 3
+  - 0
+  - 3
+  - 2
+";
+
     /// **The public camera is the sheet's camera.** [`model_camera`] and the cell `render_model_sheet`
     /// actually draws must never be two derivations that merely agree today: a `mesh pick` built on
     /// the first would then report hits for a picture nobody rendered, and the divergence would be
-    /// invisible. Checked over every view at two cell aspects.
+    /// invisible. Checked over every view at two cell aspects, over the points the sheet extracts.
     #[test]
     fn the_public_camera_is_the_sheet_camera() {
-        let bounds = baseline_bounds();
-        let names = [bounds.file_name.clone()];
-        let subject = Subject::single(&bounds);
+        let dir = stage_scratch("public-camera");
+        let path = dir.join("wedge.mesh.yaml");
+        std::fs::write(&path, WEDGE_MESH).unwrap();
+        let loaded = load_model(&path).unwrap_or_else(|d| panic!("{d:#?}"));
+        let positions: Vec<[f32; 3]> = ludion_scene::check_mesh(WEDGE_MESH)
+            .expect("a valid mesh")
+            .positions
+            .chunks_exact(3)
+            .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+            .collect();
+
+        let bounds = [&loaded.bounds];
+        let names = [loaded.bounds.file_name.clone()];
+        let subject = Subject::single(&loaded.bounds);
+        let now = SimTime::from_ticks(0, TickRate::DEFAULT);
         for (cell_w, cell_h) in [(1920u32, 1080u32), (512, 512)] {
+            let cell = (cell_w, cell_h);
+            let points = probe_points(&bounds, &names, &subject, &[None], &dir, cell, now)
+                .unwrap_or_else(|d| panic!("{d:#?}"));
             for view in ModelView::ALL {
+                let camera = CellCamera::frame(
+                    view,
+                    &subject,
+                    &points,
+                    cell_w,
+                    cell_h,
+                    Insets::of_cell(false),
+                );
                 let yaml = synthesize_scene(
-                    &[&bounds],
+                    &bounds,
                     &names,
                     &subject,
                     None,
-                    view,
+                    &camera,
                     view.label(),
                     &[],
                     &[None],
-                    cell_w,
-                    cell_h,
                     None,
                 );
                 let scene =
                     ludion_scene::check(&yaml, &builtin_registry()).expect("a valid cell scene");
                 let drawn = scene_camera(&scene);
-                let public = model_camera(view, bounds.min, bounds.max, cell_w, cell_h);
+                let public = model_camera(view, &positions, cell_w, cell_h);
                 assert_eq!(
                     drawn,
                     (
@@ -6019,12 +6350,189 @@ entities:
             }
         }
         // The normalize transform is the one the model entity is actually drawn with.
-        let public = model_camera(ModelView::Front, bounds.min, bounds.max, 512, 512);
+        let public = model_camera(ModelView::Front, &positions, 512, 512);
         assert_eq!(public.normalize_scale, subject.placements[0].scale);
         assert_eq!(
             public.normalize_translation,
             subject.placements[0].translation
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The NDC box `points` project to under `camera`: `[min_x, max_x, min_y, max_y]`.
+    fn ndc_box(camera: &CellCamera, up: Vec3, points: &[Vec3], cell: (u32, u32)) -> [f32; 4] {
+        let aspect = cell.0 as f32 / cell.1 as f32;
+        #[allow(clippy::disallowed_methods)] // render-side: a test projection
+        let clip = Mat4::perspective_rh(FOV_Y_DEG.to_radians(), aspect, NEAR, FAR)
+            * Mat4::look_at_rh(camera.position, camera.target, up);
+        let mut ndc = [
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for point in points {
+            let projected = clip * point.extend(1.0);
+            assert!(projected.w > NEAR, "{point} is behind the camera");
+            let (x, y) = (projected.x / projected.w, projected.y / projected.w);
+            ndc = [ndc[0].min(x), ndc[1].max(x), ndc[2].min(y), ndc[3].max(y)];
+        }
+        ndc
+    }
+
+    /// Asserts every point is inside `insets` and that one axis touches both of its edges.
+    fn assert_fitted(
+        camera: &CellCamera,
+        view: ModelView,
+        points: &[Vec3],
+        cell: (u32, u32),
+        insets: Insets,
+    ) {
+        let [left, right, bottom, top] = ndc_box(camera, view.direction_and_up().1, points, cell);
+        let tolerance = 2e-3;
+        let what = format!("{view:?} {cell:?}: {left} {right} {bottom} {top} in {insets:?}");
+        assert!(left >= -insets.left - tolerance, "{what}");
+        assert!(right <= insets.right + tolerance, "{what}");
+        assert!(bottom >= -insets.bottom - tolerance, "{what}");
+        assert!(top <= insets.top + tolerance, "{what}");
+        let wide =
+            (left + insets.left).abs() < tolerance && (right - insets.right).abs() < tolerance;
+        let tall =
+            (bottom + insets.bottom).abs() < tolerance && (top - insets.top).abs() < tolerance;
+        assert!(wide || tall, "{what}");
+    }
+
+    /// `iso` shows the authored front from slightly above.
+    #[test]
+    fn iso_looks_at_the_front_from_above() {
+        let (direction, up) = ModelView::Iso.direction_and_up();
+        assert!(direction.z < 0.0 && direction.y > 0.0, "{direction}");
+        assert_eq!(up, Vec3::Y);
+    }
+
+    /// The fitted camera puts the extreme points on the inset edges, in every view and shape.
+    #[test]
+    fn fit_puts_the_extreme_points_on_the_inset_edges() {
+        let points: Vec<Vec3> = [
+            [-0.5, 0.0, -0.1],
+            [0.3, 0.02, 0.4],
+            [0.1, 1.4, -0.2],
+            [0.6, 0.7, 0.0],
+            [-0.2, 0.9, 0.3],
+        ]
+        .into_iter()
+        .map(Vec3::from_array)
+        .collect();
+        let subject = Subject::single(&baseline_bounds());
+        for cell in [(1920u32, 1080u32), (600, 600), (300, 900)] {
+            for insets in [Insets::of_cell(false), Insets::of_cell(true)] {
+                for view in ModelView::ALL {
+                    let camera = CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets);
+                    assert_fitted(&camera, view, &points, cell, insets);
+                }
+            }
+        }
+    }
+
+    /// The camera frames what is drawn, not the grid: one filled cell in a corner of a large grid
+    /// fills the frame as much as a full one.
+    #[test]
+    fn a_lone_corner_cell_fills_the_frame() {
+        let dir = stage_scratch("lone-cell");
+        let row = |first: char| format!("{first}{}", ".".repeat(7));
+        let empty = ".".repeat(8);
+        let mut slices = String::new();
+        for y in 0..8 {
+            slices.push_str(&format!(
+                "  - - \"{}\"\n",
+                row(if y == 0 { 'A' } else { '.' })
+            ));
+            for _ in 1..8 {
+                slices.push_str(&format!("    - \"{empty}\"\n"));
+            }
+        }
+        let doc = format!(
+            "format: 1\nkind: voxel\nsize:\n  - 8\n  - 8\n  - 8\npalette:\n  A:\n    \
+             color:\n      - 0.8\n      - 0.2\n      - 0.2\n      - 1.0\nslices:\n{slices}"
+        );
+        let path = dir.join("corner.voxel.yaml");
+        std::fs::write(&path, doc).unwrap();
+        let loaded = load_model(&path).unwrap_or_else(|d| panic!("{d:#?}"));
+        let subject = Subject::single(&loaded.bounds);
+        let cell = (800, 600);
+        let points = probe_points(
+            &[&loaded.bounds],
+            std::slice::from_ref(&loaded.bounds.file_name),
+            &subject,
+            &[None],
+            &dir,
+            cell,
+            SimTime::from_ticks(0, TickRate::DEFAULT),
+        )
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+        let insets = Insets::of_cell(false);
+        for view in ModelView::ALL {
+            let camera = CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets);
+            assert_fitted(&camera, view, &points, cell, insets);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The points one instant of `clip` draws over `model`, with the subject they were placed by.
+    fn posed_points(model: &str, clip: &str, time: f64) -> (Subject, Vec<Vec3>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/gallery/voxels")
+            .join(model);
+        let models = [path.as_path()];
+        let request = ModelSheetRequest {
+            clip: Some(clip),
+            time: Some(time),
+            ..ModelSheetRequest::new(&models, 800, 800)
+        };
+        let loaded = load_model(&path).unwrap_or_else(|d| panic!("{d:#?}"));
+        let posed = resolve_clip(&request, &path, &loaded, clip).expect("the clip resolves");
+        let phase = &posed.started[0];
+        let animation = AnimationSpec {
+            clip: posed.name.as_str(),
+            started: phase.started,
+            params: phase.params,
+            layers: &[],
+            ik: None,
+            look: None,
+            fade: None,
+        };
+        let subject = Subject::single(&loaded.bounds);
+        let points = probe_points(
+            &[&loaded.bounds],
+            std::slice::from_ref(&loaded.bounds.file_name),
+            &subject,
+            &[Some(animation)],
+            path.parent().unwrap(),
+            (800, 800),
+            SimTime::from_ticks(posed.now, TickRate::DEFAULT),
+        )
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+        (subject, points)
+    }
+
+    /// A pose that leaves the rest box is still framed whole, on a rigid and on a skinned figure.
+    #[test]
+    fn a_raised_arm_stays_inside_the_frame() {
+        for (model, clip) in [
+            ("figure.assembly.yaml", "wave"),
+            ("humanoid.assembly.yaml", "idle"),
+        ] {
+            let (subject, rest) = posed_points(model, clip, 0.0);
+            let (_, posed) = posed_points(model, clip, 0.5);
+            assert_ne!(rest, posed, "{model}: the clip moves something");
+            let mut both = rest.clone();
+            both.extend_from_slice(&posed);
+            let insets = Insets::of_cell(false);
+            for view in ModelView::ALL {
+                let camera = CellCamera::frame(view, &subject, &both, 800, 800, insets);
+                assert_fitted(&camera, view, &both, (800, 800), insets);
+            }
+        }
     }
 
     /// Reads the camera entity out of a synthesized cell scene: `(translation, rotation, fov, near,
@@ -6057,30 +6565,63 @@ entities:
         )
     }
 
-    /// A rig with a light replaces the synthesized key + fill and brings its own grade along.
+    /// How many entities of the cell scene carry `component`.
+    fn carriers(yaml: &str, component: &str) -> usize {
+        let scene = ludion_scene::check(yaml, &builtin_registry()).expect("a valid cell scene");
+        scene
+            .entities
+            .iter()
+            .filter(|entity| entity.components.iter().any(|(name, _)| name == component))
+            .count()
+    }
+
+    const LIGHTING: [&str; 4] = [
+        "DirectionalLight",
+        "PointLight",
+        "Environment",
+        "PostProcess",
+    ];
+
+    fn lighting_of(yaml: &str) -> [usize; 4] {
+        LIGHTING.map(|component| carriers(yaml, component))
+    }
+
+    /// The bare sheet carries one of each studio entity.
     #[test]
-    fn rig_replaces_the_synthesized_lights() {
+    fn the_studio_is_a_sun_a_fill_a_sky_and_a_grade() {
+        assert_eq!(lighting_of(&front(None)), [1, 1, 1, 1]);
+    }
+
+    /// A rig with a light replaces the whole studio and brings its own grade along.
+    #[test]
+    fn rig_replaces_the_studio() {
         let lift = lift_source(NIGHT_RIG);
         assert!(lift.has_light, "a `DirectionalLight` is a light");
 
         let yaml = front(Some(&lift));
-        assert!(yaml.contains("      Environment:\n"), "{yaml}");
-        assert!(yaml.contains("      PostProcess:\n"), "{yaml}");
-        assert!(yaml.contains("      DirectionalLight:\n"), "{yaml}");
+        assert_eq!(lighting_of(&yaml), [1, 0, 1, 1], "{yaml}");
+        assert!(yaml.contains("exposure: 0.6"), "{yaml}");
         assert!(
-            !yaml.contains("intensity: 3.0") && !yaml.contains("intensity: 1.5"),
-            "the synthesized key/fill must be gone: {yaml}"
+            !yaml.contains("intensity: 2.4") && !yaml.contains("ssao_radius"),
+            "the studio must be gone: {yaml}"
         );
         assert!(
             !yaml.contains("voxels/statue.voxel.yaml"),
             "a rig entity with no liftable component must not be copied: {yaml}"
         );
-        // The rig's own scene checks out as the sheet's does — the appended blocks are canonical.
-        ludion_scene::check(&yaml, &builtin_registry()).expect("the rigged sheet scene is valid");
     }
 
-    /// A rig's `ground` color replaces the sheet's gallery gray; the plane keeps the sheet's own
-    /// transform.
+    /// A light rig with no sky of its own borrows none from the studio.
+    #[test]
+    fn a_light_rig_brings_no_studio_sky() {
+        let lift = lift_source(
+            "format: 1\nentities:\n  - name: sun\n    components:\n      DirectionalLight:\n        \
+             intensity: 0.5\n",
+        );
+        assert_eq!(lighting_of(&front(Some(&lift))), [1, 0, 0, 0]);
+    }
+
+    /// A rig's `ground` color replaces the studio's; the plane keeps the sheet's own transform.
     #[test]
     fn rig_ground_color_is_adopted() {
         let lift = lift_source(NIGHT_RIG);
@@ -6092,27 +6633,40 @@ entities:
             "{yaml}"
         );
         assert!(
-            !yaml.contains("          - 0.55\n          - 0.6\n"),
-            "the gallery gray must be gone: {yaml}"
+            !yaml.contains("          - 0.072\n"),
+            "the studio grey must be gone: {yaml}"
         );
         assert!(
-            yaml.contains("        scale:\n          - 8.0\n          - 1.0\n          - 8.0\n"),
+            yaml.contains("        scale:\n          - 40.0\n          - 1.0\n          - 40.0\n"),
             "the ground keeps the sheet's own transform: {yaml}"
         );
     }
 
-    /// A grade-only rig (no light) keeps the synthesized key + fill — there is nothing to replace
-    /// them with.
+    /// A grade-only rig keeps the sun, the fill and the sky: one `PostProcess`, its own.
     #[test]
-    fn rig_without_lights_keeps_the_synthesized_rig() {
+    fn a_grade_only_rig_keeps_the_studio_lights() {
         let lift = lift_source(
             "format: 1\nentities:\n  - name: grade\n    components:\n      PostProcess:\n        \
              exposure: 0.6\n",
         );
         assert!(!lift.has_light);
         let yaml = front(Some(&lift));
-        assert!(yaml.contains("intensity: 3.0"), "{yaml}");
-        assert!(yaml.contains("      PostProcess:\n"), "{yaml}");
+        assert_eq!(lighting_of(&yaml), [1, 1, 1, 1], "{yaml}");
+        assert!(!yaml.contains("ssao_radius"), "{yaml}");
+        assert!(yaml.contains("exposure: 0.6"), "{yaml}");
+    }
+
+    /// A sky-only rig keeps the sun, the fill and the grade: one `Environment`, its own.
+    #[test]
+    fn a_sky_only_rig_keeps_the_studio_lights() {
+        let lift = lift_source(
+            "format: 1\nentities:\n  - name: sky\n    components:\n      Environment:\n        \
+             ibl_intensity: 0.4\n",
+        );
+        let yaml = front(Some(&lift));
+        assert_eq!(lighting_of(&yaml), [1, 1, 1, 1], "{yaml}");
+        assert!(yaml.contains("ibl_intensity: 0.4"), "{yaml}");
+        assert!(!yaml.contains("ibl_intensity: 1.8"), "{yaml}");
     }
 
     /// A rig scene holding none of the four component types is an `L1117` naming all four.
@@ -6165,7 +6719,7 @@ entities:
     }
 
     /// **The contract of `--true-size`:** the subject renders at the pixels its declared scale
-    /// earns, for a character and for a building alike — the two cases the unit-sphere fit renders
+    /// earns, for a character and for a building alike — the two cases the fitted framing renders
     /// identically.
     #[test]
     fn true_size_renders_the_earned_coverage() {
@@ -6382,12 +6936,10 @@ entities:
             &names,
             &subject,
             None,
-            ModelView::Game,
+            &sphere(ModelView::Game, &subject, 400, 400),
             ModelView::Game.label(),
             &[],
             &[None, None],
-            400,
-            400,
             None,
         );
         let scene =
@@ -6536,7 +7088,13 @@ entities:
             .iter()
             .map(|m| model_stem(&m.bounds.file_name))
             .collect();
-        let captions = lineup_captions(&labels, &subject, ModelView::Game, &layout);
+        let captions = lineup_captions(
+            &labels,
+            &subject,
+            ModelView::Game,
+            &sphere(ModelView::Game, &subject, layout.cell_w, layout.cell_h),
+            &layout,
+        );
 
         assert_eq!(captions.len(), 2);
         assert_eq!(captions[0].text, "statue");

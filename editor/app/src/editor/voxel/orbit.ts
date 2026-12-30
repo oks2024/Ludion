@@ -257,7 +257,7 @@ export const PRESETS: readonly Preset[] = [
   { id: 'front', label: 'FRONT +Z', short: 'FRONT', direction: [0, 0, -1], up: WORLD_UP },
   { id: 'left', label: 'LEFT -X', short: 'LEFT', direction: [-1, 0, 0], up: WORLD_UP },
   { id: 'top', label: 'TOP Y', short: 'TOP', direction: [0, 1, 0], up: [0, 0, 1] },
-  { id: 'iso', label: 'ISO', short: 'ISO', direction: vNormalize([1, 0.75, 1]), up: WORLD_UP },
+  { id: 'iso', label: 'ISO +X -Z', short: 'ISO', direction: vNormalize([0.7, 0.55, -1]), up: WORLD_UP },
   { id: 'game', label: 'GAME 58', short: 'GAME 58', direction: gameDirection(), up: WORLD_UP },
 ];
 

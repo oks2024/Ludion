@@ -80,7 +80,7 @@
 //!
 //! [`model_camera`] returns the camera `ludion render --model` draws one cell with — the same
 //! arithmetic the sheet itself frames by, not a copy — in exactly the plain-data spelling
-//! [`camera_ray`] takes. Given a view, a model's AABB and the cell size, composing the two turns a
+//! [`camera_ray`] takes. Given a view, a model's vertices and the cell size, composing the two turns a
 //! pixel of a rendered sheet into a world ray, so an author can point at what they are looking at.
 //! [`ModelCamera`] carries the normalize transform alongside, because the cell draws the model
 //! scaled into a unit sphere rather than at its authored size. [`world_to_pixel`] is the inverse of
@@ -807,20 +807,31 @@ mod tests {
         assert!((aim[1] - -3.0).abs() < 1e-2, "z recovered {}", aim[1]);
     }
 
+    fn box_corners(min: [f32; 3], max: [f32; 3]) -> [[f32; 3]; 8] {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|axis| {
+                if i & (1 << axis) == 0 {
+                    min[axis]
+                } else {
+                    max[axis]
+                }
+            })
+        })
+    }
+
     /// **The sheet camera composes with the pick ray.** A ray through the centre of a cell drawn
     /// by [`model_camera`] passes through the centre of the normalized model — the composition
     /// `ludion mesh pick` is built on, checked on the CPU with no device involved.
     ///
-    /// The centre of a model's *box* is not where the camera looks (the rig targets the box centre
-    /// only in `x`/`z`, with `y` half the scaled height above the ground the model stands on), so
-    /// the target is taken from the camera itself rather than re-derived — which is the point of
-    /// returning it.
+    /// The centre of a model's *box* is not where the camera looks (the camera centres what is
+    /// drawn in the frame left by the label), so the target is taken from the camera itself rather
+    /// than re-derived — which is the point of returning it.
     #[test]
     fn the_model_sheet_camera_rays_through_the_subject() {
         let (min, max) = ([-2.0, 0.0, -1.0], [2.0, 6.0, 1.0]);
         let (cell_w, cell_h) = (1920u32, 1080u32);
         for view in ModelView::ALL {
-            let camera = model_camera(view, min, max, cell_w, cell_h);
+            let camera = model_camera(view, &box_corners(min, max), cell_w, cell_h);
             let ray = camera_ray(
                 camera.translation,
                 camera.rotation_deg,
@@ -846,7 +857,7 @@ mod tests {
             );
 
             // And the model really is normalized into that frame: its box centre maps inside the
-            // unit sphere the camera was fitted to.
+            // unit sphere.
             let normalized = |p: [f32; 3]| -> Vec3 {
                 Vec3::from(std::array::from_fn::<f32, 3, _>(|i| {
                     p[i] * camera.normalize_scale + camera.normalize_translation[i]
@@ -912,7 +923,7 @@ mod tests {
         let (min, max) = ([-2.0, 0.0, -1.0], [2.0, 6.0, 1.0]);
         let (cell_w, cell_h) = (1920u32, 1080u32);
         for view in ModelView::ALL {
-            let camera = model_camera(view, min, max, cell_w, cell_h);
+            let camera = model_camera(view, &box_corners(min, max), cell_w, cell_h);
             let projection = Projection::Perspective {
                 fov_y_deg: camera.fov_y_deg,
             };

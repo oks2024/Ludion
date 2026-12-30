@@ -49,12 +49,12 @@
 //! `ludion_engine::render_model_sheet` — the model-view harness that collapses the voxel/mesh
 //! authoring loop to `check-scene` → `render --model` → look at one image. `--out`
 //! defaults to `<name>.sheet.png` in the current directory when omitted. `--rig <scene>` swaps the
-//! synthesized bright neutral key + fill for an existing scene's lighting and grade, so a palette
+//! synthesized neutral studio for an existing scene's lighting and grade, so a palette
 //! bound for a night game can be judged under that game's night — the lift contract and its
 //! unit-normalization caveat live in the harness's module docs. `--set`/`--sweep` address the
 //! model's **palette** here rather than a scene's components, so value calibration — the slowest
 //! loop in voxel authoring — is one command; `--true-size` sizes the sheet cell from the model's
-//! declared `scale:` instead of the unit-sphere fit that renders every model the same size.
+//! declared `scale:` instead of fitting every model to fill its cell.
 //! `--clip <name>` poses an assembly with one of the clips it binds instead of rendering its rest
 //! pose (`--time <seconds>` picks the instant, quantized to 60 Hz sim ticks; `--strip <n>` lays out
 //! n evenly spaced phases in one image), and every phase prints a **gap analysis** — the posed

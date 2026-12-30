@@ -186,13 +186,17 @@ fn close(value: f64, expected: f64) -> bool {
     (value - expected).abs() < 0.01
 }
 
+/// Where a full-size cell's subject is centred: the middle of the window the label and the margin
+/// leave, a little below the image's own centre.
+const FRAMED_CENTRE: &str = "960,563";
+
 /// The headline: a pick down the middle of the `front` cell lands on the quad the sheet's `front`
 /// camera can see — the near one, at `z = -0.25`, in its own UV square — and reports the texel and
 /// the sRGB bytes of the base-colour map under it.
 #[test]
 fn a_centre_pick_lands_on_the_front_quad() {
     let dir = tree("mesh_pick_centre");
-    let hit = pick_json(&mesh_path(&dir), "front", "960,540");
+    let hit = pick_json(&mesh_path(&dir), "front", FRAMED_CENTRE);
 
     assert_eq!(hit["view"], "front");
     assert_eq!(hit["label"], "FRONT -Z");
@@ -233,7 +237,7 @@ fn a_centre_pick_lands_on_the_front_quad() {
 #[test]
 fn the_back_view_finds_the_other_quad() {
     let dir = tree("mesh_pick_back");
-    let hit = pick_json(&mesh_path(&dir), "back", "960,540");
+    let hit = pick_json(&mesh_path(&dir), "back", FRAMED_CENTRE);
     let position: Vec<f64> = serde_json::from_value(hit["position"].clone()).unwrap();
     assert!(close(position[2], 0.25), "{position:?}");
     let uv: Vec<f64> = serde_json::from_value(hit["uv"].clone()).unwrap();

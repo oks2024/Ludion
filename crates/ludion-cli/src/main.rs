@@ -399,12 +399,13 @@ enum Command {
         // with `--model`.
         #[arg(long, value_enum, value_delimiter = ',', conflicts_with = "scene")]
         views: Vec<CliModelView>,
-        /// Light the contact sheet with an existing scene's rig instead of the synthesized bright
-        /// neutral key + fill: every entity of `<SCENE>` carrying an `Environment`, `PostProcess`,
+        /// Light the contact sheet with an existing scene's rig instead of the synthesized studio
+        /// (shadowed sun, cool fill, dim sky, SSAO): every entity of `<SCENE>` carrying an `Environment`, `PostProcess`,
         /// `DirectionalLight`, `PointLight`, or `SpotLight` is lifted whole into the sheet (a `ground` entity's
         /// `Mesh` color is borrowed too), so a palette can be judged under the rig the game will
         /// actually show it in — e.g. `--rig examples/gallery/night-street.yaml`. A rig carrying any
-        /// light replaces the key + fill outright. Only valid with `--model`. The sheet subject is
+        /// light replaces the whole studio; one without keeps the studio's sun and fill, and its sky
+        /// or post stack only where the rig brings none. Only valid with `--model`. The sheet subject is
         /// normalized to a unit sphere, so a game rig's absolute point-light ranges do not
         /// reproduce their in-game falloff (sky and directional light do).
         //
@@ -731,8 +732,8 @@ enum Command {
         fov: Option<f32>,
         /// Frame the model at the size it really gets: the sheet cell is sized so the subject covers
         /// the pixels its declared `scale:` earns under the vertical slice's gameplay camera,
-        /// instead of the unit-sphere fit that renders a 12-unit building and a 2-unit character
-        /// identically. `--width`/`--height` then set the cell's aspect only, so passing either
+        /// instead of fitting each view to its cell, which renders a 12-unit building and a 2-unit
+        /// character identically. The camera frames the model's bounding sphere here. `--width`/`--height` then set the cell's aspect only, so passing either
         /// explicitly alongside this is an error. Only valid with `--model`.
         //
         // `conflicts_with = "scene"` rather than `requires = "model"`, matching `--views` — see the

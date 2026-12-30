@@ -104,18 +104,19 @@ ticks without a GPU.
 
 **`render_model_sheet()`** takes a model document instead of a scene. It peeks `kind:`
 (`ludion_scene::peek_kind`) to load it as voxel or mesh, computes the model-space AABB, and derives
-one normalization — unit bounding sphere, bottom-center at the origin — that one hand-tuned
-camera/light rig frames from six fixed directions. Each requested view's scene is *synthesized as
+one normalization — unit bounding sphere, bottom-center at the origin. One world-fixed studio
+(`studio_rig`) lights every view, and each view's camera (`CellCamera::fit`) is solved on the vertices
+a probe extraction says are drawn (`drawn_points`); `--true-size` alone frames the bounding sphere.
+`model_camera` is the same fit for `ludion mesh pick`, and `render --paired` shares rig and fit. Each requested view's scene is *synthesized as
 strict-YAML text*, then checked and extracted like any other.
 
 Its optional `rig` argument borrows lighting instead of synthesizing it: the rig scene is validated
 with the ordinary `ludion_scene::check`, every entity carrying an `Environment`, `PostProcess`,
-`DirectionalLight` or `PointLight` is copied whole and appended, a rig entity named `ground` donates
-its `Mesh` color to the ground plane, and a rig carrying any light suppresses the key/fill pair
-outright. **With no rig the synthesized text is byte-identical to what it always was**, pinned by a
-unit test — which is why every existing model golden is untouched. The subject is normalized to a unit
-sphere, so sky and directional light read true while a game rig's absolute point-light *ranges* do
-not.
+`DirectionalLight`, `PointLight` or `SpotLight` is copied whole and appended, a rig entity named `ground` donates
+its `Mesh` color to the ground plane, and a rig carrying any light replaces the whole studio. A rig
+without one keeps the sun and fill, and the studio's `Environment`/`PostProcess` only where it brings
+none. The subject is normalized to a unit sphere, so sky and directional light read true while a game
+rig's absolute point-light *ranges* do not.
 
 **`render_sweep_sheet()`** is the one built for a human sitting rather than a regression: N renders of
 the *same* authored scene, one per candidate value at one JSON Pointer. It reads the file once, then

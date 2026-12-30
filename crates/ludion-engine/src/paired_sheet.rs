@@ -6,9 +6,9 @@
 //! sheet and the game use. Nothing is simulated; the sheet is an authoring look, like the report
 //! [`check_paired_files`] prints, and never reaches a hash.
 //!
-//! The framing is the union of each role's assembly box under its `T · R_y · S` placement, padded
-//! for posed limbs and normalized through the model sheet's own [`Subject`], so the lights, camera
-//! and cell layout are the model sheet's.
+//! The roles are normalized through the model sheet's own [`Subject`], over the union of each
+//! role's assembly box under its `T · R_y · S` placement, and one camera is fitted to what they
+//! draw at every phase, so the lights, framing and cell layout are the model sheet's.
 //!
 //! # Example
 //! ```no_run
@@ -34,28 +34,23 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math;
 use ludion_core::time::{FrameIndex, SimTime, TickRate};
 use ludion_ecs::Schedule;
-use ludion_renderer::{FrameSize, QualityParams, RenderedImage, Renderer};
+use ludion_renderer::{FrameSize, QualityParams, RenderScene, RenderedImage, Renderer};
 use ludion_sim::{SimConfig, SimDriver};
 
 use crate::builtin_registry;
 use crate::extract::extract_at;
 use crate::model_sheet::{
-    FAR, FILL_INTENSITY, FOV_Y_DEG, Grid, KEY_INTENSITY, LABEL_OFFSET, LABEL_SIZE, NEAR, Placement,
-    SheetLayout, Subject, UNUSED_CELL, ViewRig, assembly_aabb, blit_cell, emit_entities, entity,
-    fill, light_entity, phase_times, quantize, typed,
+    CellCamera, Grid, Insets, LABEL_OFFSET, LABEL_SIZE, Placement, STUDIO_GROUND, SheetLayout,
+    Subject, UNUSED_CELL, assembly_aabb, blit_cell, camera_entity, drawn_points, emit_entities,
+    entity, fill, ground_entity, phase_times, quantize, studio_rig, text_entity, typed,
 };
 use crate::paired_doc::{PairedReport, check_paired_files};
-use crate::{
-    Anchor, Animation, Camera, Mesh, MeshSource, ModelView, Projection, Transform, UiText,
-};
+use crate::{Anchor, Animation, Mesh, MeshSource, ModelView, Transform};
 
 /// Fewest phases `--strip` draws.
 pub const MIN_PAIRED_STRIP: u32 = 2;
 /// Most phases `--strip` draws.
 pub const MAX_PAIRED_STRIP: u32 = 16;
-/// How much the framing box grows beyond the rest-pose boxes, as a fraction of each extent, so a
-/// posed limb stays inside the cell.
-const FRAMING_PAD: f32 = 0.15;
 
 /// What to draw: a document, the view, and which phases.
 #[derive(Clone, Copy, Debug)]
@@ -133,23 +128,27 @@ pub fn render_paired_sheet(
     let plan = plan(request)?;
     let grid = Grid::near_square(plan.phases.len() as u32);
     let layout = SheetLayout::divide(grid, request.width, request.height);
-    let rig = ViewRig::compute(request.view, &plan.subject, layout.cell_w, layout.cell_h);
+    let cell = (layout.cell_w, layout.cell_h);
+    let dir = request.document.parent().unwrap_or(Path::new("."));
+
+    let mut points = Vec::new();
+    for phase in &plan.phases {
+        let probe = emit_entities(role_entities(&plan));
+        points.extend(drawn_points(&extract_phase(&probe, dir, phase, cell)?));
+    }
+    let camera = CellCamera::frame(
+        request.view,
+        &plan.subject,
+        &points,
+        cell.0,
+        cell.1,
+        Insets::of_cell(false),
+    );
 
     let mut render_scenes = Vec::with_capacity(plan.phases.len());
-    let dir = request.document.parent().unwrap_or(Path::new("."));
     for phase in &plan.phases {
-        let yaml = phase_scene(&plan, phase, &rig);
-        let scene = ludion_scene::check(&yaml, &builtin_registry())?;
-        let world = ludion_scene::instantiate(&scene, &builtin_registry())?;
-        let mut driver = SimDriver::new(world, Schedule::new(), SimConfig::default());
-        driver.run_ticks(0);
-        render_scenes.push(extract_at(
-            driver.world(),
-            (layout.cell_w, layout.cell_h),
-            ludion_assets::AssetRoot::local_document_unconfined(dir),
-            SimTime::from_ticks(phase.tick, TickRate::DEFAULT),
-            QualityParams::FULL.particle_density,
-        )?);
+        let yaml = phase_scene(&plan, phase, &camera);
+        render_scenes.push(extract_phase(&yaml, dir, phase, cell)?);
     }
 
     let renderer = Renderer::new().map_err(|d| vec![d])?;
@@ -182,6 +181,26 @@ pub fn render_paired_sheet(
         report: plan.report,
         phases: plan.phases,
     })
+}
+
+/// Checks, instantiates and extracts one phase's scene at its tick.
+fn extract_phase(
+    yaml: &str,
+    dir: &Path,
+    phase: &PairedPhase,
+    viewport: (u32, u32),
+) -> Result<RenderScene, Vec<Diagnostic>> {
+    let scene = ludion_scene::check(yaml, &builtin_registry())?;
+    let world = ludion_scene::instantiate(&scene, &builtin_registry())?;
+    let mut driver = SimDriver::new(world, Schedule::new(), SimConfig::default());
+    driver.run_ticks(0);
+    extract_at(
+        driver.world(),
+        viewport,
+        ludion_assets::AssetRoot::local_document_unconfined(dir),
+        SimTime::from_ticks(phase.tick, TickRate::DEFAULT),
+        QualityParams::FULL.particle_density,
+    )
 }
 
 /// The document, its phases and its framing: every decision that needs no GPU.
@@ -248,8 +267,7 @@ fn plan(request: &PairedSheetRequest) -> Result<Plan, Vec<Diagnostic>> {
         }
         roles.push(pose);
     }
-    let (min, max) = padded(low, high);
-    let subject = Subject::from_box(min, max, 1.0);
+    let subject = Subject::from_box(low, high, 1.0);
     Ok(Plan {
         report,
         roles,
@@ -304,20 +322,6 @@ fn place(role: &RolePose, p: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The framing box grown for posed limbs: symmetric on the ground plane, upward only, so the feet
-/// stay on the floor.
-fn padded(low: [f32; 3], high: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let grow = |axis: usize| (high[axis] - low[axis]) * FRAMING_PAD;
-    (
-        [low[0] - grow(0) * 0.5, low[1], low[2] - grow(2) * 0.5],
-        [
-            high[0] + grow(0) * 0.5,
-            high[1] + grow(1),
-            high[2] + grow(2) * 0.5,
-        ],
-    )
-}
-
 /// A role's `Transform` in the sheet's normalized space (`p_norm = p · k + t`).
 fn role_transform(role: &RolePose, placement: &Placement) -> Transform {
     let k = placement.scale;
@@ -333,8 +337,8 @@ fn role_transform(role: &RolePose, placement: &Placement) -> Transform {
     }
 }
 
-/// One phase's scene text: the roles, the ground, the camera, the key and fill lights and the label.
-fn phase_scene(plan: &Plan, phase: &PairedPhase, rig: &ViewRig) -> String {
+/// One entity per role, standing at its aligned pose.
+fn role_entities(plan: &Plan) -> Vec<ludion_scene::SceneEntity> {
     let placement = &plan.subject.placements[0];
     let mut entities = Vec::new();
     for role in &plan.roles {
@@ -362,72 +366,26 @@ fn phase_scene(plan: &Plan, phase: &PairedPhase, rig: &ViewRig) -> String {
         named.name = Some(role.name.clone());
         entities.push(named);
     }
-    entities.push(entity(vec![
-        typed(
-            "Transform",
-            &Transform {
-                scale: [8.0, 1.0, 8.0],
-                ..Transform::default()
-            },
-        ),
-        typed(
-            "Mesh",
-            &Mesh {
-                shape: MeshSource::Plane,
-                color: [0.5, 0.55, 0.6, 1.0],
-                ..Mesh::default()
-            },
-        ),
-    ]));
-    entities.push(entity(vec![
-        typed(
-            "Transform",
-            &Transform {
-                translation: [rig.position.x, rig.position.y, rig.position.z],
-                rotation: rig.rotation_deg,
-                ..Transform::default()
-            },
-        ),
-        typed(
-            "Camera",
-            &Camera {
-                projection: Projection::Perspective {
-                    fov_y_deg: FOV_Y_DEG,
-                },
-                near: NEAR,
-                far: FAR,
-                ..Camera::default()
-            },
-        ),
-    ]));
-    entities.push(light_entity(
-        rig.key_position,
-        [1.0, 0.97, 0.9],
-        KEY_INTENSITY,
-        rig.range,
-    ));
-    entities.push(light_entity(
-        rig.fill_position,
-        [0.7, 0.78, 0.95],
-        FILL_INTENSITY,
-        rig.range,
-    ));
+    entities
+}
+
+/// One phase's scene text: the roles, the ground, the camera, the studio rig and the label.
+fn phase_scene(plan: &Plan, phase: &PairedPhase, camera: &CellCamera) -> String {
+    let mut entities = role_entities(plan);
+    entities.push(ground_entity(STUDIO_GROUND));
+    entities.push(camera_entity(camera));
+    entities.extend(studio_rig());
     let mut label = format!("t {:.2}", phase.time);
     for event in &phase.events {
         label.push(' ');
         label.push_str(event);
     }
-    entities.push(entity(vec![typed(
-        "UiText",
-        &UiText {
-            anchor: Anchor::TopLeft,
-            offset: [LABEL_OFFSET, LABEL_OFFSET],
-            text: label,
-            size: LABEL_SIZE,
-            color: [1.0, 0.9, 0.25, 1.0],
-            ..UiText::default()
-        },
-    )]));
+    entities.push(text_entity(
+        Anchor::TopLeft,
+        [LABEL_OFFSET, LABEL_OFFSET],
+        label,
+        LABEL_SIZE,
+    ));
     emit_entities(entities)
 }
 

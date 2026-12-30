@@ -138,9 +138,9 @@ authored optional fields alphabetically; an absent field stays absent, so re-emi
 letting the editor round-trip it) yields a stable, minimal diff whatever order you typed the keys in.
 
 Which values to aim at is `ludion docs voxel-craft`, and you judge them under the light the model
-will be seen in — `--rig` (`ludion docs voxel-sheets`). Against the plain contact sheet's neutral
-key + fill a mid-value linear color (`~0.4–0.6`) renders near-white, so authoring on that sheet means
-aiming roughly 2–3× darker than the target read.
+will be seen in — `--rig` (`ludion docs voxel-sheets`). The plain sheet's studio lifts dark colors
+well above what a night scene shows: a sun-facing face of linear gray `0.05` / `0.2` / `0.5` reads
+about `115` / `170` / `205` out of 255.
 
 ### `scale:` — declared intent, not applied size
 

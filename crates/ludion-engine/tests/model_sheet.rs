@@ -212,6 +212,92 @@ fn render_rig_or_skip(
     }
 }
 
+// --- The studio rig and the tight framing -------------------------------------------------------
+
+/// The pixels of a one-cell sheet that show the L-shape: its voxels are saturated, the studio's
+/// ground and sky are grey, and the label sits in the top band.
+fn subject_pixels(rgba: &[u8], width: u32, height: u32) -> Vec<(usize, f32)> {
+    let top = (height / 8) as usize * width as usize;
+    rgba.chunks_exact(4)
+        .enumerate()
+        .skip(top)
+        .filter_map(|(index, p)| {
+            let (high, low) = (p[..3].iter().max()?, p[..3].iter().min()?);
+            let mean = p[..3].iter().map(|&c| f32::from(c)).sum::<f32>() / 3.0;
+            (u32::from(high - low) > 16 && u32::from(*high) > 24).then_some((index, mean))
+        })
+        .collect()
+}
+
+/// The sun stands in front, so `front` and `iso` read brighter than `back`, and the fill keeps
+/// `back` from going black.
+#[test]
+fn needs_gpu_the_front_reads_brighter_than_a_back_that_is_not_black() {
+    let dir = temp_dir("studio_light");
+    let model = write_fixture(&dir, "l-shape.voxel.yaml", L_SHAPE_VOXEL);
+    let mut means = Vec::new();
+    for view in [ModelView::Front, ModelView::Iso, ModelView::Back] {
+        let Some(outcome) = render_or_skip("studio_light", &model, &[view], 400, 400) else {
+            return;
+        };
+        let pixels = subject_pixels(&outcome.image.rgba, 400, 400);
+        assert!(
+            pixels.len() > 4000,
+            "{view:?}: {} subject pixels",
+            pixels.len()
+        );
+        means.push(pixels.iter().map(|(_, mean)| mean).sum::<f32>() / pixels.len() as f32);
+    }
+    let [front, iso, back] = [means[0], means[1], means[2]];
+    assert!(
+        front > back && iso > back,
+        "front {front} iso {iso} back {back}"
+    );
+    assert!(back > 30.0, "the back must not be black: {back}");
+}
+
+/// Every cell of a sweep shares one camera, so the subject keeps its silhouette.
+#[test]
+fn needs_gpu_sweep_cells_share_a_silhouette() {
+    let dir = temp_dir("sweep_silhouette");
+    let model = write_fixture(&dir, "l-shape.voxel.yaml", L_SHAPE_VOXEL);
+    let models = [model.as_path()];
+    let values: [Value; 2] = [json!(0.3), json!(0.9)];
+    let request = ModelSheetRequest {
+        views: &[ModelView::Iso],
+        sweep: Some(ModelSweep {
+            pointer: "/palette/B/roughness",
+            values: &values,
+        }),
+        ..plain(&models, 800, 400)
+    };
+    let outcome = match render_model_sheet(&request) {
+        Ok(outcome) => outcome,
+        Err(errors) if no_adapter(&errors) => {
+            eprintln!("[sweep_silhouette] SKIPPED: no GPU adapter available");
+            return;
+        }
+        Err(errors) => panic!("[sweep_silhouette] render failed: {errors:?}"),
+    };
+    let silhouette = |column: u32| -> Vec<usize> {
+        let cell = crop_cell(&outcome.image.rgba, 800, 400, 400, 0, column);
+        subject_pixels(&cell, 400, 400)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let (first, second) = (silhouette(0), silhouette(1));
+    let common = first
+        .iter()
+        .filter(|i| second.binary_search(i).is_ok())
+        .count();
+    let union = first.len() + second.len() - common;
+    assert!(
+        common as f32 > 0.98 * union as f32,
+        "{common} shared of {union}"
+    );
+}
+
 // --- CPU-only tests (always run) --------------------------------------------------------------
 
 /// A missing file is an `L1117` whose message names the path.

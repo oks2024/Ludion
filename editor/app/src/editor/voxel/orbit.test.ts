@@ -54,7 +54,7 @@ describe('presets — the contact sheet, reproduced', () => {
       ['front', 'FRONT +Z'],
       ['left', 'LEFT -X'],
       ['top', 'TOP Y'],
-      ['iso', 'ISO'],
+      ['iso', 'ISO +X -Z'],
       ['game', 'GAME 58'],
     ]);
   });
@@ -63,8 +63,8 @@ describe('presets — the contact sheet, reproduced', () => {
     expectVec(preset('front').direction, [0, 0, -1]);
     expectVec(preset('left').direction, [-1, 0, 0]);
     expectVec(preset('top').direction, [0, 1, 0]);
-    // Iso is a normalized (1, 0.75, 1).
-    expectVec(preset('iso').direction, vNormalize([1, 0.75, 1]));
+    // Iso is a three-quarter of the authored front: a normalized (0.7, 0.55, -1).
+    expectVec(preset('iso').direction, vNormalize([0.7, 0.55, -1]));
     // Game is a 58°-down pitch over a horizontal aim at the authored front with a +X three-quarter.
     const pitch = (58 * Math.PI) / 180;
     const horizontal = vNormalize([0.45, 0, -1]);

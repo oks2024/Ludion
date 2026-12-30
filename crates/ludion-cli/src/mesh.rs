@@ -213,8 +213,8 @@ fn pick(
     })
 }
 
-/// The camera `ludion render --model` draws `view`'s cell with, over this document's own vertex
-/// bounds — the one construction `pick` and the `apply --view` projection share.
+/// The camera `ludion render --model` draws `view`'s cell with, over this document's own
+/// vertices — the one construction `pick` and the `apply --view` projection share.
 fn sheet_camera(
     mesh: &MeshDocument,
     mesh_path: &Path,
@@ -222,16 +222,19 @@ fn sheet_camera(
     width: u32,
     height: u32,
 ) -> Result<ModelCamera, Diagnostic> {
-    let Some(bounds) = Aabb::of_positions(&mesh.positions) else {
+    let positions: Vec<[f32; 3]> = mesh
+        .positions
+        .chunks_exact(3)
+        .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32])
+        .collect();
+    if positions.is_empty() {
         return Err(unresolved(format!(
             "`{}` has no vertices, so there is no sheet to draw it on",
             mesh_path.display()
         ))
         .with_help("check the document's `positions:` list"));
-    };
-    let min = bounds.min.map(|axis| axis as f32);
-    let max = bounds.max.map(|axis| axis as f32);
-    Ok(model_camera(view, min, max, width, height))
+    }
+    Ok(model_camera(view, &positions, width, height))
 }
 
 fn resolve_view(name: &str) -> Result<ModelView, Diagnostic> {
@@ -794,13 +797,11 @@ mod tests {
     /// A box round the model's centre projects to a span holding the cell's centre pixel.
     #[test]
     fn a_box_at_the_origin_projects_round_the_cell_centre() {
-        let camera = model_camera(
-            ModelView::Front,
-            [-1.0, 0.0, -1.0],
-            [1.0, 2.0, 1.0],
-            400,
-            300,
-        );
+        let corners: [[f32; 3]; 8] = std::array::from_fn(|i| {
+            let pick = |bit: usize, low: f32, high: f32| if i & bit == 0 { low } else { high };
+            [pick(1, -1.0, 1.0), pick(2, 0.0, 2.0), pick(4, -1.0, 1.0)]
+        });
+        let camera = model_camera(ModelView::Front, &corners, 400, 300);
         let target = Aabb {
             min: [-0.1, 0.9, -0.1],
             max: [0.1, 1.1, 0.1],

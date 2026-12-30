@@ -78,7 +78,7 @@ map), not a regeneration.
 0.71 is a template value worth revisiting per subject rather than trusting blind.
 
 **A TRELLIS.2 subject arrives facing +Z** (measured, the idol): the model sheet's `FRONT -Z` cell
-shows its **back**, and the face is in the `BACK +Z` cell. Read the sheet by what is in the cells, not
+and `iso` cells show its **back**, and the face is in the `BACK +Z` cell. Read the sheet by what is in the cells, not
 by their labels, or rotate the mesh's own `Transform` once and for all after accepting it — an
 accepted mesh is ordinary content.
 
@@ -100,31 +100,72 @@ a 90° orbit at elevation 0 — plus one `fov` in degrees, and the committed
 `pixal3d-multiview.json` binds them to four `LoadImage` nodes a recipe fills from `images:`. This is
 the path that makes a generated mesh **directable**: the silhouette is the brief, not a prompt.
 
-**`render --model` is the rig, once three things are undone.** Read off the sheet code: every view
-shares one camera distance and one target and sits at elevation 0 on a horizontal axis, at
-`fov_y` 45° — a true orbit at one scale, which is exactly what the conditioning assumes. There is no
-`--yaw`; **one `--views <single>` render per view** is how you get four images, and each is a
-one-cell sheet carrying a label banner, a ground plane and a sky, with the subject fitted to its
-*bounding sphere* so it fills only about two thirds of the cell.
+**Render the four views from a stage scene, not from `render --model`**, which fits each view on its
+own and so does not hold one scale. Keep a `stage.yaml` beside the mesh: a camera, the subject and an
+even sky (no sun, so no side is shaded), every list in block style.
 
-**The fix is one fixed crop plus a mask, both in the graph** (measured, and the committed workflow's
+```yaml
+format: 1
+entities:
+  - name: camera
+    components:
+      Camera:
+        near: 0.05
+      Transform: {}
+  - name: subject
+    components:
+      Mesh:
+        shape:
+          asset: meshes/mesh-0.mesh.yaml
+      Transform: {}
+  - name: sky
+    components:
+      Environment:
+        sky_zenith:
+          - 0.6
+          - 0.6
+          - 0.6
+        sky_horizon:
+          - 0.55
+          - 0.55
+          - 0.55
+        sky_ground:
+          - 0.35
+          - 0.35
+          - 0.35
+        ibl_intensity: 1.8
+```
+
+`--look-at` is the centre of the mesh's box (`0,0,0` for a centred import, `0,<h/2>,0` for a mesh
+standing on the origin) and `--distance` is **2.874 × half the box diagonal**, the same in all four:
+
+```
+ludion render --scene stage.yaml --look-at 0,0,0 --azimuth 180 --pitch 0 --distance 2.07 --fov 45 --width 1024 --height 1024 --out front.png
+ludion render --scene stage.yaml --look-at 0,0,0 --azimuth 270 --pitch 0 --distance 2.07 --fov 45 --width 1024 --height 1024 --out left.png
+ludion render --scene stage.yaml --look-at 0,0,0 --azimuth 0 --pitch 0 --distance 2.07 --fov 45 --width 1024 --height 1024 --out back.png
+ludion render --scene stage.yaml --look-at 0,0,0 --azimuth 90 --pitch 0 --distance 2.07 --fov 45 --width 1024 --height 1024 --out right.png
+```
+
+Azimuth 180 looks at the −Z face, 270 from −X, 90 from +X. That is for a subject facing −Z; for one
+facing +Z (a TRELLIS.2 mesh), add 180° to all four.
+
+**The graph then applies one fixed crop and a mask** (measured, and the committed workflow's
 shape):
 
-1. **One `ImageCrop` rect, identical for all four views, centred on the image centre.** The sheet's
+1. **One `ImageCrop` rect, identical for all four views, centred on the image centre.** The render's
    principal point *is* the orbit centre, and cropping a pinhole image about its principal point
    yields a valid pinhole image with a narrower field — which is why one fixed rect keeps the four
    views a consistent rig. A per-view `ImageCropToMask` does **not**: it re-crops to each view's own
    mask bounding box, normalizing the scale per view, and the conditioning's own tooltip asks for
    "the same scale in every view".
-2. **Size the rect so the widest silhouette spans `rect ÷ 1.1`** — the rig frames a unit cube at
-   1/1.1. Derive it per subject from one probe render: render one view, read the subject's pixel
-   extents, take the largest across the four. The committed workflow is 1024² renders, a 760 rect at
-   (132, 132).
+2. **Size the rect so the widest silhouette spans `rect ÷ 1.1`.** Derive it per subject from one
+   probe render: render one view, read the subject's pixel extents, take the largest across the four.
+   The committed workflow is 1024² renders, a 760 rect at (132, 132).
 3. **Then `fov = 2·atan(tan(fov_y/2) · rect / width)`** — 34.16° for that rect, which is what the
    committed recipe's `Conditioning` node carries. The crop and the `fov` are **one fact in two
    inputs**: change either and change both.
 4. **Mask onto black.** BiRefNet `RemoveBackground` → `ImageCompositeMasked` over a black
-   `EmptyImage` removes ground, sky and label in one step (the label is outside the crop anyway).
+   `EmptyImage` removes the background in one step.
    **Measured:** the alpha route (`InvertMask` — `JoinImageWithAlpha` inverts its mask — feeding a
    4-channel image the conditioning premultiplies) produced a mesh within 2 vertices of the composite
    route. Prefer the composite: fewer nodes, and its output is an image you can look at.

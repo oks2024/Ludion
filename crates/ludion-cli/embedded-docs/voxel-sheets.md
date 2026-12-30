@@ -28,23 +28,31 @@ ludion render --model meshes/rock.mesh.yaml --views iso --width 1080 --height 10
   where overhead geometry can hide a face the flat `front` view shows fine. It is not in the default
   set because a seventh cell would change the committed contact-sheet layout (and every pinned golden).
 - **Labels**: every cell is stamped with its orientation in the corner — `FRONT -Z`, `TOP Y`,
-  `GAME 58`, and so on — naming the **world** axis the camera sits on, so a cell is never ambiguous.
+  `ISO +X -Z`, `GAME 58` — naming the **world** axis the camera sits on, so a cell is never ambiguous.
   The `front` cell always shows the authored front: the camera accounts for the mesher laying
   `z = 0` at world −Z, so where you write the eyes is where `FRONT` looks (the facing-yaw consequence
-  of that pairing is in `ludion docs voxel-format`).
+  of that pairing is in `ludion docs voxel-format`). **`iso` sees the same front**, three-quarter:
+  35° toward +X and 24° down.
 - **Grid**: 1 row for up to three views, 2×2 at four, 3 columns × 2 rows at five or six.
   `--width`/`--height` size the *whole sheet*, not each cell — cells divide it (integer division, so
   the final sheet can end up a little smaller than asked), which means **fewer views render bigger**:
   ask for `--views iso` alone when you want fine detail, not a different mode.
-- **The scene is synthesized for you**: the model is normalized to a standard framing, sat on a
-  ground plane, and lit by a per-view neutral key + fill rig — there is no camera or light to author.
-  Same document and flags render byte-identical PNGs every time.
+- **The scene is synthesized for you**: the model is normalized to a unit size, sat on a dark grey
+  ground and lit by one studio rig — a shadowed sun from the front, +X side and above, a cool fill
+  from the back, −X side, a dim sky and SSAO, at the engine's default tonemap and exposure. The rig
+  is fixed in the world, the same in every view, so `back` is the shaded side. Same document and
+  flags render byte-identical PNGs every time.
+- **Framing** is per view, on what is drawn (posed and skinned vertices included): the subject
+  reaches a 4 % margin on its limiting axis, below the label and above a lineup's or strip's
+  captions. **Views of one sheet are therefore not at one common scale.** Sweep cells share one
+  camera, and a strip is fitted to all its phases at once. `--clip --time` frames each instant on its
+  own, so compare instants with `--strip`.
 - **`--out`** defaults to `<name>.sheet.png` in the current directory, named from the model's own
   file stem (`lantern.voxel.yaml` → `lantern.sheet.png`, `rock.mesh.yaml` → `rock.sheet.png`).
 
 ### Rendering under a game rig
 
-The synthesized rig is bright and neutral because it has to read *every* model. When what you need
+The studio rig is bright and neutral because it has to read *every* model. When what you need
 is how the model looks in the game, `--rig <scene>` borrows a real scene's lighting for the sheet:
 
 ```
@@ -52,12 +60,13 @@ ludion render --model voxels/statue.voxel.yaml --rig examples/gallery/night-stre
 ```
 
 **The lift contract.** Every entity of the rig scene carrying any of `Environment`, `PostProcess`,
-`DirectionalLight`, or `PointLight` is copied *whole* — its `Transform` included — into the
+`DirectionalLight`, `PointLight`, or `SpotLight` is copied *whole* — its `Transform` included — into the
 synthesized sheet scene. Nothing else crosses over: the rig's own models, cameras, and ground are
 ignored, with one exception — an entity named `ground` carrying a `Mesh` donates its color to the
 sheet's ground plane, so a palette value is judged against the floor it will sit on. A rig carrying
-any light replaces the synthesized key + fill outright (mixing the two would read as neither); a
-grade-only rig keeps them. A rig with none of the four components is `L1117`; a rig that is not a
+any light replaces the whole studio (mixing the two would read as neither). A rig without one keeps
+the sun and fill, and keeps the studio's sky or post stack only where it brings none. A rig with none
+of those components is `L1117`; a rig that is not a
 valid scene reports the ordinary scene diagnostics. `--rig` is `--model`-only and conflicts with
 `--scene`.
 
@@ -68,7 +77,7 @@ bounding sphere, and a game rig was authored around game-scale subjects. `Enviro
 is *not*: its `range` and `intensity` were tuned at metres from a metres-tall subject and land
 somewhere else entirely against a unit-radius one. `PostProcess` is lifted verbatim, and its
 distance-coupled terms (`fog_*`, `dof`/`focus_distance`) were likewise tuned for game camera
-distances, not for a sheet camera ~3 units out.
+distances, not for a sheet camera a few units out.
 
 ### Lining models up against each other
 
