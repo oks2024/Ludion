@@ -1,0 +1,48 @@
+format: 1
+kind: voxel
+name: anvil
+# An anvil with its horn toward +X, on the colours of `smith.palette.yaml`.
+size:
+  - 12
+  - 6
+  - 5
+scale: 0.0625
+palette:
+  from: smith.palette.yaml
+slices:
+  -
+    - "..HHHHHHHH.."
+    - "..HHHHHHHH.."
+    - "..HHHHHHHH.."
+    - "..HHHHHHHH.."
+    - "..HHHHHHHH.."
+  -
+    - "............"
+    - "...HHHHHH..."
+    - "...HHHHHH..."
+    - "...HHHHHH..."
+    - "............"
+  -
+    - "............"
+    - "....IIII...."
+    - "....IIII...."
+    - "....IIII...."
+    - "............"
+  -
+    - "............"
+    - "....IIII...."
+    - "....IIII...."
+    - "....IIII...."
+    - "............"
+  -
+    - "IIIIIIIII..."
+    - "IIIIIIIIIII."
+    - "IIIIIIIIIIII"
+    - "IIIIIIIIIII."
+    - "IIIIIIIII..."
+  -
+    - "iiiiiiiii..."
+    - "iiiiiiiii..."
+    - "iiiiiiiiiii."
+    - "iiiiiiiii..."
+    - "iiiiiiiii..."

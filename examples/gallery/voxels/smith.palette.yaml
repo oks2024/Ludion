@@ -1,0 +1,23 @@
+# The colours `anvil.voxel.yaml` and `hammer.voxel.yaml` share: both say `palette: { from }` this
+# file, so a change here moves both. `HIi` is the iron, dark to light.
+format: 1
+kind: palette
+name: smith
+palette:
+  H:
+    color: "#3a3d45"
+    metallic: 1.0
+    roughness: 0.6
+  I:
+    color: "#666c78"
+    metallic: 1.0
+    roughness: 0.45
+  W:
+    color: "#8a5a34"
+    roughness: 0.8
+  i:
+    color: "#9ba1ac"
+    metallic: 1.0
+    roughness: 0.3
+ramps:
+  - HIi

@@ -167,7 +167,11 @@ export function ModelPanel({
               </span>
             </div>
             {palette.length === 0 ? (
-              <div className="insp-hint">no palette entries read</div>
+              <div className="insp-hint">
+                {doc?.paletteFrom == null
+                  ? 'no palette entries read'
+                  : `palette shared from ${doc.paletteFrom}: edit it in that file`}
+              </div>
             ) : (
               <div className="vx-swatches">
                 {palette.map((entry) => {

@@ -169,7 +169,8 @@ palette:
   work against the merged palette: `--set`/`--sweep` address `/palette/<glyph>/…` whether the glyph is
   inherited or overridden (the shared file is never written), and a sprite that includes a palette
   bakes byte-identically to the same sprite with that palette inlined.
-- `ludion check-scene palettes/orrery.palette.yaml` checks a palette alone.
+- `ludion check-scene palettes/orrery.palette.yaml` checks a palette alone. The same file can serve voxel models
+  (`ludion docs voxel-palette`).
 - `examples/gallery/sprites/emblem.*` is the worked pair: palette, sprite, and the committed atlas.
 
 ## Ramps

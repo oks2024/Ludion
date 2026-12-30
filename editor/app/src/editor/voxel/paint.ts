@@ -37,6 +37,24 @@ export interface GridBounds {
   readonly depth: number;
 }
 
+/** The glyph a freshly opened model paints with, never `.`, or `undefined` when an inline palette
+ *  names none. A shared palette is not read, so its glyph comes from the grid: the first filled
+ *  cell's, else any printable one. */
+export function defaultPaintGlyph(doc: VoxelDoc): string | undefined {
+  if (doc.paletteFrom === null) {
+    return doc.palette[0]?.glyph;
+  }
+  for (const layer of doc.layers) {
+    for (const row of layer.rows) {
+      const filled = [...row.text].find((glyph) => glyph !== EMPTY_GLYPH);
+      if (filled !== undefined) {
+        return filled;
+      }
+    }
+  }
+  return 'A';
+}
+
 // --- Layers ------------------------------------------------------------------------------------ //
 
 /** How many layers the document actually carries (not what `size` claims — the painter draws what

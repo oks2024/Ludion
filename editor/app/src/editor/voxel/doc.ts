@@ -114,6 +114,9 @@ export interface VoxelDoc {
   /** Palette entries in AUTHORED order (not the sorted order `emit_voxel` writes) — the swatch strip
    *  should look like the file. */
   readonly palette: readonly PaletteEntry[];
+  /** The palette file of a `palette: { from }` document, as authored, or `null` for an inline
+   *  palette. The file is not read, so `palette` is then empty. */
+  readonly paletteFrom: string | null;
   readonly layers: readonly SliceLayer[];
 }
 
@@ -124,6 +127,7 @@ export function parseVoxelDoc(source: string): VoxelDoc {
   let size: Vec3 | null = null;
   let scale: NumberField | null = null;
   let palette: readonly PaletteEntry[] = [];
+  let paletteFrom: string | null = null;
   let layers: readonly SliceLayer[] = [];
 
   for (const entry of mapEntries(raw, 0, raw.length)) {
@@ -139,6 +143,7 @@ export function parseVoxelDoc(source: string): VoxelDoc {
         break;
       case 'palette':
         palette = readPalette(raw, entry);
+        paletteFrom = readPaletteFrom(raw, entry);
         break;
       case 'slices':
         layers = readSlices(raw, entry);
@@ -147,7 +152,7 @@ export function parseVoxelDoc(source: string): VoxelDoc {
         break;
     }
   }
-  return { source, name, size, scale, palette, layers };
+  return { source, name, size, scale, palette, paletteFrom, layers };
 }
 
 /** `slices[y][z]`, or `null` when the document has no such row. */
@@ -195,10 +200,20 @@ export function readVec3(raw: readonly RawLine[], entry: MapEntryRead): Vec3 | n
   return [x.value, y.value, z.value];
 }
 
+/** The `from` of a `palette:` block that includes a palette file, or `null` for an inline one. A
+ *  glyph is one character, so the key cannot be one. */
+export function readPaletteFrom(raw: readonly RawLine[], entry: MapEntryRead): string | null {
+  const from = mapEntries(raw, entry.body[0], entry.body[1]).find((field) => field.key === 'from');
+  return from === undefined ? null : (from.inline?.text ?? '');
+}
+
 /** A `palette:` block. Identical in a `kind: voxel` and a `kind: assembly` document — the assembly
- *  owns the one palette its parts' glyphs resolve against. */
+ *  owns the one palette its parts' glyphs resolve against. Empty for a block with a `from`. */
 export function readPalette(raw: readonly RawLine[], entry: MapEntryRead): PaletteEntry[] {
   const out: PaletteEntry[] = [];
+  if (readPaletteFrom(raw, entry) !== null) {
+    return out;
+  }
   for (const glyph of mapEntries(raw, entry.body[0], entry.body[1])) {
     let color: readonly NumberField[] = [];
     let hex: PaletteEntry['hex'] = null;

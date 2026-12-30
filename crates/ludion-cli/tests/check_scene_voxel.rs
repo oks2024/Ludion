@@ -906,6 +906,33 @@ fn elevation_by_ramp_follows_a_shared_palette() {
     assert!(own.contains("0  BB\n"), "{own}");
 }
 
+/// `docs/voxel-palette.md` points at these three, so they stay loadable and canonical.
+#[test]
+fn the_gallery_shared_palette_example_checks_and_is_canonical() {
+    let voxels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/voxels");
+    for name in [
+        "smith.palette.yaml",
+        "anvil.voxel.yaml",
+        "hammer.voxel.yaml",
+    ] {
+        let path = voxels.join(name);
+        let output = run_check_scene(&path);
+        assert!(output.status.success(), "{name}: {}", text(&output.stderr));
+
+        let source = std::fs::read_to_string(&path).unwrap();
+        let body = source
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with('#'))
+            .collect::<String>();
+        let emitted = if name.ends_with(".palette.yaml") {
+            ludion_scene::emit_palette(&ludion_scene::parse_palette(&source).unwrap())
+        } else {
+            ludion_scene::emit_voxel(&ludion_scene::parse_voxel(&source).unwrap())
+        };
+        assert_eq!(emitted, body, "{name}");
+    }
+}
+
 /// `voxel from-json --validate` has no folder to find `palette.from` in: it says so and writes
 /// nothing.
 #[test]

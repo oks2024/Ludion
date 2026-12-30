@@ -124,11 +124,19 @@ describe('parseAssemblyDoc — the stage rig', () => {
     ]);
   });
 
+  it('reads a shared palette as its file and no entries', () => {
+    const doc = parseAssemblyDoc(
+      'kind: assembly\npalette:\n  from: "../shared.palette.yaml"\n  overrides:\n    A:\n      color: "#ffffff"\n',
+    );
+    expect(doc).toMatchObject({ paletteFrom: '../shared.palette.yaml', palette: [] });
+  });
+
   it('is total: an empty and a half-typed document parse to nothing, never a throw', () => {
     expect(parseAssemblyDoc('')).toEqual({
       name: null,
       size: null,
       palette: [],
+      paletteFrom: null,
       parts: [],
       clips: [],
     });

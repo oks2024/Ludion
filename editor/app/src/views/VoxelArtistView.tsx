@@ -69,6 +69,7 @@ import { StageViewport } from '../editor/voxel/StageViewport';
 import { useViewCamera } from '../editor/camera/useViewCamera';
 import { EMPTY_GLYPH, parseVoxelDoc, type VoxelDoc } from '../editor/voxel/doc';
 import { setPaletteColor, setPaletteMaterial, type MaterialField } from '../editor/voxel/edit';
+import { defaultPaintGlyph } from '../editor/voxel/paint';
 import { useClipPlayback } from '../editor/voxel/useClipPlayback';
 import { useVoxelEdit } from '../editor/voxel/useVoxelEdit';
 import { useDocumentGate } from '../shell/documentGate';
@@ -326,6 +327,7 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
             size: assembly.size,
             scale: null,
             palette: assembly.palette,
+            paletteFrom: assembly.paletteFrom,
             layers: [],
           },
     [assembly],
@@ -703,12 +705,18 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
   // Both go through the session, which re-derives the edit from the CURRENT document: a palette edit
   // moves offsets, so a precomputed result would be stale by the time it was applied. A drag streams
   // (`throttle` — watching the model change under torchlight IS the feature) and the release commits.
-  // A new model opens on its FIRST palette entry, once, when its document arrives. A glyph does not
+  // A new model opens on `defaultPaintGlyph`, once, when its document arrives. A glyph does not
   // carry across models (palettes are per-model), and defaulting to the erase chip would make the
   // first drag on a fresh model destructive.
   const defaultedRef = useRef<string | null>(null);
+  const seenDocRef = useRef<VoxelDoc | null>(null);
   useEffect(() => {
-    const first = doc?.palette[0]?.glyph;
+    // The render that switches models still holds the previous one's document.
+    if (doc === null || (doc === seenDocRef.current && defaultedRef.current !== selected)) {
+      return;
+    }
+    seenDocRef.current = doc;
+    const first = defaultPaintGlyph(doc);
     if (first !== undefined && defaultedRef.current !== selected) {
       defaultedRef.current = selected;
       setPaintGlyph(first);

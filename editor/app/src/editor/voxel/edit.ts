@@ -71,7 +71,9 @@ export type VoxelEditReason =
   /** A value was NaN or infinite — no YAML number can carry it. */
   | 'bad-number'
   /** `addGlyph` found no existing entry to take indentation and position from. */
-  | 'no-anchor';
+  | 'no-anchor'
+  /** The palette lives in another file, which this editor neither reads nor writes. */
+  | 'shared-palette';
 
 /** A refusal: a code to branch on and a sentence for the status bar. */
 export interface VoxelEditError {
@@ -171,6 +173,9 @@ export function setCells(doc: VoxelDoc, paints: readonly CellPaint[]): VoxelEdit
 /** Rewrites the color components the patch names, leaving every other byte — including the
  *  authored text of components whose value does not change — exactly as it was. */
 export function setPaletteColor(doc: VoxelDoc, glyph: string, color: ColorPatch): VoxelEditResult {
+  if (doc.paletteFrom !== null) {
+    return sharedPalette(doc.paletteFrom);
+  }
   const entry = paletteEntry(doc, glyph);
   if (entry === null) {
     return fail('no-such-entry', `the palette has no entry for \`${glyph}\``);
@@ -257,6 +262,9 @@ export function setPaletteMaterial(
   field: MaterialField,
   value: number,
 ): VoxelEditResult {
+  if (doc.paletteFrom !== null) {
+    return sharedPalette(doc.paletteFrom);
+  }
   const entry = paletteEntry(doc, glyph);
   if (entry === null) {
     return fail('no-such-entry', `the palette has no entry for \`${glyph}\``);
@@ -300,6 +308,9 @@ export function setPaletteMaterial(
  * to choose, and `doc.ts` does not span the `palette:` key itself.
  */
 export function addGlyph(doc: VoxelDoc, entry: NewPaletteEntry): VoxelEditResult {
+  if (doc.paletteFrom !== null) {
+    return sharedPalette(doc.paletteFrom);
+  }
   const rejected = rejectNewEntry(doc, entry);
   if (rejected !== null) {
     return rejected;
@@ -337,6 +348,13 @@ function fail(reason: VoxelEditReason, message: string): VoxelEditResult {
   return { ok: false, error: { reason, message } };
 }
 
+function sharedPalette(from: string): VoxelEditResult {
+  return fail(
+    'shared-palette',
+    `this model's palette is shared from \`${from}\`; edit it there, or use \`ludion voxel apply\` to paint`,
+  );
+}
+
 /** `null` when the glyph may be painted. */
 function rejectGlyph(doc: VoxelDoc, glyph: string): VoxelEditResult | null {
   if (!isGlyphChar(glyph)) {
@@ -344,6 +362,9 @@ function rejectGlyph(doc: VoxelDoc, glyph: string): VoxelEditResult | null {
       'unknown-glyph',
       `\`${glyph}\` is not a palette glyph; a glyph is one printable-ASCII character`,
     );
+  }
+  if (glyph !== '.' && doc.paletteFrom !== null) {
+    return sharedPalette(doc.paletteFrom);
   }
   if (glyph !== '.' && paletteEntry(doc, glyph) === null) {
     return fail('unknown-glyph', `\`${glyph}\` names no palette entry; paint with \`.\` to erase`);

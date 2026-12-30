@@ -3,6 +3,7 @@ import { glyphAt, parseVoxelDoc, type VoxelDoc } from './doc';
 import { setCells, setPaletteColor, spliceSource, type CellPaint, type VoxelEditResult } from './edit';
 import {
   clampLayer,
+  defaultPaintGlyph,
   EMPTY_UNDO,
   gridBounds,
   inBounds,
@@ -38,6 +39,26 @@ function model(name: string): string {
 
 const NAMES = Object.keys(MODELS).map((path) => path.split('/').at(-1) as string);
 const BRAZIER: VoxelDoc = parseVoxelDoc(model('brazier.voxel.yaml'));
+
+describe('defaultPaintGlyph', () => {
+  const shared = (row: string): VoxelDoc =>
+    parseVoxelDoc(
+      `format: 1\nkind: voxel\npalette:\n  from: s.palette.yaml\nslices:\n  -\n    - "${row}"\n`,
+    );
+
+  it('is the first palette entry of an inline palette', () => {
+    expect(defaultPaintGlyph(BRAZIER)).toBe(BRAZIER.palette[0].glyph);
+    expect(defaultPaintGlyph(parseVoxelDoc('format: 1\n'))).toBeUndefined();
+  });
+
+  it('is the first filled cell’s glyph under a shared palette', () => {
+    expect(defaultPaintGlyph(shared('..WI'))).toBe('W');
+  });
+
+  it('is never `.` under a shared palette with an empty grid', () => {
+    expect(defaultPaintGlyph(shared('....'))).toBe('A');
+  });
+});
 
 describe('layer navigation', () => {
   it('reads the layer count from what parsed, not from `size`', () => {

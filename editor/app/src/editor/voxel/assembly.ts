@@ -23,6 +23,7 @@ import {
   itemEntries,
   mapEntries,
   readPalette,
+  readPaletteFrom,
   readSlices,
   readVec3,
   seqItems,
@@ -92,6 +93,8 @@ export interface AssemblyDoc {
   /** The one palette, in AUTHORED order and in `doc.ts`'s shape — so `glyphViews` and the swatch
    *  strip colour a part's cells through it unchanged. */
   readonly palette: readonly PaletteEntry[];
+  /** `VoxelDoc.paletteFrom`, for the assembly's one palette. */
+  readonly paletteFrom: string | null;
   /** Parts in authored order. */
   readonly parts: readonly AssemblyPart[];
   /** Clip bindings in authored order. */
@@ -112,6 +115,7 @@ export function parseAssemblyDoc(source: string): AssemblyDoc {
   let name: string | null = null;
   let size: Vec3 | null = null;
   let palette: readonly PaletteEntry[] = [];
+  let paletteFrom: string | null = null;
   let parts: readonly AssemblyPart[] = [];
   let clips: readonly ClipBinding[] = [];
 
@@ -125,6 +129,7 @@ export function parseAssemblyDoc(source: string): AssemblyDoc {
         break;
       case 'palette':
         palette = readPalette(raw, entry);
+        paletteFrom = readPaletteFrom(raw, entry);
         break;
       case 'parts':
         parts = readParts(raw, entry);
@@ -138,7 +143,7 @@ export function parseAssemblyDoc(source: string): AssemblyDoc {
         break;
     }
   }
-  return { name, size, palette, parts, clips };
+  return { name, size, palette, paletteFrom, parts, clips };
 }
 
 /** Reads a `kind: part` document. Total: never throws, never validates. */
@@ -170,7 +175,15 @@ export function parsePartDoc(source: string): PartDoc {
  *  which is the only palette its glyphs ever resolve against. `scale` is `null` because a part
  *  document declares none, and `source` is empty because nothing here may be spliced. */
 export function partAsVoxelDoc(part: PartDoc, palette: readonly PaletteEntry[]): VoxelDoc {
-  return { source: '', name: part.name, size: part.size, scale: null, palette, layers: part.layers };
+  return {
+    source: '',
+    name: part.name,
+    size: part.size,
+    scale: null,
+    palette,
+    paletteFrom: null,
+    layers: part.layers,
+  };
 }
 
 function readParts(raw: readonly RawLine[], entry: MapEntryRead): AssemblyPart[] {

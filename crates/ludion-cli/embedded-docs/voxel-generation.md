@@ -67,7 +67,8 @@ when `out` is absent.
 `size`, `palette` and `layers` required, the rest optional). What the shape alone won't tell you:
 `layers[y][z]` is one row string per `z` within layer `y` — the same orientation as the YAML
 `slices`, so the grid passes straight through — and `layer_comments` keys are layer indices as
-decimal strings, JSON having no integer keys. `L1133` covers the intermediate's own shape only: once
+decimal strings, JSON having no integer keys. `palette` may be `{ "from": "<file>", "overrides": {…} }`, a
+shared palette file (`ludion docs voxel-palette`). `L1133` covers the intermediate's own shape only: once
 it parses, the described model runs the ordinary checks, so a short row is the usual `L1114` and an
 oversized grid the usual `L1115`.
 

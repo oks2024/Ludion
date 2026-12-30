@@ -1,5 +1,5 @@
 ---
-description: The voxel and assembly palette — hex or linear-float colours, ramps, material scalars, tint and rain
+description: The voxel palette, inline or a shared file — hex or linear colours, ramps, materials, tint, rain
 ---
 
 # Voxel palette
@@ -70,6 +70,44 @@ fields alphabetically; an absent field stays absent, so re-emitting a model (or 
 yields a stable, minimal diff whatever order you typed the keys in.
 
 `--set /palette/W/color=#3a7bd5` (and `--sweep`) on `render --model` tries a colour without touching the file.
+
+## One palette, many models
+
+A voxel model or an assembly can take its colours from a `kind: palette` file, the document sprites share
+(`ludion docs sprite-format`), in place of its own glyph map:
+
+```yaml
+palette:
+  from: smith.palette.yaml
+  overrides:
+    W:
+      color: "#5c3820"
+      roughness: 0.55
+```
+
+- `from` is relative to the folder of the model or assembly. A scene refuses a `from` that leaves the project
+  (`L1321`). A file that is missing, broken or not a palette is `L1147` at `/palette/from`.
+- `overrides` is optional. An entry **replaces** the shared glyph's whole entry, material fields included, or adds a
+  glyph. Nothing else may sit beside `from` and `overrides`.
+- The file's `ramps` are inherited. A model that writes its own `ramps` replaces the whole list.
+- A shared entry may hold `emissive`, and also `metallic`, `roughness` and `porosity`, which sprites ignore.
+- `--set`, `--sweep` and `--swatch` address inherited glyphs and ramps as if they were written in the model.
+
+No command writes the shared file. What each writer does with the include:
+
+| Command | What it writes |
+| --- | --- |
+| `voxel apply` | keeps `from` |
+| `voxel upscale` | keeps `from` when the result stays in the model's folder, else writes the colours in |
+| `voxel new --palette-from` | writes the colours into the new model |
+| `voxel from-json` | keeps what the script wrote |
+| `render --model` | nothing in your files |
+
+`voxel from-json --validate` refuses an include (`L1147`): it has no folder to resolve `from` in. Use
+`--check <model>` or `--out <model>`.
+
+Worked example: `examples/gallery/voxels/smith.palette.yaml`, shared by `anvil.voxel.yaml` and `hammer.voxel.yaml`
+beside it.
 
 ## Swatch: what a colour will look like
 

@@ -6103,11 +6103,11 @@ equivalent inline document would, so the two bake to byte-identical images.
 This code covers the palette document's own text (a missing or wrong-typed key, an unrecognized key,
 a bad palette entry, a colour that is not `\"#rrggbb\"`/`\"#rrggbbaa\"`) and the sprite include's
 reference (`from` missing or wrong-typed, an unrecognized key in the include block, a `from` naming a
-file that cannot be read or that is not a `kind: palette` document). A palette document's `ramps:` list is checked here too: a ramp of fewer
-than two glyphs, a repeated glyph, or a ramp glyph the palette lacks (`ludion docs sprite-format`).
-A glyph a frame or effect uses that is still undefined *after* the include
-resolves is the ordinary `L1153` — by then the sprite has a concrete palette like any inline one, and
-the defect is a sprite that does not agree with itself.
+file that cannot be read or that is not a `kind: palette` document). A palette document's `ramps:`
+list is checked here too: a ramp of fewer than two glyphs, a repeated glyph, or a ramp glyph the
+palette lacks (`ludion docs sprite-format`). A glyph a frame or effect uses that is still undefined
+*after* the include resolves is the ordinary `L1153` — by then the sprite has a concrete palette
+like any inline one, and the defect is a sprite that does not agree with itself.
 
 A voxel model or an assembly writes the same include, relative to its own folder; `overrides` replace
 a glyph's whole entry or add a glyph, and `ramps` of its own replace the file's. Every defect of the

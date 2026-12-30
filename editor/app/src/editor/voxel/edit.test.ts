@@ -529,6 +529,30 @@ describe('addGlyph', () => {
   });
 });
 
+describe('a shared palette', () => {
+  const doc = parseVoxelDoc(
+    'format: 1\nkind: voxel\npalette:\n  from: "../shared.palette.yaml"\nslices:\n  -\n    - "A."\n',
+  );
+
+  it('refuses every palette edit and any paint but erase, naming the file', () => {
+    for (const result of [
+      setPaletteColor(doc, 'A', [1, 0, 0, 1]),
+      setPaletteMaterial(doc, 'A', 'roughness', 0.5),
+      addGlyph(doc, { glyph: 'B', color: [0, 0, 0, 1] }),
+      setCell(doc, { x: 1, y: 0, z: 0, glyph: 'A' }),
+    ]) {
+      expect(result).toMatchObject({
+        error: { reason: 'shared-palette', message: expect.stringContaining('`../shared.palette.yaml`') },
+      });
+    }
+  });
+
+  it('still erases', () => {
+    const erased = edit(setCell(doc, { x: 0, y: 0, z: 0, glyph: '.' }));
+    expect(erased.source).toBe(doc.source.replace('"A."', '".."'));
+  });
+});
+
 describe('formatVoxelFloat', () => {
   it('is shortest round-trip, never fixed precision', () => {
     expect(formatVoxelFloat(0.1)).toBe('0.1');

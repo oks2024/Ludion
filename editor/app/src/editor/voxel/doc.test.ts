@@ -237,6 +237,18 @@ describe('parseVoxelDoc — leniency (it never judges, and never throws)', () =>
     expect(cellOffset(doc, 0, 0, 0)).toBeNull();
   });
 
+  it('reads a shared palette as its file and no entries, quoted or bare', () => {
+    for (const from of ['"../shared.palette.yaml"', 'shared.palette.yaml']) {
+      const doc = parseVoxelDoc(
+        `format: 1\nkind: voxel\npalette:\n  from: ${from}\n  overrides:\n    A:\n      color: "#ffffff"\nslices:\n  -\n    - "AB"\n`,
+      );
+      expect(doc.paletteFrom).toBe(from.replaceAll('"', ''));
+      expect(doc.palette).toEqual([]);
+      expect(doc.layers[0].rows[0].text).toBe('AB');
+    }
+    expect(parseVoxelDoc(BRAZIER).paletteFrom).toBeNull();
+  });
+
   it('an empty document is an empty doc', () => {
     const doc = parseVoxelDoc('');
     expect(doc).toMatchObject({ name: null, size: null, scale: null, palette: [], layers: [] });

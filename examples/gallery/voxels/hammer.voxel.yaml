@@ -1,0 +1,56 @@
+format: 1
+kind: voxel
+name: hammer
+# A smithing hammer on the colours of `smith.palette.yaml`, with its own darker, oiled wood for `W`.
+size:
+  - 7
+  - 10
+  - 3
+scale: 0.0625
+palette:
+  from: smith.palette.yaml
+  overrides:
+    W:
+      color: "#5c3820"
+      roughness: 0.55
+slices:
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "......."
+    - "...W..."
+    - "......."
+  -
+    - "iHHHHHi"
+    - "iHHHHHi"
+    - "iHHHHHi"
+  -
+    - "iIIWIIi"
+    - "iIIWIIi"
+    - "iIIWIIi"
+  -
+    - "iiiiiii"
+    - "iiiiiii"
+    - "iiiiiii"
