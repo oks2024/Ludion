@@ -35,6 +35,8 @@ flatters a 12-unit building exactly as much as a 2-unit
 character**, which is the dangerous case — judged at the same cell size, a building's detail looks
 like waste and the honest conclusion is to throw good work away.
 
+To judge one part close up instead, `--focus` (`ludion docs voxel-sheets`, *Looking closer*).
+
 ```
 ludion render --model <path> --views game --true-size
 ```

@@ -96,6 +96,28 @@ in the order given, broadside to the chosen view so neighbours never hide one an
 `--true-size` (the tallest model earns the pixels), and conflicts with `--set`/`--sweep` — calibrate
 one palette first, write the value into its document, then line it up.
 
+### Looking closer
+
+```
+ludion render --model smith.voxel.yaml --focus 46,57,27:22 --azimuth 215 --pitch 10
+```
+
+`--azimuth`/`--pitch` draw one cell from a free angle instead of `--views`. Azimuth is degrees
+about +Y from +Z, pitch degrees looking down (-90..90, default 0):
+
+| `--azimuth` | 180 (default) | 90 | 0 | 270 |
+|---|---|---|---|---|
+| shows | front, camera −Z | +X side | back, camera +Z | −X side |
+
+`--focus X,Y,Z:SIZE` frames each cell on the SIZE cube centred there, with named views, a
+free angle, a palette `--sweep`, `--clip --time`, `--rig` or `--channel`. Units are grid cells for a
+voxel model or voxel assembly (as `--ik`: cell `i` spans `i..i+1`), else the model's own units. The
+run prints the range.
+
+Geometry in front of the focus still hides it: turn the angle. `L1117` refuses a lineup, a strip,
+crossfade, blend or look sweep (use `--clip <name> --time <t>`), `--true-size`, and a point or size
+out of range. `--look-at`, `--distance` and `--fov` stay `--scene`-only.
+
 ### Calibrating palette values
 
 `--set` and `--sweep` work on a model document too, addressing its **palette** — the loop that

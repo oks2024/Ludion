@@ -355,6 +355,63 @@ fn rig_with_scene_is_a_clap_error() {
     assert!(!out.exists(), "no PNG should be written on a clap conflict");
 }
 
+/// A free angle replaces the named views, `--paired` takes neither, and in scene mode the angle
+/// still needs `--look-at`.
+#[test]
+fn a_free_angle_conflicts_with_views_and_paired_and_still_needs_look_at_in_a_scene() {
+    let model = write_voxel_fixture("fixture_angle.voxel.yaml");
+    let model = model.to_str().unwrap();
+    let out = target_tmpdir().join("should_not_render_angle.png");
+    let out = out.to_str().unwrap();
+    let paired = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/gallery/voxels/choke.paired.yaml");
+    let refused = |args: &[&str], expect: &str| {
+        let output = run_ludion(args);
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expect), "{args:?}: {stderr}");
+    };
+    refused(
+        &[
+            "render",
+            "--model",
+            model,
+            "--azimuth",
+            "10",
+            "--views",
+            "front",
+            "--out",
+            out,
+        ],
+        "cannot be used with",
+    );
+    refused(
+        &[
+            "render",
+            "--paired",
+            paired.to_str().unwrap(),
+            "--azimuth",
+            "10",
+            "--out",
+            out,
+        ],
+        "cannot be used with",
+    );
+    let scene = scene_fixture();
+    refused(
+        &[
+            "render",
+            "--scene",
+            scene.to_str().unwrap(),
+            "--azimuth",
+            "10",
+            "--out",
+            out,
+        ],
+        "--look-at is missing",
+    );
+}
+
 /// An invalid `--views` token is a clap value-parsing error naming the bad value.
 #[test]
 fn invalid_views_token_is_a_clap_error() {

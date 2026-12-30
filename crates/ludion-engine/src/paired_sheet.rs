@@ -15,7 +15,7 @@
 //! use ludion_engine::{ModelView, PairedSheetRequest, render_paired_sheet};
 //! let request = PairedSheetRequest {
 //!     document: std::path::Path::new("examples/gallery/voxels/choke.paired.yaml"),
-//!     view: ModelView::Iso,
+//!     view: ModelView::Right,
 //!     time: None,
 //!     strip: Some(6),
 //!     width: 1920,
@@ -137,7 +137,7 @@ pub fn render_paired_sheet(
         points.extend(drawn_points(&extract_phase(&probe, dir, phase, cell)?));
     }
     let camera = CellCamera::frame(
-        request.view,
+        request.view.into(),
         &plan.subject,
         &points,
         cell.0,

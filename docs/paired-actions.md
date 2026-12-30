@@ -172,7 +172,7 @@ contact instigator/lower-arm-r -> target/head @ hold (t 0.5): gap 6.828 cells (0
 
 `ludion render --paired <doc>.paired.yaml` draws the roles at their aligned pose, one cell per phase, and
 needs a GPU adapter. The phases are the document's events by default, `--strip N` (2 to 16) evenly over
-`[0, end]`, or one `--time T`; `end` is the longest clip role's duration. The camera is `iso` unless one
+`[0, end]`, or one `--time T`; `end` is the longest clip role's duration. The camera is `right` unless one
 `--views` value names another: one camera for all cells, fitted to every phase, under the model sheet's
 studio rig. Each cell is labelled `t <seconds> <events>`.
 

@@ -252,9 +252,8 @@ function gameDirection(): Vec3 {
 /** The presets, in the order the button row shows them. */
 export const PRESETS: readonly Preset[] = [
   // The camera sits on −Z: the mesher lays authored row z = 0 at world −Z, so −Z is what sees the
-  // authored front. The label keeps the AUTHORING axis (+Z) because that is the axis the author
-  // reasons in — the sheet has the same apparent contradiction, deliberately.
-  { id: 'front', label: 'FRONT +Z', short: 'FRONT', direction: [0, 0, -1], up: WORLD_UP },
+  // authored front. The label names that world axis, as the sheet's does.
+  { id: 'front', label: 'FRONT -Z', short: 'FRONT', direction: [0, 0, -1], up: WORLD_UP },
   { id: 'left', label: 'LEFT -X', short: 'LEFT', direction: [-1, 0, 0], up: WORLD_UP },
   { id: 'top', label: 'TOP Y', short: 'TOP', direction: [0, 1, 0], up: [0, 0, 1] },
   { id: 'iso', label: 'ISO +X -Z', short: 'ISO', direction: vNormalize([0.7, 0.55, -1]), up: WORLD_UP },

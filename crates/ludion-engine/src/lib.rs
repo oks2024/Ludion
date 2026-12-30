@@ -371,12 +371,12 @@ pub use melee::{
 };
 pub use mesh_check::scene_mesh_asset_diagnostics;
 pub use model_sheet::{
-    BlendSweepSpec, ClipCrossfade, ClipOutcome, CrossfadeSpec, DEFAULT_CROSSFADE_PHASES, IkSpec,
-    LayerSpec, LookSpec, MAX_LINEUP_MODELS, MAX_STRIP_PHASES, MIN_STRIP_PHASES, ModelCamera,
-    ModelChannel, ModelSheetRequest, ModelSweep, ModelSweepOutcome, ModelView, PhaseGap,
-    PhaseReport, PhaseStray, SheetOutcome, Sweep, TrueSizeFraming, fit_distance_for_aspect,
-    model_camera, parse_blend, parse_crossfade, parse_ik, parse_layer, parse_look,
-    render_model_sheet,
+    BlendSweepSpec, ClipCrossfade, ClipOutcome, CrossfadeSpec, DEFAULT_CROSSFADE_PHASES,
+    FocusReport, FocusSpec, IkSpec, LayerSpec, LookSpec, MAX_LINEUP_MODELS, MAX_STRIP_PHASES,
+    MIN_STRIP_PHASES, ModelCamera, ModelChannel, ModelSheetRequest, ModelSweep, ModelSweepOutcome,
+    ModelView, PhaseGap, PhaseReport, PhaseStray, SheetOutcome, Sweep, TrueSizeFraming, ViewAngle,
+    fit_distance_for_aspect, model_camera, parse_blend, parse_crossfade, parse_focus, parse_ik,
+    parse_layer, parse_look, render_model_sheet,
 };
 pub use motor::{
     MOTOR_AIRBORNE, MOTOR_CARRY, MOTOR_CEILING, MOTOR_GROUND_NORMAL, MOTOR_GROUNDED, MOTOR_PROBE,

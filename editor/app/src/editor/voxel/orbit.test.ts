@@ -51,7 +51,7 @@ function expectVec(actual: Vec3, expected: Vec3, digits = 6): void {
 describe('presets — the contact sheet, reproduced', () => {
   it('carry the sheet cells\' own burned-in labels', () => {
     expect(PRESETS.map((p) => [p.id, p.label])).toEqual([
-      ['front', 'FRONT +Z'],
+      ['front', 'FRONT -Z'],
       ['left', 'LEFT -X'],
       ['top', 'TOP Y'],
       ['iso', 'ISO +X -Z'],

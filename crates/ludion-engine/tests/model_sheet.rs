@@ -6,7 +6,10 @@
 use std::path::{Path, PathBuf};
 
 use ludion_core::diagnostics::Diagnostic;
-use ludion_engine::{ModelSheetRequest, ModelSweep, ModelView, SheetOutcome, render_model_sheet};
+use ludion_engine::{
+    FocusSpec, ModelSheetRequest, ModelSweep, ModelView, SheetOutcome, ViewAngle,
+    render_model_sheet,
+};
 use ludion_scene::SceneOverride;
 use serde_json::{Value, json};
 
@@ -296,6 +299,60 @@ fn needs_gpu_sweep_cells_share_a_silhouette() {
         common as f32 > 0.98 * union as f32,
         "{common} shared of {union}"
     );
+}
+
+/// A focused palette sweep at a free angle: one cell per value, the cells differing only in colour,
+/// and the same request drawing the same bytes.
+#[test]
+fn needs_gpu_a_focused_sweep_differs_only_in_colour_and_repeats_exactly() {
+    let dir = temp_dir("focused_sweep");
+    let model = write_fixture(&dir, "l-shape.voxel.yaml", L_SHAPE_VOXEL);
+    let models = [model.as_path()];
+    let values: [Value; 2] = [json!(0.15), json!(0.9)];
+    let request = ModelSheetRequest {
+        angle: Some(ViewAngle {
+            azimuth_deg: 215.0,
+            pitch_deg: 10.0,
+        }),
+        focus: Some(FocusSpec {
+            point: [0.5, 4.0, 0.5],
+            size: 3.0,
+        }),
+        sweep: Some(ModelSweep {
+            pointer: "/palette/R/color/2",
+            values: &values,
+        }),
+        ..plain(&models, 800, 400)
+    };
+    let outcome = match render_model_sheet(&request) {
+        Ok(outcome) => outcome,
+        Err(errors) if no_adapter(&errors) => {
+            eprintln!("[focused_sweep] SKIPPED: no GPU adapter available");
+            return;
+        }
+        Err(errors) => panic!("[focused_sweep] render failed: {errors:?}"),
+    };
+    assert_eq!((outcome.image.width, outcome.image.height), (800, 400));
+    let cells = [0, 1].map(|column| crop_cell(&outcome.image.rgba, 800, 400, 400, 0, column));
+    assert_ne!(cells[0], cells[1]);
+    let silhouettes = cells.map(|cell| -> Vec<usize> {
+        subject_pixels(&cell, 400, 400)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
+    });
+    let common = silhouettes[0]
+        .iter()
+        .filter(|i| silhouettes[1].binary_search(i).is_ok())
+        .count();
+    let union = silhouettes[0].len() + silhouettes[1].len() - common;
+    // Looser than a whole-model sweep: close up, the saturation cut flickers along shaded faces.
+    assert!(
+        union > 0 && common as f32 > 0.95 * union as f32,
+        "{common} shared of {union}"
+    );
+    let again = render_model_sheet(&request).expect("renders again");
+    assert_eq!(outcome.image.rgba, again.image.rgba);
 }
 
 // --- CPU-only tests (always run) --------------------------------------------------------------

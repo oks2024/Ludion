@@ -150,6 +150,13 @@
 //! which is the property that makes the rest-pose component count the trustworthy baseline a posed
 //! count is read against. Use it to find the pose where a joint comes apart, then look at the sheet.
 //!
+//! # Looking closer
+//!
+//! [`ModelSheetRequest::angle`] draws one cell from a free azimuth and pitch.
+//! [`ModelSheetRequest::focus`] fits every cell's camera to a cube of the model instead of to its
+//! geometry, with a near plane scaled to the cube and no position snap; whatever stands in front of
+//! the cube still hides it. Both take the studio rig as it is.
+//!
 //! # Sheet layout
 //!
 //! Views are canonicalized to [`ModelView::ALL`] order (dedup, then sort; an empty request means the
@@ -329,6 +336,276 @@ impl ModelView {
     }
 }
 
+/// A free camera angle, for the one-cell sheet no named view shows. The angles mean what
+/// `--look-at`'s do: azimuth is degrees about +Y from +Z (0 shows the back, 180 the authored front,
+/// 90 the +X side), pitch is degrees looking down, -90..=90.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewAngle {
+    /// Degrees about +Y from +Z.
+    pub azimuth_deg: f32,
+    /// Degrees looking down.
+    pub pitch_deg: f32,
+}
+
+/// What a cell's camera looks from: a named view or a free angle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SheetView {
+    Named(ModelView),
+    Angle(ViewAngle),
+}
+
+impl From<ModelView> for SheetView {
+    fn from(view: ModelView) -> SheetView {
+        SheetView::Named(view)
+    }
+}
+
+impl SheetView {
+    /// The unit direction the camera sits in and the up used to frame it.
+    pub(crate) fn direction_and_up(self) -> (Vec3, Vec3) {
+        match self {
+            SheetView::Named(view) => view.direction_and_up(),
+            SheetView::Angle(angle) => {
+                let azimuth = angle.azimuth_deg.to_radians();
+                let pitch = angle.pitch_deg.to_radians();
+                let (sin_a, cos_a) = (math::sin(azimuth), math::cos(azimuth));
+                let (sin_p, cos_p) = (math::sin(pitch), math::cos(pitch));
+                // `up` is the pitch derivative of the direction, so it stays perpendicular to it
+                // straight up and straight down.
+                (
+                    Vec3::new(cos_p * sin_a, sin_p, cos_p * cos_a),
+                    Vec3::new(-sin_p * sin_a, cos_p, -sin_p * cos_a),
+                )
+            }
+        }
+    }
+
+    /// The label burned into the cell: a named view's, or `AZ 215 P 10 -X -Z`, ending on the world
+    /// axes the camera sits on.
+    pub(crate) fn label(self) -> String {
+        match self {
+            SheetView::Named(view) => view.label().to_string(),
+            SheetView::Angle(angle) => {
+                let azimuth = rounded(angle.azimuth_deg, 10.0);
+                let pitch = rounded(angle.pitch_deg, 10.0);
+                let mut label = format!("AZ {azimuth} P {pitch}");
+                if pitch.abs() == 90.0 {
+                    label.push_str(if pitch > 0.0 { " Y" } else { " -Y" });
+                    return label;
+                }
+                let radians = angle.azimuth_deg.to_radians();
+                for (share, positive, negative) in [
+                    (math::sin(radians), " +X", " -X"),
+                    (math::cos(radians), " +Z", " -Z"),
+                ] {
+                    if share.abs() > AXIS_SHARE {
+                        label.push_str(if share > 0.0 { positive } else { negative });
+                    }
+                }
+                label
+            }
+        }
+    }
+}
+
+/// `value` to the nearest `1 / steps`, never `-0`.
+fn rounded(value: f32, steps: f32) -> f32 {
+    (value * steps).round() / steps + 0.0
+}
+
+/// A parsed `--focus X,Y,Z:SIZE`: every cell frames the cube of edge `size` centred on `point`.
+/// Both are in grid cells for a voxel model or voxel assembly (cell `i` spans `i..i+1`), and in
+/// the model's own units for a mesh, a skinned assembly or a prefab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocusSpec {
+    /// The cube's centre.
+    pub point: [f32; 3],
+    /// The cube's edge.
+    pub size: f32,
+}
+
+/// The focus a sheet framed, in the units it was asked in. Displays as the CLI's `focus:` line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocusReport {
+    /// The cube's centre.
+    pub point: [f32; 3],
+    /// The cube's edge.
+    pub size: f32,
+    /// The `[low, high]` range a point may take on each axis: the rest box and what the pose draws.
+    pub spans: [[f32; 2]; 3],
+}
+
+impl std::fmt::Display for FocusReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [x, y, z] = self.point;
+        write!(
+            f,
+            "{x},{y},{z} size {} (model spans {})",
+            self.size,
+            spans_text(&self.spans)
+        )
+    }
+}
+
+fn spans_text(spans: &[[f32; 2]; 3]) -> String {
+    spans
+        .map(|[low, high]| format!("{}..{}", rounded(low, 1000.0), rounded(high, 1000.0)))
+        .join(", ")
+}
+
+/// Parses an `x,y,z:size` focus spec.
+///
+/// # Errors
+/// `L1117` if there is no `:`, the point is not three finite numbers, or the size is not one.
+pub fn parse_focus(spec: &str) -> Result<FocusSpec, Diagnostic> {
+    const EXAMPLE: &str = "e.g. `--focus 46,57,27:22` fills each cell with the 22-unit cube \
+                           centred on the point x=46, y=57, z=27";
+    let refuse = |message: String| {
+        Diagnostic::new(code::MODEL_SHEET_INPUT, message).with_help(EXAMPLE.to_string())
+    };
+    let Some((point, size)) = spec.split_once(':') else {
+        return Err(refuse(format!(
+            "`--focus {spec}` has no `:`, but a focus is `<x>,<y>,<z>:<size>`"
+        )));
+    };
+    let fields: Vec<&str> = point.split(',').collect();
+    let [x, y, z] = fields[..] else {
+        return Err(refuse(format!(
+            "`--focus {spec}` has {} `,`-separated field{}, but a point is `<x>,<y>,<z>`",
+            fields.len(),
+            if fields.len() == 1 { "" } else { "s" }
+        )));
+    };
+    let number = |text: &str| match text.parse::<f32>() {
+        Ok(value) if value.is_finite() => Ok(value),
+        _ => Err(refuse(format!(
+            "`--focus {spec}` has `{text}` where a finite number was expected"
+        ))),
+    };
+    Ok(FocusSpec {
+        point: [number(x)?, number(y)?, number(z)?],
+        size: number(size)?,
+    })
+}
+
+/// A focus resolved against the model: the cube in the sheet's normalized space.
+struct Focus {
+    center: Vec3,
+    edge: f32,
+    report: FocusReport,
+}
+
+/// The flags a free angle or a focus cannot take, checked before anything is read from disk.
+fn check_camera_flags(request: &ModelSheetRequest, fanned: bool) -> Result<(), Vec<Diagnostic>> {
+    if let Some(angle) = request.angle
+        && (!angle.azimuth_deg.is_finite() || !(-90.0..=90.0).contains(&angle.pitch_deg))
+    {
+        return Err(refuse_clip(
+            format!(
+                "azimuth {} pitch {} is not a camera angle: both must be finite, and the pitch \
+                 within -90..90",
+                angle.azimuth_deg, angle.pitch_deg
+            ),
+            "e.g. `--azimuth 215 --pitch 10`: azimuth is degrees about +Y from +Z (180 shows the \
+             front), pitch is degrees looking down",
+        ));
+    }
+    if request.focus.is_none() {
+        return Ok(());
+    }
+    if request.models.len() > 1 {
+        return Err(refuse_clip(
+            "`--focus` is a point of one model, and a lineup renders several".to_string(),
+            "focus one model at a time: `render --model <one> --focus x,y,z:size`",
+        ));
+    }
+    if fanned {
+        return Err(refuse_clip(
+            "`--focus` frames one instant, and a strip, crossfade, blend sweep or look sweep lays \
+             out several"
+                .to_string(),
+            "look at one instant instead: `--clip <name> --time <t> --focus x,y,z:size`",
+        ));
+    }
+    if request.true_size {
+        return Err(refuse_clip(
+            "`--true-size` sizes the whole model, so it takes no `--focus`".to_string(),
+            "drop one of the two: `--focus` looks closer, `--true-size` shows the size in game",
+        ));
+    }
+    Ok(())
+}
+
+/// Places the focus cube in the sheet's space, or `L1117` for a point outside the model or a size
+/// that cannot be framed. `points` is what this pose draws.
+fn resolve_focus(
+    spec: FocusSpec,
+    bounds: &ModelBounds,
+    placement: &Placement,
+    points: &[Vec3],
+) -> Result<Focus, Vec<Diagnostic>> {
+    // A grid model's points are cells counted from the grid's low corner.
+    let origin = match bounds.kind {
+        ModelKind::Voxel | ModelKind::Assembly => bounds.min,
+        ModelKind::Mesh | ModelKind::Character | ModelKind::Prefab(_) => [0.0; 3],
+    };
+    let turn = f64::from(placement.yaw_degrees.to_radians());
+    let translation = Vec3::from(placement.translation);
+    let turned = |turn: f64, v: Vec3| {
+        let [x, z] = rot_y(turn, [f64::from(v.x), f64::from(v.z)]);
+        Vec3::new(x as f32, v.y, z as f32)
+    };
+    let (mut low, mut high) = (Vec3::from(bounds.min), Vec3::from(bounds.max));
+    for point in points {
+        let model = turned(-turn, *point - translation) / placement.scale;
+        low = low.min(model);
+        high = high.max(model);
+    }
+    let low = low - Vec3::from(origin);
+    let high = high - Vec3::from(origin);
+    let spans = std::array::from_fn(|axis| [low[axis], high[axis]]);
+    let longest = (high - low).max_element();
+    let smallest = MIN_FOCUS_WORLD / placement.scale;
+
+    // The drawn box is read back through the placement, so its faces carry rounding.
+    let slack = 1e-4 * longest;
+    let [x, y, z] = spec.point;
+    if let Some(axis) =
+        (0..3).find(|&axis| !(low[axis] - slack..=high[axis] + slack).contains(&spec.point[axis]))
+    {
+        return Err(refuse_clip(
+            format!(
+                "focus point {x},{y},{z} is outside the model on the {} axis",
+                ["x", "y", "z"][axis]
+            ),
+            &format!(
+                "give a point within x, y, z = {}, in the units the model is authored in",
+                spans_text(&spans)
+            ),
+        ));
+    }
+    if !(spec.size > 0.0 && spec.size >= smallest && spec.size <= longest) {
+        return Err(refuse_clip(
+            format!("focus size {} cannot be framed on this model", spec.size),
+            &format!(
+                "give a size from {smallest} to {}, the longest side of the model",
+                rounded(longest, 1000.0)
+            ),
+        ));
+    }
+
+    let model = Vec3::from(origin) + Vec3::from(spec.point);
+    Ok(Focus {
+        center: translation + turned(turn, model * placement.scale),
+        edge: spec.size * placement.scale,
+        report: FocusReport {
+            point: spec.point,
+            size: spec.size,
+            spans,
+        },
+    })
+}
+
 /// Which contribution a sheet draws instead of the finished picture — a diagnostic framing, and a
 /// composition of the stage's own scene rather than a renderer mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,6 +662,11 @@ pub struct ModelSheetRequest<'a> {
     /// [`ModelView::Game`] alone for a lineup, which renders exactly one. A
     /// [`root_motion`](Self::root_motion) strip defaults to [`ModelView::Right`].
     pub views: &'a [ModelView],
+    /// One cell from a free angle, in place of [`views`](Self::views).
+    pub angle: Option<ViewAngle>,
+    /// Frame every cell on one part of the model instead of the whole of it. One model and one
+    /// instant only, and not with [`true_size`](Self::true_size).
+    pub focus: Option<FocusSpec>,
     /// Sheet width in pixels. Under [`true_size`](Self::true_size) it sets the cell *aspect* only.
     pub width: u32,
     /// Sheet height in pixels. Under [`true_size`](Self::true_size) it sets the cell *aspect* only.
@@ -458,6 +740,8 @@ impl<'a> ModelSheetRequest<'a> {
         ModelSheetRequest {
             models,
             views: &[],
+            angle: None,
+            focus: None,
             width,
             height,
             rig: None,
@@ -947,6 +1231,8 @@ pub struct SheetOutcome {
     pub sweep: Option<ModelSweepOutcome>,
     /// The `--true-size` framing, when it was requested.
     pub true_size: Option<TrueSizeFraming>,
+    /// The part of the model every cell framed, when [`ModelSheetRequest::focus`] named one.
+    pub focus: Option<FocusReport>,
     /// The clip's phase reports, when [`ModelSheetRequest::clip`] named one. `None` for a rest-pose
     /// sheet, which is every sheet this harness rendered before clips existed.
     pub clip: Option<ClipOutcome>,
@@ -970,6 +1256,10 @@ const GROUND_SCALE: f32 = 40.0;
 const FRAME_MARGIN: f32 = 0.04;
 /// The grid a fitted camera position snaps to, so hulls that differ by a rounding error frame alike.
 const CAMERA_SNAP: f32 = 4096.0;
+/// The smallest focus cube, in the sheet's normalized space, where the whole model is 2 across.
+const MIN_FOCUS_WORLD: f32 = 0.004;
+/// An angle's label names a horizontal axis when the camera's share along it passes this.
+const AXIS_SHARE: f32 = 0.38;
 /// Solid fill for a grid cell with no view (only `N = 5`), a deliberately dark neutral gray.
 pub(crate) const UNUSED_CELL: [u8; 4] = [24, 26, 30, 255];
 /// Orientation-label glyph cell height, in the 1080-tall UI canvas units the overlay measures in
@@ -1025,7 +1315,10 @@ const UI_CANVAS_HEIGHT: f32 = 1080.0;
 /// # Errors
 /// Every failure is a `Vec<Diagnostic>`:
 /// - `L1117` if the model cannot be read, has no `kind:` key, or names a `kind:` that is none of
-///   `mesh`, `voxel`, `assembly`, or `prefab`; if a `rig` scene cannot be read or holds none of the
+///   `mesh`, `voxel`, `assembly`, or `prefab`; if an [`angle`](ModelSheetRequest::angle) is not
+///   finite or pitches past ±90; if a [`focus`](ModelSheetRequest::focus) is outside the model, has
+///   a size that cannot be framed, or comes with a lineup, a strip of phases or
+///   [`true_size`](ModelSheetRequest::true_size); if a `rig` scene cannot be read or holds none of the
 ///   four liftable component types; or if an overridden copy cannot be staged in the temp directory.
 /// - `L1110`/`L1111` (mesh), `L1113`/`L1114` (voxel), `L1137`/`L1138` (assembly structure/data,
 ///   including its part files' own `L1139`/`L1140` and the missing-file `L1101`) if the document
@@ -1044,6 +1337,7 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
         || sweeps_blend(request)
         || sweeps_look(request);
     let row = lineup || fanned;
+    check_camera_flags(request, fanned)?;
     let views = sheet_views(request, row);
     if lineup {
         check_lineup_shape(request, &views)?;
@@ -1193,8 +1487,14 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
         )?
     };
     let insets = Insets::of_cell(row);
-    let camera_of =
-        |view: ModelView| CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets);
+    let focus = request
+        .focus
+        .map(|spec| resolve_focus(spec, bounds[0], &subject.placements[0], &points))
+        .transpose()?;
+    let camera_of = |view: SheetView| match &focus {
+        Some(focus) => CellCamera::focused(view, focus.center, focus.edge, cell.0, cell.1, insets),
+        None => CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets),
+    };
     let captions = if row {
         lineup_captions(&labels, &subject, views[0], &camera_of(views[0]), &layout)
     } else {
@@ -1209,7 +1509,7 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
         // views (one cell each, labelled with the orientation it shows).
         let (view, label) = match request.sweep {
             Some(sweep) => (views[0], sweep_label(sweep.pointer, &sweep.values[index])),
-            None => (views[index], views[index].label().to_string()),
+            None => (views[index], views[index].label()),
         };
         let yaml = synthesize_scene(
             &bounds,
@@ -1262,6 +1562,7 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
             rows: grid.rows,
         }),
         true_size,
+        focus: focus.map(|focus| focus.report),
         clip: posed.map(|posed| ClipOutcome {
             crossfade: posed.from.map(|from| ClipCrossfade {
                 from,
@@ -1344,7 +1645,7 @@ fn extract_cell(
 /// one cell on models rather than on angles or on values.
 fn check_lineup_shape(
     request: &ModelSheetRequest,
-    views: &[ModelView],
+    views: &[SheetView],
 ) -> Result<(), Vec<Diagnostic>> {
     let refuse = |message: String, help: &str| {
         Err(vec![
@@ -1384,12 +1685,16 @@ fn check_lineup_shape(
 /// The views a sheet renders. A row spends its one cell on subjects rather than angles, so it takes
 /// one view: by default the gameplay one, the angle a comparison is made at, and for a root-motion
 /// strip `right`, broadside to the `-Z` travel so the phases read left to right.
-fn sheet_views(request: &ModelSheetRequest, row: bool) -> Vec<ModelView> {
-    match (row && request.views.is_empty(), request.root_motion) {
+fn sheet_views(request: &ModelSheetRequest, row: bool) -> Vec<SheetView> {
+    if let Some(angle) = request.angle {
+        return vec![SheetView::Angle(angle)];
+    }
+    let named = match (row && request.views.is_empty(), request.root_motion) {
         (true, true) => vec![ModelView::Right],
         (true, false) => vec![ModelView::Game],
         (false, _) => canonical_views(request.views),
-    }
+    };
+    named.into_iter().map(SheetView::from).collect()
 }
 
 /// `L1117` for a clip request the harness cannot serve, in the wording style the assembly-override
@@ -1612,7 +1917,7 @@ fn check_alone(loaded: &[LoadedModel]) -> Result<(), Vec<Diagnostic>> {
 }
 
 /// A strip lays every phase out in one cell, so — exactly like a lineup — it takes one view.
-fn check_strip_shape(views: &[ModelView]) -> Result<(), Vec<Diagnostic>> {
+fn check_strip_shape(views: &[SheetView]) -> Result<(), Vec<Diagnostic>> {
     if views.len() != 1 {
         return Err(refuse_clip(
             format!(
@@ -1631,7 +1936,7 @@ fn check_strip_shape(views: &[ModelView]) -> Result<(), Vec<Diagnostic>> {
 /// at a time.
 fn check_sweep_shape(
     sweep: &ModelSweep,
-    views: &[ModelView],
+    views: &[SheetView],
     strip: Option<u32>,
 ) -> Result<(), Vec<Diagnostic>> {
     let refuse = |message: String, help: &str| {
@@ -1701,7 +2006,7 @@ struct Caption {
 fn lineup_captions(
     labels: &[String],
     subject: &Subject,
-    view: ModelView,
+    view: SheetView,
     camera: &CellCamera,
     layout: &SheetLayout,
 ) -> Vec<Caption> {
@@ -1710,7 +2015,7 @@ fn lineup_captions(
     let canvas_w = UI_CANVAS_HEIGHT * aspect;
 
     let (_, up) = view.direction_and_up();
-    let clip = Mat4::perspective_rh(FOV_Y_DEG.to_radians(), aspect, NEAR, FAR)
+    let clip = Mat4::perspective_rh(FOV_Y_DEG.to_radians(), aspect, camera.near, FAR)
         * Mat4::look_at_rh(camera.position, camera.target, up);
     let centers: Vec<f32> = subject
         .placements
@@ -4215,7 +4520,7 @@ impl Subject {
 /// side-by-side comparison must not do.
 ///
 /// Pure and deterministic — a function of the view alone.
-fn row_direction(view: ModelView) -> Vec3 {
+fn row_direction(view: SheetView) -> Vec3 {
     let (direction, up) = view.direction_and_up();
     // The camera's screen-right, exactly as `Mat4::look_at_rh` builds it: `cross(forward, up)`.
     let right = (-direction).cross(up);
@@ -4266,6 +4571,23 @@ pub(crate) struct CellCamera {
     pub(crate) position: Vec3,
     pub(crate) rotation_deg: [f32; 3],
     pub(crate) target: Vec3,
+    pub(crate) near: f32,
+}
+
+/// How [`CellCamera::fit`] treats the pose it solves: the near plane it keeps clear of, and whether
+/// the position snaps to [`CAMERA_SNAP`].
+#[derive(Clone, Copy)]
+struct Lens {
+    near: f32,
+    snap: bool,
+}
+
+impl Lens {
+    /// The lens of every whole-model cell.
+    const SHEET: Lens = Lens {
+        near: NEAR,
+        snap: true,
+    };
 }
 
 impl CellCamera {
@@ -4280,13 +4602,14 @@ impl CellCamera {
             position,
             rotation_deg: [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()],
             target,
+            near: NEAR,
         }
     }
 
     /// The camera that fits the unit bounding sphere about the subject's target — scale-true, which
     /// is what `--true-size` solves its cell size from.
     pub(crate) fn sphere(
-        view: ModelView,
+        view: SheetView,
         subject: &Subject,
         cell_w: u32,
         cell_h: u32,
@@ -4300,13 +4623,14 @@ impl CellCamera {
     /// The camera looking from `direction` whose frame holds every point of `points` within
     /// `insets`: touching both edges of the limiting axis and centred on the other. `None` for no
     /// points.
-    pub(crate) fn fit(
+    fn fit(
         direction: Vec3,
         up: Vec3,
         points: &[Vec3],
         cell_w: u32,
         cell_h: u32,
         insets: Insets,
+        lens: Lens,
     ) -> Option<CellCamera> {
         if points.is_empty() {
             return None;
@@ -4337,19 +4661,23 @@ impl CellCamera {
         }
         let cz = ((a + c) / (to_right + to_left))
             .max((e + f) / (to_top + to_bottom))
-            .max(near_z + 2.0 * NEAR);
+            .max(near_z + 2.0 * lens.near);
         let cx = 0.5 * ((a - cz * to_right) + (cz * to_left - c));
         let cy = 0.5 * ((e - cz * to_top) + (cz * to_bottom - f));
-        let snap = |v: f32| (v * CAMERA_SNAP).round() / CAMERA_SNAP;
-        let position = right * cx + lift * cy + back * cz;
-        let position = Vec3::new(snap(position.x), snap(position.y), snap(position.z));
+        let mut position = right * cx + lift * cy + back * cz;
+        if lens.snap {
+            position = (position * CAMERA_SNAP).round() / CAMERA_SNAP;
+        }
         let target = position - back * (cz - 0.5 * (near_z + far_z));
-        Some(CellCamera::looking(position, target, up))
+        Some(CellCamera {
+            near: lens.near,
+            ..CellCamera::looking(position, target, up)
+        })
     }
 
     /// [`fit`](Self::fit) for a sheet view, falling back to [`sphere`](Self::sphere) with no points.
     pub(crate) fn frame(
-        view: ModelView,
+        view: SheetView,
         subject: &Subject,
         points: &[Vec3],
         cell_w: u32,
@@ -4357,8 +4685,28 @@ impl CellCamera {
         insets: Insets,
     ) -> CellCamera {
         let (direction, up) = view.direction_and_up();
-        CellCamera::fit(direction, up, points, cell_w, cell_h, insets)
+        CellCamera::fit(direction, up, points, cell_w, cell_h, insets, Lens::SHEET)
             .unwrap_or_else(|| CellCamera::sphere(view, subject, cell_w, cell_h))
+    }
+
+    /// [`fit`](Self::fit) over the cube of edge `edge` about `center`. A small cube is nearer than
+    /// [`NEAR`] allows, and snapping the position would visibly move it, so neither applies.
+    pub(crate) fn focused(
+        view: SheetView,
+        center: Vec3,
+        edge: f32,
+        cell_w: u32,
+        cell_h: u32,
+        insets: Insets,
+    ) -> CellCamera {
+        let (direction, up) = view.direction_and_up();
+        let corners = UNIT_CORNERS.map(|corner| center + Vec3::from_array(corner) * edge);
+        let lens = Lens {
+            near: NEAR.min(0.25 * edge),
+            snap: false,
+        };
+        CellCamera::fit(direction, up, &corners, cell_w, cell_h, insets, lens)
+            .expect("a cube has eight corners")
     }
 }
 
@@ -4480,7 +4828,7 @@ pub fn model_camera(
         .map(|&position| Vec3::from(position) * placement.scale + Vec3::from(placement.translation))
         .collect();
     let camera = CellCamera::frame(
-        view,
+        view.into(),
         &subject,
         &drawn,
         cell_w,
@@ -4491,7 +4839,7 @@ pub fn model_camera(
         translation: vec3_array(camera.position),
         rotation_deg: camera.rotation_deg,
         fov_y_deg: FOV_Y_DEG,
-        near: NEAR,
+        near: camera.near,
         far: FAR,
         target: vec3_array(camera.target),
         normalize_scale: placement.scale,
@@ -4702,7 +5050,7 @@ pub(crate) fn camera_entity(camera: &CellCamera) -> ludion_scene::SceneEntity {
                 projection: Projection::Perspective {
                     fov_y_deg: FOV_Y_DEG,
                 },
-                near: NEAR,
+                near: camera.near,
                 far: FAR,
                 ..Camera::default()
             },
@@ -5494,22 +5842,25 @@ mod tests {
             root_motion: true,
             ..ModelSheetRequest::new(&models, 900, 600)
         };
-        assert_eq!(sheet_views(&walked, true), [ModelView::Right]);
+        assert_eq!(sheet_views(&walked, true), [ModelView::Right.into()]);
         let named = ModelSheetRequest {
             views: &[ModelView::Game],
             ..walked
         };
-        assert_eq!(sheet_views(&named, true), [ModelView::Game]);
+        assert_eq!(sheet_views(&named, true), [ModelView::Game.into()]);
         let in_place = ModelSheetRequest {
             root_motion: false,
             ..walked
         };
-        assert_eq!(sheet_views(&in_place, true), [ModelView::Game]);
+        assert_eq!(sheet_views(&in_place, true), [ModelView::Game.into()]);
         let instant = ModelSheetRequest {
             strip: None,
             ..walked
         };
-        assert_eq!(sheet_views(&instant, false), canonical_views(&[]));
+        assert_eq!(
+            sheet_views(&instant, false),
+            sheet_views_of(&canonical_views(&[]))
+        );
     }
 
     /// `--root-motion` walks one clip: the flags that pose or sweep otherwise are refused before
@@ -5987,9 +6338,13 @@ entities:
         }
     }
 
+    fn sheet_views_of(views: &[ModelView]) -> Vec<SheetView> {
+        views.iter().copied().map(SheetView::from).collect()
+    }
+
     /// A sheet camera that needs no geometry.
     fn sphere(view: ModelView, subject: &Subject, cell_w: u32, cell_h: u32) -> CellCamera {
-        CellCamera::sphere(view, subject, cell_w, cell_h)
+        CellCamera::sphere(view.into(), subject, cell_w, cell_h)
     }
 
     /// Lifts `source` as a rig, panicking on any diagnostic.
@@ -6312,7 +6667,7 @@ indices:
                 .unwrap_or_else(|d| panic!("{d:#?}"));
             for view in ModelView::ALL {
                 let camera = CellCamera::frame(
-                    view,
+                    view.into(),
                     &subject,
                     &points,
                     cell_w,
@@ -6363,7 +6718,7 @@ indices:
     fn ndc_box(camera: &CellCamera, up: Vec3, points: &[Vec3], cell: (u32, u32)) -> [f32; 4] {
         let aspect = cell.0 as f32 / cell.1 as f32;
         #[allow(clippy::disallowed_methods)] // render-side: a test projection
-        let clip = Mat4::perspective_rh(FOV_Y_DEG.to_radians(), aspect, NEAR, FAR)
+        let clip = Mat4::perspective_rh(FOV_Y_DEG.to_radians(), aspect, camera.near, FAR)
             * Mat4::look_at_rh(camera.position, camera.target, up);
         let mut ndc = [
             f32::INFINITY,
@@ -6373,7 +6728,7 @@ indices:
         ];
         for point in points {
             let projected = clip * point.extend(1.0);
-            assert!(projected.w > NEAR, "{point} is behind the camera");
+            assert!(projected.w > camera.near, "{point} is behind the camera");
             let (x, y) = (projected.x / projected.w, projected.y / projected.w);
             ndc = [ndc[0].min(x), ndc[1].max(x), ndc[2].min(y), ndc[3].max(y)];
         }
@@ -6383,11 +6738,12 @@ indices:
     /// Asserts every point is inside `insets` and that one axis touches both of its edges.
     fn assert_fitted(
         camera: &CellCamera,
-        view: ModelView,
+        view: impl Into<SheetView>,
         points: &[Vec3],
         cell: (u32, u32),
         insets: Insets,
     ) {
+        let view = view.into();
         let [left, right, bottom, top] = ndc_box(camera, view.direction_and_up().1, points, cell);
         let tolerance = 2e-3;
         let what = format!("{view:?} {cell:?}: {left} {right} {bottom} {top} in {insets:?}");
@@ -6427,7 +6783,8 @@ indices:
         for cell in [(1920u32, 1080u32), (600, 600), (300, 900)] {
             for insets in [Insets::of_cell(false), Insets::of_cell(true)] {
                 for view in ModelView::ALL {
-                    let camera = CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets);
+                    let camera =
+                        CellCamera::frame(view.into(), &subject, &points, cell.0, cell.1, insets);
                     assert_fitted(&camera, view, &points, cell, insets);
                 }
             }
@@ -6472,7 +6829,7 @@ indices:
         .unwrap_or_else(|d| panic!("{d:#?}"));
         let insets = Insets::of_cell(false);
         for view in ModelView::ALL {
-            let camera = CellCamera::frame(view, &subject, &points, cell.0, cell.1, insets);
+            let camera = CellCamera::frame(view.into(), &subject, &points, cell.0, cell.1, insets);
             assert_fitted(&camera, view, &points, cell, insets);
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -6529,7 +6886,7 @@ indices:
             both.extend_from_slice(&posed);
             let insets = Insets::of_cell(false);
             for view in ModelView::ALL {
-                let camera = CellCamera::frame(view, &subject, &both, 800, 800, insets);
+                let camera = CellCamera::frame(view.into(), &subject, &both, 800, 800, insets);
                 assert_fitted(&camera, view, &both, (800, 800), insets);
             }
         }
@@ -6839,10 +7196,11 @@ indices:
             pointer: "/palette/G/emissive",
             values: &values,
         };
-        let one = [ModelView::Game];
+        let one = [SheetView::Named(ModelView::Game)];
         assert!(check_sweep_shape(&sweep, &one, None).is_ok());
 
-        let errors = check_sweep_shape(&sweep, &ModelView::DEFAULT, None).unwrap_err();
+        let errors =
+            check_sweep_shape(&sweep, &sheet_views_of(&ModelView::DEFAULT), None).unwrap_err();
         assert_eq!(errors[0].code.as_str(), "L4008");
         assert!(errors[0].help.as_deref().unwrap().contains("--views game"));
 
@@ -6899,7 +7257,7 @@ indices:
     fn a_lineup_normalizes_the_union_so_relative_size_survives() {
         let statue = voxel_bounds([9, 9, 9], 0.24);
         let house = voxel_bounds([128, 192, 112], 0.0625);
-        let subject = Subject::lineup(&[&statue, &house], row_direction(ModelView::Game));
+        let subject = Subject::lineup(&[&statue, &house], row_direction(ModelView::Game.into()));
 
         // One normalization `k` multiplies each model's own declared scale.
         let k = subject.placements[0].scale / statue.scale;
@@ -6926,7 +7284,7 @@ indices:
     fn the_synthesized_lineup_carries_honest_transform_scales() {
         let small = voxel_bounds([8, 8, 8], 0.5);
         let large = voxel_bounds([8, 8, 8], 2.0);
-        let subject = Subject::lineup(&[&small, &large], row_direction(ModelView::Game));
+        let subject = Subject::lineup(&[&small, &large], row_direction(ModelView::Game.into()));
         let names = [
             "0-small.voxel.yaml".to_string(),
             "1-large.voxel.yaml".to_string(),
@@ -6966,7 +7324,7 @@ indices:
             voxel_bounds([2, 20, 2], 1.0),
         ];
         let refs: Vec<&ModelBounds> = models.iter().collect();
-        let direction = row_direction(ModelView::Game);
+        let direction = row_direction(ModelView::Game.into());
         let subject = Subject::lineup(&refs, direction);
 
         // Row position is the projection of each footprint center onto the row direction.
@@ -6992,7 +7350,7 @@ indices:
     #[test]
     fn the_row_direction_reads_left_to_right_in_every_view() {
         for view in ModelView::ALL {
-            let direction = row_direction(view);
+            let direction = row_direction(view.into());
             let (camera, up) = view.direction_and_up();
             let right = (-camera).cross(up).normalize();
             assert!(
@@ -7015,12 +7373,12 @@ indices:
             .map(|i| PathBuf::from(format!("m{i}.voxel.yaml")))
             .collect();
         let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        let one = [ModelView::Game];
+        let one = [SheetView::Named(ModelView::Game)];
 
         let pair = ModelSheetRequest::new(&refs[..2], 64, 64);
         assert!(check_lineup_shape(&pair, &one).is_ok());
 
-        let errors = check_lineup_shape(&pair, &ModelView::DEFAULT).unwrap_err();
+        let errors = check_lineup_shape(&pair, &sheet_views_of(&ModelView::DEFAULT)).unwrap_err();
         assert_eq!(errors[0].code.as_str(), "L4008");
         assert!(errors[0].help.as_deref().unwrap().contains("--views game"));
 
@@ -7082,7 +7440,7 @@ indices:
             file("cathedral-quarter.voxel.yaml", [128, 192, 112], 0.0625),
         ];
         let bounds: Vec<&ModelBounds> = loaded.iter().map(|m| &m.bounds).collect();
-        let subject = Subject::lineup(&bounds, row_direction(ModelView::Game));
+        let subject = Subject::lineup(&bounds, row_direction(ModelView::Game.into()));
         let layout = SheetLayout::divide(Grid::for_views(1), 1920, 1080);
         let labels: Vec<String> = loaded
             .iter()
@@ -7091,7 +7449,7 @@ indices:
         let captions = lineup_captions(
             &labels,
             &subject,
-            ModelView::Game,
+            ModelView::Game.into(),
             &sphere(ModelView::Game, &subject, layout.cell_w, layout.cell_h),
             &layout,
         );
@@ -7316,5 +7674,343 @@ indices:
         )
         .unwrap();
         assert!(keys.iter().all(|(authored, staged)| authored == staged));
+    }
+
+    fn angle(azimuth_deg: f32, pitch_deg: f32) -> SheetView {
+        SheetView::Angle(ViewAngle {
+            azimuth_deg,
+            pitch_deg,
+        })
+    }
+
+    #[test]
+    fn the_cardinal_angles_are_the_named_views() {
+        for (azimuth, pitch, view) in [
+            (180.0, 0.0, ModelView::Front),
+            (0.0, 0.0, ModelView::Back),
+            (90.0, 0.0, ModelView::Right),
+            (270.0, 0.0, ModelView::Left),
+            (180.0, 90.0, ModelView::Top),
+        ] {
+            let (direction, up) = angle(azimuth, pitch).direction_and_up();
+            let (named_direction, named_up) = view.direction_and_up();
+            assert!((direction - named_direction).length() < 1e-6, "{view:?}");
+            assert!((up - named_up).length() < 1e-6, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn an_angle_label_names_the_axes_the_camera_sits_on() {
+        for (azimuth, pitch, label) in [
+            (180.0, 0.0, "AZ 180 P 0 -Z"),
+            (215.0, 10.0, "AZ 215 P 10 -X -Z"),
+            (90.0, -0.04, "AZ 90 P 0 +X"),
+            (-12.24, 33.5, "AZ -12.2 P 33.5 +Z"),
+            (180.0, 90.0, "AZ 180 P 90 Y"),
+            (45.0, -90.0, "AZ 45 P -90 -Y"),
+        ] {
+            assert_eq!(angle(azimuth, pitch).label(), label);
+        }
+    }
+
+    #[test]
+    fn a_lineup_at_a_free_angle_keeps_its_order_left_to_right() {
+        let models = [baseline_bounds(), baseline_bounds(), baseline_bounds()];
+        let bounds: Vec<&ModelBounds> = models.iter().collect();
+        for view in [angle(215.0, 10.0), angle(37.0, -20.0), angle(90.0, 90.0)] {
+            let subject = Subject::lineup(&bounds, row_direction(view));
+            let camera = CellCamera::sphere(view, &subject, 900, 600);
+            let layout = SheetLayout::divide(Grid::for_views(1), 900, 600);
+            let labels = ["a", "b", "c"].map(str::to_string);
+            let captions = lineup_captions(&labels, &subject, view, &camera, &layout);
+            assert!(
+                captions
+                    .windows(2)
+                    .all(|pair| pair[0].offset[0] < pair[1].offset[0]),
+                "{view:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_focus_spec_is_a_point_and_a_size() {
+        assert_eq!(
+            parse_focus("-3,12.5,0:2").unwrap(),
+            FocusSpec {
+                point: [-3.0, 12.5, 0.0],
+                size: 2.0
+            }
+        );
+        for bad in ["1,2,3", "1,2:3", "1,2,x:3", "1,2,3:inf", "1,2,3:"] {
+            let refused = parse_focus(bad).unwrap_err();
+            assert_eq!(refused.code, code::MODEL_SHEET_INPUT, "{bad}");
+            assert!(refused.message.contains(bad), "{}", refused.message);
+        }
+    }
+
+    fn cube_bounds(kind: ModelKind, side: f32) -> ModelBounds {
+        ModelBounds {
+            kind,
+            min: [-side / 2.0, 0.0, -side / 2.0],
+            max: [side / 2.0, side, side / 2.0],
+            ..baseline_bounds()
+        }
+    }
+
+    fn focus_of(
+        bounds: &ModelBounds,
+        point: [f32; 3],
+        size: f32,
+        points: &[Vec3],
+    ) -> Result<Focus, Vec<Diagnostic>> {
+        let subject = Subject::single(bounds);
+        resolve_focus(
+            FocusSpec { point, size },
+            bounds,
+            &subject.placements[0],
+            points,
+        )
+    }
+
+    #[test]
+    fn a_focus_cube_is_fitted_at_every_size_and_angle() {
+        let bounds = cube_bounds(ModelKind::Voxel, 80.0);
+        let views: Vec<SheetView> = ModelView::ALL
+            .into_iter()
+            .map(SheetView::from)
+            .chain([angle(215.0, 10.0), angle(12.0, -90.0)])
+            .collect();
+        for size in [1.0, 4.0, 22.0] {
+            let focus = focus_of(&bounds, [46.0, 57.0, 27.0], size, &[]).unwrap_or_else(|d| {
+                panic!("{d:#?}");
+            });
+            let corners =
+                UNIT_CORNERS.map(|corner| focus.center + Vec3::from_array(corner) * focus.edge);
+            for &view in &views {
+                for insets in [Insets::of_cell(false), Insets::of_cell(true)] {
+                    let camera =
+                        CellCamera::focused(view, focus.center, focus.edge, 800, 600, insets);
+                    assert_fitted(&camera, view, &corners, (800, 600), insets);
+                }
+            }
+        }
+    }
+
+    /// The centre of what `model` draws, and the focus on `point` of it.
+    fn drawn_centre_and_focus(model: &Path, point: [f32; 3]) -> (Vec3, Vec3) {
+        let loaded = load_model(model).unwrap_or_else(|d| panic!("{d:#?}"));
+        let subject = Subject::single(&loaded.bounds);
+        let points = probe_points(
+            &[&loaded.bounds],
+            std::slice::from_ref(&loaded.bounds.file_name),
+            &subject,
+            &[None],
+            model.parent().unwrap(),
+            (400, 400),
+            SimTime::from_ticks(0, TickRate::DEFAULT),
+        )
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+        let low = points.iter().copied().reduce(Vec3::min).unwrap();
+        let high = points.iter().copied().reduce(Vec3::max).unwrap();
+        let focus = focus_of(&loaded.bounds, point, 1.0, &points).unwrap_or_else(|d| {
+            panic!("{d:#?}");
+        });
+        ((low + high) * 0.5, focus.center)
+    }
+
+    #[test]
+    fn a_focus_counts_the_same_cells_in_a_voxel_model_and_its_assembly() {
+        let dir = stage_scratch("focus-cells");
+        let empty = "....";
+        let slice = |row: &str| {
+            format!("  - - \"{empty}\"\n    - \"{row}\"\n    - \"{empty}\"\n    - \"{empty}\"\n")
+        };
+        // One filled cell at x = 2, y = 3, z = 1.
+        let slices = [empty, empty, empty, "..A."].map(slice).concat();
+        let size = "size:\n  - 4\n  - 4\n  - 4\n";
+        let palette =
+            "palette:\n  A:\n    color:\n      - 1.0\n      - 0.0\n      - 0.0\n      - 1.0\n";
+        write_file(
+            &dir,
+            "one.voxel.yaml",
+            &format!("format: 1\nkind: voxel\n{size}{palette}slices:\n{slices}"),
+        );
+        write_file(
+            &dir,
+            "parts/one.part.yaml",
+            &format!("format: 1\nkind: part\n{size}slices:\n{slices}"),
+        );
+        write_file(
+            &dir,
+            "one.assembly.yaml",
+            &format!(
+                "format: 1\nkind: assembly\nname: one\n{size}{palette}parts:\n  - name: one\n    \
+                 file: parts/one.part.yaml\n    place:\n      - 0\n      - 0\n      - 0\n"
+            ),
+        );
+        for model in ["one.voxel.yaml", "one.assembly.yaml"] {
+            let (drawn, focused) = drawn_centre_and_focus(&dir.join(model), [2.5, 3.5, 1.5]);
+            assert!(
+                (drawn - focused).length() < 1e-5,
+                "{model}: {drawn} {focused}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mesh_focus_is_in_the_positions_own_units() {
+        let bounds = ModelBounds {
+            kind: ModelKind::Mesh,
+            min: [1.0, 2.0, 3.0],
+            max: [3.0, 4.0, 5.0],
+            ..baseline_bounds()
+        };
+        let focus = focus_of(&bounds, [2.0, 3.0, 4.0], 1.0, &[]).unwrap_or_else(|d| {
+            panic!("{d:#?}");
+        });
+        let subject = Subject::single(&bounds);
+        assert!((focus.center - subject.target).length() < 1e-6);
+        assert_eq!(focus.report.spans, [[1.0, 3.0], [2.0, 4.0], [3.0, 5.0]]);
+    }
+
+    #[test]
+    fn a_focus_reaches_what_the_pose_draws_past_the_rest_box() {
+        // The gallery figure, its left arm swung overhead instead of waved.
+        let gallery = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery/voxels");
+        let dir = stage_scratch("focus-raised");
+        for file in [
+            "figure.assembly.yaml",
+            "parts/torso.part.yaml",
+            "parts/head.part.yaml",
+            "parts/arm.part.yaml",
+        ] {
+            let text = std::fs::read_to_string(gallery.join(file)).unwrap();
+            write_file(&dir, file, &text);
+        }
+        let wave = std::fs::read_to_string(gallery.join("anims/figure-wave.anim.yaml")).unwrap();
+        write_file(
+            &dir,
+            "anims/figure-wave.anim.yaml",
+            &wave.replacen("- 25.0\n", "- 170.0\n", 2),
+        );
+
+        let path = dir.join("figure.assembly.yaml");
+        let models = [path.as_path()];
+        let request = ModelSheetRequest {
+            clip: Some("wave"),
+            time: Some(0.4),
+            ..ModelSheetRequest::new(&models, 400, 400)
+        };
+        let loaded = load_model(&path).unwrap_or_else(|d| panic!("{d:#?}"));
+        let posed = resolve_clip(&request, &path, &loaded, "wave").expect("the clip resolves");
+        let animation = AnimationSpec {
+            clip: posed.name.as_str(),
+            started: posed.started[0].started,
+            params: posed.started[0].params,
+            layers: &[],
+            ik: None,
+            look: None,
+            fade: None,
+        };
+        let subject = Subject::single(&loaded.bounds);
+        let points = probe_points(
+            &[&loaded.bounds],
+            std::slice::from_ref(&loaded.bounds.file_name),
+            &subject,
+            &[Some(animation)],
+            &dir,
+            (400, 400),
+            SimTime::from_ticks(posed.now, TickRate::DEFAULT),
+        )
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+
+        // Above the 8-cell grid, where only the raised hand is.
+        let raised = [1.5, 11.0, 0.5];
+        let focus =
+            focus_of(&loaded.bounds, raised, 2.0, &points).unwrap_or_else(|d| panic!("{d:#?}"));
+        assert!(focus.report.spans[1][1] > 11.0, "{:?}", focus.report.spans);
+        let refused = focus_of(&loaded.bounds, raised, 2.0, &[])
+            .err()
+            .expect("refused at rest");
+        assert_eq!(refused[0].code, code::MODEL_SHEET_INPUT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_focus_that_cannot_be_framed_is_refused_with_the_limits() {
+        let bounds = ModelBounds {
+            kind: ModelKind::Voxel,
+            ..baseline_bounds()
+        };
+        let refusal = |point, size| {
+            let faults = focus_of(&bounds, point, size, &[]).err().expect("refused");
+            assert_eq!(faults[0].code, code::MODEL_SHEET_INPUT);
+            format!("{} {}", faults[0].message, faults[0].help.clone().unwrap())
+        };
+        let outside = refusal([1.0, 7.0, 1.0], 1.0);
+        assert!(
+            outside.contains("1,7,1") && outside.contains("y axis"),
+            "{outside}"
+        );
+        assert!(outside.contains("0..4, 0..6, 0..2"), "{outside}");
+        for size in [0.0, -1.0, 6.5, f32::NAN] {
+            let text = refusal([1.0, 1.0, 1.0], size);
+            assert!(text.contains("to 6,"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_focus_or_angle_the_sheet_cannot_serve_is_refused_before_loading() {
+        let models = [Path::new("a.voxel.yaml"), Path::new("b.voxel.yaml")];
+        let focus = Some(FocusSpec {
+            point: [1.0; 3],
+            size: 1.0,
+        });
+        let one = ModelSheetRequest {
+            focus,
+            ..ModelSheetRequest::new(&models[..1], 90, 60)
+        };
+        let refused = |request: ModelSheetRequest, expect: &str| {
+            let faults = render_model_sheet(&request).expect_err("refused");
+            assert_eq!(faults[0].code, code::MODEL_SHEET_INPUT, "{faults:?}");
+            let text = format!("{} {}", faults[0].message, faults[0].help.clone().unwrap());
+            assert!(text.contains(expect), "{text}");
+        };
+        refused(
+            ModelSheetRequest {
+                models: &models,
+                ..one
+            },
+            "one model at a time",
+        );
+        refused(
+            ModelSheetRequest {
+                clip: Some("wave"),
+                strip: Some(4),
+                ..one
+            },
+            "--time <t>",
+        );
+        refused(
+            ModelSheetRequest {
+                true_size: true,
+                ..one
+            },
+            "--true-size",
+        );
+        for (azimuth_deg, pitch_deg) in [(f32::NAN, 0.0), (0.0, 91.0), (0.0, f32::INFINITY)] {
+            refused(
+                ModelSheetRequest {
+                    angle: Some(ViewAngle {
+                        azimuth_deg,
+                        pitch_deg,
+                    }),
+                    focus: None,
+                    ..one
+                },
+                "-90..90",
+            );
+        }
     }
 }

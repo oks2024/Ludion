@@ -173,7 +173,10 @@ pub struct Request<'a> {
     /// `--at` (with `--sequence`): the playhead tick to render.
     pub at: u64,
     /// `--look-at` and its companions (scene mode): expanded into overrides by `framing::expand`.
+    /// Model mode reads its `azimuth` and `pitch`.
     pub framing: crate::framing::FramingArgs<'a>,
+    /// `--focus` (model mode): the `<x>,<y>,<z>:<size>` spec, parsed in `run_model`.
+    pub focus: Option<&'a str>,
     /// `--scale`, if it was given. In scene mode a render-extent multiplier; absent, the extent is
     /// `quality`'s. In sprite mode the whole-number game scale of the sheet's second block, and in
     /// atlas-clip mode the whole-number scale the flipbook instrument draws at.
@@ -1092,6 +1095,10 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
         Ok(ik) => ik,
         Err(diagnostic) => return report(model, &[diagnostic]),
     };
+    let focus = match request.focus.map(ludion_engine::parse_focus).transpose() {
+        Ok(focus) => focus,
+        Err(diagnostic) => return report(model, &[diagnostic]),
+    };
     let out = request
         .out
         .map(Path::to_path_buf)
@@ -1109,6 +1116,8 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
     let sheet = ludion_engine::render_model_sheet(&ModelSheetRequest {
         models: request.models,
         views: request.views,
+        angle: view_angle(request),
+        focus,
         width: request.width,
         height: request.height,
         rig: request.rig,
@@ -1156,6 +1165,9 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
             if let Some(clip) = &outcome.clip {
                 print_clip_report(clip);
             }
+            if let Some(focus) = &outcome.focus {
+                println!("focus: {focus}");
+            }
             println!(
                 "{}: rendered {}x{} on {}",
                 out.display(),
@@ -1167,6 +1179,15 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
         }
         Err(diagnostics) => report(model, &diagnostics),
     }
+}
+
+/// The free angle `--azimuth`/`--pitch` ask for, the one left out being the front's.
+fn view_angle(request: &Request) -> Option<ludion_engine::ViewAngle> {
+    let (azimuth, pitch) = (request.framing.azimuth, request.framing.pitch);
+    (azimuth.is_some() || pitch.is_some()).then(|| ludion_engine::ViewAngle {
+        azimuth_deg: azimuth.unwrap_or(180.0),
+        pitch_deg: pitch.unwrap_or(0.0),
+    })
 }
 
 /// The per-phase gap analysis (`Plan/voxel-animation.md` decision 11), printed above the summary
@@ -1288,6 +1309,9 @@ fn join_owners(owners: &[String]) -> String {
 /// the clip (`humanoid-lunge-root-motion-strip.png`). The seconds
 /// are the *requested* ones — the file name is chosen before the render quantizes them, and a name
 /// that silently disagreed with the flag that produced it would be worse than one that rounds.
+///
+/// A free angle adds `-az<deg>-p<deg>` and a focus `-focus`, ahead of everything above
+/// (`lantern-az215-p10-focus.sheet.png`).
 fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
     let stem = model
         .file_stem()
@@ -1307,6 +1331,17 @@ fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
             None => PathBuf::from(format!("{name}.steps.png")),
         };
     }
+    // So is another angle, and a closer look.
+    let angle = view_angle(request).map_or_else(String::new, |angle| {
+        // Adding zero turns a negative zero positive.
+        format!("-az{}-p{}", angle.azimuth_deg + 0.0, angle.pitch_deg + 0.0)
+    });
+    let focus = if request.focus.is_some() {
+        "-focus"
+    } else {
+        ""
+    };
+    let name = format!("{name}{angle}{focus}");
     // A channel is a different picture of the same subject, so it never lands on the ordinary
     // sheet's name — the two are read side by side.
     if let Some(channel) = request.channel {
@@ -1596,7 +1631,7 @@ fn run_paired(request: &Request, doc: &Path) -> ExitCode {
         .out
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_paired_out(doc, request));
-    let view = request.views.first().copied().unwrap_or(ModelView::Iso);
+    let view = request.views.first().copied().unwrap_or(ModelView::Right);
     if request.views.len() > 1 {
         return crate::diagnostic::usage_error(
             "`--paired` draws one camera angle: pass one `--views` value, such as `--views game`",

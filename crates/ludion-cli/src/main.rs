@@ -452,7 +452,7 @@ enum Command {
         ])]
         font: Option<PathBuf>,
         /// Contact sheet of a `kind: paired` document: the roles at their aligned pose, one cell per
-        /// phase, the camera `iso` unless `--views` names one view. The phases are the document's
+        /// phase, the camera `right` unless `--views` names one view. The phases are the document's
         /// events by default, `--strip N` (2 to 16) evenly spaced over the clips' length, or one
         /// `--time T`. Prints each phase and the same contact lines `check-scene` does. Needs a GPU
         /// adapter. Example: `ludion render --paired examples/gallery/voxels/choke.paired.yaml
@@ -461,7 +461,7 @@ enum Command {
             "scene", "model", "sprite", "atlas", "font", "rig", "set", "sweep", "clip", "crossfade",
             "blend", "layer", "look", "ik", "root_motion", "hold", "channel", "true_size",
             "onion", "frames", "dump_timings", "dump_voxels", "dump_gi", "dump_probes", "steps",
-            "frame",
+            "frame", "look_at", "azimuth", "pitch", "distance", "fov", "focus",
         ])]
         paired: Option<PathBuf>,
         /// Where to write the rendered PNG. Required with `--scene`, unless `--dump-voxels`/
@@ -699,22 +699,39 @@ enum Command {
             conflicts_with_all = ["model", "sprite", "atlas"]
         )]
         look_at: Option<String>,
-        /// (scene only) Framing azimuth in degrees; see `--look-at`.
+        /// Framing azimuth in degrees about +Y from +Z. With `--scene`, see `--look-at`. With
+        /// `--model`, `--azimuth` and/or `--pitch` draw one cell from that angle instead of
+        /// `--views`: 180 shows the front (-Z, the default), 0 the back, 90 the +X side, 270 the -X
+        /// side. The cell is labelled `AZ <deg> P <deg>` and the world axes the camera sits on.
         #[arg(
             long,
             value_name = "DEG",
             allow_hyphen_values = true,
-            conflicts_with_all = ["model", "sprite", "atlas"]
+            conflicts_with_all = ["sprite", "atlas", "views"]
         )]
         azimuth: Option<f32>,
-        /// (scene only) Framing pitch in degrees, positive looking down, -90..90; see `--look-at`.
+        /// Framing pitch in degrees, positive looking down, -90..90 (with `--model`, 0 when left
+        /// out); see `--azimuth`.
         #[arg(
             long,
             value_name = "DEG",
             allow_hyphen_values = true,
-            conflicts_with_all = ["model", "sprite", "atlas"]
+            conflicts_with_all = ["sprite", "atlas", "views"]
         )]
         pitch: Option<f32>,
+        /// Fill every `--model` cell with the cube of edge SIZE centred on a point, to look at one
+        /// part of a model. Units are grid cells for a voxel model or voxel assembly (as `--ik` and
+        /// `--slice`; fractions allowed) and the model's own units for a mesh, skinned assembly or
+        /// prefab. Nothing in front of the cube is hidden. One model at one instant: not with a
+        /// lineup, a strip, crossfade, blend or look sweep, or `--true-size`. `--look-at`,
+        /// `--distance` and `--fov` stay scene-only; aim with `--views` or `--azimuth`/`--pitch`.
+        #[arg(
+            long,
+            value_name = "X,Y,Z:SIZE",
+            allow_hyphen_values = true,
+            conflicts_with_all = ["scene", "sprite", "atlas", "font", "paired"]
+        )]
+        focus: Option<String>,
         /// (scene only) Framing distance in metres, eye to target; see `--look-at`.
         #[arg(
             long,
@@ -2519,6 +2536,7 @@ fn main() -> std::process::ExitCode {
             look_at,
             azimuth,
             pitch,
+            focus,
             distance,
             fov,
             scale,
@@ -2661,6 +2679,7 @@ fn main() -> std::process::ExitCode {
                     distance,
                     fov,
                 },
+                focus: focus.as_deref(),
                 scale,
                 anti_aliasing: aa.unwrap_or_default(),
                 true_size,
