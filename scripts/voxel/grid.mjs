@@ -45,6 +45,7 @@ export class Grid {
     this.h = h;
     this.d = d;
     this.cells = new Array(w * h * d).fill(EMPTY);
+    this.tones = new Array(w * h * d).fill(0);
   }
 
   /** @returns {number} The flat index of a cell known to be in range. */
@@ -67,6 +68,11 @@ export class Grid {
     return this.cells[this.#index(x, y, z)];
   }
 
+  /** The `tone` stored at a cell, in ramp steps; 0 when none, or out of range. */
+  tone(x, y, z) {
+    return this.inBounds(x, y, z) ? this.tones[this.#index(x, y, z)] : 0;
+  }
+
   /**
    * Writes one cell. Out of range is a silent no-op (volume ops clip; this keeps a stray
    * coordinate from ending a long generation run), and `mode: 'paint'` writes only over a cell
@@ -75,14 +81,21 @@ export class Grid {
    * @param {number} y
    * @param {number} z
    * @param {string} g The glyph to write (`.` erases).
-   * @param {{mode?: 'place'|'paint'}} [options]
-   * @returns {number} 1 when the cell changed, 0 otherwise.
+   * @param {{mode?: 'place'|'paint', tone?: number|((x: number, y: number, z: number) => number)}}
+   *   [options] `tone` shifts the cell's ramp step in `shade` (`shade.mjs`). Every write replaces
+   *   it, so a write without one clears it. Every shape call takes it.
+   * @returns {number} 1 when the glyph changed, 0 otherwise.
    */
-  set(x, y, z, g, { mode = 'place' } = {}) {
+  set(x, y, z, g, { mode = 'place', tone = 0 } = {}) {
     x = Math.round(x); y = Math.round(y); z = Math.round(z);
     if (!this.inBounds(x, y, z)) return 0;
     const i = this.#index(x, y, z);
     if (mode === 'paint' && this.cells[i] === EMPTY) return 0;
+    const steps = typeof tone === 'function' ? tone(x, y, z) : tone;
+    if (!Number.isFinite(steps)) {
+      throw new Error(`\`tone\` must be a finite number of ramp steps, got ${steps} at (${x}, ${y}, ${z})`);
+    }
+    this.tones[i] = g === EMPTY ? 0 : steps;
     if (this.cells[i] === g) return 0;
     this.cells[i] = g;
     return 1;
@@ -312,11 +325,12 @@ export class Grid {
    * @param {(x: number, y: number, z: number) => number} shape
    * @param {string|((x: number, y: number, z: number) => string|null)} glyph A glyph (`.` carves),
    *   or a function called for each cell about to be written; `null` leaves the cell.
-   * @param {{mode?: 'place'|'paint'|'empty', on?: string|string[]}} [options] `empty` writes only
-   *   empty cells; `on` writes only over cells holding one of these glyphs.
+   * @param {{mode?: 'place'|'paint'|'empty', on?: string|string[],
+   *   tone?: number|((x: number, y: number, z: number) => number)}} [options] `empty` writes only
+   *   empty cells; `on` writes only over cells holding one of these glyphs; `tone` as for `set`.
    * @returns {number} Cells changed.
    */
-  fill(shape, glyph, { mode = 'place', on } = {}) {
+  fill(shape, glyph, { mode = 'place', on, tone } = {}) {
     if (typeof shape !== 'function') {
       throw new Error(`fill \`shape\` must be a function, got ${typeof shape}: pass a shape from shapes.mjs`);
     }
@@ -340,7 +354,7 @@ export class Grid {
             if (g === null) continue;
             checkGlyph(g, 'fill', 'glyph');
           }
-          count += this.set(x, y, z, g);
+          count += this.set(x, y, z, g, { tone });
         }
       }
     }
@@ -444,7 +458,7 @@ export class Grid {
           // Plain `place`: the mirror overwrites its half whatever is there, which is the whole
           // point of it — and `set` returns 1 only when the cell actually differed, so the same
           // call reports both halves of the answer.
-          const wrote = this.set(tx, y, z, this.get(sx, y, z));
+          const wrote = this.set(tx, y, z, this.get(sx, y, z), { tone: this.tone(sx, y, z) });
           changed += wrote;
           if (wrote === 1 && before !== EMPTY) {
             overwritten += 1;

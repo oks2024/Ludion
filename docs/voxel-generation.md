@@ -45,6 +45,10 @@ For angled limbs, smooth joins and turned parts, `scripts/voxel/shapes.mjs` adds
 (`capsule`, `rod`, `tube`, `blend`, `rotate` and more) that `grid.fill` writes; `grid.stamp` projects a
 small glyph pattern onto a surface and `pruneStrays` sweeps the loose cells carving leaves. The
 axis-aligned primitives stay the simpler choice for upright parts.
+For colour, `scripts/voxel/shade.mjs` names materials instead of glyphs: `new Materials` turns one hex
+each into a dark-to-light ramp and supplies `emit()`'s `palette` and `ramps`, shape calls take `tone`
+(ramp steps, a number or a function, for grain and folds), and a last `shade(grid, materials)` lightens
+edges and darkens creases, with a `hard` or `soft` preset per material.
 `scripts/voxel/README.md` is the reference; `examples/voxel-gen/brazier.voxel.gen.mjs` is the
 runnable worked example, its committed output the drift gate's standing proof. Both live in the
 **engine checkout** (the library is build tooling, not a shipped crate), so a script's `import` is

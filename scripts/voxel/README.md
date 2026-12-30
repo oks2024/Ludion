@@ -54,6 +54,7 @@ scratch only when there is no low-resolution ancestor to grow.
 | Export | What it does |
 |---|---|
 | `new Grid(w, h, d)` | Dense grid of `.`; x across, y up (layers), z back (rows). |
+| `grid.tone(x, y, z)` | The ramp-step shift stored at a cell; see [Ramps and shading](#ramps-and-shading). |
 | `grid.get(x, y, z)` | Glyph, or `.` out of range. |
 | `grid.set(x, y, z, g, {mode})` | One cell. Out of range is a no-op. |
 | `grid.box(from, to, g, {mode})` | Inclusive axis-aligned box. |
@@ -76,6 +77,8 @@ scratch only when there is no low-resolution ancestor to grow.
 | `speckle(grid, region, from, to, fraction, seed)` | Deterministic seeded scatter. Run it **before** `mirrorX` only for the kept half. |
 | `mulberry32(seed)` | The PRNG, if a script needs its own draws. |
 | `emit({..., out})` | Writes the JSON intermediate to `out` (summary on stderr), or prints it to stdout when `out` is absent. |
+
+Every shape call also takes `tone`, a number or `(x, y, z) => number` in ramp steps.
 
 `mode: 'paint'` (on every shape op) writes only over already-filled cells — detail onto a surface
 without changing the silhouette. The shape ops mirror `ludion voxel apply`'s ops cell for cell, so
@@ -213,6 +216,51 @@ emit({
 
 The primitives of `grid.mjs` stay the simpler choice for anything upright or axis-aligned: a
 `lathe` for a body, `box` and `wedge` for a building, and they match `voxel apply` ops cell for cell.
+
+## Ramps and shading
+
+`shade.mjs` lets a script name materials instead of colours. One hex becomes a dark-to-light ramp,
+the shapes are written in its middle glyph, and a last pass picks each surface cell's step: lightest
+on an edge, darkest in a crease (the ground under y = 0 counts), the middle on a face.
+
+| Export | What it does |
+|---|---|
+| `ramp(hex, {steps, dark, light, cool, warm})` | 1, 3 (default), 5 or 7 hexes, the middle one `hex`. `dark`/`light` are the ends' OKLab lightness offsets, `cool`/`warm` degrees of hue turn. |
+| `new Materials({name: {hex, steps, preset, glyph, roughness, metallic, emissive, porosity}})` | Hands out glyphs. `hex` may list the ramp's hexes, dark to light; `glyph` fixes the middle one. |
+| `materials.glyph.name`, `materials.step(name, i)` | The middle glyph for the shape calls; any step, 0 darkest. |
+| `materials.palette`, `materials.ramps` | What `emit` takes. |
+| `shade(grid, materials, {hard, soft})` | Run last. Returns surface cells per step for each material. |
+
+```js
+import { Grid, assertConnected, emit } from '../../scripts/voxel/grid.mjs';
+import { capsule } from '../../scripts/voxel/shapes.mjs';
+import { Materials, shade } from '../../scripts/voxel/shade.mjs';
+
+const m = new Materials({
+  wood: { hex: '#8a5a34', steps: 5, glyph: 'W' },
+  iron: { hex: '#6b6f78', metallic: 0.6, roughness: 0.4, glyph: 'I' },
+  cloth: { hex: '#8c3b32', preset: 'soft', glyph: 'C' },
+});
+const grid = new Grid(24, 20, 16);
+grid.box([4, 0, 3], [19, 9, 12], m.glyph.wood, { tone: (x) => (x % 4 === 0 ? -1 : 0) }); // plank joints
+grid.box([3, 10, 4], [20, 14, 11], m.glyph.iron);
+grid.fill(capsule([6, 15, 8], [15, 15, 8], 1.5), m.glyph.cloth);
+for (const x of [5, 18]) grid.set(x, 12, 4, m.step('iron', 2)); // rivets
+
+console.error(shade(grid, m));
+assertConnected(grid);
+emit({ grid, name: 'bench', scale: 0.05, palette: m.palette, ramps: m.ramps, out: process.argv[2] });
+```
+
+- **A cell given another step is left alone.** That is how a rivet, a buckle or a painted highlight
+  keeps its colour. Only cells holding the middle glyph are shaded, and interior cells stay middle.
+- **`tone` makes the fine detail**: grain, folds, strands. It adds to the step and is clamped to the
+  ramp. Writing a cell again without `tone` clears it; `mirrorX` carries it.
+- **`preset`** is `hard` (default) or `soft`. `soft` reads a wider neighbourhood and lights less, for
+  cloth, skin and leather. A hard material that bands on a curved part (a hoop, a barrel) wants
+  `soft` too.
+- **Read the counts.** A material with 0 light cells never used that end of its ramp.
+- A palette holds 93 glyphs, so the steps of all materials together cannot exceed it.
 
 ## A complete generator
 

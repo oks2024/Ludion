@@ -473,7 +473,7 @@ const physicsFeaturesStep = { name: 'physics-features', cmd: 'node', args: ['scr
 const fmtStep    = { name: 'fmt',    cmd: 'cargo', args: ['fmt', '--all', '--', '--check'], log: 'fmt.log' };
 // The voxel generator kit's own tests: pure Node (`node:test`), no cargo, so a lane of its own.
 // Named literally: a glob that matches nothing makes `node --test` pass with zero tests.
-const voxelKitStep = { name: 'voxel-kit', cmd: 'node', args: ['--test', 'scripts/voxel/grid.test.mjs', 'scripts/voxel/shapes.test.mjs'], log: 'voxel-kit.log' };
+const voxelKitStep = { name: 'voxel-kit', cmd: 'node', args: ['--test', 'scripts/voxel/grid.test.mjs', 'scripts/voxel/shapes.test.mjs', 'scripts/voxel/shade.test.mjs'], log: 'voxel-kit.log' };
 // Vigil's pure-Node tests (town kit, generators): skipped with the game.
 const vigilNodeStep = { name: 'vigil-node', cmd: 'node', args: ['--test', 'games/vigil/art/town/lib/kits.test.mjs', 'games/vigil/art/town/lib/labcheck.test.mjs', 'games/vigil/art/town/lib/baseline.test.mjs', 'games/vigil/art/town/lib/sheet.test.mjs', 'games/vigil/art/town/lib/review.test.mjs', 'games/vigil/art/town/lib/shadowbox.test.mjs', 'games/vigil/art/town/lib/stage.test.mjs', 'games/vigil/art/town/lib/scene.test.mjs', 'games/vigil/scripts/generators.test.mjs', 'games/vigil/scripts/city-map.test.mjs', 'games/vigil/scripts/map-layout.test.mjs'], log: 'vigil-node.log' };
 const vigilLabStep = { name: 'vigil-lab', cmd: 'node', args: ['games/vigil/art/town/lib/labcheck.mjs'], log: 'vigil-lab.log' };
