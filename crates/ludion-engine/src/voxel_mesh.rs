@@ -3,7 +3,7 @@
 //! A voxel model is a strict-YAML `voxels/*.voxel.yaml` document ([`ludion_scene::check_voxel`]). This
 //! module is the engine-side seam that turns one into the plain vertex data the renderer consumes —
 //! the voxel sibling of [`crate::mesh_asset`], with the same `load(root, rel)` signature:
-//! read the bytes ([`ludion_assets`]), parse + validate ([`ludion_scene`]), then **greedily mesh**
+//! read the document and its palette ([`crate::palette_source`]), then **greedily mesh**
 //! the grid into an indexed, per-quad-colored triangle list. The renderer never sees YAML;
 //! `ludion-scene` never sees a wgpu type; both invariants hold because the meshing lives here.
 //!
@@ -23,13 +23,14 @@
 //! [`Grid::at`], which treats out-of-bounds as empty. Grid→model space is bottom-center, 1 voxel = 1
 //! unit: cell `(x, y, z)` spans `[x−sx/2, x+1−sx/2] × [y, y+1] × [z−sz/2, z+1−sz/2]`.
 
-use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::Vec3;
 use std::sync::Arc;
 
 use ludion_renderer::{DEFAULT_POROSITY, MeshData, MeshLod};
 use ludion_scene::VoxelDocument;
+
+use crate::asset_cache::SourceFiles;
 
 /// The pinned face-direction sweep order: `(axis, positive)` for −X, +X, −Y, +Y, −Z, +Z. Emission
 /// follows this order exactly, so it is the vertex-stream order.
@@ -42,61 +43,44 @@ const FACES: [(usize, bool); 6] = [
     (2, true),  // +Z
 ];
 
-/// Reads, validates, and greedily meshes the voxel document at `root`/`rel` into [`MeshData`].
+/// Reads, validates, and greedily meshes the voxel document at `root`/`rel` into [`MeshData`], with
+/// the files it was read from.
 ///
 /// # Errors
 /// - `L1101` if the file cannot be read.
 /// - `L1113` if the bytes are not valid UTF-8 text, or the document is structurally malformed.
 /// - `L1114` if the document's data is inconsistent (dimensions, glyphs, colors).
+/// - `L1147` for its `palette.from`, and `L1321` if that leaves the project.
 /// - `L1860` if the model or one of its levels meshes to more than one GPU buffer holds.
 ///
-/// All diagnostics of the first three carry a JSON Pointer into the *voxel document*; the caller ([`extract`](crate::extract))
+/// Diagnostics carry a JSON Pointer into the *voxel document*; the caller ([`extract`](crate::extract))
 /// re-points them at the referencing `Mesh` component.
 pub(crate) fn load(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
-) -> Result<MeshData, Vec<Diagnostic>> {
-    let (doc, hash) = read_document(root, rel)?;
-    let oversize = over_limit(&format!("`{rel}`"), &doc);
+) -> Result<(MeshData, SourceFiles), Vec<Diagnostic>> {
+    let read = crate::palette_source::voxel(root, rel)?;
+    let oversize = over_limit(&format!("`{rel}`"), &read.doc);
     if !oversize.is_empty() {
         return Err(oversize);
     }
-    Ok(mesh(&doc, hash))
+    Ok((mesh(&read.doc, read.hash), read.sources))
 }
 
 /// Reads, validates, and builds the [`VoxelStaticGrid`] for the voxel document at `root`/`rel` — the
 /// D15 accessor's disk-loading entry point (`Plan/gi-wave0-voxelizer.md` §6), mirroring [`load`] but
-/// returning the authored occupancy grid instead of meshed geometry. Shares [`read_document`] with
-/// `load`, so a malformed or missing asset reports the same diagnostics either way.
+/// returning the authored occupancy grid instead of meshed geometry. Both read through
+/// [`crate::palette_source::voxel`], so a malformed or missing asset reports the same diagnostics
+/// either way.
 ///
 /// # Errors
-/// `L1101`/`L1113`/`L1114`, same as [`load`].
+/// [`load`]'s, without `L1860`.
 pub(crate) fn load_grid(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
-) -> Result<VoxelStaticGrid, Vec<Diagnostic>> {
-    let (doc, hash) = read_document(root, rel)?;
-    Ok(static_grid(&doc, hash))
-}
-
-/// Reads and validates the voxel document at `root`/`rel`, returning it with the source bytes'
-/// content hash — the read+parse step shared by [`load`] and [`load_grid`].
-pub(crate) fn read_document(
-    root: ludion_assets::AssetRoot<'_>,
-    rel: &str,
-) -> Result<(VoxelDocument, u64), Vec<Diagnostic>> {
-    let bytes = ludion_assets::load_bytes(root, rel).map_err(|diagnostic| vec![diagnostic])?;
-    let source = std::str::from_utf8(&bytes.bytes).map_err(|_| {
-        vec![
-            Diagnostic::new(
-                code::VOXEL_DOCUMENT_STRUCTURE,
-                format!("voxel asset `{rel}` is not valid UTF-8 text"),
-            )
-            .with_help("a voxel document is a strict-YAML text file (`voxels/*.voxel.yaml`)"),
-        ]
-    })?;
-    let doc = ludion_scene::check_voxel(source)?;
-    Ok((doc, bytes.hash))
+) -> Result<(VoxelStaticGrid, SourceFiles), Vec<Diagnostic>> {
+    let read = crate::palette_source::voxel(root, rel)?;
+    Ok((static_grid(&read.doc, read.hash), read.sources))
 }
 
 /// A dense palette-index grid, built once from a [`VoxelDocument`] by one linear
@@ -113,6 +97,8 @@ struct Grid {
 
 impl Grid {
     fn from_doc(doc: &VoxelDocument) -> Grid {
+        // An unresolved include has no palette, so every cell would silently decode as empty.
+        debug_assert!(doc.palette_include.is_none());
         let [sx, sy, sz] = doc.size;
         let mut cells = vec![None; (sx as usize) * (sy as usize) * (sz as usize)];
         doc.for_each_cell(|x, y, z, index| {

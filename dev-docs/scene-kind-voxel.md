@@ -14,6 +14,10 @@ description: kind: voxel in ludion-scene: the document module, the ops/gen write
 it is `mesh.rs`'s sibling: same shared `yaml`/`scalar` layers, no registry, `L1113` for structure and
 `L1114` for data consistency, and a fixed key set that is also the canonical emit order.
 
+`load_voxel` / `load_assembly` are the one loader: they merge a `palette.from` through the caller's reader, and
+`check_voxel`, `validate_voxel` and their assembly twins refuse an unmerged one (the engine's reader is `palette_source.rs`).
+With an include, a model's content hash folds in the palette file's; without one it is the document's own.
+
 Four things about this module are not recoverable from its signatures:
 
 - **`PaletteEntry.hex` records how a colour was authored.** The writer emits hex only when it is set and the colour

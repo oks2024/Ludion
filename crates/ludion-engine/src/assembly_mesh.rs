@@ -256,7 +256,7 @@ pub fn load(
 
 /// [`load`], additionally reporting **every file it read** — the assembly document first, then each
 /// part, then each clip, as `root`-relative paths, each with the content hash of the bytes it
-/// decoded. That list is the assembly's reload dependency
+/// decoded (a palette file it names follows the document). That list is the assembly's reload dependency
 /// set: a watcher reports the file that changed, and only something holding this list can tell which
 /// assemblies were meshed out of it (see [`crate::asset_cache`]). Because a clip file is on the list,
 /// editing a clip re-reads the assembly exactly as editing a part does.
@@ -400,23 +400,17 @@ pub(crate) type LoadedAssemblyDocuments =
 /// derives its mesh keys from, and the same reload dependency list.
 ///
 /// # Errors
-/// Exactly [`load`]'s: `L1101` per unreadable file, `L1137`/`L1138` for the assembly,
-/// `L1139`/`L1140` for a part.
+/// Exactly [`load`]'s: `L1101` per unreadable file, `L1137`/`L1138` for the assembly, `L1147` for its
+/// palette include, `L1139`/`L1140` for a part.
 pub(crate) fn load_documents(
     root: ludion_assets::AssetRoot<'_>,
     rel: &str,
 ) -> Result<LoadedAssemblyDocuments, Vec<Diagnostic>> {
-    let bytes = ludion_assets::load_bytes(root, rel).map_err(|diagnostic| vec![diagnostic])?;
-    let source = std::str::from_utf8(&bytes.bytes).map_err(|_| {
-        vec![
-            Diagnostic::new(
-                code::ASSEMBLY_DOCUMENT_STRUCTURE,
-                format!("assembly asset `{rel}` is not valid UTF-8 text"),
-            )
-            .with_help("an assembly document is a strict-YAML text file (`*.assembly.yaml`)"),
-        ]
-    })?;
-    let assembly = ludion_scene::check_assembly(source)?;
+    let crate::palette_source::Sourced {
+        doc: assembly,
+        hash: own,
+        mut sources,
+    } = crate::palette_source::assembly(root, rel)?;
     if assembly.mesh.is_some() {
         return Err(vec![
             Diagnostic::new(
@@ -435,8 +429,6 @@ pub(crate) fn load_documents(
     let mut diagnostics = Vec::new();
     let mut parts = Vec::with_capacity(assembly.parts.len());
     let mut part_hashes = Vec::with_capacity(assembly.parts.len());
-    let mut sources = Vec::with_capacity(assembly.parts.len() + 1);
-    sources.push((rel.to_string(), bytes.hash));
     for entry in &assembly.parts {
         let file = ludion_core::paths::sibling(rel, &entry.file);
         match read_part(root, &file, entry) {
@@ -457,7 +449,7 @@ pub(crate) fn load_documents(
         return Err(cross);
     }
 
-    let hash = fold_source_hashes(bytes.hash, &part_hashes);
+    let hash = fold_source_hashes(own, &part_hashes);
     Ok((assembly, parts, hash, sources))
 }
 

@@ -260,8 +260,8 @@ fn is_absent(root: AssetRoot<'_>, path: &str) -> bool {
     }
 }
 
-/// The files an atlas or assembly document at `path` names, one step down. A document that does
-/// not read or parse names none, and no other kind is read past its head.
+/// The files an atlas, assembly or voxel document at `path` names, one step down. A document that
+/// does not read or parse names none, and no other kind is read past its head.
 fn named_by_document(root: AssetRoot<'_>, path: &str) -> Vec<String> {
     use std::io::Read;
 
@@ -279,26 +279,36 @@ fn named_by_document(root: AssetRoot<'_>, path: &str) -> Vec<String> {
     }
     let head = String::from_utf8_lossy(&head);
     let kind = match ludion_scene::sniff_kind(&head) {
-        KindSniff::Kind(kind @ ("atlas" | "assembly")) => kind,
+        KindSniff::Kind(kind @ ("atlas" | "assembly" | "voxel")) => kind,
         _ => return Vec::new(),
     };
     let Ok(source) = std::fs::read_to_string(&full) else {
         return Vec::new();
     };
-    let files: Vec<String> = if kind == "atlas" {
-        ludion_scene::check_atlas(&source)
+    let files: Vec<String> = match kind {
+        "atlas" => ludion_scene::check_atlas(&source)
             .map(|doc| vec![doc.color_map])
-            .unwrap_or_default()
-    } else {
-        ludion_scene::parse_assembly(&source)
+            .unwrap_or_default(),
+        "assembly" => ludion_scene::parse_assembly(&source)
             .map(|doc| {
                 doc.mesh
                     .into_iter()
+                    .chain(doc.palette_include.map(|include| include.from))
                     .chain(doc.parts.into_iter().map(|part| part.file))
                     .chain(doc.clips.into_iter().map(|clip| clip.file))
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        // A save walks every drawn model, and only one with an include names a file.
+        _ if source.contains("from:") => ludion_scene::parse_voxel(&source)
+            .map(|doc| {
+                doc.palette_include
+                    .map(|include| include.from)
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
     };
     files
         .iter()
@@ -602,6 +612,43 @@ mod tests {
         assert_eq!(
             engine(&dir).absent_drawn_files(&document),
             ["art/hero.png", "rig/idle.anim.yaml", "rig/skin.mesh.yaml"]
+        );
+    }
+
+    #[test]
+    fn a_voxel_model_and_an_assembly_name_their_shared_palette() {
+        let dir = ScratchDir::new("save-files-palettes");
+        write(
+            &dir,
+            "models/crate.voxel.yaml",
+            "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  from: \
+             ../shared/crate.palette.yaml\nslices:\n  -\n    - \"A\"\n",
+        );
+        write(
+            &dir,
+            "models/stone.voxel.yaml",
+            "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  A:\n    color: \
+             \"#808080\"\nslices:\n  -\n    - \"A\"\n",
+        );
+        write(
+            &dir,
+            "rig/walker.assembly.yaml",
+            "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  from: \
+             walker.palette.yaml\nparts:\n  - name: body\n    file: body.part.yaml\n    \
+             place:\n      - 0\n      - 0\n      - 0\n",
+        );
+        let document = json!({ "scene_physics": {}, "entities": [
+            { "components": { "Mesh": { "shape": { "voxel": "models/crate.voxel.yaml" } } } },
+            { "components": { "Mesh": { "shape": { "voxel": "models/stone.voxel.yaml" } } } },
+            { "components": { "Mesh": { "shape": { "assembly": "rig/walker.assembly.yaml" } } } },
+        ] });
+        assert_eq!(
+            engine(&dir).absent_drawn_files(&document),
+            [
+                "rig/body.part.yaml",
+                "rig/walker.palette.yaml",
+                "shared/crate.palette.yaml"
+            ]
         );
     }
 

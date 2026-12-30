@@ -1758,9 +1758,10 @@ pub fn emit_sprite(doc: &SpriteDocument) -> String {
 // --- Palette documents (`*.palette.yaml`) -------------------------------------------------------
 //
 // A palette is a standalone glyph palette (`format: 1`, `kind: palette`, a `palette:` map of voxel
-// palette entries) that many documents can share instead of copying the same colours into each. A sprite references one with
-// `palette: { from, overrides? }`; [`resolve_sprite_include`] merges the two into the concrete inline
-// palette the bake consumes, so an inline sprite and an equivalent include bake byte-identically.
+// palette entries) that many documents can share instead of copying the same colours into each. A
+// sprite references one with `palette: { from, overrides? }`; [`resolve_sprite_include`] merges the
+// two into the concrete inline palette the bake consumes, so an inline sprite and an equivalent
+// include bake byte-identically.
 
 /// Parses strict-subset YAML into a [`PaletteDocument`], checking structure/shape only.
 ///

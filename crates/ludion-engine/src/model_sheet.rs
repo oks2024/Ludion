@@ -2296,6 +2296,38 @@ struct LoadedModel {
     extra: LoadedExtra,
 }
 
+/// Loads the voxel model `source`, the text of the file at `path` that was named on a command line:
+/// its `palette.from` is read beside it and may climb above its folder. Returns the document with the
+/// `from` it used.
+///
+/// # Errors
+/// [`ludion_scene::load_voxel`]'s, and `L1147`/`L1321` for a palette file that cannot be read.
+///
+/// ```
+/// let source = "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\n\
+///     palette:\n  from: absent.palette.yaml\nslices:\n  -\n    - \"A\"\n";
+/// let path = std::path::Path::new("model.voxel.yaml");
+/// let refused = ludion_engine::load_voxel_beside(path, source).unwrap_err();
+/// assert_eq!(refused[0].path.as_deref(), Some("/palette/from"));
+/// ```
+pub fn load_voxel_beside(
+    path: &Path,
+    source: &str,
+) -> Result<(VoxelDocument, Option<String>), Vec<Diagnostic>> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let root = ludion_assets::AssetRoot::local_document_unconfined(dir);
+    let mut used = None;
+    let doc = ludion_scene::load_voxel(source, &mut |from| {
+        used = Some(from.to_string());
+        crate::palette_source::read_palette(root, &name, from).map(|(text, ..)| text)
+    })?;
+    Ok((doc, used))
+}
+
 /// Loads every requested model, collecting the diagnostics of all of them — a lineup with two broken
 /// documents should report both, not stop at the first.
 fn load_models(models: &[&Path]) -> Result<Vec<LoadedModel>, Vec<Diagnostic>> {
@@ -8029,5 +8061,24 @@ indices:
                 "-90..90",
             );
         }
+    }
+
+    #[test]
+    fn a_file_named_on_a_command_line_may_climb_to_its_palette() {
+        let dir = ludion_testkit::ScratchDir::new("model-sheet-palette-beside");
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(
+            dir.join("shared.palette.yaml"),
+            "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n",
+        )
+        .unwrap();
+        let source = "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  from: \
+                      ../shared.palette.yaml\nslices:\n  -\n    - \"A\"\n";
+
+        let (doc, from) = load_voxel_beside(&dir.join("models/m.voxel.yaml"), source).unwrap();
+
+        assert_eq!(from.as_deref(), Some("../shared.palette.yaml"));
+        assert_eq!(doc.palette.len(), 1);
+        assert!(doc.palette_include.is_none());
     }
 }

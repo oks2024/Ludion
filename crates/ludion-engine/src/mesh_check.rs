@@ -508,8 +508,8 @@ fn read_one(root: AssetRoot<'_>, doc: Doc, rel: &str) -> Read {
                     .collect();
                 Ok(())
             }),
-        Doc::Voxel => crate::voxel_mesh::read_document(root, rel).map(|(document, _)| {
-            read.faults = crate::voxel_mesh::over_limit(&format!("`{rel}`"), &document);
+        Doc::Voxel => crate::palette_source::voxel(root, rel).map(|voxel| {
+            read.faults = crate::voxel_mesh::over_limit(&format!("`{rel}`"), &voxel.doc);
         }),
         Doc::Assembly => {
             crate::assembly_mesh::load_documents(root, rel).map(|(assembly, parts, ..)| {

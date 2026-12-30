@@ -5,6 +5,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use ludion_testkit::ScratchDir;
+
 fn run_check_scene(path: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ludion"))
         .arg("check-scene")
@@ -781,4 +783,162 @@ fn elevation_refusals_say_why() {
     let output = run_check_scene_args(&temp, &front);
     std::fs::remove_file(&temp).ok();
     refused(output, "not an assembly of parts");
+}
+
+/// Two cells, `A` and `B`, under a `palette.from`; `extra` is the model's own tail.
+fn shared_model(from: &str, row: &str, extra: &str) -> String {
+    format!(
+        "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\npalette:\n  from: {from}\n{extra}\
+         slices:\n  -\n    - \"{row}\"\n"
+    )
+}
+
+const SHARED_PALETTE: &str = "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n  \
+                              B:\n    color: \"#224466\"\nramps:\n  - AB\n";
+
+/// A scratch folder holding `shared.palette.yaml` beside `models/m.voxel.yaml`.
+fn shared_dir(name: &str, model: &str) -> (ScratchDir, std::path::PathBuf) {
+    let dir = ScratchDir::new(name);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::write(dir.join("shared.palette.yaml"), SHARED_PALETTE).unwrap();
+    let path = dir.join("models/m.voxel.yaml");
+    std::fs::write(&path, model).unwrap();
+    (dir, path)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn a_shared_palette_model_checks_and_names_its_palette() {
+    let from = "../shared.palette.yaml";
+    let (_dir, path) = shared_dir("check-scene-shared", &shared_model(from, "AB", ""));
+
+    let output = run_check_scene(&path);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains(", palette from ../shared.palette.yaml)"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("linear float"), "{stdout}");
+
+    let json = run_check_scene_args(&path, &["--json"]);
+    let summary: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(summary["palette_from"], from);
+
+    let inline = run_check_scene_args(&fixture("good_voxel.voxel.yaml"), &["--json"]);
+    let summary: serde_json::Value = serde_json::from_slice(&inline.stdout).unwrap();
+    assert!(summary.get("palette_from").is_none(), "{summary}");
+}
+
+#[test]
+fn a_shared_palette_that_cannot_serve_is_refused() {
+    let refused = |from: &str, row: &str, needles: &[&str]| {
+        let (dir, path) = shared_dir("check-scene-shared-refused", &shared_model(from, row, ""));
+        std::fs::write(dir.join("kind.palette.yaml"), shared_model("x", "AB", "")).unwrap();
+        let output = run_check_scene(&path);
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success(), "{from} {row}: {stderr}");
+        for needle in needles {
+            assert!(stderr.contains(needle), "{needle:?} not in: {stderr}");
+        }
+    };
+    refused(
+        "../gone.palette.yaml",
+        "AB",
+        &["L1147", "/palette/from", "gone.palette.yaml"],
+    );
+    refused(
+        "../kind.palette.yaml",
+        "AB",
+        &["L1147", "/palette/from", "kind.palette.yaml"],
+    );
+    refused("../shared.palette.yaml", "AZ", &["L1114", "`Z`"]);
+}
+
+#[test]
+fn a_shared_palette_assembly_checks_and_names_its_palette() {
+    let dir = ScratchDir::new("check-scene-shared-assembly");
+    std::fs::write(dir.join("shared.palette.yaml"), SHARED_PALETTE).unwrap();
+    std::fs::write(
+        dir.join("body.part.yaml"),
+        "format: 1\nkind: part\nsize:\n  - 2\n  - 1\n  - 1\nslices:\n  -\n    - \"AB\"\n",
+    )
+    .unwrap();
+    let path = dir.join("a.assembly.yaml");
+    std::fs::write(
+        &path,
+        "format: 1\nkind: assembly\nsize:\n  - 2\n  - 1\n  - 1\npalette:\n  from: \
+         shared.palette.yaml\nparts:\n  - name: body\n    file: body.part.yaml\n    place:\n      \
+         - 0\n      - 0\n      - 0\n",
+    )
+    .unwrap();
+
+    let output = run_check_scene(&path);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("0 clips, palette from shared.palette.yaml)"),
+        "{stdout}"
+    );
+    let json = run_check_scene_args(&path, &["--json"]);
+    let summary: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(summary["palette_from"], "shared.palette.yaml");
+}
+
+#[test]
+fn elevation_by_ramp_follows_a_shared_palette() {
+    let view = ["--elevation", "front", "--by-ramp"];
+    let from = "../shared.palette.yaml";
+    let printed = |name: &str, extra: &str| {
+        let (_dir, path) = shared_dir(name, &shared_model(from, "AB", extra));
+        let output = run_check_scene_args(&path, &view);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    // The file's one ramp `AB` prints both cells as its middle glyph `A`.
+    let inherited = printed("check-scene-ramps-inherited", "");
+    assert!(inherited.contains("0  AA\n"), "{inherited}");
+    // The model's own ramps replace it.
+    let own = printed("check-scene-ramps-own", "ramps:\n  - BA\n");
+    assert!(own.contains("0  BB\n"), "{own}");
+}
+
+/// Commands that do not read `palette.from` say so and write nothing.
+#[test]
+fn verbs_that_need_an_inline_palette_refuse_an_include() {
+    let source = shared_model("../shared.palette.yaml", "AB", "");
+    let (dir, path) = shared_dir("check-scene-shared-verbs", &source);
+    let ops = dir.join("edit.ops.yaml");
+    std::fs::write(
+        &ops,
+        "format: 1\nkind: voxel-ops\nops:\n  - op: set\n    at: \"0,0,0\"\n    glyph: B\n",
+    )
+    .unwrap();
+    let sheet = dir.join("sheet.png");
+    let ludion = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ludion"))
+            .args(args)
+            .output()
+            .expect("failed to run the ludion binary")
+    };
+    let file = path.to_str().unwrap();
+    for output in [
+        ludion(&["voxel", "apply", file, "--ops", ops.to_str().unwrap()]),
+        ludion(&["render", "--model", file, "--out", sheet.to_str().unwrap()]),
+    ] {
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(
+                "this model's palette comes from `../shared.palette.yaml`, a separate file this \
+                 command does not read"
+            ),
+            "{stderr}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    assert!(!sheet.exists());
 }

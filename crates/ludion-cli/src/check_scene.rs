@@ -260,7 +260,9 @@ pub fn run(
         // `kind: assembly` runs the same authoring views over its *composed* grid
         // (`Plan/voxel-animation.md` decision 11) — checked before the catch-all usage error below,
         // so this is the one other kind the voxel-view flags are legal against.
-        Some(kind) if kind == "assembly" && !bounds_views.any() => run_assembly(reporter, views),
+        Some(kind) if kind == "assembly" && !bounds_views.any() => {
+            run_assembly(reporter, &source, views)
+        }
         // A mesh document has vertices, so it has a box, and "where is this model in its own space"
         // is what an author placing anything on it asks first.
         Some(kind) if kind == "mesh" && !views.any() => run_mesh(reporter, &source, bounds_views),
@@ -647,11 +649,17 @@ fn run_mesh(mut reporter: Reporter, source: &str, views: &BoundsViews) -> ExitCo
     })
 }
 
+/// The `OK (…)` summary's mention of a shared palette, empty for an inline one.
+fn palette_clause(from: Option<&str>) -> String {
+    from.map(|from| format!(", palette from {from}"))
+        .unwrap_or_default()
+}
+
 /// Validates a voxel model document. `L1115` (the cell-count style budget) and `L1129` (stray
 /// components) are table-registered warnings that report and never turn success into failure.
 fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCode {
-    let voxel = match ludion_scene::check_voxel(source) {
-        Ok(voxel) => voxel,
+    let (voxel, palette_from) = match ludion_engine::load_voxel_beside(reporter.path, source) {
+        Ok(loaded) => loaded,
         Err(diagnostics) => return reporter.fail(diagnostics),
     };
     let subject = format!("`{}`", reporter.path.display());
@@ -696,7 +704,7 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
     // who does not know to ask for it, and `L1115`'s cell count is not that number — greedy meshing
     // collapses a wall of cells into one quad.
     let mesh = ludion_engine::voxel_mesh_stats(&voxel);
-    let fields = serde_json::json!({
+    let mut fields = serde_json::json!({
         "name": voxel.name,
         "size": voxel.size,
         "filled": filled,
@@ -710,6 +718,9 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
         "generated_from": voxel.generated_from,
         "budget_exempt": voxel.budget_exempt == Some(true),
     });
+    if let Some(from) = &palette_from {
+        fields["palette_from"] = from.as_str().into();
+    }
     let path = reporter.path;
     reporter.ok(fields, || {
         // The declared intended world scale is metadata (never engine-applied), so it is reported
@@ -730,9 +741,10 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
         } else {
             ""
         };
+        let palette = palette_clause(palette_from.as_deref());
         println!(
             "{}: OK ({x}x{y}x{z}, {filled} filled voxel{}, {components} component{}, meshed {} \
-             quads / {} triangles / {} vertices{scale}{generated}{exempt})",
+             quads / {} triangles / {} vertices{scale}{generated}{exempt}{palette})",
             path.display(),
             if filled == 1 { "" } else { "s" },
             if components == 1 { "" } else { "s" },
@@ -1382,7 +1394,7 @@ impl IkRow<'_> {
 /// decision 10), unconditional for the same reason and silent on a plugged joint; `views`'
 /// authoring flags run over the same composed grid,
 /// with a per-cell part-attribution addendum a plain voxel report has no parts to name.
-fn run_assembly(mut reporter: Reporter, views: &VoxelViews) -> ExitCode {
+fn run_assembly(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCode {
     let path = reporter.path;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let rel = path
@@ -1444,6 +1456,15 @@ fn run_assembly(mut reporter: Reporter, views: &VoxelViews) -> ExitCode {
         }).collect::<Vec<_>>(),
     });
 
+    // The loaded document's include is merged away; the source still names it.
+    let palette_from = ludion_scene::parse_assembly(source)
+        .ok()
+        .and_then(|doc| doc.palette_include)
+        .map(|include| include.from);
+    if let Some(from) = &palette_from {
+        fields["palette_from"] = from.as_str().into();
+    }
+
     // The rig arrays appear only when the document declares some, so a plain assembly's summary
     // object (and the editor's committed sample of it) keeps its keys.
     insert_rig_fields(&mut fields, &assembly.masks, &assembly.blends, |name| {
@@ -1487,12 +1508,13 @@ fn run_assembly(mut reporter: Reporter, views: &VoxelViews) -> ExitCode {
         None => String::new(),
     };
     println!(
-        "{}: OK (assembly{name}, {sx}x{sy}x{sz}, {} part{}, {} clip{})",
+        "{}: OK (assembly{name}, {sx}x{sy}x{sz}, {} part{}, {} clip{}{})",
         path.display(),
         assembly.parts.len(),
         if assembly.parts.len() == 1 { "" } else { "s" },
         assembly.clips.len(),
         if assembly.clips.len() == 1 { "" } else { "s" },
+        palette_clause(palette_from.as_deref()),
     );
     crate::voxel::print_float_colour_note(&assembly.palette);
     for (entry, &(quads, triangles, vertices)) in assembly.parts.iter().zip(&part_meshes) {

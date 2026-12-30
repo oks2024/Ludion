@@ -243,17 +243,12 @@ fn decode(
         AssetKind::AssemblyBody => unreachable!("a body read decodes no entry"),
         AssetKind::TerrainDraw => unreachable!("a terrain draw is built from the sim's load"),
         AssetKind::Voxel => {
-            let mesh = crate::voxel_mesh::load(project_root, rel)?;
-            let hash = mesh.hash;
-            (
-                Decoded::Voxel(Box::new(mesh)),
-                vec![(key.to_string(), hash)],
-            )
+            let (mesh, sources) = crate::voxel_mesh::load(project_root, rel)?;
+            (Decoded::Voxel(Box::new(mesh)), sources)
         }
         AssetKind::VoxelGrid => {
-            let grid = crate::voxel_mesh::load_grid(project_root, rel)?;
-            let hash = grid.hash;
-            (Decoded::VoxelGrid(grid), vec![(key.to_string(), hash)])
+            let (grid, sources) = crate::voxel_mesh::load_grid(project_root, rel)?;
+            (Decoded::VoxelGrid(grid), sources)
         }
         AssetKind::Assembly => {
             let (data, sources) = crate::assembly_mesh::load_with_sources(project_root, rel)?;
@@ -1722,6 +1717,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use ludion_assets::cooked::CookTarget;
+    use ludion_testkit::ScratchDir;
 
     use super::*;
 
@@ -4401,5 +4397,161 @@ parts:
         );
         assert!(!cache.holds(AssetKind::Assembly, "a.assembly.yaml"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    const SHARED_PALETTE: &str = "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n    roughness: 0.3\n  B:\n    color: \"#224466\"\n    emissive: 2.0\n";
+    const INLINE_PALETTE: &str = "palette:\n  A:\n    color: \"#cc4422\"\n    roughness: 0.3\n  B:\n    color: \"#224466\"\n    emissive: 2.0\n";
+    const INCLUDE_PALETTE: &str = "palette:\n  from: ../shared.palette.yaml\n";
+
+    /// `models/m.voxel.yaml`, two cells wide, under the given `palette:` block.
+    fn write_two_cell_voxel(dir: &Path, palette: &str) {
+        write_file(
+            dir,
+            "models/m.voxel.yaml",
+            &format!(
+                "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\n{palette}slices:\n  -\n    - \"AB\"\n"
+            ),
+        );
+    }
+
+    /// `models/m.assembly.yaml` with its one two-cell part, under the given `palette:` block.
+    fn write_two_cell_assembly(dir: &Path, palette: &str) {
+        write_file(
+            dir,
+            "models/m.assembly.yaml",
+            &format!(
+                "format: 1\nkind: assembly\nsize:\n  - 2\n  - 1\n  - 1\n{palette}parts:\n  - name: body\n    file: m.part.yaml\n    place:\n      - 0\n      - 0\n      - 0\n"
+            ),
+        );
+        write_file(
+            dir,
+            "models/m.part.yaml",
+            "format: 1\nkind: part\nsize:\n  - 2\n  - 1\n  - 1\nslices:\n  -\n    - \"AB\"\n",
+        );
+    }
+
+    fn surface(mesh: &MeshData) -> [&[f32]; 4] {
+        [
+            &mesh.positions,
+            &mesh.colors,
+            &mesh.materials,
+            &mesh.porosity,
+        ]
+    }
+
+    fn file_hash(dir: &Path, rel: &str) -> u64 {
+        ludion_assets::content_hash(&std::fs::read(dir.join(rel)).unwrap())
+    }
+
+    #[test]
+    fn a_shared_palette_voxel_equals_the_inline_one_and_reloads_with_it() {
+        let dir = ScratchDir::new("palette-voxel");
+        let root = AssetRoot::content(dir.path());
+        let rel = "models/m.voxel.yaml";
+        write_file(dir.path(), "shared.palette.yaml", SHARED_PALETTE);
+
+        write_two_cell_voxel(dir.path(), INLINE_PALETTE);
+        let mut inline = AssetCache::new();
+        let mesh = Arc::clone(inline.load_voxel(root, rel).unwrap());
+        let grid = Arc::clone(inline.load_voxel_grid(root, rel).unwrap());
+        assert_eq!(mesh.hash, file_hash(dir.path(), rel), "no include, no fold");
+        assert_eq!(grid.hash, mesh.hash);
+
+        write_two_cell_voxel(dir.path(), INCLUDE_PALETTE);
+        let mut cache = AssetCache::new();
+        let included = Arc::clone(cache.load_voxel(root, rel).unwrap());
+        let included_grid = Arc::clone(cache.load_voxel_grid(root, rel).unwrap());
+        assert_eq!(surface(&included), surface(&mesh));
+        assert_eq!(included_grid.cells, grid.cells);
+        assert_eq!(
+            included.hash,
+            fold_source_hashes(
+                file_hash(dir.path(), rel),
+                &[file_hash(dir.path(), "shared.palette.yaml")]
+            )
+        );
+
+        write_file(
+            dir.path(),
+            "shared.palette.yaml",
+            &SHARED_PALETTE.replace("#cc4422", "#22cc44"),
+        );
+        let key = cache
+            .resolve_key(root, "shared.palette.yaml")
+            .expect("the palette is a source of both entries");
+        cache.reload(root, &key).unwrap();
+        assert!(cache.contains_voxel(rel) && cache.contains_voxel_grid(rel));
+        let reread = Arc::clone(cache.load_voxel(root, rel).unwrap());
+        let reread_grid = Arc::clone(cache.load_voxel_grid(root, rel).unwrap());
+        assert_ne!(reread.hash, included.hash);
+        assert_ne!(reread_grid.hash, included_grid.hash);
+        assert_ne!(reread.colors, included.colors);
+        assert_ne!(reread_grid.cells, included_grid.cells);
+    }
+
+    #[test]
+    fn a_shared_palette_assembly_equals_the_inline_one_and_reloads_with_it() {
+        let dir = ScratchDir::new("palette-assembly");
+        let root = AssetRoot::content(dir.path());
+        let rel = "models/m.assembly.yaml";
+        write_file(dir.path(), "shared.palette.yaml", SHARED_PALETTE);
+        let hash_of = |dir: &Path| {
+            crate::assembly_mesh::load_documents(AssetRoot::content(dir), rel)
+                .unwrap()
+                .2
+        };
+
+        write_two_cell_assembly(dir.path(), INLINE_PALETTE);
+        let mut inline = AssetCache::new();
+        let mesh = Arc::clone(&inline.load_assembly(root, rel).unwrap().parts[0].mesh);
+        assert_eq!(
+            hash_of(dir.path()),
+            fold_source_hashes(
+                file_hash(dir.path(), rel),
+                &[file_hash(dir.path(), "models/m.part.yaml")]
+            )
+        );
+
+        write_two_cell_assembly(dir.path(), INCLUDE_PALETTE);
+        let mut cache = AssetCache::new();
+        let included = Arc::clone(&cache.load_assembly(root, rel).unwrap().parts[0].mesh);
+        assert_eq!(surface(&included), surface(&mesh));
+        let before = hash_of(dir.path());
+
+        write_file(
+            dir.path(),
+            "shared.palette.yaml",
+            &SHARED_PALETTE.replace("#cc4422", "#22cc44"),
+        );
+        let key = cache
+            .resolve_key(root, "shared.palette.yaml")
+            .expect("the palette is a source of the assembly");
+        cache.reload(root, &key).unwrap();
+        assert!(cache.contains_assembly(rel));
+        let reread = Arc::clone(&cache.load_assembly(root, rel).unwrap().parts[0].mesh);
+        assert_ne!(reread.hash, included.hash);
+        assert_ne!(reread.colors, included.colors);
+        assert_ne!(hash_of(dir.path()), before);
+    }
+
+    #[test]
+    fn a_model_draws_once_its_missing_palette_appears_and_is_reloaded() {
+        let dir = ScratchDir::new("palette-late");
+        let root = AssetRoot::content(dir.path());
+        let rel = "models/m.voxel.yaml";
+        write_two_cell_voxel(dir.path(), INCLUDE_PALETTE);
+
+        let mut cache = AssetCache::new();
+        let refused = cache.load_voxel(root, rel).unwrap_err();
+        assert_eq!(refused[0].path.as_deref(), Some("/palette/from"));
+
+        write_file(dir.path(), "shared.palette.yaml", SHARED_PALETTE);
+        // No entry was built, so no dependency edge names the palette: the reload that the file
+        // change asks for only has to forget the remembered failure.
+        cache.reload(root, "shared.palette.yaml").unwrap();
+        assert_eq!(
+            cache.load_voxel(root, rel).unwrap().positions.len(),
+            2 * 5 * 4 * 3
+        );
     }
 }

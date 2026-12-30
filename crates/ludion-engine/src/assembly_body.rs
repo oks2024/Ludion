@@ -2,7 +2,6 @@
 //! voxel. Every site that reads `Mesh.shape: { assembly }` routes on this answer.
 
 use ludion_assets::AssetRoot;
-use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_scene::AssemblyDocument;
 
@@ -15,27 +14,18 @@ pub(crate) enum AssemblyBody {
     Skinned,
 }
 
-/// Reads and validates the assembly document `rel` (text only: no part, mesh or clip read), returning
-/// it with its bytes' content hash.
+/// Reads and validates the assembly document `rel` and its palette (no part, mesh or clip read),
+/// returning it with the content hash of the document's own bytes.
 ///
 /// # Errors
-/// `L1101` if the file cannot be read, else the document's own `L1137`/`L1138` diagnostics.
+/// `L1101` if the file cannot be read, else the document's own `L1137`/`L1138` diagnostics and the
+/// `L1147`/`L1321` of its palette include.
 pub(crate) fn read_document(
     root: AssetRoot<'_>,
     rel: &str,
 ) -> Result<(AssemblyDocument, u64), Vec<Diagnostic>> {
-    let bytes = ludion_assets::load_bytes(root, rel).map_err(|diagnostic| vec![diagnostic])?;
-    let source = std::str::from_utf8(&bytes.bytes).map_err(|_| {
-        vec![
-            Diagnostic::new(
-                code::ASSEMBLY_DOCUMENT_STRUCTURE,
-                format!("assembly asset `{rel}` is not valid UTF-8 text"),
-            )
-            .with_help("an assembly document is a strict-YAML text file"),
-        ]
-    })?;
-    let doc = ludion_scene::check_assembly(source)?;
-    Ok((doc, bytes.hash))
+    let read = crate::palette_source::assembly(root, rel)?;
+    Ok((read.doc, read.sources[0].1))
 }
 
 /// The body of the assembly document at `rel`. It reads the file on every call, so a per-frame caller
@@ -53,6 +43,7 @@ pub(crate) fn body_of(root: AssetRoot<'_>, rel: &str) -> Result<AssemblyBody, Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ludion_core::codes::code;
 
     #[test]
     fn the_mesh_key_decides_the_body() {

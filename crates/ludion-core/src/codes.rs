@@ -1005,15 +1005,14 @@ pub mod code {
     /// (`EngineBuilder::validate_docs`).
     pub const DOC_SET_OVER_CAPACITY: DiagnosticCode = DiagnosticCode::new("L1146");
 
-    /// `L1147` — a `kind: palette` document is malformed, or a `kind: sprite` document's shared-palette
-    /// include does not resolve: the standalone palette document's structure is wrong (an unknown or
-    /// wrong-typed key, a bad palette entry), or a sprite's `palette: { from }` names a file that
-    /// cannot be read or that is not a `kind: palette` document. The `L1153` sibling for the shared
-    /// palette a sprite includes rather than inlines (`Plan/sprite-engine.md`, "Data and bake"). A
-    /// glyph a frame uses that is still undefined *after* the include resolves is the ordinary `L1153`,
-    /// because by then the sprite has a concrete palette like any inline one. Raised by `ludion-scene`
-    /// for the palette document's text and by the bake/`check-scene`/`generate-atlas` IO seam for an
-    /// unreadable or wrong-kind reference.
+    /// `L1147` — a `kind: palette` document is malformed, or the shared-palette include of a sprite,
+    /// voxel model or assembly does not resolve: the palette document's structure is wrong (an unknown
+    /// or wrong-typed key, a bad palette entry), or a `palette: { from }` names a file that cannot be
+    /// read or that is not a `kind: palette` document. A glyph still undefined *after* the include
+    /// resolves is the including family's own code (`L1153`, `L1114`, `L1138`), because by then the
+    /// document has a concrete palette like any inline one. Raised by `ludion-scene` for the palette
+    /// document's text and an include's shape, and by the IO seams that read the file. A voxel command
+    /// that does not read `palette.from` refuses such a document under this code too.
     pub const SPRITE_PALETTE_STRUCTURE: DiagnosticCode = DiagnosticCode::new("L1147");
 
     /// `L1148` — a `kind: pattern` document's timeline entry names a bullet kind that is not in
@@ -6085,14 +6084,15 @@ lists every legal value; it is plain text, sorted by name.",
     CodeEntry {
         code: code::SPRITE_PALETTE_STRUCTURE,
         severity: Severity::Error,
-        title: "palette document is malformed or a sprite's palette include does not resolve",
+        title: "palette document is malformed or a palette include does not resolve",
         explanation: "\
-A `kind: palette` document does not hold together, or a `kind: sprite` document's shared-palette
-include cannot be resolved.
+A `kind: palette` document does not hold together, or the shared-palette include of a `kind: sprite`,
+`kind: voxel` or `kind: assembly` document cannot be resolved.
 
 A palette document is a standalone glyph palette — `format: 1`, `kind: palette`, an optional `name`,
-and a `palette:` map of single-glyph keys to `{ color: \"#rrggbb\", emissive? }` (the legacy four-float `[r, g, b, a]` spelling still loads), exactly the shape
-a sprite document's own inline `palette:` uses. A sprite can reference one instead of inlining a
+and a `palette:` map of single-glyph keys to `{ color: \"#rrggbb\", emissive?, metallic?, roughness?,
+porosity? }` (the legacy four-float `[r, g, b, a]` spelling still loads), exactly the shape of a voxel
+model's inline `palette:`; a sprite ignores `metallic`, `roughness` and `porosity`. A sprite can reference one instead of inlining a
 palette by writing `palette: { from: <path to a kind: palette document>, overrides?: { … } }`; the
 `from` path resolves relative to the sprite document's own directory, and the include is resolved at
 bake/generate time — the referenced palette with the local `overrides` applied on top produces
@@ -6107,10 +6107,16 @@ A glyph a frame or effect uses that is still undefined *after* the include
 resolves is the ordinary `L1153` — by then the sprite has a concrete palette like any inline one, and
 the defect is a sprite that does not agree with itself.
 
-A `from` that leaves the project, as written or through a link, is refused unread.
+A voxel model or an assembly writes the same include, relative to its own folder; `overrides` replace
+a glyph's whole entry or add a glyph, and `ramps` of its own replace the file's. Every defect of the
+include or of the palette file is reported at `/palette/from` or `/palette/overrides/...`. A scene and
+`ludion check-scene <file>` read `palette.from`; a command that does not says so and writes nothing.
+
+A `from` that leaves the project, as written or through a link, is refused unread (`L1321` for a voxel
+model or an assembly).
 
 Fix: follow the pointer and the help line. Correct the palette document, or point `palette.from` at a
-readable `kind: palette` document and add the glyph the sprite needs to it or to `overrides`.",
+readable `kind: palette` document and add the glyph the document needs to it or to `overrides`.",
     },
     CodeEntry {
         code: code::SPRITE_DOCUMENT_STRUCTURE,
@@ -9585,8 +9591,9 @@ Fix: edit the map source, kit or fragment named by `generated_from` and regenera
         title: "voxel view is out of range",
         explanation: "\
 A voxel view request (a slice `y`, a column `x`/`z`, or an elevation `--region`) names cells the
-model does not have, or a region whose first corner is past its second. Valid coordinates run from 0 up to one less than the model's size on that axis; the message
-names the model's size and the valid range. The request is a command-line argument, so the
+model does not have, or a region whose first corner is past its second. Valid coordinates run from 0
+up to one less than the model's size on that axis; the message names the model's size and the valid
+range. The request is a command-line argument, so the
 diagnostic carries no document path.
 
 Fix: pick a coordinate inside the range the message names, or read the model's `size:` first.",
