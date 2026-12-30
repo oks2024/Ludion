@@ -1462,3 +1462,149 @@ fn ramps_copy_and_diff_and_validate_notes_float_colours() {
         stdout(&out)
     );
 }
+
+// --- a palette from a file ----------------------------------------------------------------------
+
+const SHARED_PALETTE: &str = "format: 1\nkind: palette\npalette:\n  A:\n    color: \
+                              \"#cc4422\"\n  B:\n    color: \"#446622\"\n";
+
+const INCLUDE: &str = "palette:\n  from: ../shared.palette.yaml\n";
+/// The include as the canonical writer spells it.
+const EMITTED: &str = "palette:\n  from: \"../shared.palette.yaml\"\n";
+
+fn included_model(extra: &str) -> String {
+    format!(
+        "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\n{extra}{INCLUDE}slices:\n  -\n    \
+         - \"A.\"\n"
+    )
+}
+
+/// A folder holding the shared palette and, one level down, `models/m.voxel.yaml`.
+fn shared_setup(name: &str, extra: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(name);
+    std::fs::create_dir_all(dir.join("models")).expect("create the models folder");
+    write(&dir.join("shared.palette.yaml"), SHARED_PALETTE);
+    let model = dir.join("models/m.voxel.yaml");
+    write(&model, &included_model(extra));
+    (dir, model)
+}
+
+fn assert_palette_untouched(dir: &Path) {
+    assert_eq!(read(&dir.join("shared.palette.yaml")), SHARED_PALETTE);
+}
+
+fn path(path: &Path) -> &str {
+    path.to_str().expect("a UTF-8 scratch path")
+}
+
+fn set_b(dir: &Path) -> PathBuf {
+    let ops = dir.join("edit.ops.yaml");
+    write(
+        &ops,
+        "format: 1\nkind: voxel-ops\nops:\n  - op: set\n    at: \"1,0,0\"\n    glyph: B\n",
+    );
+    ops
+}
+
+#[test]
+fn apply_keeps_a_palette_include() {
+    let (dir, model) = shared_setup("shared-apply", "");
+    let ops = set_b(&dir);
+    let output = ludion(&["voxel", "apply", path(&model), "--ops", path(&ops)]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(read(&model), included_model("").replace("\"A.\"", "\"AB\""));
+    assert_palette_untouched(&dir);
+}
+
+#[test]
+fn apply_refuses_a_generated_model_with_an_include() {
+    let extra = "generated_from: gen.mjs\n";
+    let (dir, model) = shared_setup("shared-generated", extra);
+    let ops = set_b(&dir);
+    let output = ludion(&["voxel", "apply", path(&model), "--ops", path(&ops)]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("L1132"), "{}", stderr(&output));
+    assert_eq!(read(&model), included_model(extra));
+    assert_palette_untouched(&dir);
+}
+
+#[test]
+fn upscale_keeps_the_include_beside_the_model_and_inlines_it_elsewhere() {
+    let (dir, model) = shared_setup("shared-upscale", "");
+    let output = ludion(&["voxel", "upscale", path(&model), "--factor", "2"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let beside = read(&dir.join("models/m-x2.voxel.yaml"));
+    assert!(beside.contains(EMITTED), "{beside}");
+    assert!(!beside.contains("#cc4422"), "{beside}");
+
+    let elsewhere = dir.join("elsewhere.voxel.yaml");
+    let output = ludion(&[
+        "voxel",
+        "upscale",
+        path(&model),
+        "--factor",
+        "2",
+        "--out",
+        path(&elsewhere),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let inlined = read(&elsewhere);
+    assert!(!inlined.contains("from:"), "{inlined}");
+    assert!(inlined.contains("#cc4422"), "{inlined}");
+    assert_eq!(read(&model), included_model(""));
+    assert_palette_untouched(&dir);
+}
+
+#[test]
+fn new_inlines_the_palette_of_a_model_that_includes_one() {
+    let (dir, model) = shared_setup("shared-new", "");
+    let out = dir.join("new.voxel.yaml");
+    let output = ludion(&[
+        "voxel",
+        "new",
+        path(&out),
+        "--size",
+        "2,2,2",
+        "--palette-from",
+        path(&model),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = read(&out);
+    assert!(!text.contains("from:"), "{text}");
+    assert!(
+        text.contains("#cc4422") && text.contains("#446622"),
+        "{text}"
+    );
+    assert_palette_untouched(&dir);
+}
+
+#[test]
+fn diff_reads_a_shared_palette() {
+    let (dir, model) = shared_setup("shared-diff", "");
+    let inline = dir.join("inline.voxel.yaml");
+    let entries = SHARED_PALETTE.split_once("palette:\n").expect("entries").1;
+    write(
+        &inline,
+        &included_model("").replace(INCLUDE, &format!("palette:\n{entries}")),
+    );
+    let output = ludion(&["voxel", "diff", path(&model), path(&inline)]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert_palette_untouched(&dir);
+}
+
+#[test]
+fn from_json_keeps_the_include_and_checks_it_through_stdin() {
+    let (dir, model) = shared_setup("shared-from-json", "");
+    let json = "{\"format\": 1, \"kind\": \"voxel-gen\", \"size\": [2, 1, 1], \
+                \"palette\": {\"from\": \"../shared.palette.yaml\"}, \"layers\": [[\"A.\"]]}";
+    let output = ludion_with_stdin(&["voxel", "from-json", "--out", path(&model)], json);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = read(&model);
+    assert!(text.contains(EMITTED), "{text}");
+    assert!(!text.contains("#cc4422"), "{text}");
+
+    let output = ludion_with_stdin(&["voxel", "from-json", "--check", path(&model)], json);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(read(&model), text);
+    assert_palette_untouched(&dir);
+}

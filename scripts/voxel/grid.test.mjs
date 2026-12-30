@@ -373,6 +373,13 @@ test('emit writes a hex palette and ramps verbatim, and adds nothing without ram
   assert.equal(bare, written.stdout.replace(/  "ramps": \[\n    "AB"\n  \],\n/, ''));
 });
 
+test('emit passes a shared palette through untouched, with no ramps key', () => {
+  const palette = { from: '../shared.palette.yaml', overrides: { B: { color: '#112233' } } };
+  const doc = JSON.parse(withStreams(() => emit(tinyModel({ palette }))).stdout);
+  assert.deepEqual(doc.palette, palette);
+  assert.equal('ramps' in doc, false);
+});
+
 test('emit `out` writes the file itself, keeps stdout clean, and round-trips an em-dash', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ludion-grid-emit-'));
   try {

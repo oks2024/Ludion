@@ -377,8 +377,9 @@ pub use model_sheet::{
     FocusReport, FocusSpec, IkSpec, LayerSpec, LookSpec, MAX_LINEUP_MODELS, MAX_STRIP_PHASES,
     MIN_STRIP_PHASES, ModelCamera, ModelChannel, ModelSheetRequest, ModelSweep, ModelSweepOutcome,
     ModelView, PhaseGap, PhaseReport, PhaseStray, SheetOutcome, Sweep, TrueSizeFraming, ViewAngle,
-    fit_distance_for_aspect, load_voxel_beside, model_camera, parse_blend, parse_crossfade,
-    parse_focus, parse_ik, parse_layer, parse_look, render_model_sheet,
+    fit_distance_for_aspect, load_assembly_beside, load_voxel_beside, model_camera,
+    palette_reader_beside, parse_blend, parse_crossfade, parse_focus, parse_ik, parse_layer,
+    parse_look, render_model_sheet,
 };
 pub use motor::{
     MOTOR_AIRBORNE, MOTOR_CARRY, MOTOR_CEILING, MOTOR_GROUND_NORMAL, MOTOR_GROUNDED, MOTOR_PROBE,

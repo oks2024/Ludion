@@ -909,9 +909,12 @@ export function repeat({ count, start = [0, 0, 0], step = [0, 0, 0] } = {}, fn) 
  *   scaffold you intend to hand-sculpt afterwards.
  * @param {boolean} [model.budgetExempt] `true` to opt out of the L1115 cell-budget warning.
  * @param {Record<string, {color: string|[number,number,number,number], emissive?: number,
- *   metallic?: number, roughness?: number}>} model.palette `color` is `"#rrggbb"` / `"#rrggbbaa"`
- *   (sRGB) or four linear floats.
- * @param {string[]} [model.ramps] Dark-to-light glyph strings, one per ramp.
+ *   metallic?: number, roughness?: number}> | {from: string, overrides?: object}} model.palette
+ *   Glyphs to entries, `color` being `"#rrggbb"` / `"#rrggbbaa"` (sRGB) or four linear floats; or
+ *   `{ from, overrides }`, a `kind: palette` file relative to the model's folder, with `overrides`
+ *   holding entries of the same shape that replace or add to the file's.
+ * @param {string[]} [model.ramps] Dark-to-light glyph strings, one per ramp. Leave it out to
+ *   inherit the ramps of a `from` file.
  * @param {string[]} [model.header] The header docstring, one entry per line.
  * @param {Record<number|string, string>} [model.layerComments] Layer index to anatomy note.
  * @param {string} [model.out] Write the intermediate to this path instead of printing it to stdout.

@@ -540,7 +540,12 @@ fn helped(
     let Some(rel) = unread_path(&fault).map(str::to_owned) else {
         return fault;
     };
-    if fault.code != code::ASSET_FILE_IO || project_root.join(&rel).is_file() {
+    // `L1147` is how an unread `palette.from` file arrives.
+    let unread = matches!(
+        fault.code,
+        code::ASSET_FILE_IO | code::SPRITE_PALETTE_STRUCTURE
+    );
+    if !unread || project_root.join(&rel).is_file() {
         return fault;
     }
     let rel = rel.as_str();
@@ -834,6 +839,27 @@ indices:
             ],
             "{found:?}"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_missing_shared_palette_gets_the_nearest_file() {
+        let dir = scratch("palette");
+        std::fs::write(
+            dir.join("m.voxel.yaml"),
+            "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  from: \
+             wrold.palette.yaml\nslices:\n  -\n    - \"A\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("world.palette.yaml"),
+            "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n",
+        )
+        .unwrap();
+        let found = check(&dir, &mesh_entity("voxel: m.voxel.yaml"));
+        assert_eq!(found[0].code.as_str(), "L1147", "{found:?}");
+        let help = found[0].help.as_deref().unwrap_or("");
+        assert!(help.contains("`world.palette.yaml`"), "{found:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

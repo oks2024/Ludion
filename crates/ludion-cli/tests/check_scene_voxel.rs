@@ -906,39 +906,35 @@ fn elevation_by_ramp_follows_a_shared_palette() {
     assert!(own.contains("0  BB\n"), "{own}");
 }
 
-/// Commands that do not read `palette.from` say so and write nothing.
+/// `voxel from-json --validate` has no folder to find `palette.from` in: it says so and writes
+/// nothing.
 #[test]
-fn verbs_that_need_an_inline_palette_refuse_an_include() {
+fn from_json_validate_refuses_an_include() {
     let source = shared_model("../shared.palette.yaml", "AB", "");
-    let (dir, path) = shared_dir("check-scene-shared-verbs", &source);
-    let ops = dir.join("edit.ops.yaml");
+    let (dir, path) = shared_dir("check-scene-shared-validate", &source);
+    let json = dir.join("model.json");
     std::fs::write(
-        &ops,
-        "format: 1\nkind: voxel-ops\nops:\n  - op: set\n    at: \"0,0,0\"\n    glyph: B\n",
+        &json,
+        "{\"format\": 1, \"kind\": \"voxel-gen\", \"size\": [1, 1, 1], \
+         \"palette\": {\"from\": \"../shared.palette.yaml\"}, \"layers\": [[\"A\"]]}",
     )
     .unwrap();
-    let sheet = dir.join("sheet.png");
-    let ludion = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ludion"))
-            .args(args)
-            .output()
-            .expect("failed to run the ludion binary")
-    };
-    let file = path.to_str().unwrap();
-    for output in [
-        ludion(&["voxel", "apply", file, "--ops", ops.to_str().unwrap()]),
-        ludion(&["render", "--model", file, "--out", sheet.to_str().unwrap()]),
-    ] {
-        let stderr = text(&output.stderr);
-        assert!(!output.status.success(), "{stderr}");
-        assert!(
-            stderr.contains(
-                "this model's palette comes from `../shared.palette.yaml`, a separate file this \
-                 command does not read"
-            ),
-            "{stderr}"
-        );
-    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
+        .args(["voxel", "from-json", "--validate", "--in"])
+        .arg(&json)
+        .output()
+        .expect("failed to run the ludion binary");
+
+    let stderr = text(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("`--validate` has no model path, so `palette.from` cannot be found"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("use `--check <model>` or `--out <model>`"),
+        "{stderr}"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
-    assert!(!sheet.exists());
 }

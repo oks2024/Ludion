@@ -15,7 +15,7 @@
 //!   and then the extracted comments are replayed — layer comments follow their content, and one
 //!   whose layer leaves the grid is reported.
 //! - **Validate before write.** [`apply`] builds the whole new text in memory and re-checks it
-//!   ([`crate::check_voxel`]) before returning it; the caller writes temp-then-rename. A failed op
+//!   ([`crate::load_voxel`]) before returning it; the caller writes temp-then-rename. A failed op
 //!   leaves the file byte-identical, which matters because the editor's watcher reloads on save — a
 //!   half-applied write would blank the model in a viewport.
 //!
@@ -30,6 +30,7 @@ use ludion_core::suggest;
 use serde_json::Value;
 
 use crate::envelope;
+use crate::palette::PaletteReader;
 use crate::voxel::{VOXEL_MAX_CELLS, VoxelDocument, comment_line};
 use crate::yaml::{self, MapEntry, Node, NodeValue};
 
@@ -1180,6 +1181,18 @@ impl Grid {
 
 // --- Execution ---------------------------------------------------------------------------------
 
+/// `doc`, a resolved model, with the palette of `source` as its author wrote it: writing the
+/// resolved one back would inline a shared palette into the author's file.
+fn as_authored(source: &str, doc: &VoxelDocument) -> Result<VoxelDocument, Vec<Diagnostic>> {
+    let authored = crate::parse_voxel(source)?;
+    Ok(VoxelDocument {
+        palette: authored.palette,
+        palette_include: authored.palette_include,
+        ramps: authored.ramps,
+        ..doc.clone()
+    })
+}
+
 /// The result of applying a list of ops to a model's source text.
 #[derive(Clone, Debug)]
 pub struct VoxelEdit {
@@ -1207,8 +1220,12 @@ pub struct VoxelEdit {
 /// The model is parsed and validated first, the ops are executed against an in-memory grid, and the
 /// result is parsed and validated again before it is returned — so a caller that writes
 /// [`VoxelEdit::text`] can never persist a document that would not check.
-pub(crate) fn apply(source: &str, ops: &[VoxelOp]) -> Result<VoxelEdit, Vec<Diagnostic>> {
-    let doc = crate::check_voxel(source)?;
+pub(crate) fn apply(
+    source: &str,
+    ops: &[VoxelOp],
+    read: &mut PaletteReader<'_>,
+) -> Result<VoxelEdit, Vec<Diagnostic>> {
+    let doc = crate::load_voxel(source, read)?;
     let extracted = extract(source);
     let mut comments = extracted.comments.clone();
     let before = Grid::from_doc(&doc);
@@ -1244,18 +1261,18 @@ pub(crate) fn apply(source: &str, ops: &[VoxelOp]) -> Result<VoxelEdit, Vec<Diag
     let patched = (!reshaped)
         .then(|| surgical_patch(source, &before, &grid, &commented, &comments))
         .flatten()
-        .filter(|text| crate::check_voxel(text).is_ok_and(|checked| checked == new_doc));
+        .filter(|text| crate::load_voxel(text, read).is_ok_and(|checked| checked == new_doc));
 
     let (text, surgical, dropped) = match patched {
         Some(text) => (text, true, Vec::new()),
         None => (
-            crate::voxel::emit_with_comments(&new_doc, &comments),
+            crate::voxel::emit_with_comments(&as_authored(source, &new_doc)?, &comments),
             false,
             extracted.stray.into_iter().chain(moved_out).collect(),
         ),
     };
 
-    let doc = crate::check_voxel(&text)?;
+    let doc = crate::load_voxel(&text, read)?;
     Ok(VoxelEdit {
         text,
         doc,
@@ -1922,12 +1939,14 @@ pub(crate) fn upscale(
     source: &str,
     factor: u32,
     origin_label: Option<&str>,
+    keep_include: bool,
+    read: &mut PaletteReader<'_>,
 ) -> Result<VoxelUpscale, Vec<Diagnostic>> {
     if !UPSCALE_FACTOR_RANGE.contains(&factor) {
         return Err(vec![invalid_upscale_factor(factor)]);
     }
 
-    let doc = crate::check_voxel(source)?;
+    let doc = crate::load_voxel(source, read)?;
     let extracted = extract(source);
     let new_size = scale_up_size(doc.size, factor).map_err(|d| vec![d])?;
     let new_cells: u128 = new_size.iter().map(|&d| u128::from(d)).product();
@@ -1984,8 +2003,13 @@ pub(crate) fn upscale(
         None => format!("upscaled x{factor}"),
     });
 
-    let text = crate::voxel::emit_with_comments(&new_doc, &comments);
-    let doc = crate::check_voxel(&text)?;
+    let written = if keep_include {
+        as_authored(source, &new_doc)?
+    } else {
+        new_doc
+    };
+    let text = crate::voxel::emit_with_comments(&written, &comments);
+    let doc = crate::load_voxel(&text, read)?;
 
     Ok(VoxelUpscale {
         text,

@@ -8,9 +8,10 @@
 
 use ludion_scene::{
     MirrorKeep, SceneOverride, VoxelAxis, VoxelComments, VoxelDocument, VoxelEdit, VoxelOp,
-    WriteMode, apply_palette_overrides, apply_voxel_ops, check_voxel, emit_voxel,
-    emit_voxel_with_comments, extract_voxel_comments, parse_voxel, parse_voxel_ops, upscale_voxel,
-    voxel_budget_warning, voxel_connectivity_warning,
+    WriteMode, apply_palette_overrides, apply_voxel_ops, apply_voxel_ops_with, check_voxel,
+    emit_voxel, emit_voxel_with_comments, extract_voxel_comments, generate_voxel, load_voxel,
+    parse_voxel, parse_voxel_ops, upscale_voxel, upscale_voxel_with, voxel_budget_warning,
+    voxel_connectivity_warning,
 };
 
 // --- Fixtures ---------------------------------------------------------------------------------
@@ -1367,5 +1368,113 @@ fn a_hex_override_sets_the_colour_and_the_spelling() {
         let diagnostics = set(&mut doc, &spec).unwrap_err();
         assert_eq!(diagnostics[0].code.to_string(), "L4008", "{value}");
         assert_eq!(diagnostics[0].path.as_deref(), Some("/palette/A/color"));
+    }
+}
+
+// --- A palette from a file ----------------------------------------------------------------------
+
+const SHARED: &str = "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n  \
+                      B:\n    color: \"#446622\"\nramps:\n  - AB\n";
+
+const INCLUDED: &str = "format: 1\nkind: voxel\n# the gem\nsize:\n  - 2\n  - 1\n  - 1\npalette:\n  \
+                        from: world.palette.yaml\n  overrides:\n    C:\n      color: \
+                        \"#112233\"\nslices:\n  -\n    - \"A.\"\n";
+
+fn shared(_: &str) -> Result<String, Vec<ludion_core::diagnostics::Diagnostic>> {
+    Ok(SHARED.to_string())
+}
+
+fn apply_included(body: &str) -> Result<VoxelEdit, Vec<ludion_core::diagnostics::Diagnostic>> {
+    let document = format!("format: 1\nkind: voxel-ops\nops:\n{body}");
+    apply_voxel_ops_with(INCLUDED, &ops(&document), &mut shared)
+}
+
+#[test]
+fn a_cell_edit_paints_a_shared_glyph_in_place() {
+    let edit = apply_included("  - op: set\n    at: \"1,0,0\"\n    glyph: B\n").unwrap();
+
+    assert!(edit.surgical);
+    assert_eq!(edit.text, INCLUDED.replace("\"A.\"", "\"AB\""));
+    assert_eq!(edit.doc.palette.len(), 3);
+    assert!(edit.doc.palette_include.is_none());
+}
+
+#[test]
+fn a_reshape_keeps_the_include_and_adds_no_ramps() {
+    let edit = apply_included("  - op: grow\n    low: \"0,0,0\"\n    high: \"1,0,0\"\n").unwrap();
+
+    assert!(!edit.surgical);
+    assert_eq!(edit.doc.size, [3, 1, 1]);
+    let written = parse_voxel(&edit.text).unwrap();
+    let authored = parse_voxel(INCLUDED).unwrap();
+    assert_eq!(written.palette_include, authored.palette_include);
+    assert!(written.palette.is_empty() && written.ramps.is_empty());
+}
+
+#[test]
+fn an_unknown_glyph_lists_the_merged_ones() {
+    let diagnostics = apply_included("  - op: set\n    at: \"1,0,0\"\n    glyph: Z\n").unwrap_err();
+
+    let text = format!("{diagnostics:?}");
+    assert!(
+        text.contains('A') && text.contains('B') && text.contains('C'),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_upscale_keeps_or_inlines_the_include() {
+    let kept = upscale_voxel_with(INCLUDED, 2, None, true, &mut shared).unwrap();
+    let written = parse_voxel(&kept.text).unwrap();
+    assert_eq!(
+        written.palette_include,
+        parse_voxel(INCLUDED).unwrap().palette_include
+    );
+    assert!(written.palette.is_empty() && written.ramps.is_empty());
+    assert_eq!(kept.doc.palette.len(), 3);
+
+    let inline = upscale_voxel_with(INCLUDED, 2, None, false, &mut shared).unwrap();
+    assert_eq!(check_voxel(&inline.text).unwrap(), inline.doc);
+    assert_eq!(inline.doc.ramps, ["AB"]);
+}
+
+fn intermediate(palette: &str) -> String {
+    format!(
+        "{{\"format\": 1, \"kind\": \"voxel-gen\", \"size\": [2, 1, 1], \"palette\": {palette}, \
+         \"layers\": [[\"AC\"]]}}"
+    )
+}
+
+#[test]
+fn a_generated_model_keeps_the_include() {
+    let source = intermediate(
+        "{\"from\": \"world.palette.yaml\", \"overrides\": {\"C\": {\"color\": \"#112233\"}}}",
+    );
+    let model = generate_voxel(&source, &mut shared).unwrap();
+
+    assert_eq!(model.doc.palette.len(), 3);
+    let written = parse_voxel(&model.text).unwrap();
+    assert_eq!(
+        written.palette_include,
+        parse_voxel(INCLUDED).unwrap().palette_include
+    );
+    assert!(written.palette.is_empty() && written.ramps.is_empty());
+    assert_eq!(load_voxel(&model.text, &mut shared).unwrap(), model.doc);
+}
+
+#[test]
+fn a_bad_include_in_an_intermediate_is_located() {
+    for (palette, code, path) in [
+        ("{\"from\": \"w\", \"A\": {}}", "L1133", "/palette/A"),
+        ("{\"from\": 3}", "L1133", "/palette/from"),
+        (
+            "{\"from\": \"w\", \"overrides\": {\"C\": {}}}",
+            "L1133",
+            "/palette/overrides/C",
+        ),
+    ] {
+        let diagnostics = generate_voxel(&intermediate(palette), &mut shared).unwrap_err();
+        assert_eq!(diagnostics[0].code.to_string(), code, "{palette}");
+        assert_eq!(diagnostics[0].path.as_deref(), Some(path), "{palette}");
     }
 }

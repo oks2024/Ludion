@@ -1011,8 +1011,9 @@ pub mod code {
     /// read or that is not a `kind: palette` document. A glyph still undefined *after* the include
     /// resolves is the including family's own code (`L1153`, `L1114`, `L1138`), because by then the
     /// document has a concrete palette like any inline one. Raised by `ludion-scene` for the palette
-    /// document's text and an include's shape, and by the IO seams that read the file. A voxel command
-    /// that does not read `palette.from` refuses such a document under this code too.
+    /// document's text and an include's shape, and by the IO seams that read the file. A reader that
+    /// has no folder to find the file in, such as `voxel from-json --validate`, refuses such a
+    /// document under this code too.
     pub const SPRITE_PALETTE_STRUCTURE: DiagnosticCode = DiagnosticCode::new("L1147");
 
     /// `L1148` — a `kind: pattern` document's timeline entry names a bullet kind that is not in
@@ -6092,16 +6093,17 @@ A `kind: palette` document does not hold together, or the shared-palette include
 A palette document is a standalone glyph palette — `format: 1`, `kind: palette`, an optional `name`,
 and a `palette:` map of single-glyph keys to `{ color: \"#rrggbb\", emissive?, metallic?, roughness?,
 porosity? }` (the legacy four-float `[r, g, b, a]` spelling still loads), exactly the shape of a voxel
-model's inline `palette:`; a sprite ignores `metallic`, `roughness` and `porosity`. A sprite can reference one instead of inlining a
-palette by writing `palette: { from: <path to a kind: palette document>, overrides?: { … } }`; the
-`from` path resolves relative to the sprite document's own directory, and the include is resolved at
-bake/generate time — the referenced palette with the local `overrides` applied on top produces
-exactly the palette an equivalent inline document would, so the two bake to byte-identical images.
+model's inline `palette:`; a sprite ignores `metallic`, `roughness` and `porosity`. A sprite can
+reference one instead of inlining a palette by writing
+`palette: { from: <path to a kind: palette document>, overrides?: { … } }`; the `from` path resolves
+relative to the sprite document's own directory, and the include is resolved at bake/generate time —
+the referenced palette with the local `overrides` applied on top produces exactly the palette an
+equivalent inline document would, so the two bake to byte-identical images.
 
 This code covers the palette document's own text (a missing or wrong-typed key, an unrecognized key,
-a bad palette entry, a colour that is not `\"#rrggbb\"`/`\"#rrggbbaa\"`) and the sprite include's reference (`from` missing or wrong-typed, an
-unrecognized key in the include block, a `from` naming a file that cannot be read or that is not a
-`kind: palette` document). A palette document's `ramps:` list is checked here too: a ramp of fewer
+a bad palette entry, a colour that is not `\"#rrggbb\"`/`\"#rrggbbaa\"`) and the sprite include's
+reference (`from` missing or wrong-typed, an unrecognized key in the include block, a `from` naming a
+file that cannot be read or that is not a `kind: palette` document). A palette document's `ramps:` list is checked here too: a ramp of fewer
 than two glyphs, a repeated glyph, or a ramp glyph the palette lacks (`ludion docs sprite-format`).
 A glyph a frame or effect uses that is still undefined *after* the include
 resolves is the ordinary `L1153` — by then the sprite has a concrete palette like any inline one, and
@@ -6109,8 +6111,10 @@ the defect is a sprite that does not agree with itself.
 
 A voxel model or an assembly writes the same include, relative to its own folder; `overrides` replace
 a glyph's whole entry or add a glyph, and `ramps` of its own replace the file's. Every defect of the
-include or of the palette file is reported at `/palette/from` or `/palette/overrides/...`. A scene and
-`ludion check-scene <file>` read `palette.from`; a command that does not says so and writes nothing.
+include or of the palette file is reported at `/palette/from` or `/palette/overrides/...`. A scene,
+`ludion check-scene <file>`, `render --model` and every `ludion voxel` command read `palette.from`,
+except `voxel from-json --validate`: it has no model path to find the file from, so it says so and
+writes nothing.
 
 A `from` that leaves the project, as written or through a link, is refused unread (`L1321` for a voxel
 model or an assembly).

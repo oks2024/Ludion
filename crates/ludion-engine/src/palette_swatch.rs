@@ -14,7 +14,7 @@ use ludion_core::math::glam::Vec3;
 use ludion_renderer::RenderedImage;
 use ludion_scene::{AppliedOverride, PaletteEntry, SceneOverride, VoxelDocument};
 
-use crate::model_sheet::{temp_stage, write_staged};
+use crate::model_sheet::{load_assembly_beside, load_voxel_beside, temp_stage, write_staged};
 use crate::voxel_sheet::{
     BACKGROUND, LABEL_MARGIN, LABEL_SCALE, fill, fill_block, near_square, stamp_text,
 };
@@ -208,7 +208,7 @@ fn read_palette(model: &Path, set: &[SceneOverride]) -> Result<Palette, Vec<Diag
     };
     match ludion_scene::peek_kind(&source).as_deref() {
         Some("voxel") => {
-            let mut doc = ludion_scene::check_voxel(&source)?;
+            let (mut doc, _) = load_voxel_beside(model, &source)?;
             let applied = ludion_scene::apply_palette_overrides(&mut doc, set)?;
             Ok(Palette {
                 entries: doc.palette,
@@ -217,7 +217,7 @@ fn read_palette(model: &Path, set: &[SceneOverride]) -> Result<Palette, Vec<Diag
             })
         }
         Some("assembly") => {
-            let mut doc = ludion_scene::check_assembly(&source)?;
+            let (mut doc, _) = load_assembly_beside(model, &source)?;
             if doc.mesh.is_some() {
                 return Err(no_palette());
             }
@@ -493,5 +493,46 @@ mod tests {
             .map(|ch| glyph_label(&ch.to_string()).to_uppercase())
             .collect();
         assert_eq!(labels.len(), ('!'..='~').count());
+    }
+
+    #[test]
+    fn an_included_palette_is_swatched_from_the_shared_file() {
+        let dir = ludion_testkit::ScratchDir::new("swatch-shared-palette");
+        std::fs::write(
+            dir.join("shared.palette.yaml"),
+            "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n  B:\n    \
+             color: \"#446622\"\nramps:\n  - AB\n",
+        )
+        .unwrap();
+        let model = dir.join("cube.voxel.yaml");
+        std::fs::write(
+            &model,
+            "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\npalette:\n  from: \
+             shared.palette.yaml\n  overrides:\n    B:\n      color: \"#112233\"\nslices:\n  -\n    \
+             - \"AB\"\n",
+        )
+        .unwrap();
+        let glyphs = |palette: &Palette| {
+            palette
+                .entries
+                .iter()
+                .map(|entry| (entry.glyph.clone(), nearest_hex(entry.color)))
+                .collect::<Vec<_>>()
+        };
+
+        let read = read_palette(&model, &[]).expect("reads");
+        assert_eq!(
+            glyphs(&read),
+            [
+                ("A".into(), "#cc4422".into()),
+                ("B".into(), "#112233".into())
+            ]
+        );
+        assert_eq!(read.ramps, ["AB"]);
+
+        let shift = [SceneOverride::parse("/ramps/0/lightness=0.1").unwrap()];
+        let shifted = read_palette(&model, &shift).expect("shifts an inherited ramp");
+        assert_ne!(glyphs(&shifted), glyphs(&read));
+        assert_eq!(shifted.applied.len(), 1);
     }
 }

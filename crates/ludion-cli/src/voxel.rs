@@ -26,7 +26,7 @@ use ludion_core::atomic::{create_new_atomic, write_atomic};
 use ludion_core::codes::code;
 use ludion_core::color::{nearest_hex, parse_hex};
 use ludion_core::diagnostics::Diagnostic;
-use ludion_scene::{PaletteEntry, VoxelComments, VoxelDocument};
+use ludion_scene::{PaletteEntry, PaletteReader, VoxelComments, VoxelDocument};
 
 use crate::diagnostic;
 
@@ -82,6 +82,7 @@ pub fn run_new(
         &text,
         "voxel new",
         "edit it with `voxel apply`, or choose another path",
+        &mut ludion_engine::palette_reader_beside(out),
     ) {
         return exit;
     }
@@ -133,8 +134,9 @@ pub fn run_apply(model_path: &Path, ops_path: &Path, dry_run: bool) -> ExitCode 
         Ok(source) => source,
         Err(exit) => return exit,
     };
+    // Parsed, not checked: a model whose palette is in a file does not check on its own.
     if !dry_run
-        && let Ok(doc) = ludion_scene::check_voxel(&source)
+        && let Ok(doc) = ludion_scene::parse_voxel(&source)
         && let Some(script) = doc.generated_from
     {
         let model = model_path.display();
@@ -164,7 +166,8 @@ pub fn run_apply(model_path: &Path, ops_path: &Path, dry_run: bool) -> ExitCode 
         Ok(ops) => ops,
         Err(diagnostics) => return diagnostic::report(ops_path, &diagnostics),
     };
-    let edit = match ludion_scene::apply_voxel_ops(&source, &ops) {
+    let mut read = ludion_engine::palette_reader_beside(model_path);
+    let edit = match ludion_scene::apply_voxel_ops_with(&source, &ops, &mut read) {
         Ok(edit) => edit,
         Err(diagnostics) => return diagnostic::report(model_path, &diagnostics),
     };
@@ -194,7 +197,7 @@ pub fn run_apply(model_path: &Path, ops_path: &Path, dry_run: bool) -> ExitCode 
     }
     print_voxel_warnings(&edit.doc);
 
-    if !dry_run && let Err(exit) = write_validated(model_path, &edit.text) {
+    if !dry_run && let Err(exit) = write_validated(model_path, &edit.text, &mut read) {
         return exit;
     }
 
@@ -249,11 +252,6 @@ pub fn run_upscale(model_path: &Path, factor: u32, out: Option<&Path>) -> ExitCo
     let origin_label = model_path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
-    let upscale = match ludion_scene::upscale_voxel(&source, factor, origin_label.as_deref()) {
-        Ok(upscale) => upscale,
-        Err(diagnostics) => return diagnostic::report(model_path, &diagnostics),
-    };
-
     let out_path = match out {
         Some(out) => out.to_path_buf(),
         None => match default_upscale_path(model_path, factor) {
@@ -265,6 +263,19 @@ pub fn run_upscale(model_path: &Path, factor: u32, out: Option<&Path>) -> ExitCo
                 ));
             }
         },
+    };
+    // A `palette.from` is relative to its model's folder, so it survives only there.
+    let keep_include = same_folder(model_path, &out_path);
+    let mut read = ludion_engine::palette_reader_beside(model_path);
+    let upscale = match ludion_scene::upscale_voxel_with(
+        &source,
+        factor,
+        origin_label.as_deref(),
+        keep_include,
+        &mut read,
+    ) {
+        Ok(upscale) => upscale,
+        Err(diagnostics) => return diagnostic::report(model_path, &diagnostics),
     };
     for stray in &upscale.dropped_comments {
         diagnostic::print(
@@ -287,6 +298,7 @@ pub fn run_upscale(model_path: &Path, factor: u32, out: Option<&Path>) -> ExitCo
         &upscale.text,
         "voxel upscale",
         "delete it first, or pass a different `--out`",
+        &mut ludion_engine::palette_reader_beside(&out_path),
     ) {
         return exit;
     }
@@ -323,6 +335,16 @@ pub fn run_upscale(model_path: &Path, factor: u32, out: Option<&Path>) -> ExitCo
         }
     );
     ExitCode::SUCCESS
+}
+
+/// Whether two file paths name files of one folder, whatever their spelling. A folder that cannot
+/// be resolved is not the same one.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let folder = |path: &Path| {
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        std::fs::canonicalize(parent.unwrap_or(Path::new("."))).ok()
+    };
+    folder(a).is_some_and(|a| Some(a) == folder(b))
 }
 
 /// The default `voxel upscale` output path: `<dir>/<stem>-x<factor>.voxel.yaml`, or `None` when the
@@ -377,11 +399,17 @@ pub fn run_from_json(
     // The intermediate's own diagnostics point into the JSON, so they are reported against the
     // input, not the model being written.
     let origin = input.unwrap_or_else(|| Path::new("<stdin>"));
-    let (doc, comments) = match ludion_scene::voxel_from_json(&source) {
-        Ok(pair) => pair,
-        Err(diagnostics) => return diagnostic::report(origin, &diagnostics),
+    // The model's path is where a `palette.from` is looked up; `--validate` has none.
+    let model = check.or(out);
+    let mut read: Box<ludion_scene::PaletteReader<'_>> = match model {
+        Some(model) => Box::new(ludion_engine::palette_reader_beside(model)),
+        None => Box::new(|_| Err(vec![no_model_path()])),
     };
-    let text = ludion_scene::emit_voxel_with_comments(&doc, &comments);
+    let ludion_scene::GeneratedVoxel { doc, text } =
+        match ludion_scene::generate_voxel(&source, &mut *read) {
+            Ok(model) => model,
+            Err(diagnostics) => return diagnostic::report(origin, &diagnostics),
+        };
 
     if let Some(committed) = check {
         // The drift gate wants to see a model it is about to reject as unconnected or over budget,
@@ -412,7 +440,7 @@ pub fn run_from_json(
     };
 
     print_voxel_warnings(&doc);
-    if let Err(exit) = write_validated(out, &text) {
+    if let Err(exit) = write_validated(out, &text, &mut *read) {
         return exit;
     }
 
@@ -753,8 +781,8 @@ fn print_exposure_note(doc: &VoxelDocument) {
 
 /// Validates `text` and, only if it checks clean, writes it to `path` atomically
 /// — so the file on disk is never observed half-written or invalid.
-fn write_validated(path: &Path, text: &str) -> Result<(), ExitCode> {
-    validate_model(path, text)?;
+fn write_validated(path: &Path, text: &str, read: &mut PaletteReader<'_>) -> Result<(), ExitCode> {
+    validate_model(path, text, read)?;
     if let Err(error) = write_atomic(path, text) {
         return Err(report_write_failure(path, &error));
     }
@@ -763,8 +791,14 @@ fn write_validated(path: &Path, text: &str) -> Result<(), ExitCode> {
 
 /// [`write_validated`] for a verb that never overwrites: the write itself is the existence check,
 /// so a file that appears between a pre-check and the write cannot be replaced.
-fn create_validated(path: &Path, text: &str, verb: &str, help: &str) -> Result<(), ExitCode> {
-    validate_model(path, text)?;
+fn create_validated(
+    path: &Path,
+    text: &str,
+    verb: &str,
+    help: &str,
+    read: &mut PaletteReader<'_>,
+) -> Result<(), ExitCode> {
+    validate_model(path, text, read)?;
     create_text(path, text, verb, help)
 }
 
@@ -792,8 +826,9 @@ pub(crate) fn create_text(path: &Path, text: &str, verb: &str, help: &str) -> Re
     }
 }
 
-fn validate_model(path: &Path, text: &str) -> Result<(), ExitCode> {
-    if let Err(diagnostics) = ludion_scene::check_voxel(text) {
+/// `read` supplies the palette file of the model being written at `path`.
+fn validate_model(path: &Path, text: &str, read: &mut PaletteReader<'_>) -> Result<(), ExitCode> {
+    if let Err(diagnostics) = ludion_scene::load_voxel(text, read) {
         eprintln!("the edited model would not validate; nothing was written:");
         return Err(diagnostic::report(path, &diagnostics));
     }
@@ -831,7 +866,19 @@ fn read_file(path: &Path) -> Result<String, ExitCode> {
 
 fn read_model(path: &Path) -> Result<VoxelDocument, ExitCode> {
     let source = read_file(path)?;
-    ludion_scene::check_voxel(&source).map_err(|diagnostics| diagnostic::report(path, &diagnostics))
+    ludion_engine::load_voxel_beside(path, &source)
+        .map(|(doc, _)| doc)
+        .map_err(|diagnostics| diagnostic::report(path, &diagnostics))
+}
+
+/// `voxel from-json --validate` on an intermediate that names a palette file.
+fn no_model_path() -> Diagnostic {
+    Diagnostic::new(
+        code::SPRITE_PALETTE_STRUCTURE,
+        "`--validate` has no model path, so `palette.from` cannot be found",
+    )
+    .with_path("/palette/from")
+    .with_help("use `--check <model>` or `--out <model>`")
 }
 
 /// The one-entry neutral-gray palette stub `voxel new` scaffolds when `--palette-from` names

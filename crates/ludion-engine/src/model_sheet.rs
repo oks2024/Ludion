@@ -2294,6 +2294,9 @@ enum LoadedExtra {
 struct LoadedModel {
     bounds: ModelBounds,
     extra: LoadedExtra,
+    /// The file takes its palette from another one, so a staged copy must be the emitted document:
+    /// the staging folder has no palette file for a copy of the original to find.
+    inlined: bool,
 }
 
 /// Loads the voxel model `source`, the text of the file at `path` that was named on a command line:
@@ -2314,18 +2317,65 @@ pub fn load_voxel_beside(
     path: &Path,
     source: &str,
 ) -> Result<(VoxelDocument, Option<String>), Vec<Diagnostic>> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let root = ludion_assets::AssetRoot::local_document_unconfined(dir);
+    let mut read = palette_reader_beside(path);
     let mut used = None;
     let doc = ludion_scene::load_voxel(source, &mut |from| {
         used = Some(from.to_string());
-        crate::palette_source::read_palette(root, &name, from).map(|(text, ..)| text)
+        read(from)
     })?;
     Ok((doc, used))
+}
+
+/// [`load_voxel_beside`] for an assembly document, without its parts and clips.
+///
+/// # Errors
+/// [`ludion_scene::load_assembly`]'s, and `L1147`/`L1321` for a palette file that cannot be read.
+///
+/// ```
+/// let source = "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\n\
+///     palette:\n  from: absent.palette.yaml\nparts:\n  - name: body\n    \
+///     file: body.part.yaml\n    place:\n      - 0\n      - 0\n      - 0\n";
+/// let path = std::path::Path::new("model.assembly.yaml");
+/// let refused = ludion_engine::load_assembly_beside(path, source).unwrap_err();
+/// assert_eq!(refused[0].path.as_deref(), Some("/palette/from"));
+/// ```
+pub fn load_assembly_beside(
+    path: &Path,
+    source: &str,
+) -> Result<(AssemblyDocument, Option<String>), Vec<Diagnostic>> {
+    let mut read = palette_reader_beside(path);
+    let mut used = None;
+    let doc = ludion_scene::load_assembly(source, &mut |from| {
+        used = Some(from.to_string());
+        read(from)
+    })?;
+    Ok((doc, used))
+}
+
+/// The [`ludion_scene::PaletteReader`] of the document at `path`, a file named on a command line:
+/// `from` is read beside it and may climb above its folder.
+///
+/// ```
+/// let mut read = ludion_engine::palette_reader_beside(std::path::Path::new("model.voxel.yaml"));
+/// assert!(read("absent.palette.yaml").is_err());
+/// ```
+pub fn palette_reader_beside(
+    path: &Path,
+) -> impl FnMut(&str) -> Result<String, Vec<Diagnostic>> + use<> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    move |from: &str| {
+        let root = ludion_assets::AssetRoot::local_document_unconfined(&dir);
+        crate::palette_source::read_palette(root, &name, from).map(|(text, ..)| text)
+    }
 }
 
 /// Loads every requested model, collecting the diagnostics of all of them — a lineup with two broken
@@ -2385,7 +2435,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
 
     match ludion_scene::peek_kind(&source).as_deref() {
         Some("voxel") => {
-            let doc = ludion_scene::check_voxel(&source)?;
+            let (doc, from) = load_voxel_beside(model, &source)?;
             let (min, max) = voxel_aabb(&doc);
             Ok(LoadedModel {
                 bounds: ModelBounds {
@@ -2397,6 +2447,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                     emissive_texture: false,
                 },
                 extra: LoadedExtra::Voxel(doc),
+                inlined: from.is_some(),
             })
         }
         Some("mesh") => {
@@ -2412,6 +2463,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                     emissive_texture: doc.textures.emissive.is_some(),
                 },
                 extra: LoadedExtra::Mesh,
+                inlined: false,
             })
         }
         // Structure/data-consistency only (`L1137`/`L1138`, single-file, IO-free) — enough for
@@ -2422,7 +2474,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
         // a broken assembly's diagnostics surface with the same pointers `check-scene` reports, still
         // entirely before any GPU adapter is requested.
         Some("assembly") => {
-            let doc = ludion_scene::check_assembly(&source)?;
+            let (doc, from) = load_assembly_beside(model, &source)?;
             if doc.mesh.is_some() {
                 // A skinned assembly: rooted at the file's own directory, as `check-scene` roots
                 // it, so the mesh and clips the document names resolve relative to it. `extract`
@@ -2444,6 +2496,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                         emissive_texture: mesh.textures.emissive.is_some(),
                     },
                     extra: LoadedExtra::Character(data),
+                    inlined: false,
                 });
             }
             let (min, max) = assembly_aabb(&doc);
@@ -2459,6 +2512,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                     emissive_texture: false,
                 },
                 extra: LoadedExtra::Assembly(doc),
+                inlined: from.is_some(),
             })
         }
         Some("sculpt") => Err(ludion_scene::sculpt_kind_removed()),
@@ -2495,6 +2549,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                     emissive_texture: false,
                 },
                 extra: LoadedExtra::Prefab(data),
+                inlined: false,
             })
         }
         Some(other) => Err(vec![
@@ -3770,8 +3825,8 @@ static STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// - **Overrides** — the mutated document is re-emitted under its original file name into its own
 ///   directory (one per sweep cell), which becomes that cell's project root, with an assembly's
 ///   dependency tree copied beside it — see [`Overridden::write`].
-/// - **A lineup** — every model is copied verbatim into its own numbered subdirectory under one
-///   root (`lineup/<index>/`), an assembly's dependency tree carried along beside it — see
+/// - **A lineup** — every model is copied into its own numbered subdirectory under one root
+///   (`lineup/<index>/`), an assembly's dependency tree carried along beside it — see
 ///   [`stage_lineup`].
 fn stage(
     request: &ModelSheetRequest,
@@ -3793,7 +3848,7 @@ fn stage(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-    if request.set.is_empty() && request.sweep.is_none() {
+    if request.set.is_empty() && request.sweep.is_none() && !one.inlined {
         return Ok(Staged {
             _guard: None,
             roots: vec![model_dir; cells],
@@ -3945,8 +4000,9 @@ impl Overridden<'_> {
 /// (`crate::assembly_mesh`), so it needs a directory of its own to carry that relative structure
 /// into — [`stage_assembly_dependencies`] copies exactly the files the assembly names under the
 /// assembly's slot, and a path that climbs out of the model's directory (`../parts/arm`) is
-/// re-rooted inside the slot, so two models never share or escape a staged file. A document whose
-/// paths needed no re-rooting is copied byte for byte.
+/// re-rooted inside the slot, so two models never share or escape a staged file. A document with an
+/// inline palette whose paths needed no re-rooting is copied byte for byte; one that takes its
+/// palette from a file is written with that palette inline.
 fn stage_lineup(sources: &[&Path], loaded: &[LoadedModel]) -> Result<Staged, Vec<Diagnostic>> {
     let guard = temp_stage();
     let root = guard.root.join("lineup");
@@ -3956,12 +4012,11 @@ fn stage_lineup(sources: &[&Path], loaded: &[LoadedModel]) -> Result<Staged, Vec
         let file_name = &model.bounds.file_name;
         let rewritten = match &model.extra {
             LoadedExtra::Assembly(doc) => stage_assembly_dependencies(source, doc, &slot)?
+                .or_else(|| model.inlined.then(|| doc.clone()))
                 .map(|doc| ludion_scene::emit_assembly(&doc)),
+            LoadedExtra::Voxel(doc) => model.inlined.then(|| ludion_scene::emit_voxel(doc)),
             // `check_alone` refuses a character or a prefab in a lineup before anything is staged.
-            LoadedExtra::Voxel(_)
-            | LoadedExtra::Mesh
-            | LoadedExtra::Character(_)
-            | LoadedExtra::Prefab(_) => None,
+            LoadedExtra::Mesh | LoadedExtra::Character(_) | LoadedExtra::Prefab(_) => None,
         };
         std::fs::create_dir_all(&slot)
             .and_then(|()| match &rewritten {
@@ -7482,6 +7537,7 @@ indices:
                 emissive_texture: false,
             },
             extra: LoadedExtra::Mesh,
+            inlined: false,
         };
         let loaded = [
             file("statue.voxel.yaml", [9, 9, 9], 0.24),
@@ -8080,5 +8136,136 @@ indices:
         assert_eq!(from.as_deref(), Some("../shared.palette.yaml"));
         assert_eq!(doc.palette.len(), 1);
         assert!(doc.palette_include.is_none());
+    }
+
+    const SHARED: &str = "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n  B:\n    \
+                          color: \"#446622\"\nramps:\n  - AB\n";
+    const INCLUDE: &str = "  from: ../shared.palette.yaml\n";
+    const INLINE: &str = "  A:\n    color: \"#cc4422\"\n  B:\n    color: \"#446622\"\n";
+
+    fn cube(palette: &str, ramps: &str) -> String {
+        format!(
+            "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\npalette:\n{palette}{ramps}\
+             slices:\n  -\n    - \"AB\"\n"
+        )
+    }
+
+    /// `shared.palette.yaml` with, one level down, a model that includes it and its inline twin.
+    fn palette_pair(name: &str) -> (ludion_testkit::ScratchDir, PathBuf, PathBuf) {
+        let dir = ludion_testkit::ScratchDir::new(name);
+        write_file(dir.path(), "shared.palette.yaml", SHARED);
+        write_file(dir.path(), "included/cube.voxel.yaml", &cube(INCLUDE, ""));
+        write_file(
+            dir.path(),
+            "inline/cube.voxel.yaml",
+            &cube(INLINE, "ramps:\n  - AB\n"),
+        );
+        let included = dir.join("included/cube.voxel.yaml");
+        let inline = dir.join("inline/cube.voxel.yaml");
+        (dir, included, inline)
+    }
+
+    /// The document staged for cell 0 of a one-model request.
+    fn staged_text(model: &Path, set: &[SceneOverride]) -> String {
+        let models = [model];
+        let mut request = ModelSheetRequest::new(&models, 900, 600);
+        request.set = set;
+        let loaded = load_models(&models).expect("loads");
+        let staged = stage(&request, &loaded, 1).expect("stages");
+        std::fs::read_to_string(staged.roots[0].join(&staged.names[0])).unwrap()
+    }
+
+    #[test]
+    fn an_included_palette_is_staged_inline() {
+        let (_dir, included, inline) = palette_pair("model-sheet-palette-staged");
+        let text = staged_text(&included, &[]);
+        assert!(!text.contains("from:"), "{text}");
+        assert_eq!(
+            ludion_scene::check_voxel(&text).unwrap(),
+            ludion_scene::check_voxel(&std::fs::read_to_string(&inline).unwrap()).unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&included).unwrap(),
+            cube(INCLUDE, "")
+        );
+    }
+
+    #[test]
+    fn set_reaches_an_inherited_glyph_ramp_and_palette() {
+        let (_dir, included, inline) = palette_pair("model-sheet-palette-set");
+        for spec in [
+            "/palette/A/color=#112233",
+            "/ramps/0/lightness=0.1",
+            "/palette/*/chroma=0",
+        ] {
+            let set = [SceneOverride::parse(spec).unwrap()];
+            let text = staged_text(&included, &set);
+            assert_eq!(text, staged_text(&inline, &set), "{spec}");
+            assert_ne!(text, staged_text(&included, &[]), "{spec}");
+        }
+    }
+
+    #[test]
+    fn a_lineup_stages_a_shared_palette_inline_in_every_slot() {
+        let (dir, included, _inline) = palette_pair("model-sheet-palette-lineup");
+        write_file(dir.path(), "other/cube.voxel.yaml", &cube(INCLUDE, ""));
+        let other = dir.join("other/cube.voxel.yaml");
+        let sources: [&Path; 2] = [&included, &other];
+        let loaded = load_models(&sources).expect("both load");
+        let staged = stage_lineup(&sources, &loaded).expect("stages");
+        for name in &staged.names {
+            let text = std::fs::read_to_string(staged.roots[0].join(name)).unwrap();
+            assert_eq!(ludion_scene::check_voxel(&text).unwrap().palette.len(), 2);
+        }
+    }
+
+    #[test]
+    fn an_assembly_with_an_included_palette_stages_inline_in_both_shapes() {
+        let (dir, ..) = palette_pair("model-sheet-palette-assembly");
+        write_file(
+            dir.path(),
+            "rig/hero.assembly.yaml",
+            "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  from: \
+             ../shared.palette.yaml\nparts:\n  - name: arm\n    file: arm.part.yaml\n    \
+             place:\n      - 0\n      - 0\n      - 0\n",
+        );
+        write_file(
+            dir.path(),
+            "rig/arm.part.yaml",
+            "format: 1\nkind: part\nsize:\n  - 1\n  - 1\n  - 1\nslices:\n  -\n    - \"A\"\n",
+        );
+        let model = dir.join("rig/hero.assembly.yaml");
+        let sources: [&Path; 2] = [&model, &model];
+        let loaded = load_models(&sources).expect("loads");
+        let lineup = stage_lineup(&sources, &loaded).expect("stages");
+        let texts = [
+            staged_text(&model, &[]),
+            std::fs::read_to_string(lineup.roots[0].join(&lineup.names[1])).unwrap(),
+        ];
+        for text in texts {
+            assert_eq!(
+                ludion_scene::check_assembly(&text).unwrap().palette.len(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn needs_gpu_an_included_palette_draws_the_inline_sheet() {
+        let (_dir, included, inline) = palette_pair("model-sheet-palette-picture");
+        let sheet = |model: &Path| {
+            let models = [model];
+            render_model_sheet(&ModelSheetRequest::new(&models, 300, 200))
+        };
+        let included = match sheet(&included) {
+            Ok(outcome) => outcome,
+            Err(d) if ludion_core::require_gpu::is_no_adapter(&d) => {
+                eprintln!("SKIPPED included palette picture: no GPU adapter");
+                return;
+            }
+            Err(d) => panic!("{d:?}"),
+        };
+        let inline = sheet(&inline).expect("the inline sheet renders");
+        assert_eq!(included.image.rgba, inline.image.rgba);
     }
 }

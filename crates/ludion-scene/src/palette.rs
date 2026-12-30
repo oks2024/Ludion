@@ -170,8 +170,8 @@ pub(crate) fn unresolved(from: &str) -> Diagnostic {
     )
     .with_path("/palette/from")
     .with_help(
-        "write the palette inline here; a scene render and `ludion check-scene <file>` do read \
-         `palette.from`",
+        "`ludion voxel` (except `from-json --validate`), `render --model`, a scene render and \
+         `ludion check-scene <file>` read `palette.from`; otherwise write the palette inline",
     )
 }
 

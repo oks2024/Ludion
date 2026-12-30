@@ -20,6 +20,7 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::suggest;
 use serde_json::{Map, Value};
 
+use crate::palette::{PaletteInclude, PaletteReader};
 use crate::voxel::{PaletteEntry, VOXEL_FORMAT_VERSION, VoxelDocument};
 use crate::voxel_edit::VoxelComments;
 use crate::yaml::pointer_token;
@@ -47,7 +48,12 @@ const GEN_KEYS: [&str; 12] = [
 const PALETTE_ENTRY_KEYS: [&str; 5] = ["color", "emissive", "metallic", "porosity", "roughness"];
 
 /// Parses a generator intermediate into the model it describes and the comments to write with it.
-pub(crate) fn from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), Vec<Diagnostic>> {
+/// Returns the model with its palette merged, the comments, and the model as the intermediate wrote
+/// it — the one to emit.
+pub(crate) fn from_json(
+    source: &str,
+    read: &mut PaletteReader<'_>,
+) -> Result<(VoxelDocument, VoxelComments, VoxelDocument), Vec<Diagnostic>> {
     let root: Value = serde_json::from_str(source).map_err(|error| {
         vec![
             Diagnostic::new(
@@ -104,7 +110,13 @@ pub(crate) fn from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), 
     }
     doc.budget_exempt = optional_bool(&root, "budget_exempt", &mut diagnostics);
     if let Some(node) = require(&root, "palette", "the glyph colors", &mut diagnostics) {
-        doc.palette = parse_palette(node, &mut diagnostics);
+        match node
+            .as_object()
+            .filter(|fields| fields.contains_key("from"))
+        {
+            Some(fields) => doc.palette_include = parse_include(fields, &mut diagnostics),
+            None => doc.palette = parse_palette(node, &mut diagnostics),
+        }
     }
     if let Some(node) = root.get("ramps") {
         doc.ramps = parse_ramps(node, &mut diagnostics);
@@ -121,9 +133,16 @@ pub(crate) fn from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), 
 
     // The intermediate is well-formed; the model it describes now faces exactly the checks a
     // hand-authored one does, so a mis-sized row or an unknown glyph reads as the usual `L1114`.
-    let diagnostics = crate::validate_voxel(&doc);
+    let mut resolved = doc.clone();
+    crate::palette::merge_include(
+        &mut resolved.palette,
+        &mut resolved.ramps,
+        &mut resolved.palette_include,
+        read,
+    )?;
+    let diagnostics = crate::validate_voxel(&resolved);
     if diagnostics.is_empty() {
-        Ok((doc, comments))
+        Ok((resolved, comments, doc))
     } else {
         Err(diagnostics)
     }
@@ -246,9 +265,7 @@ fn parse_size(node: &Value, diagnostics: &mut Vec<Diagnostic>) -> Option<[u32; 3
     ok.then_some(out)
 }
 
-/// `palette`: an object of glyph keys to `{color, emissive?, metallic?, roughness?}` entries,
-/// returned in sorted-glyph order (the order the canonical writer emits). Glyph *validity* is left
-/// to [`crate::validate_voxel`] — one place decides what a glyph may be.
+/// `palette`: an object of glyph keys to `{color, emissive?, metallic?, roughness?}` entries.
 fn parse_palette(node: &Value, diagnostics: &mut Vec<Diagnostic>) -> Vec<PaletteEntry> {
     let Some(entries) = node.as_object() else {
         diagnostics.push(
@@ -263,15 +280,92 @@ fn parse_palette(node: &Value, diagnostics: &mut Vec<Diagnostic>) -> Vec<Palette
         );
         return Vec::new();
     };
+    parse_entries(entries, "/palette", diagnostics)
+}
+
+/// Entries under the pointer `base`, returned in sorted-glyph order (the order the canonical writer
+/// emits). Glyph *validity* is left to [`crate::validate_voxel`] — one place decides what a glyph
+/// may be.
+fn parse_entries(
+    entries: &Map<String, Value>,
+    base: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<PaletteEntry> {
     let mut out = Vec::with_capacity(entries.len());
     for (glyph, entry) in entries {
-        let pointer = format!("/palette/{}", pointer_token(glyph));
+        let pointer = format!("{base}/{}", pointer_token(glyph));
         if let Some(entry) = parse_palette_entry(entry, &pointer, glyph, diagnostics) {
             out.push(entry);
         }
     }
     out.sort_by(|a, b| a.glyph.cmp(&b.glyph));
     out
+}
+
+const INCLUDE_KEYS: [&str; 2] = ["from", "overrides"];
+
+/// `palette` as `{"from": path, "overrides"?: entries}`. What the path may be, and the file behind
+/// it, are the merge's to check.
+fn parse_include(
+    fields: &Map<String, Value>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<PaletteInclude> {
+    let mut from = None;
+    let mut overrides = Vec::new();
+    for (key, node) in fields {
+        match key.as_str() {
+            "from" => match node.as_str() {
+                Some(path) => {
+                    // An empty one is the merge's to report.
+                    if !path.is_empty() {
+                        crate::envelope::check_path_spelling(
+                            path,
+                            "/palette/from",
+                            "`palette.from`",
+                            code::VOXEL_GEN_INTERMEDIATE,
+                            diagnostics,
+                        );
+                    }
+                    from = Some(path.to_string());
+                }
+                None => diagnostics.push(
+                    error(
+                        "/palette/from",
+                        format!(
+                            "`palette.from` must be a string, found {}",
+                            type_phrase(node)
+                        ),
+                    )
+                    .with_help("name a `kind: palette` file, relative to the model's folder"),
+                ),
+            },
+            "overrides" => match node.as_object() {
+                Some(entries) => {
+                    overrides = parse_entries(entries, "/palette/overrides", diagnostics);
+                }
+                None => diagnostics.push(
+                    error(
+                        "/palette/overrides",
+                        format!(
+                            "`palette.overrides` must be an object of glyphs to colors, found {}",
+                            type_phrase(node)
+                        ),
+                    )
+                    .with_help("write `\"overrides\": {\"A\": {\"color\": \"#cc4422\"}}`"),
+                ),
+            },
+            unknown => diagnostics.push(unknown_field(
+                unknown,
+                &format!("/palette/{}", pointer_token(unknown)),
+                "a palette include",
+                INCLUDE_KEYS,
+            )),
+        }
+    }
+    Some(PaletteInclude {
+        from: from?,
+        overrides,
+    })
 }
 
 fn parse_palette_entry(
@@ -727,6 +821,13 @@ fn type_phrase(value: &Value) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), Vec<Diagnostic>> {
+        super::from_json(source, &mut |from| {
+            Err(vec![crate::palette::unresolved(from)])
+        })
+        .map(|(doc, comments, _)| (doc, comments))
+    }
 
     const GEM: &str = r#"{
       "format": 1, "kind": "voxel-gen", "name": "gem",

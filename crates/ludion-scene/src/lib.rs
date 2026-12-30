@@ -1353,7 +1353,39 @@ pub fn parse_voxel_ops(source: &str) -> Result<Vec<VoxelOp>, Vec<Diagnostic>> {
 /// assert_eq!(edit.text, source.replace("\"..\"", "\".A\""));
 /// ```
 pub fn apply_voxel_ops(source: &str, ops: &[VoxelOp]) -> Result<VoxelEdit, Vec<Diagnostic>> {
-    voxel_edit::apply(source, ops)
+    apply_voxel_ops_with(source, ops, &mut |from| {
+        Err(vec![palette::unresolved(from)])
+    })
+}
+
+/// [`apply_voxel_ops`] for a model that may take its palette from a file, which `read` supplies.
+/// [`VoxelEdit::text`] keeps the `palette.from` as written; [`VoxelEdit::doc`] holds the merged
+/// palette.
+///
+/// # Errors
+/// [`apply_voxel_ops`]'s, and [`load_voxel`]'s for the palette file.
+///
+/// # Example
+/// ```
+/// let source = "format: 1\nkind: voxel\nsize:\n  - 2\n  - 1\n  - 1\n\
+///     palette:\n  from: world.palette.yaml\nslices:\n  -\n    - \"..\"\n";
+/// let ops = ludion_scene::parse_voxel_ops(
+///     "format: 1\nkind: voxel-ops\nops:\n  - op: set\n    at: \"1,0,0\"\n    glyph: A\n",
+/// )
+/// .expect("the ops document is valid");
+/// let edit = ludion_scene::apply_voxel_ops_with(source, &ops, &mut |_| {
+///     Ok("format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n".to_string())
+/// })
+/// .expect("the op applies");
+/// assert_eq!(edit.text, source.replace("\"..\"", "\".A\""));
+/// assert_eq!(edit.doc.palette.len(), 1);
+/// ```
+pub fn apply_voxel_ops_with(
+    source: &str,
+    ops: &[VoxelOp],
+    read: &mut PaletteReader<'_>,
+) -> Result<VoxelEdit, Vec<Diagnostic>> {
+    voxel_edit::apply(source, ops, read)
 }
 
 /// Upscales the voxel model in `source` by `factor`: nearest-neighbor, each source cell becoming a
@@ -1419,7 +1451,37 @@ pub fn upscale_voxel(
     factor: u32,
     origin_label: Option<&str>,
 ) -> Result<VoxelUpscale, Vec<Diagnostic>> {
-    voxel_edit::upscale(source, factor, origin_label)
+    upscale_voxel_with(source, factor, origin_label, false, &mut |from| {
+        Err(vec![palette::unresolved(from)])
+    })
+}
+
+/// [`upscale_voxel`] for a model that may take its palette from a file, which `read` supplies. With
+/// `keep_include`, [`VoxelUpscale::text`] keeps the `palette.from` as written, which only resolves if
+/// the text stays in the source's folder; without it the merged palette is written inline.
+///
+/// # Errors
+/// [`upscale_voxel`]'s, and [`load_voxel`]'s for the palette file.
+///
+/// # Example
+/// ```
+/// let source = "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\n\
+///     palette:\n  from: world.palette.yaml\nslices:\n  -\n    - \"A\"\n";
+/// let up = ludion_scene::upscale_voxel_with(source, 2, None, true, &mut |_| {
+///     Ok("format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n".to_string())
+/// })
+/// .expect("2..=8 applies");
+/// assert!(up.text.contains("from: world.palette.yaml"));
+/// assert_eq!(up.doc.filled_count(), 8);
+/// ```
+pub fn upscale_voxel_with(
+    source: &str,
+    factor: u32,
+    origin_label: Option<&str>,
+    keep_include: bool,
+    read: &mut PaletteReader<'_>,
+) -> Result<VoxelUpscale, Vec<Diagnostic>> {
+    voxel_edit::upscale(source, factor, origin_label, keep_include, read)
 }
 
 /// Turns a voxel generator intermediate — the `kind: voxel-gen` JSON a `*.voxel.gen.mjs` script
@@ -1464,7 +1526,46 @@ pub fn upscale_voxel(
 /// assert!(ludion_scene::check_voxel(&text).is_ok());
 /// ```
 pub fn voxel_from_json(source: &str) -> Result<(VoxelDocument, VoxelComments), Vec<Diagnostic>> {
-    voxel_gen::from_json(source)
+    voxel_gen::from_json(source, &mut |from| Err(vec![palette::unresolved(from)]))
+        .map(|(doc, comments, _)| (doc, comments))
+}
+
+/// A generator intermediate turned into its model.
+#[derive(Clone, Debug)]
+pub struct GeneratedVoxel {
+    /// The model, its whole palette inline.
+    pub doc: VoxelDocument,
+    /// The canonical file text, which keeps a `palette.from` as the intermediate wrote it.
+    pub text: String,
+}
+
+/// [`voxel_from_json`] with the file text written too, for an intermediate whose `palette` may be
+/// `{"from": .., "overrides": ..}`; `read` supplies the file it names.
+///
+/// # Errors
+/// [`voxel_from_json`]'s, and [`load_voxel`]'s for the palette file.
+///
+/// # Example
+/// ```
+/// let intermediate = r#"{
+///   "format": 1, "kind": "voxel-gen", "size": [1, 1, 1],
+///   "palette": {"from": "world.palette.yaml"},
+///   "layers": [["A"]]
+/// }"#;
+/// let model = ludion_scene::generate_voxel(intermediate, &mut |_| {
+///     Ok("format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n".to_string())
+/// })
+/// .expect("the intermediate is well-formed");
+/// assert_eq!(model.doc.palette.len(), 1);
+/// assert!(model.text.contains("from: world.palette.yaml"));
+/// ```
+pub fn generate_voxel(
+    source: &str,
+    read: &mut PaletteReader<'_>,
+) -> Result<GeneratedVoxel, Vec<Diagnostic>> {
+    let (doc, comments, authored) = voxel_gen::from_json(source, read)?;
+    let text = voxel::emit_with_comments(&authored, &comments);
+    Ok(GeneratedVoxel { doc, text })
 }
 
 // --- Generation recipes (`kind: generation`) and provenance (`kind: origin`) --------------------
