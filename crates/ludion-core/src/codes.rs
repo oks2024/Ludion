@@ -5542,6 +5542,9 @@ The intermediate's shape:
     \"layers\": [ [\"....\", \".HH.\"], [\"....\", \".HH.\"] ]
   }
 
+`palette` may instead name a shared palette file, `{ \"from\": \"smith.palette.yaml\", \"overrides\":
+{ … } }`, where `overrides` is optional and holds entries shaped as above.
+
 `format`, `kind`, `size`, `palette`, and `layers` are required; `name`, `scale`,
 `generated_from`, `budget_exempt`, `ramps`, `header`, and `layer_comments` are optional. A `color`
 is a hex string (`\"#rrggbb\"` / `\"#rrggbbaa\"`) or four linear numbers. `layers[y][z]` is
@@ -6116,8 +6119,8 @@ include or of the palette file is reported at `/palette/from` or `/palette/overr
 except `voxel from-json --validate`: it has no model path to find the file from, so it says so and
 writes nothing.
 
-A `from` that leaves the project, as written or through a link, is refused unread (`L1321` for a voxel
-model or an assembly).
+A scene refuses a `from` that leaves the project, as written or through a link, and does not read it
+(`L1321` for a voxel model or an assembly). A command given a file reads it wherever it is.
 
 Fix: follow the pointer and the help line. Correct the palette document, or point `palette.from` at a
 readable `kind: palette` document and add the glyph the document needs to it or to `overrides`.",
@@ -6491,6 +6494,15 @@ sheet, in two cases:
   - the rig scene could not be read (a wrong path, or a permissions problem);
   - the rig scene is valid but holds nothing to lift — none of its entities carries an
     `Environment`, `PostProcess`, `DirectionalLight`, `PointLight`, or `SpotLight` component.
+
+The camera flags and the swatch are covered too:
+
+  - `--focus` with a spec that is not `<x>,<y>,<z>:<size>`, a point outside the model or a size that
+    cannot be framed;
+  - `--focus` with several `--model` paths, a strip, a crossfade, a blend or look sweep, or
+    `--true-size`;
+  - `--azimuth`/`--pitch` that are not finite, or a pitch outside -90..90;
+  - `--swatch` on a file that cannot be read or has no palette (a mesh, or a skinned assembly).
 
 Fix: point `--rig` at a scene that actually holds the lighting you want borrowed (e.g.
 `examples/gallery/night-street.yaml`). A rig scene that is not a VALID scene reports the scene
@@ -14674,7 +14686,12 @@ calibration pass adjusts. The addressable domain there is exactly these shapes:
   /palette/<glyph>/color/<0..3>     0 red, 1 green, 2 blue, 3 alpha
   /palette/<glyph>/emissive
   /palette/<glyph>/metallic
+  /palette/<glyph>/porosity
   /palette/<glyph>/roughness
+  /ramps/<i>/lightness              an offset in -1..=1, on every colour of the ramp
+  /ramps/<i>/chroma                 a factor, 0 or more, on every colour of the ramp
+  /palette/*/lightness              the same offset, on the whole palette
+  /palette/*/chroma                 the same factor, on the whole palette
 
 Anything else raises this code, as does a glyph the palette does not have (the help lists the ones
 it does), a non-numeric value, or a `.mesh.yaml` model, which carries per-vertex colors and no

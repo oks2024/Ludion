@@ -552,6 +552,41 @@ fn a_document_is_read_whatever_the_case_of_its_ending() {
 }
 
 #[test]
+fn every_file_a_model_names_is_in_the_export() {
+    let (root, project) = bare_project("model-files");
+    write(&project, "scenes/main.yaml", &scene("      Tag: {}\n"));
+    write(
+        &project,
+        "scenes/props/lamp.voxel.yaml",
+        "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  \
+         from: ../../art/lamp.palette.yaml\nslices:\n  -\n    - A\n",
+    );
+    write(
+        &project,
+        "scenes/props/man.assembly.yaml",
+        "format: 1\nkind: assembly\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  \
+         from: man.palette.yaml\nparts:\n  - name: body\n    file: body.part.yaml\n    \
+         place:\n      - 0\n      - 0\n      - 0\nclips:\n  idle:\n    clip: idle.anim.yaml\n",
+    );
+    write(
+        &project,
+        "scenes/props/skin.assembly.yaml",
+        "format: 1\nkind: assembly\nmesh: skin.mesh.yaml\n",
+    );
+    let message = refused(&root, &project);
+    for line in [
+        "`art/lamp.palette.yaml` is not there, named at scenes/props/lamp.voxel.yaml /palette/from",
+        "`scenes/props/man.palette.yaml` is not there, named at scenes/props/man.assembly.yaml /palette/from",
+        "`scenes/props/body.part.yaml` is not there, named at scenes/props/man.assembly.yaml /parts/0/file",
+        "`scenes/props/idle.anim.yaml` is not there, named at scenes/props/man.assembly.yaml /clips/idle",
+        "`scenes/props/skin.mesh.yaml` is not there, named at scenes/props/skin.assembly.yaml /mesh",
+    ] {
+        assert!(message.contains(line), "{line}: {message}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_content_check_refuses_and_writes_nothing() {
     let (root, project) = bare_project("check-first");
     write(&project, "scenes/main.yaml", &sprite("gone.png"));

@@ -319,6 +319,16 @@ pub fn run_upscale(model_path: &Path, factor: u32, out: Option<&Path>) -> ExitCo
             "  generated_from: dropped (was `{dropped}`) — the upscale is not that script's output"
         );
     }
+    if !keep_include
+        && let Some(include) = ludion_scene::parse_voxel(&source)
+            .ok()
+            .and_then(|doc| doc.palette_include)
+    {
+        println!(
+            "  palette.from: dropped (was `{}`) — the colours are written into the upscale",
+            include.from
+        );
+    }
     if let Some(new_scale) = upscale.doc.scale {
         let old_scale = upscale
             .source_scale
@@ -866,9 +876,25 @@ fn read_file(path: &Path) -> Result<String, ExitCode> {
 
 fn read_model(path: &Path) -> Result<VoxelDocument, ExitCode> {
     let source = read_file(path)?;
+    if ludion_scene::peek_kind(&source).as_deref() == Some("palette") {
+        return Err(diagnostic::report(path, &[not_a_model()]));
+    }
     ludion_engine::load_voxel_beside(path, &source)
         .map(|(doc, _)| doc)
         .map_err(|diagnostics| diagnostic::report(path, &diagnostics))
+}
+
+/// A palette file given where a voxel model is read.
+fn not_a_model() -> Diagnostic {
+    Diagnostic::new(
+        code::VOXEL_DOCUMENT_STRUCTURE,
+        "this is a `kind: palette` file, not a voxel model",
+    )
+    .with_path("/kind")
+    .with_help(
+        "pass a voxel model; to use this palette in a model, write `palette:` with \
+         `from: <path to this file>` in the model",
+    )
 }
 
 /// `voxel from-json --validate` on an intermediate that names a palette file.

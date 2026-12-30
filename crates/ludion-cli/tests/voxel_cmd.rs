@@ -174,6 +174,68 @@ fn new_copies_a_palette() {
     );
 }
 
+#[test]
+fn new_says_what_to_do_with_a_palette_file() {
+    let dir = scratch("new-palette-file");
+    let source = dir.join("smith.palette.yaml");
+    write(
+        &source,
+        "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n",
+    );
+    let out = dir.join("model.voxel.yaml");
+    let output = ludion(&[
+        "voxel",
+        "new",
+        out.to_str().unwrap(),
+        "--size",
+        "2,2,2",
+        "--palette-from",
+        source.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(message.contains("`kind: palette` file"), "{message}");
+    assert!(message.contains("`from: <path"), "{message}");
+    assert!(message.contains("1 error"), "{message}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn upscale_to_another_folder_says_the_colours_are_written_in() {
+    let dir = scratch("upscale-palette-from");
+    write(
+        &dir.join("smith.palette.yaml"),
+        "format: 1\nkind: palette\npalette:\n  A:\n    color: \"#cc4422\"\n",
+    );
+    let model = dir.join("m.voxel.yaml");
+    write(
+        &model,
+        "format: 1\nkind: voxel\nsize:\n  - 1\n  - 1\n  - 1\npalette:\n  \
+         from: smith.palette.yaml\nslices:\n  -\n    - A\n",
+    );
+    let upscale = |out: &Path| {
+        let output = ludion(&[
+            "voxel",
+            "upscale",
+            model.to_str().unwrap(),
+            "--factor",
+            "2",
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        stdout(&output)
+    };
+    let beside = upscale(&dir.join("beside.voxel.yaml"));
+    assert!(!beside.contains("palette.from"), "{beside}");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let away = upscale(&dir.join("sub/away.voxel.yaml"));
+    assert!(
+        away.contains("palette.from: dropped (was `smith.palette.yaml`)"),
+        "{away}"
+    );
+}
+
 // --- apply --------------------------------------------------------------------------------------
 
 /// The end-to-end surgical contract: one `set` op rewrites exactly one character of the file on

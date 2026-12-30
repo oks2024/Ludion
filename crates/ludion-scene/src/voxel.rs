@@ -3537,7 +3537,6 @@ slices:
         assert!(help.contains("0..=1"), "help names the range: {help}");
     }
 
-    /// A column profile lists each y bottom-up and summarizes the filled levels as run-length ranges.
     #[test]
     fn render_elevation_stacks_the_column_ruler_digits() {
         let doc = model([12, 1, 1], &[('A', None)], &[&["A..........."]]);
@@ -3548,6 +3547,7 @@ slices:
         assert_eq!(body, "   11\n   109876543210\n0  ...........A\n");
     }
 
+    /// A column profile lists each y bottom-up and summarizes the filled levels as run-length ranges.
     #[test]
     fn render_column_profiles_with_gaps() {
         // 1×5×1 column: filled at y=0,1,2 and y=4 (gap at y=3).

@@ -1,4 +1,4 @@
-//! Every file a shipped scene or prefab names has to be in the export.
+//! Every file a shipped scene, prefab, voxel model or assembly names has to be in the export.
 //!
 //! The export does not judge a document: one that does not parse is passed over, as are components
 //! the built-in registry does not know.
@@ -9,7 +9,7 @@ use std::path::Path;
 use ludion_core::diagnostics::{Diagnostic, pointer_token};
 use ludion_core::paths::{normalize, sibling, slash, starts_with_ignore_case};
 use ludion_ecs::Registry;
-use ludion_scene::{KindSniff, PrefabDocument, Scene, sniff_kind};
+use ludion_scene::{AssemblyDocument, KindSniff, PrefabDocument, Scene, sniff_kind};
 use serde_json::Value;
 
 use super::content::Content;
@@ -41,7 +41,7 @@ struct Named {
     in_scene: bool,
 }
 
-/// Refuses when a scene or prefab of `content` names a file `content` does not hold.
+/// Refuses when a scene, prefab or voxel model of `content` names a file `content` does not hold.
 ///
 /// `default_scene` and `folders` are project-relative: the manifest's scene and what ships.
 pub(super) fn check(
@@ -50,7 +50,11 @@ pub(super) fn check(
     default_scene: &Path,
     folders: &[String],
 ) -> Result<(), Diagnostic> {
-    let (scenes, prefabs) = documents(content)?;
+    let Documents {
+        scenes,
+        prefabs,
+        models,
+    } = documents(content)?;
     let registry = ludion_engine::builtin_registry();
     let physics = with_physics(&scenes);
     let mut named = Vec::new();
@@ -82,6 +86,17 @@ pub(super) fn check(
             walk.push(format!("/clips/{}", pointer_token(&clip.name)), &clip.file);
         }
         walk.entities(&prefab.entities);
+    }
+
+    for (document, pointer, path) in models {
+        Walk {
+            registry: &registry,
+            document: &document,
+            in_scene: false,
+            without_physics: false,
+            named: &mut named,
+        }
+        .push(pointer, &path);
     }
 
     let by_case: BTreeMap<String, &String> = content
@@ -133,11 +148,17 @@ struct Fault {
     left_out: bool,
 }
 
-type Documents = (BTreeMap<String, Scene>, BTreeMap<String, PrefabDocument>);
+#[derive(Default)]
+struct Documents {
+    scenes: BTreeMap<String, Scene>,
+    prefabs: BTreeMap<String, PrefabDocument>,
+    /// The files voxel models and assemblies name, as (document, pointer, path).
+    models: Vec<(String, String, String)>,
+}
 
-/// The scenes and prefabs of `content`, by their path below `content/`.
+/// The documents of `content` that name files, by their path below `content/`.
 fn documents(content: &Content) -> Result<Documents, Diagnostic> {
-    let (mut scenes, mut prefabs) = Documents::default();
+    let mut found = Documents::default();
     for (key, file) in &content.files {
         let yaml = Path::new(key).extension().is_some_and(|ending| {
             ending.eq_ignore_ascii_case("yaml") || ending.eq_ignore_ascii_case("yml")
@@ -163,18 +184,51 @@ fn documents(content: &Content) -> Result<Documents, Diagnostic> {
         match kind.as_deref() {
             None => {
                 if let Ok(scene) = ludion_scene::parse(&text) {
-                    scenes.insert(key.clone(), scene);
+                    found.scenes.insert(key.clone(), scene);
                 }
             }
             Some("prefab") => {
                 if let Ok(prefab) = ludion_scene::parse_prefab(&text) {
-                    prefabs.insert(key.clone(), prefab);
+                    found.prefabs.insert(key.clone(), prefab);
+                }
+            }
+            Some("voxel") => {
+                if let Ok(voxel) = ludion_scene::parse_voxel(&text)
+                    && let Some(include) = voxel.palette_include
+                {
+                    let named = (key.clone(), "/palette/from".to_string(), include.from);
+                    found.models.push(named);
+                }
+            }
+            Some("assembly") => {
+                if let Ok(assembly) = ludion_scene::parse_assembly(&text) {
+                    let named = assembly_files(assembly)
+                        .map(|(pointer, path)| (key.clone(), pointer, path));
+                    found.models.extend(named);
                 }
             }
             Some(_) => {}
         }
     }
-    Ok((scenes, prefabs))
+    Ok(found)
+}
+
+/// The files an assembly names, each with its pointer.
+fn assembly_files(assembly: AssemblyDocument) -> impl Iterator<Item = (String, String)> {
+    let palette = assembly
+        .palette_include
+        .map(|include| ("/palette/from".to_string(), include.from));
+    let mesh = assembly.mesh.map(|mesh| ("/mesh".to_string(), mesh));
+    let parts = assembly
+        .parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| (format!("/parts/{index}/file"), part.file));
+    let clips = assembly
+        .clips
+        .into_iter()
+        .map(|clip| (format!("/clips/{}", pointer_token(&clip.name)), clip.file));
+    palette.into_iter().chain(mesh).chain(parts).chain(clips)
 }
 
 /// The scenes that are loaded with physics somewhere: by their own block or a base's, and every

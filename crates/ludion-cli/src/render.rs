@@ -1258,7 +1258,7 @@ fn run_swatch(request: &Request, model: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The free angle `--azimuth`/``--pitch` ask for, the one left out being the front's.
+/// The free angle `--azimuth`/`--pitch` ask for, the one left out being the front's.
 fn view_angle(request: &Request) -> Option<ludion_engine::ViewAngle> {
     let (azimuth, pitch) = (request.framing.azimuth, request.framing.pitch);
     (azimuth.is_some() || pitch.is_some()).then(|| ludion_engine::ViewAngle {
@@ -1384,6 +1384,14 @@ fn model_name(model: &Path) -> String {
         .to_string()
 }
 
+/// The part of a default sheet name that tells two close-ups of one model apart. It has no
+/// character a Windows or Unix shell would need quoted.
+fn focus_suffix(focus: ludion_engine::FocusSpec) -> String {
+    // Adding zero turns a negative zero positive.
+    let [x, y, z] = focus.point.map(|value| value + 0.0);
+    format!("-focus{x}_{y}_{z}x{}", focus.size)
+}
+
 /// The default `--out` for model and sprite mode: `<name>.sheet.png` in the current directory, where
 /// `<name>` is the document's file stem with a trailing `.voxel`/`.mesh`/`.assembly`/
 /// `.prefab`/`.sprite` suffix stripped (`lantern.voxel.yaml` -> `lantern.sheet.png`, `ship.sprite.yaml` ->
@@ -1400,8 +1408,8 @@ fn model_name(model: &Path) -> String {
 /// are the *requested* ones — the file name is chosen before the render quantizes them, and a name
 /// that silently disagreed with the flag that produced it would be worse than one that rounds.
 ///
-/// A free angle adds `-az<deg>-p<deg>` and a focus `-focus`, ahead of everything above
-/// (`lantern-az215-p10-focus.sheet.png`).
+/// A free angle adds `-az<deg>-p<deg>` and a focus `-focus<x>_<y>_<z>x<size>`, ahead of everything
+/// above (`lantern-az215-p10-focus46_57_27x22.sheet.png`).
 fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
     let name = model_name(model);
     if request.steps && request.sprite.is_some() {
@@ -1415,11 +1423,11 @@ fn default_sheet_out(model: &Path, request: &Request) -> PathBuf {
         // Adding zero turns a negative zero positive.
         format!("-az{}-p{}", angle.azimuth_deg + 0.0, angle.pitch_deg + 0.0)
     });
-    let focus = if request.focus.is_some() {
-        "-focus"
-    } else {
-        ""
-    };
+    // `run_model` has already refused a spec that does not parse.
+    let focus = request
+        .focus
+        .and_then(|spec| ludion_engine::parse_focus(spec).ok())
+        .map_or_else(String::new, focus_suffix);
     let name = format!("{name}{angle}{focus}");
     // A channel is a different picture of the same subject, so it never lands on the ordinary
     // sheet's name — the two are read side by side.
@@ -1796,4 +1804,17 @@ fn write_sheet(image: &ludion_assets::Image, path: &Path) -> Result<(), Diagnost
 fn png_failure(detail: String) -> Diagnostic {
     Diagnostic::new(code::RENDER_PNG_IO, detail)
         .with_help("check the output location is writable and that there is free disk space")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_ups_of_one_model_take_different_names() {
+        let name = |spec| focus_suffix(ludion_engine::parse_focus(spec).unwrap());
+        assert_eq!(name("46,57,27:22"), "-focus46_57_27x22");
+        assert_eq!(name("67,60,32:20"), "-focus67_60_32x20");
+        assert_eq!(name("-0,-1.5,2:0.25"), "-focus0_-1.5_2x0.25");
+    }
 }
