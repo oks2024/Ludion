@@ -1,39 +1,33 @@
 ---
-description: Voxel models past hand-editing size: the ladder, voxel new/apply/upscale/diff, the cell budget
+description: Voxel models past hand-editing size: voxel new/apply/upscale/diff and the cell budget
 ---
 
 # Voxel ops
 
 **Scope:** the write side for models above roughly 32³, where typing the slices stops working — the
-scaffold, the ops file, upscaling and diffing. Building a model from a committed script is the
-ladder's third rung and its own topic (`ludion docs voxel-generation`). The document these verbs
-write is `ludion docs voxel-format`; the read side that verifies every rung is
-`ludion docs voxel-authoring`; what to aim the extra resolution at is `ludion docs voxel-craft`.
+scaffold, the ops file, upscaling and diffing. Building a model from a committed script is
+`ludion docs voxel-generation`. The document these verbs write is `ludion docs voxel-format`; the
+read side that verifies it is `ludion docs voxel-authoring`; what to aim the extra resolution at is
+`ludion docs voxel-craft`, or `ludion docs voxel-detail` for a model seen close.
 
 ## The loop
 
-### Authoring above hand-editing size — the ladder
+### Which way to write a model
 
 Hand-authoring works up to roughly **32³** and then stops: a `48³` model is 48 layers of 48 quoted
-rows, and painting a shape into it means counting columns in fixed-width strings a hundred times
-without one off-by-one. `ludion voxel <verb>` is the write side past that point.
-**Take the rungs in order. Do not start at the bottom.**
+rows, and painting a shape into it means counting columns in fixed-width strings. Pick by the model:
 
-1. **Hand-author at ≤32³.** The format is at its best here, and a small model that is *correct* is
-   worth more than a large one that is nearly right.
-2. **Upscale a proven low-res model, then sculpt it with ops.** `ludion voxel upscale` turns a
-   verified 16³ into a correct, connected, palette-identical 48³ in one command; `ludion voxel apply`
-   adds the detail the extra resolution is for. This is the normal path to a 48–64³ model.
-3. **Generate from a committed script** — only when there is no low-resolution ancestor to grow;
-   `ludion docs voxel-generation` is that rung.
+| The model | The way |
+| --- | --- |
+| Up to 32 cells a side, or a small edit to any model | By hand, in the file. A small *correct* model beats a large nearly right one. |
+| A good small model already exists and you want it bigger | `ludion voxel upscale` (16³ to a connected, palette-identical 48³), then `ludion voxel apply` for the detail. |
+| A new detailed model | A committed script, first choice: `ludion docs voxel-detail`, `ludion docs voxel-generation`. |
 
-The ladder decides *how* one grid is written. A model whose parts must move independently is a
-different question — it becomes an assembly of small part files, each of them back at rung 1
-(`ludion docs voxel-assemblies`).
+A model whose parts must move independently is a different question: it becomes an assembly of small
+part files (`ludion docs voxel-assemblies`).
 
-The rung that is *not* on the ladder: writing a script that prints YAML — `ludion voxel from-json` is
-the only sanctioned path from a script to a model file, and `ludion docs voxel-generation` has the
-reason.
+A script never prints YAML: `ludion voxel from-json` is the only sanctioned path from a script to a
+model file, and `ludion docs voxel-generation` has the reason.
 
 Every writing verb validates the whole result in memory — the same checks `check-scene` runs — and
 writes temp-then-rename only on success. A rejected op leaves the file byte-identical, so a
@@ -109,7 +103,7 @@ their content and a leading `y<N>` (or range `y<N>-y<M>`) is renumbered. A comme
 not silently dropped. A model carrying `generated_from:` is refused (`L1132`) — edit its script;
 `--dry-run` still previews.
 
-### `ludion voxel upscale` — the second rung, and the highest-leverage verb
+### `ludion voxel upscale` — growing a proven small model
 
 ```
 ludion voxel upscale voxels/lantern.voxel.yaml --factor 3
@@ -157,11 +151,12 @@ absence already means "warn me". It is an author's explicit call: no tool ever a
   `op:`, a missing field, a bad coordinate token), reported with a JSON Pointer like `/ops/2/op` and
   a nearest-match suggestion; `L1132` is an op that parsed but does not fit the model (a `set`
   outside the grid, a glyph with no palette entry, an inverted `crop`). Neither ever leaves a
-  half-applied file — see [the ladder](#authoring-above-hand-editing-size--the-ladder).
+  half-applied file.
 
 ## Next
 
-- `ludion docs voxel-generation` — the third rung: generator scripts, `from-json`, the drift gate.
+- `ludion docs voxel-generation` — generator scripts, `from-json`, the drift gate.
+- `ludion docs voxel-detail` — a detailed model, from the idea to the finished script.
 - `ludion docs voxel-authoring` — checking and rendering what these verbs write.
 - `ludion docs voxel-format` — the schema every written model is validated against.
 - `ludion docs voxel-craft` — spending the resolution `upscale` bought you.

@@ -164,7 +164,7 @@ are **not** connected.
 - **Density convention: 16 voxels per world unit** (`Transform.scale: 0.0625`) for standard props —
   a 1-unit crate spans 16 cells, a 3-unit lantern post 48. Large structures (houses, walls) halve to
   8 per unit (`scale: 0.125`) to stay inside the 16³–48³ single-file sweet spot; past that, assemble
-  the thing from several models — or take the ladder (`ludion docs voxel-ops`) instead of
+  the thing from several models — or generate it from a script (`ludion docs voxel-generation`) instead of
   hand-writing giant slices.
 - **Keep interiors solid.** `.` and a glyph cost the same byte, and the mesher emits faces only where
   filled meets empty — a solid interior adds no geometry, while a hollowed-out one adds invisible

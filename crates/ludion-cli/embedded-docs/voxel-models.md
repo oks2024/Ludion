@@ -1,5 +1,5 @@
 ---
-description: Index of the nine voxel topics: format, palette, loop, sheets, craft, ops, assemblies
+description: Index of the ten voxel topics: detail, format, palette, loop, sheets, craft, ops
 ---
 
 # Voxel models
@@ -10,8 +10,10 @@ about to author. The engine-side machinery is `ludion docs engine-guide`'s busin
 A **voxel model** is a small 3D grid of colored cubes, authored as one strict-YAML file
 (`voxels/*.voxel.yaml`) and greedily meshed into ordinary geometry at load. It is a `Mesh.shape`,
 not a second render mode. A model too articulated for one grid becomes an **assembly** of parts with
-declarative animation clips. Nine topics carry it:
+declarative animation clips. Ten topics carry it:
 
+- `ludion docs voxel-detail` — start here for a detailed, good-looking model: from the idea to the
+  finished script.
 - `ludion docs voxel-format` — the document: glyph slices, orientation, origin and sizing,
   and how a scene references one.
 - `ludion docs voxel-palette` — hex and float colours, ramps, material fields, tint and rain.

@@ -65,11 +65,11 @@ is an ops file — `ludion voxel apply <model> --ops <ops.yaml>` takes typed, co
 `mirror`, `comment`), patches only the changed cell characters, and validates the whole result before
 it replaces anything — so a bad op leaves the file byte-identical instead of blanking the viewport.
 Run it `--dry-run` first, then `ludion voxel diff` to say what actually moved. Above hand-editing
-size there is a ladder (upscale a proven small model, then sculpt it; generate from a committed
-script only when there is no ancestor), and above all of it one rule: **never hand-edit a model whose
+size, upscale a good small model if one exists and sculpt it, and write a new detailed model as a
+committed script (`voxel-detail`). Above all of it one rule: **never hand-edit a model whose
 header carries `generated_from:`** — that file is write-only, its script owns it, and a repo gate
 rejects the commit if the two disagree. On such a model the human's "darker" means editing the script
-and regenerating. `voxel-ops` has the ladder and the ops reference, `voxel-generation` the
+and regenerating. `voxel-ops` has the ops reference, `voxel-generation` the
 generation contract; `ludion voxel --help` has the flags. Read them before your first ops file, not
 from memory.
 

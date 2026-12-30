@@ -4,10 +4,10 @@ description: Building a voxel model from a committed script: grid.mjs, emit/from
 
 # Voxel generation
 
-**Scope:** the ladder's third rung — a model whose source of truth is a committed Node script rather
-than its own text. Take it only when there is no low-resolution ancestor to grow: the first two rungs,
-and every verb that edits a model file in place, are `ludion docs voxel-ops`. The document a script
-ends up writing is `ludion docs voxel-format`; checking the result is `ludion docs voxel-authoring`.
+**Scope:** a model whose source of truth is a committed Node script rather than its own text: the
+first choice for a new detailed model (`ludion docs voxel-detail` is that method). Every verb that
+edits a model file in place is `ludion docs voxel-ops`. The document a script ends up writing is
+`ludion docs voxel-format`; checking the result is `ludion docs voxel-authoring`.
 
 ## The loop
 
@@ -50,7 +50,8 @@ each into a dark-to-light ramp and supplies `emit()`'s `palette` and `ramps`, sh
 (ramp steps, a number or a function, for grain and folds), and a last `shade(grid, materials)` lightens
 edges and darkens creases, with a `hard` or `soft` preset per material.
 `scripts/voxel/README.md` is the reference; `examples/voxel-gen/brazier.voxel.gen.mjs` is the
-runnable worked example, its committed output the drift gate's standing proof. Both live in the
+runnable worked example, its committed output the drift gate's standing proof;
+`examples/voxel-gen/smith.voxel.gen.mjs` is the detailed one. They live in the
 **engine checkout** (the library is build tooling, not a shipped crate), so a script's `import` is
 relative to its own location: inside the engine checkout, count the `../`; in a scaffolded project, go through the engine link — from `scenes/voxels/x.mjs`, `import { Grid } from '../../.ludion/engine/scripts/voxel/grid.mjs';`. Call **`assertConnected(grid)`**
 right before `emit()`: it runs the same 6-connectivity check as `L1129` and throws the same per-piece
@@ -60,8 +61,8 @@ find out.
 ## Format
 
 A generator ends with
-`emit({ grid, name, scale, generatedFrom, palette, header, layerComments, out })` — every field
-optional but `grid` — which writes the snake_case JSON intermediate to `out`, or prints it to stdout
+`emit({ grid, name, scale, generatedFrom, budgetExempt, palette, ramps, header, layerComments, out })` —
+every field optional but `grid` — which writes the snake_case JSON intermediate to `out`, or prints it to stdout
 when `out` is absent.
 `ludion explain L1133` prints its shape when you need the contract (`format`, `kind: voxel-gen`,
 `size`, `palette` and `layers` required, the rest optional). What the shape alone won't tell you:
@@ -124,6 +125,7 @@ then on. Presence of the key is the whole marker.
 
 ## Next
 
-- `ludion docs voxel-ops` — the first two rungs, and the ops file that sculpts what you generated.
+- `ludion docs voxel-detail` — size, materials, parts, shading and the looking loop for a detailed model.
+- `ludion docs voxel-ops` — the ops file, upscaling and diffing.
 - `ludion docs voxel-format` — the schema `from-json` validates the described model against.
 - `ludion docs voxel-authoring` — checking and rendering a regenerated model.

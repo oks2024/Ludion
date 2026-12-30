@@ -5,8 +5,8 @@ description: What makes a voxel model read at game scale: silhouette, value, den
 # Voxel craft
 
 **Scope:** the art direction a valid model still needs, stated as checkable rules. The schema is
-`ludion docs voxel-format`, the commands each check names are `ludion docs voxel-authoring`, and the
-ladder for models above hand-editing size is `ludion docs voxel-ops`.
+`ludion docs voxel-format`, the commands each check names are `ludion docs voxel-authoring`, the
+write verbs are `ludion docs voxel-ops`, and a model seen close is `ludion docs voxel-detail`.
 
 ## Craft — what makes a model read
 
@@ -112,10 +112,11 @@ lineup answers proportion as well as value. Up to 8 models, one view, `--out` re
 
 ### Detail hierarchy and density
 
-**Spend cells on the largest features first, and cut anything below one voxel of top-face relief.**
-At standard density a voxel's top face is ~2.9 px, so a one-cell notch is a ~3 px feature: crisp on
-the sheet at ~15 px per voxel (a 32-cell model), absent in game. Under that threshold detail does not read as detail,
-it reads as noise, and it spends the cells a feature that *would* have read was going to need. Pick
+**Keep a feature when it covers enough pixels in the game's own camera: pixels per cell decides.** A
+model seen close keeps its small detail (`ludion docs voxel-detail`). For a model about 100 px tall,
+as measured above, spend cells on the largest features first and cut anything below one voxel of
+top-face relief. At standard density a voxel's top face is ~2.9 px, so a one-cell notch is a ~3 px feature: crisp on
+the sheet at ~15 px per voxel (a 32-cell model), absent in game. Below that, detail reads as noise. Pick
 the resolution from the smallest feature that must survive — the density
 convention (`ludion docs voxel-format`) came out of exactly that judgement, a lantern authored at
 several vertical registers and picked by eye at the 32-tall one.
@@ -130,8 +131,8 @@ feature under about two voxels across lands under ~6 px in game however sharp it
 **Judge proportion and attitude in the top-down three-quarter view, never in the front elevation.**
 The pitch compresses height against depth by about 2.5× (~17 px per world unit up, ~43 px per unit
 deep), so a model that reads tall and menacing in `front` reads squat and wide in game, while a
-forward hunch or an extended arm — depth, not height — survives intact. A voxel model is one static
-mesh: its whole attitude is in the cell layout, and there is no pose to add later.
+forward hunch or an extended arm — depth, not height — survives intact. A single voxel model is one static
+mesh, its attitude in the cells; one that must move is an assembly with clips (`ludion docs voxel-assemblies`).
 
 **The check:** `--views game,iso` on the sheet — `game` is the gameplay angle, `iso` the closest of
 the default six to it, both on the front — and read the proportions there, not in `front`.
@@ -155,8 +156,8 @@ every face is the lightbar bug, a strip meant to glow at the player escaping onl
 before `--exposure` existed cost a GPU render to notice; zero exposed faces is an accent buried
 entirely. Then render under the target rig and hold the bloom footprint against the silhouette.
 
-**Material scalars are a separating tool, not a finish.** `metallic` and `roughness` buy almost
-nothing at ~3 px a face — a metal face is mostly its reflection, and with no texture maps there is
+**Material scalars are a separating tool, not a finish,** on a model about 100 px tall. `metallic` and
+`roughness` buy almost nothing at ~3 px a face — a metal face is mostly its reflection, and with no texture maps there is
 only sky and ambient to reflect
 (`ludion docs materials --section "Metals under ambient-only light"`) — so here their real job is
 to hold one glyph apart from another: a `metallic: 1.0`,
@@ -164,7 +165,8 @@ to hold one glyph apart from another: a `metallic: 1.0`,
 does. Spread across a whole model they read as an unexplained value shift. And mind the precedence:
 one entry authoring any material field makes the `Mesh` component's material fields inert model-wide.
 
-**Stair-stepping is a decision, because the mesher will not soften it.** Faces are greedily meshed
+**Stair-stepping is a decision, because the mesher will not soften it** (the pixel figures are the
+100 px case). Faces are greedily meshed
 with faceted normals and nothing is smoothed, so every 1-cell step is a hard lit edge. A curve
 approximated by irregular steps (3 cells, then 1, then 2) reads as noise at ~3 px per voxel; the same
 curve on a regular rhythm — a consistent 2-cell rise, a repeated 1-in-2 chamfer — reads as style.
@@ -181,4 +183,5 @@ look, and it belongs with the game — its voxel-artist persona and its own docs
 - `ludion docs voxel-format` — orientation and the density convention.
 - `ludion docs voxel-palette` — colours, ramps and material fields.
 - `ludion docs voxel-ops` — re-cutting a shape with ops instead of by hand.
+- `ludion docs voxel-detail` — a detailed model seen close.
 - `ludion docs voxel-assemblies` — pivots, joint plugs, and the humanoid part convention.

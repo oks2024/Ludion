@@ -1,6 +1,6 @@
 # Generating voxel models
 
-The sanctioned from-scratch path for a voxel model too large to hand-author: a committed generator
+The sanctioned from-scratch path for a voxel model: a committed generator
 script builds the grid over `grid.mjs` and writes a JSON intermediate; **the engine writes the
 YAML**.
 
@@ -43,9 +43,9 @@ build artifact — not committed.
   sculpting stays in `.ludion/scratch/`, omits `generatedFrom`, and the *file* becomes
   authoritative from then on — the same rule the maps already teach.
 
-Generation is the fallback, not the first move. The documented ladder for a 48–64³ model is:
-hand-author ≤32³ → `ludion voxel upscale` → sculpt with `ludion voxel apply` ops. Generate from
-scratch only when there is no low-resolution ancestor to grow.
+A committed script is the first choice for a new detailed model. Up to 32 cells a side, or for a small
+edit, write the file by hand; when a good small model already exists, `ludion voxel upscale` it and
+sculpt with `ludion voxel apply`. The method for a detailed model is `ludion docs voxel-detail`.
 
 ## The library
 
@@ -345,3 +345,5 @@ result — the fast way to eyeball a script's output before it earns a committed
 The worked example lives in `examples/voxel-gen/` — a coal brazier exercising `lathe`, `cylinder`,
 `speckle`, `mirrorX`, and an emissive palette entry. It is also the `voxel-drift` gate's standing
 proof.
+
+The detailed example beside it is `smith.voxel.gen.mjs`: materials, one function per part, `shade`.

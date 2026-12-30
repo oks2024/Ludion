@@ -32,7 +32,8 @@ ludion render --model meshes/rock.mesh.yaml --views iso --width 1080 --height 10
   The `front` cell always shows the authored front: the camera accounts for the mesher laying
   `z = 0` at world −Z, so where you write the eyes is where `FRONT` looks (the facing-yaw consequence
   of that pairing is in `ludion docs voxel-format`). **`iso` sees the same front**, three-quarter:
-  35° toward +X and 24° down.
+  35° toward +X and 24° down. Labels name axes, not faces: a generated mesh facing +Z shows its
+  back in `FRONT -Z`; `--azimuth 0` looks at its face.
 - **Grid**: 1 row for up to three views, 2×2 at four, 3 columns × 2 rows at five or six.
   `--width`/`--height` size the *whole sheet*, not each cell — cells divide it (integer division, so
   the final sheet can end up a little smaller than asked), which means **fewer views render bigger**:
@@ -199,6 +200,4 @@ the diff report points at one turntable view, not just "the model changed."
 - `ludion docs voxel-assemblies` — the multi-part model this harness renders at its rest pose.
 - `ludion docs voxel-animation` — `--clip`/`--time`/`--strip`, the posed forms of this sheet.
 - `ludion docs voxel-authoring` — the loop this harness is step 3 of, and the text checks.
-- `ludion docs voxel-craft` — what to look for in the sheet you just rendered.
-- `ludion docs voxel-format` — the document schema and orientation.
 - `ludion docs voxel-palette` — colours, ramps and material fields.

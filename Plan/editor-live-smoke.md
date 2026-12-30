@@ -311,3 +311,11 @@ A project with a plain scene `main.yaml` in the editor, Level Designer view, and
 8. [ ] Close, **Save**, **Save a copy**: the window closes and the copy holds the edit.
 9. [ ] Make the scene folder read-only (or the disk full), close, **Save**, **Save a copy**: an error is shown and the window stays.
 10. [ ] Remove the `SkinBone` with the second client, Ctrl+S: saves with no question.
+
+## Voxel palettes: shared file and hex colours
+
+1. [ ] `cd /tmp && ludion new voxdemo && mkdir -p voxdemo/scenes/voxels`; copy `examples/gallery/voxels/{smith.palette,anvil.voxel,hammer.voxel}.yaml` there; `ludion voxel new --size 2,2,2 voxdemo/scenes/voxels/plain.voxel.yaml`.
+2. [ ] `node scripts/editor.mjs /tmp/voxdemo`, Voxel Artist view, open `anvil.voxel.yaml` FIRST: the model is coloured on the stage; the model panel says "palette shared from smith.palette.yaml: edit it in that file"; slice cells H, I and i are uncoloured; the footer says "painting H".
+3. [ ] A left click shows the shared-palette message and changes nothing. A right click erases.
+4. [ ] Open `plain.voxel.yaml`, then the anvil again: plain opens on its own first glyph, the anvil on H.
+5. [ ] In a model with a hex palette entry, change that colour with the colour picker: the file keeps hex and one line changes. Do the same on a float entry: it keeps floats.

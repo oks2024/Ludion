@@ -7,12 +7,12 @@ description: The voxel author → check → render loop, and the check-scene tex
 **Scope:** the loop you work a voxel model through, and the text checks that answer most of it with
 no GPU. The contact sheet the loop's render step writes is `ludion docs voxel-sheets`; the document
 schema is `ludion docs voxel-format`; judging the result is `ludion docs voxel-craft`; writing models
-too big to type is `ludion docs voxel-ops`.
+too big to type is `ludion docs voxel-ops`, or `ludion docs voxel-detail` for a detailed one.
 
 ## The loop
 
-1. **Author** `voxels/model.voxel.yaml` — by hand up to about 32³; past that see the
-   ladder (`ludion docs voxel-ops`), which is the write side of this same loop.
+1. **Author** `voxels/model.voxel.yaml` — by hand up to about 32³; past that use the write verbs
+   (`ludion docs voxel-ops`) or a script (`ludion docs voxel-detail`).
 2. **Check the model alone** — fast, no GPU, and it points at the exact bad row:
    ```
    ludion check-scene voxels/model.voxel.yaml
