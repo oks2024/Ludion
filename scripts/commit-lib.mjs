@@ -70,6 +70,26 @@ export function parseStagedCount(stageOutput) {
   return m ? Number(m[1]) : null;
 }
 
+// Where this workspace stands against the Lore server, from `lore --json status`: `in-sync`,
+// `behind`, `ahead`, `diverged`, `unavailable`, or `unknown` for anything else, output without the
+// record included.
+export function parseSyncState(jsonText) {
+  let data;
+  for (const line of jsonText.split(/\r?\n/)) {
+    if (!line.includes('"repositoryStatusRevision"')) continue;
+    try {
+      data = JSON.parse(line).data;
+    } catch {
+      return 'unknown';
+    }
+  }
+  if (data?.remoteAvailable === 0) return 'unavailable';
+  if (data?.remoteAvailable !== 1) return 'unknown';
+  if (data.isLocalAhead) return data.isRemoteAhead ? 'diverged' : 'ahead';
+  if (data.isRemoteAhead) return 'behind';
+  return data.revisionLocal && data.revisionLocal === data.revisionRemote ? 'in-sync' : 'unknown';
+}
+
 // Git index paths a mirror commit did not stage itself: not named, not private.
 export function foreignIndexPaths(indexPaths, named, privatePathList) {
   return named === null ? [] : indexPaths.filter((p) => !fileOwned(p, named) && !isPrivate(p, privatePathList));

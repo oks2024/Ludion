@@ -8,6 +8,15 @@
 // trailer. A commit on origin/main newer than its newest trailer commit is a contribution — a
 // merged PR awaiting `--import`.
 //
+// One run per clone: every mode takes `ludion-commit.lock` in git's common directory before the first
+// Lore call. A held lock is waited for, up to 10 minutes, the holder named at once and then each
+// minute; then exit 2, nothing touched. A lock whose process is gone, or older than 60 minutes, is
+// taken over.
+//
+// Time limits: `git ls-remote` and `fetch` 60 s (the remote counts as unreachable), `git push` 5 min
+// (the push failed), `lore sync` and `lore push` 15 min (the command failed). git never prompts, and
+// unless the user set their own ssh command, ssh runs in batch mode.
+//
 // A commit, in order:
 //   0. privacy canary over the message (`scripts/privacy-canary.mjs --message-file`) — the
 //      commit message is published verbatim by the git mirror, so a private token in it aborts
@@ -26,7 +35,9 @@
 //   2. `lore status` preflight — refuses to touch an unresolved merge, refuses a staged set this
 //      commit did not make (another instance's staging, or a failed run's leftovers: exit 2,
 //      nothing touched), and syncs first when the remote has moved, so a commit is never
-//      authored on a stale parent
+//      authored on a stale parent. A commit is refused too (exit 2) on an unpushed revision, a
+//      diverged branch, a state it cannot tell, or an unreachable server: `--offline` lifts the
+//      first and the last only
 //   3. `lore stage --scan <paths>` — stage adds/mods/deletions (bulk-staging guard below; output
 //      it cannot read fails the guard closed). A failure after staging unstages only this
 //      commit's own entries — `lore unstage .` is for `--all` alone
@@ -51,6 +62,17 @@
 //
 // The tree itself is not scanned here — that is `scripts/check.mjs`'s `privacy` gate.
 //
+// What Lore 0.8.6 does, which this script is built around:
+//   * a file's bytes are taken at `lore commit`, not at `lore stage`
+//   * `lore stage` skips an ignored file, or one outside the checkout, even when named, and exits 0
+//   * a deleted folder is one staged line, `D dir/`; `revision info <sig> --delta` lists its files
+//   * a change of letter case only cannot be committed: `lore stage` exits 255 ("name case
+//     mismatch"), and with `--case rename` the commit fails with "Nothing staged"
+//   * a staged file gone from disk makes `lore commit` exit 255, the entries staying staged
+//   * `lore --json status` says where the branch stands (record `repositoryStatusRevision`:
+//     `isLocalAhead`, `isRemoteAhead`, `remoteAvailable`); an unreachable server still exits 0, with
+//     `remoteAvailable` 0. Its `revisionStaged` can be set with nothing staged
+//
 // Manual `lore commit`s (outside this wrapper) are legitimate — the wrapper is a convenience,
 // not a gate — but they leave the git mirror behind. `--all` on a clean tree then creates a
 // catch-up snapshot commit collapsing the manual revisions instead of failing.
@@ -72,13 +94,16 @@
 // commits that never reached the remote collapse into it from their own trees (`Also carries:`
 // lines keep their trailers), except where origin/main holds a later Lore revision of a path.
 //
-// Usage:  node scripts/commit.mjs "<message>" <paths...> [--no-push] [--all] [--force]
+// Usage:  node scripts/commit.mjs "<message>" <paths...> [--no-push] [--offline] [--all] [--force]
 //         node scripts/commit.mjs --mirror-only "<message>" <paths...> [--paths-file <file>] [--no-push]
 //         node scripts/commit.mjs --import
 //
 //   <message>   commit message (multi-line ok); required first argument
 //   <paths...>  stage only these repo-relative paths; REQUIRED unless --all
 //   --no-push   commit locally: skip `lore push` and the mirror push
+//   --offline   commit although the server is unreachable, or on top of an unpushed revision. The
+//               commit may stay on this machine, seen by nobody else; if another clone commits
+//               meanwhile, the branch diverges and is merged by hand. Never lifts a divergence
 //   --all       scan the whole tree instead of named paths (also the mirror catch-up mode).
 //               Deliberate by design: several instances share this checkout, so "everything
 //               dirty" is rarely one coherent change
@@ -111,7 +136,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { writeFileAtomic } from './atomic-write.mjs';
-import { TRAILER, foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet } from './commit-lib.mjs';
+import { acquireLock } from './check-lock.mjs';
+import { TRAILER, foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet, parseSyncState } from './commit-lib.mjs';
 import { isPrivate, overlaps, parseLoreStatus, privatePaths } from './mirror-lib.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -120,6 +146,14 @@ const MIRROR_BRANCH = 'main';
 const REMOTE_MAIN = `refs/remotes/${REMOTE}/${MIRROR_BRANCH}`;
 const PUSH_ATTEMPTS = 3;
 const MAX_BUFFER = 1024 * 1024 * 1024;
+const REMOTE_READ_MS = 60_000;
+const GIT_PUSH_MS = 5 * 60_000;
+const LORE_TRANSFER_MS = 15 * 60_000;
+// Longer than any run lasts under the limits above.
+const LOCK_MAX_AGE_MS = 60 * 60_000;
+// The two variables shorten the wait for `scripts/commit.test.mjs`.
+const LOCK_WAIT_MS = Number(process.env.LUDION_COMMIT_LOCK_WAIT_MS ?? 10 * 60_000);
+const LOCK_REPEAT_MS = Number(process.env.LUDION_COMMIT_LOCK_REPEAT_MS ?? 60_000);
 // commit-lib's TRAILER as a POSIX ERE for `git log --grep` (bracket expressions instead of escapes).
 const TRAILER_ERE = '[[]lore [0-9]+ [|] [0-9a-f]{64}[]]';
 
@@ -129,6 +163,7 @@ try {
   ({ values, positionals } = parseArgs({
     options: {
       'no-push': { type: 'boolean', default: false },
+      offline: { type: 'boolean', default: false },
       all: { type: 'boolean', default: false },
       force: { type: 'boolean', default: false },
       import: { type: 'boolean', default: false },
@@ -159,7 +194,7 @@ if (values.help || (positionals.length === 0 && !values.import)) {
   process.exit(values.help ? 0 : 2);
 }
 
-if (values.import && (positionals.length || values.all || values.force || values['no-push'])) {
+if (values.import && (positionals.length || values.all || values.force || values['no-push'] || values.offline)) {
   console.error('commit: --import takes no message, paths or other flags — its paths are the ones the');
   console.error('commit: contributions touched, and its message is built from their commits.');
   process.exit(2);
@@ -176,7 +211,7 @@ if (values['paths-file'] !== undefined) {
 }
 
 if (values['mirror-only']) {
-  const clash = values.import ? '--import' : values.all ? '--all' : values.force ? '--force' : null;
+  const clash = values.import ? '--import' : values.all ? '--all' : values.force ? '--force' : values.offline ? '--offline' : null;
   if (clash) {
     console.error(`commit: --mirror-only cannot be combined with ${clash}.`);
     process.exit(2);
@@ -201,20 +236,31 @@ if (!values.import && !paths.length && !values.all) {
 }
 
 // ── runner ──────────────────────────────────────────────────────────────────
+// A password prompt nobody sees would hang the run, so ssh is put in batch mode, unless the user
+// chose their own ssh, which this would override.
+const OWN_SSH =
+  process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || spawnSync('git', ['config', '--get', 'core.sshCommand'], { cwd: REPO_ROOT }).status === 0;
+const GIT_SSH_ARGS = OWN_SSH ? [] : ['-c', 'core.sshCommand=ssh -oBatchMode=yes'];
+
 // No shell: the message is arbitrary text and must reach lore/git as one argv token.
 // Output is echoed (unless quiet) AND captured (the Lore revision/signature are parsed from it).
 // Every path handed to git is a file name: `[id]` in one must not match other files.
-function run(cmd, args, { quiet = false, input } = {}) {
-  const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1' };
-  const r = spawnSync(cmd, args, { cwd: REPO_ROOT, encoding: 'utf8', input, maxBuffer: MAX_BUFFER, env });
-  if (r.error) {
+// A command stopped at its `timeout` fails like any other, with a line that says so.
+
+function run(cmd, args, { quiet = false, input, timeout } = {}) {
+  const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_TERMINAL_PROMPT: '0' };
+  const argv = cmd === 'git' ? [...GIT_SSH_ARGS, ...args] : args;
+  const r = spawnSync(cmd, argv, { cwd: REPO_ROOT, encoding: 'utf8', input, maxBuffer: MAX_BUFFER, env, timeout });
+  const timedOut = r.error?.code === 'ETIMEDOUT';
+  if (r.error && !timedOut) {
     console.error(`commit: failed to spawn ${cmd}: ${r.error.message}`);
     process.exit(2);
   }
   const stdout = r.stdout ?? '';
-  const output = stdout + (r.stderr ?? '');
+  let output = stdout + (r.stderr ?? '');
+  if (timedOut) output += `commit: no answer within ${timeout / 1000} s, so the command was stopped\n`;
   if (!quiet) process.stdout.write(output);
-  return { code: r.status ?? 1, output, stdout };
+  return { code: timedOut ? 1 : r.status ?? 1, output, stdout };
 }
 
 // LUDION_COMMIT_LORE_SHIM names a `.mjs` that stands in for `lore` (the seam `scripts/commit.test.mjs` drives).
@@ -234,10 +280,17 @@ function revParse(ref) {
 // ── preflight ───────────────────────────────────────────────────────────────
 for (const [dir, hint] of [
   ['.lore', 'this is not a Lore workspace — see CLAUDE.md §Source control'],
-  ['.git', 'the git mirror is missing — restore it before committing'],
+  ['.git', 'the git mirror is missing. Restore it (no file of the tree is touched):'],
 ]) {
   if (!existsSync(path.join(REPO_ROOT, dir))) {
     console.error(`commit: no ${dir}/ at ${REPO_ROOT}: ${hint}`);
+    if (dir === '.git') {
+      console.error('commit:   git init -b main');
+      console.error('commit:   git remote add origin <url>');
+      console.error('commit:   git fetch origin main');
+      console.error('commit:   git reset origin/main');
+      console.error('commit:   git config user.email "<id>+<login>@users.noreply.github.com"');
+    }
     process.exit(2);
   }
 }
@@ -422,8 +475,31 @@ function mergeRecipe() {
   console.error('commit: it adds the escape for a merge that was already committed wrong.');
 }
 
+// Whether the server has moved, for a commit that may not be stacked on unpushed work: exits on a
+// state no commit may be authored on.
+function requirePushed(rev) {
+  const state = parseSyncState(lore(['--json', 'status'], { quiet: true }).stdout);
+  if (state === 'behind') return true;
+  if (state === 'in-sync' || (values.offline && (state === 'ahead' || state === 'unavailable'))) return false;
+  if (state === 'ahead') {
+    console.error(`commit: revision ${rev} is not pushed yet: run \`lore push\`, then commit again.`);
+    console.error('commit: (--offline commits on top of it all the same.) Nothing was committed.');
+  } else if (state === 'unavailable') {
+    console.error('commit: the Lore server is unreachable. Nothing was committed. --offline commits all the');
+    console.error('commit: same, at a cost: the commit stays on this machine, nobody else sees it, and if');
+    console.error('commit: another clone commits meanwhile the branch diverges and is merged by hand.');
+  } else {
+    console.error(`commit: the branch ${state === 'diverged' ? 'has diverged from the server' : 'stands in a state `lore status` does not explain'}. Nothing was committed, and nothing`);
+    console.error('commit: was synced: a sync would start a merge. Load the `lore-merge` skill first');
+    console.error('commit: (.claude/skills/lore-merge/SKILL.md).');
+  }
+  process.exit(2);
+}
+
 // `named` is the paths this commit stages (`null` for --all): any other staged entry is foreign.
-function lorePreflight(named) {
+// Unless `gateUnpushed` answers yes, asked once the merge and foreign-staging refusals have passed,
+// the workspace is only synced when its signature differs from the server's.
+function lorePreflight(named, { gateUnpushed = () => false } = {}) {
   const before = loreState();
   if (before.pendingMerge || before.conflicts) {
     console.error('commit: a merge is pending in this workspace — refusing to stage over it.');
@@ -434,12 +510,15 @@ function lorePreflight(named) {
   refuseForeignStaged(before, named, false);
   // The remote moved since this workspace last synced: sync now, so the commit is a child of what
   // the server actually holds. Committing first is what produces a divergence no push can undo.
-  if (before.remote && before.local && before.remote !== before.local) {
+  const moved = gateUnpushed() ? requirePushed(before.rev) : before.remote && before.local && before.remote !== before.local;
+  if (moved) {
     console.log('commit: remote has moved — syncing before staging so this commit is not authored');
     console.log('commit: on a stale parent (the divergence a later push could not repair).');
-    const sync = lore(['sync']);
+    const sync = lore(['sync'], { timeout: LORE_TRANSFER_MS });
     if (sync.code !== 0) {
       console.error('commit: `lore sync` failed — resolve the workspace state, then commit again.');
+      console.error('commit: it also fails when a file edited here also changed on the server, even in another place:');
+      console.error('commit: keep a copy of your edit, restore the committed text, sync, then put the edit back.');
       process.exit(sync.code);
     }
     const after = loreState();
@@ -472,13 +551,13 @@ function fetchRemote() {
     remoteError = r.output.trim() || `git exited with code ${r.code} and printed nothing`;
     return false;
   };
-  const ls = git(['ls-remote', REMOTE, `refs/heads/${MIRROR_BRANCH}`]);
+  const ls = git(['ls-remote', REMOTE, `refs/heads/${MIRROR_BRANCH}`], { timeout: REMOTE_READ_MS });
   if (ls.code !== 0) return failed(ls);
   if (!ls.stdout.trim()) {
     if (revParse(REMOTE_MAIN)) git(['update-ref', '-d', REMOTE_MAIN]);
     return true;
   }
-  const fetch = git(['fetch', '--quiet', '--no-tags', REMOTE, `+refs/heads/${MIRROR_BRANCH}:${REMOTE_MAIN}`]);
+  const fetch = git(['fetch', '--quiet', '--no-tags', REMOTE, `+refs/heads/${MIRROR_BRANCH}:${REMOTE_MAIN}`], { timeout: REMOTE_READ_MS });
   return fetch.code === 0 || failed(fetch);
 }
 
@@ -722,7 +801,7 @@ function buildMirrorCommit(tip, { message, trailer, sig, paths, ownPublic = true
 
 // 'ok', 'rejected' (origin/main moved: rebuild and retry), or 'failed'.
 function pushMirror() {
-  const r = run('git', ['push', '--porcelain', REMOTE, `HEAD:refs/heads/${MIRROR_BRANCH}`]);
+  const r = run('git', ['push', '--porcelain', REMOTE, `HEAD:refs/heads/${MIRROR_BRANCH}`], { timeout: GIT_PUSH_MS });
   if (r.code === 0) return 'ok';
   return /^!\t[^\t]*\t\[rejected\]/m.test(r.stdout) ? 'rejected' : 'failed';
 }
@@ -848,12 +927,19 @@ function commitFlow() {
   if (!allPrivate || holdsMirrorCommits()) requireNoreplyIdentity();
 
   const named = paths.length ? paths : null;
-  lorePreflight(named);
+  // --all with nothing to commit only catches the mirror up, which unpushed work does not forbid.
+  // Any change line counts, a move's `V old -> new` included.
+  lorePreflight(named, {
+    gateUnpushed: () => !values.all || /^[A-Z] .+/m.test(lore(['status', '--scan', ...paths], { quiet: true }).output),
+  });
 
   // `--scan` in both forms: without it, directory paths stage only files already marked dirty via
   // `lore dirty` — edits made externally (i.e. all of ours) are invisible and stage nothing.
   const stage = lore(['stage', '--scan', ...(paths.length ? paths : ['.'])]);
   if (stage.code !== 0) {
+    if (/case mismatch/i.test(stage.output)) {
+      console.error('commit: Lore cannot commit a change of letter case only: rename the file through another name, in two commits.');
+    }
     unstageOwn(named);
     process.exit(stage.code);
   }
@@ -886,7 +972,14 @@ function commitFlow() {
   const stagedHashes = hashWorking(staged.filter((e) => !isPrivate(e.path, PRIVATE)));
   // A directory entry is not a change of its own: `ci/` is public though all it holds may be
   // private. A move counts both ends, so one out of the public tree is a public change.
-  const ownPublic = staged.some((e) => !e.path.endsWith('/') && [e.path, e.from ?? e.path].some((p) => !isPrivate(p, PRIVATE)));
+  // A deleted folder is one staged line, public when a mirror tree holds a public file under it.
+  const heldPublic = (dir) =>
+    ['HEAD', REMOTE_MAIN].some(
+      (ref) => revParse(ref) && git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', ref, '--', dir]).stdout.split('\0').some((f) => f && !isPrivate(f, PRIVATE)),
+    );
+  const ownPublic = staged.some((e) =>
+    e.path.endsWith('/') ? e.kind === 'D' && heldPublic(e.path) : [e.path, e.from ?? e.path].some((p) => !isPrivate(p, PRIVATE)),
+  );
   const commit = lore(['commit', message]);
   if (commit.code !== 0) {
     if (commit.output.includes('Nothing staged for commit')) catchUpMirror(online, paths); // exits
@@ -910,7 +1003,7 @@ function commitFlow() {
   if (values['no-push']) {
     console.log('commit: push skipped (--no-push); remember `lore push` — CI and backups only see the server');
   } else {
-    pushed = lore(['push']).code === 0;
+    pushed = lore(['push'], { timeout: LORE_TRANSFER_MS }).code === 0;
     pushFailed = !pushed;
   }
 
@@ -1087,7 +1180,7 @@ function importFlow() {
       console.error('commit: the output above — push Lore, then run --import again to write the marker.');
       process.exit(1);
     }
-    if (lore(['push']).code !== 0) {
+    if (lore(['push'], { timeout: LORE_TRANSFER_MS }).code !== 0) {
       console.error(`\ncommit: the import LANDED as Lore revision ${rev} but the push did NOT — no machine can see it.`);
       console.error('commit: run `lore push` once the server is reachable (`lore sync` first on a divergence),');
       console.error('commit: then `node scripts/commit.mjs --import` again to publish the import marker.');
@@ -1126,6 +1219,36 @@ function importFlow() {
   console.log(`\nLore revision ${rev} (pushed) · imported ${contributions.length} commit(s) · git mirror: ${short(marker.sha)} (pushed)`);
 }
 
+// ── one run per clone ───────────────────────────────────────────────────────
+// The wait is here, not in `acquireLock`, which leaves no temp file between attempts: a killed
+// waiter leaves nothing behind. A killed holder leaves its lock, which the next run takes over.
+function takeLock() {
+  const commonDir = path.resolve(REPO_ROOT, git(['rev-parse', '--git-common-dir']).stdout.trim());
+  const lockPath = path.join(commonDir, 'ludion-commit.lock');
+  const title = values.import ? '--import' : message.split(/\r?\n/)[0];
+  const started = Date.now();
+  for (let nextReport = 0; ; ) {
+    const lock = acquireLock(lockPath, { title }, { maxAgeMs: LOCK_MAX_AGE_MS });
+    if (lock.ok) {
+      process.on('exit', lock.release);
+      return;
+    }
+    const waited = Date.now() - started;
+    const holder = `pid ${lock.holder.pid ?? '?'}, started ${lock.holder.startedAt ?? '?'}, "${lock.holder.title ?? '?'}"`;
+    if (waited >= LOCK_WAIT_MS) {
+      console.error(`commit: another run still holds this clone (${holder}). Nothing was touched; run this again`);
+      console.error(`commit: when it has ended. If no such process exists, delete ${lockPath}.`);
+      process.exit(2);
+    }
+    if (waited >= nextReport) {
+      console.error(`commit: waiting for another run in this clone (${holder}); ${Math.round(waited / 1000)} s so far.`);
+      nextReport += LOCK_REPEAT_MS;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(1000, LOCK_REPEAT_MS, LOCK_WAIT_MS - waited));
+  }
+}
+
+takeLock();
 if (values.import) importFlow();
 else if (values['mirror-only']) mirrorOnlyFlow();
 else commitFlow();

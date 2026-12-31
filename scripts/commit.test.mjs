@@ -11,13 +11,13 @@
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet } from './commit-lib.mjs';
+import { foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet, parseSyncState } from './commit-lib.mjs';
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const UNRELATED = 'wip-other-instance.txt';
@@ -33,9 +33,12 @@ const serverFile = process.env.FAKE_LORE_SERVER;
 const wsFile = path.join(process.cwd(), '.lore', 'state.json');
 const load = (f) => JSON.parse(readFileSync(f, 'utf8'));
 const save = (f, v) => writeFileSync(f, JSON.stringify(v, null, 1));
-const server = load(serverFile);
-const ws = load(wsFile);
+let server = load(serverFile);
+let ws = load(wsFile);
 const [verb, ...args] = process.argv.slice(2);
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// A slow commit holds its run mid-flight while another starts.
+if (verb === 'commit' && server.commitDelayMs) { sleep(server.commitDelayMs); server = load(serverFile); ws = load(wsFile); }
 const SKIP = new Set(['.git', '.lore', 'scripts']);
 
 function walk(rel, out) {
@@ -67,17 +70,39 @@ function changesUnder(targets) {
   return changes;
 }
 
+// A deletion shows as one line for the topmost folder that is gone from disk.
+function stagedEntry(f, c) {
+  if (c !== null) return (f in ws.files ? 'M ' : 'A ') + f;
+  const parts = f.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const dir = parts.slice(0, i).join('/');
+    if (!existsSync(path.join(process.cwd(), dir))) return 'D ' + dir + '/';
+  }
+  return 'D ' + f;
+}
+
+if (verb === '--json' && args[0] === 'status') {
+  const ahead = ws.unpushed.length > 0;
+  const behind = ahead ? server.rev >= ws.unpushed[0].rev : server.rev > ws.rev;
+  const data = server.offline
+    ? { revisionLocal: ws.sig, revisionRemote: '0'.repeat(64), isLocalAhead: 0, isRemoteAhead: 0, remoteAvailable: 0 }
+    : { revisionLocal: ws.sig, revisionRemote: server.sig, isLocalAhead: Number(ahead), isRemoteAhead: Number(behind), remoteAvailable: 1, ...server.statusData };
+  exit(0, JSON.stringify({ tagName: 'repositoryStatusRevision', data }) + '\\n' + JSON.stringify({ tagName: 'complete', data: { status: 0 } }));
+}
 if (verb === 'status') {
+  if (args.includes('--scan')) ws.scanCalls = (ws.scanCalls ?? 0) + 1;
   let out = 'Repository ' + '0'.repeat(32) + '\\nOn branch main revision ' + ws.rev + ' -> ' + ws.sig + '\\nRemote revision ' + server.rev + ' -> ' + server.sig + '\\n';
   if (ws.pendingMerge) out += 'Pending merge, incoming revision ' + server.rev + ' -> ' + server.sig + '\\n';
   const moves = (server.moves ?? []).filter(([, to]) => to in ws.staged);
   const moved = new Set(moves.flat());
-  const stagedLines = Object.entries(ws.staged).filter(([f]) => !moved.has(f)).map(([f, c]) => (c === null ? 'D' : f in ws.files ? 'M' : 'A') + ' ' + f + ' \\n');
+  const entries = Object.entries(ws.staged).filter(([f]) => !moved.has(f)).map(([f, c]) => stagedEntry(f, c));
+  const stagedLines = [...new Set(entries)].map((e) => e + ' \\n');
   stagedLines.push(...moves.map(([from, to]) => 'V ' + from + ' -> ' + to + ' \\n'));
   if (stagedLines.length) stagedLines.push(...(server.stagedDirs ?? []).map((d) => 'A ' + d + ' \\n'));
   if (stagedLines.length) out += 'Changes staged for commit:\\n' + stagedLines.join('');
   out += 'Local branch in sync with remote\\n';
-  const changes = changesUnder(args.filter((a) => a !== '--scan' && a !== '-P'));
+  // What is staged as it stands on disk is not listed a second time.
+  const changes = changesUnder(args.filter((a) => a !== '--scan' && a !== '-P')).filter((c) => ws.staged[c.path] !== c.now);
   if (changes.length) {
     out += 'Changes not staged for commit:\\n' + changes.map((c) => c.kind + ' ' + c.path + '\\n').join('');
     out += 'Tracked changes: ' + changes.length + ' modified\\n';
@@ -85,6 +110,7 @@ if (verb === 'status') {
   exit(0, out);
 }
 if (verb === 'stage') {
+  if (server.failStage) exit(255, server.failStage);
   const changes = changesUnder(args.filter((a) => a !== '--scan'));
   for (const c of changes) ws.staged[c.path] = c.now;
   const count = (k) => changes.filter((c) => c.kind === k).length;
@@ -101,8 +127,15 @@ if (verb === 'unstage') {
 }
 if (verb === 'commit') {
   if (server.failCommit) exit(1, 'commit failed: injected');
-  if (server.mutateOnCommit) writeFileSync(server.mutateOnCommit.file, server.mutateOnCommit.content);
   if (!Object.keys(ws.staged).length) exit(1, 'Nothing staged for commit');
+  // Lore takes a file's bytes at commit, not at stage.
+  for (const [f, c] of Object.entries(ws.staged)) {
+    if (c === null) continue;
+    const abs = path.join(process.cwd(), f);
+    if (!existsSync(abs)) exit(255, 'commit failed: staged file is missing: ' + f);
+    ws.staged[f] = readFileSync(abs).toString('base64');
+  }
+  if (server.mutateOnCommit) writeFileSync(server.mutateOnCommit.file, server.mutateOnCommit.content);
   const rev = ws.rev + 1;
   const sig = createHash('sha256').update(rev + args[0] + randomBytes(8).toString('hex')).digest('hex');
   for (const [f, c] of Object.entries(ws.staged)) { if (c === null) delete ws.files[f]; else ws.files[f] = c; }
@@ -111,7 +144,7 @@ if (verb === 'commit') {
   exit(0, 'Revision : ' + rev + (server.noSignature ? '' : '\\nSignature : ' + sig));
 }
 if (verb === 'push') {
-  if (server.failPush) exit(1, 'push failed: server unreachable');
+  if (server.failPush || server.offline) exit(1, 'push failed: server unreachable');
   if (!ws.unpushed.length) exit(0);
   if (ws.unpushed[0].rev !== server.rev + 1) exit(1, 'push failed: diverged');
   for (const c of ws.unpushed) {
@@ -123,6 +156,8 @@ if (verb === 'push') {
   exit(0, 'Pushed');
 }
 if (verb === 'sync') {
+  ws.syncCalls = (ws.syncCalls ?? 0) + 1;
+  if (server.failSync) exit(1, server.failSync);
   // A branch that is only ahead of the server keeps its unpushed revisions.
   if (ws.unpushed.length && ws.unpushed[0].rev === server.rev + 1) exit(0, 'Already up to date');
   for (const f of new Set([...Object.keys(server.files), ...Object.keys(ws.files)])) {
@@ -197,7 +232,7 @@ function makeWorld(t, { remote = true } = {}) {
       }
       configure(dir, name);
       mkdirSync(path.join(dir, 'scripts'));
-      for (const s of ['commit.mjs', 'commit-lib.mjs', 'mirror-lib.mjs', 'privacy-canary.mjs', 'atomic-write.mjs']) copyFileSync(path.join(SCRIPTS, s), path.join(dir, 'scripts', s));
+      for (const s of ['commit.mjs', 'commit-lib.mjs', 'check-lock.mjs', 'mirror-lib.mjs', 'privacy-canary.mjs', 'atomic-write.mjs']) copyFileSync(path.join(SCRIPTS, s), path.join(dir, 'scripts', s));
       mkdirSync(path.join(dir, '.lore'));
       const s = world.server();
       writeFileSync(path.join(dir, '.lore', 'state.json'), JSON.stringify({ rev: s.rev, sig: s.sig, files: s.files, staged: {}, unpushed: [] }));
@@ -222,6 +257,18 @@ function makeWorld(t, { remote = true } = {}) {
             env: { ...gitEnv(), LUDION_COMMIT_LORE_SHIM: shim, FAKE_LORE_SERVER: serverFile },
           });
           return { code: r.status, out: `${r.stdout}${r.stderr}` };
+        },
+        // A commit that runs beside the test: `done` settles with its exit code and output.
+        start(args, env = {}) {
+          const child = spawn(process.execPath, [path.join(dir, 'scripts', 'commit.mjs'), ...args], {
+            cwd: dir,
+            env: { ...gitEnv(), LUDION_COMMIT_LORE_SHIM: shim, FAKE_LORE_SERVER: serverFile, ...env },
+          });
+          let out = '';
+          child.stdout.on('data', (d) => (out += d));
+          child.stderr.on('data', (d) => (out += d));
+          const done = new Promise((resolve) => child.on('close', (code) => resolve({ code, out })));
+          return { child, done, out: () => out };
         },
         commit(...args) {
           const r = spawnSync(process.execPath, [path.join(dir, 'scripts', 'commit.mjs'), ...args], {
@@ -746,7 +793,7 @@ describe('commit.mjs', { concurrency: true }, () => {
       a.write('c.txt', 'C\n');
       expectCode(hold(w, a), holdCode);
       a.write('ci/private/n.md', 'notes\n');
-      expectCode(a.commit('private words', 'ci/private/n.md'), 0);
+      expectCode(a.commit('private words', 'ci/private/n.md', ...(label === '--no-push' ? ['--offline'] : [])), 0);
 
       assert.equal(remoteFile(w, 'c.txt'), 'C');
       assert.doesNotMatch(w.remote('log', '--all', '--format=%B'), /private words/);
@@ -785,7 +832,7 @@ describe('commit.mjs', { concurrency: true }, () => {
           a.git('remote', 'set-url', 'origin', w.bare);
         }
         a.write('ci/private/n.md', 'notes\n');
-        expectCode(a.commit('private words', ...args), 0);
+        expectCode(a.commit('private words', ...args, ...(hold === '--no-push' ? ['--offline'] : [])), 0);
 
         assert.equal(remoteFile(w, 'c.txt'), 'C');
         assert.doesNotMatch(w.remote('log', '--all', '--format=%B'), /private words/);
@@ -834,9 +881,9 @@ describe('commit.mjs', { concurrency: true }, () => {
     a.write('ci/private/n.md', 'edit1\n');
     assert.match(repair(a.commit('add x', 'x.txt', 'ci/private/n.md')).join(), /--mirror-only "<message>" "x\.txt"$/);
     a.write('ci/private/n.md', 'edit2\n');
-    assert.deepEqual(repair(a.commit('edit private', 'ci/private/n.md')), []);
+    assert.deepEqual(repair(a.commit('edit private', 'ci/private/n.md', '--offline')), []);
     a.write('x.txt', 'X2\n');
-    assert.match(repair(a.commit('sweep', '--all')).join(), /--mirror-only "<message>" --paths-file <file>/);
+    assert.match(repair(a.commit('sweep', '--all', '--offline')).join(), /--mirror-only "<message>" --paths-file <file>/);
   });
 
   // A held --mirror-only untracks a private file the remote still has. The next mirror build puts it
@@ -860,7 +907,7 @@ describe('commit.mjs', { concurrency: true }, () => {
       assert.ok(!a.git('ls-files').split('\n').includes('ci/private/n.md'));
 
       a.write('ci/private/n.md', 'edit\n');
-      expectCode(a.commit('private words', ...args), 0);
+      expectCode(a.commit('private words', ...args, '--offline'), 0);
       assert.equal(remoteFile(w, 'c.txt'), 'C');
       assert.equal(remoteFile(w, 'ci/private/n.md'), 'orig');
       assert.doesNotMatch(w.remote('log', '--all', '--format=%B'), /private words/);
@@ -1003,7 +1050,7 @@ describe('commit.mjs', { concurrency: true }, () => {
     a.git('config', 'user.email', FOREIGN);
     const rev = w.server().rev;
     a.write('ci/private/n.md', 'two\n');
-    const r = a.commit('private two', 'ci/private/n.md');
+    const r = a.commit('private two', 'ci/private/n.md', '--offline');
     expectCode(r, 2);
     assert.match(r.out, CONFIG_LINE);
     assert.equal(w.server().rev, rev);
@@ -1298,6 +1345,210 @@ describe('commit.mjs', { concurrency: true }, () => {
   });
 });
 
+// Outside the concurrent suite: these watch processes that run beside the test, which a sibling's
+// synchronous spawn would stall.
+describe('commit.mjs: one run per clone', () => {
+  const lockFile = (a) => path.join(a.dir, '.git', 'ludion-commit.lock');
+  const holdLock = (a, holder) => writeFileSync(lockFile(a), JSON.stringify({ startedAt: new Date().toISOString(), title: 'the other title', ...holder }));
+  const until = async (what, predicate) => {
+    for (const end = Date.now() + 60_000; !predicate(); await new Promise((r) => setTimeout(r, 25))) {
+      assert.ok(Date.now() < end, `timed out waiting for ${what}`);
+    }
+  };
+
+  test('53. two runs started together both land, each with its own message and files', async (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    w.setServer({ commitDelayMs: 3000 });
+    a.write('one.txt', '1\n');
+    a.write('two.txt', '2\n');
+    const first = a.start(['add one', 'one.txt']);
+    await until('the first run to stage', () => Object.keys(a.lore().staged).length);
+    const second = a.start(['add two', 'two.txt']);
+    const [r1, r2] = await Promise.all([first.done, second.done]);
+    expectCode(r1, 0);
+    expectCode(r2, 0);
+    assert.match(r2.out, new RegExp(`pid ${first.child.pid}.*add one`));
+    assert.deepEqual(w.server().log.map((l) => [l.message, l.paths]), [['add one', ['one.txt']], ['add two', ['two.txt']]]);
+    assert.deepEqual(['one.txt', 'two.txt'].map((f) => remoteFile(w, f)), ['1', '2']);
+    assertLinearMirror(w);
+    assert.ok(!existsSync(lockFile(a)));
+  });
+
+  for (const [label, holder] of [
+    ['a dead process', () => ({ pid: spawnSync(process.execPath, ['-e', '']).pid })],
+    ['a run older than any can be, whose pid was reused', () => ({ pid: process.pid, startedAt: new Date(Date.now() - 2 * 3600_000).toISOString() })],
+  ]) {
+    test(`54. a lock left by ${label} is taken over`, (t) => {
+      const w = makeWorld(t);
+      const a = w.workspace('a');
+      holdLock(a, holder());
+      a.write('x.txt', 'X\n');
+      expectCode(a.commit('add x', 'x.txt'), 0);
+      assert.ok(!existsSync(lockFile(a)));
+    });
+  }
+
+  test('55. a held lock ends the wait with exit 2, nothing touched', async (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    holdLock(a, { pid: process.pid });
+    a.write('x.txt', 'X\n');
+    const r = await a.start(['add x', 'x.txt'], { LUDION_COMMIT_LOCK_WAIT_MS: '1500' }).done;
+    expectCode(r, 2);
+    assert.match(r.out, new RegExp(`pid ${process.pid}.*the other title`));
+    assert.equal(w.server().rev, 1);
+    assert.deepEqual(a.lore().staged, {});
+    assert.equal(JSON.parse(readFileSync(lockFile(a), 'utf8')).pid, process.pid);
+  });
+
+  test('56. a waiter names the holder again, and killed it leaves no file', async (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    holdLock(a, { pid: process.pid });
+    a.write('x.txt', 'X\n');
+    const run = a.start(['add x', 'x.txt'], { LUDION_COMMIT_LOCK_REPEAT_MS: '300' });
+    await until('the holder to be named again', () => run.out().split('the other title').length > 2 || run.child.exitCode !== null);
+    assert.equal(run.child.exitCode, null, run.out());
+    run.child.kill();
+    await run.done;
+    assert.deepEqual(readdirSync(path.join(a.dir, '.git')).filter((f) => f.startsWith('ludion-commit')), ['ludion-commit.lock']);
+    assert.equal(JSON.parse(readFileSync(lockFile(a), 'utf8')).pid, process.pid);
+  });
+});
+
+describe('commit.mjs: unpushed work and what people met', { concurrency: true }, () => {
+  function world(t, opts = { remote: false }) {
+    const w = makeWorld(t, opts);
+    const a = w.workspace('a', opts.remote ? {} : { init: 'master' });
+    return { w, a };
+  }
+  const refused = (w, a, r, rev) => {
+    expectCode(r, 2);
+    assert.equal(w.server().rev, rev);
+    assert.deepEqual(a.lore().staged, {});
+  };
+
+  test('57. a commit over an unpushed revision is refused, and passes with --offline', (t) => {
+    const { w, a } = world(t);
+    a.write('x.txt', 'X\n');
+    expectCode(a.commit('add x', 'x.txt', '--no-push'), 0);
+    a.write('y.txt', 'Y\n');
+    const r = a.commit('add y', 'y.txt');
+    refused(w, a, r, 1);
+    assert.match(r.out, /revision 2 is not pushed yet: run `lore push`, then commit again/);
+    assert.equal(a.lore().rev, 2);
+    expectCode(a.commit('add y', 'y.txt', '--offline'), 0);
+    assert.equal(w.server().rev, 3);
+  });
+
+  test('58. an unreachable Lore server is refused, naming --offline and its cost', (t) => {
+    const { w, a } = world(t);
+    w.setServer({ offline: true });
+    a.write('x.txt', 'X\n');
+    const r = a.commit('add x', 'x.txt');
+    refused(w, a, r, 1);
+    assert.equal(a.lore().rev, 1);
+    assert.match(r.out, /--offline/);
+    assert.match(r.out, /merged by hand/);
+    const offline = a.commit('add x', 'x.txt', '--offline');
+    expectCode(offline, 1); // committed here, and the push failed
+    assert.equal(a.lore().rev, 2);
+  });
+
+  for (const [label, statusData] of [
+    ['diverged', { isLocalAhead: 1, isRemoteAhead: 1 }],
+    ['in an unknown state', { isLocalAhead: 0, isRemoteAhead: 0, revisionRemote: hex('f') }],
+  ]) {
+    test(`59. a branch ${label} is refused without a sync, --offline or not`, (t) => {
+      const { w, a } = world(t);
+      w.setServer({ statusData });
+      a.write('x.txt', 'X\n');
+      for (const flags of [[], ['--offline']]) {
+        const r = a.commit('add x', 'x.txt', ...flags);
+        refused(w, a, r, 1);
+        assert.match(r.out, /lore-merge/);
+      }
+      assert.equal(a.lore().syncCalls, undefined);
+    });
+  }
+
+  test('60. --all with nothing to commit still catches the mirror up over an unpushed revision', (t) => {
+    const { a } = world(t);
+    a.write('x.txt', 'X\n');
+    expectCode(a.commit('add x', 'x.txt', '--no-push'), 0);
+    const r = a.commit('sweep', '--all');
+    expectCode(r, 0);
+    assert.match(r.out, /git mirror caught up/);
+    a.write('y.txt', 'Y\n');
+    const dirty = a.commit('sweep', '--all');
+    expectCode(dirty, 2);
+    assert.match(dirty.out, /not pushed yet/);
+  });
+
+  test('65. --all with only a staged move is refused over an unpushed revision', (t) => {
+    const { w, a } = world(t);
+    a.write('x.txt', 'X\n');
+    expectCode(a.commit('add x', 'x.txt', '--no-push'), 0);
+    renameSync(path.join(a.dir, 'x.txt'), path.join(a.dir, 'y.txt'));
+    a.setLore({ staged: { 'x.txt': null, 'y.txt': Buffer.from('X\n').toString('base64') } });
+    w.setServer({ moves: [['x.txt', 'y.txt']] });
+    const r = a.commit('move x', '--all');
+    expectCode(r, 2);
+    assert.match(r.out, /not pushed yet/);
+    assert.equal(a.lore().rev, 2);
+  });
+
+  test('66. --all over a pending merge is refused before any scan', (t) => {
+    const { a } = world(t);
+    a.setLore({ pendingMerge: true });
+    a.write('x.txt', 'X\n');
+    const r = a.commit('sweep', '--all');
+    expectCode(r, 2);
+    assert.match(r.out, /merge is pending/);
+    assert.equal(a.lore().scanCalls, undefined);
+  });
+
+  test('61. a deleted folder keeps its message', (t) => {
+    const { w, a } = world(t, { remote: true });
+    a.write('spike/src/main.rs', 'fn main() {}\n');
+    expectCode(a.commit('add spike', 'spike'), 0);
+    rmSync(path.join(a.dir, 'spike'), { recursive: true });
+    expectCode(a.commit('delete spike', 'spike'), 0);
+    assert.match(w.remote('log', '-1', '--format=%B', 'main'), /^delete spike\n/);
+    assert.throws(() => remoteFile(w, 'spike/src/main.rs'));
+  });
+
+  test('62. without .git the recipe to restore the mirror is printed', (t) => {
+    const { a } = world(t);
+    rmSync(path.join(a.dir, '.git'), { recursive: true, force: true });
+    const r = a.commit('add x', 'x.txt');
+    expectCode(r, 2);
+    for (const step of ['git init -b main', 'git remote add origin <url>', 'git fetch origin main', 'git reset origin/main', 'users.noreply.github.com']) {
+      assert.ok(r.out.includes(step), `missing ${step}:\n${r.out}`);
+    }
+  });
+
+  test('63. a failed lore sync says what to do with a local edit', (t) => {
+    const { w, a } = world(t);
+    w.setServer({ rev: 2, sig: hex('2'), failSync: 'sync failed: local changes would be overwritten' });
+    a.write('x.txt', 'X\n');
+    const r = a.commit('add x', 'x.txt');
+    expectCode(r, 1);
+    assert.match(r.out, /also changed on the server, even in another place/);
+    assert.match(r.out, /keep a copy/);
+  });
+
+  test('64. a change of letter case says to rename through another name', (t) => {
+    const { w, a } = world(t);
+    w.setServer({ failStage: 'Error: name case mismatch' });
+    a.write('x.txt', 'X\n');
+    const r = a.commit('add x', 'x.txt');
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /through another name, in two commits/);
+  });
+});
+
 describe('commit-lib', () => {
   test('isNoreply takes the whole domain, any case', () => {
     assert.ok(isNoreply('1+a@users.noreply.github.com'));
@@ -1366,6 +1617,22 @@ describe('commit-lib', () => {
     const staged = parseStagedSet(STATUS);
     assert.deepEqual(ownUnstageTargets(staged, ['n/q.txt']), ['n/q.txt', 'n']);
     assert.deepEqual(ownUnstageTargets(staged, null), ['.']);
+  });
+
+  test('parseSyncState reads the revision record and fails closed', () => {
+    const local = 'a'.repeat(64);
+    const state = (data) => {
+      const base = { revisionLocal: local, revisionRemote: local, isLocalAhead: 0, isRemoteAhead: 0, remoteAvailable: 1 };
+      return parseSyncState(`${JSON.stringify({ tagName: 'repositoryStatusRevision', data: { ...base, ...data } })}\n{"tagName":"complete","data":{}}\n`);
+    };
+    const other = 'b'.repeat(64);
+    assert.equal(state({}), 'in-sync');
+    assert.equal(state({ isRemoteAhead: 1, revisionRemote: other }), 'behind');
+    assert.equal(state({ isLocalAhead: 1, revisionRemote: other }), 'ahead');
+    assert.equal(state({ isLocalAhead: 1, isRemoteAhead: 1, revisionRemote: other }), 'diverged');
+    assert.equal(state({ remoteAvailable: 0, revisionRemote: '0'.repeat(64) }), 'unavailable');
+    assert.equal(state({ revisionRemote: other }), 'unknown');
+    for (const text of ['', 'not json', '{"tagName":"complete","data":{}}']) assert.equal(parseSyncState(text), 'unknown');
   });
 
   test('foreignIndexPaths skips owned and private paths', () => {

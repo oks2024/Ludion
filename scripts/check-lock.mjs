@@ -1,5 +1,6 @@
-// The single-run lock for scripts/check.mjs: two concurrent runs share `.build/` and the workspace,
-// and the second would delete the first's logs. Zero dependencies, Node built-ins only.
+// A single-run lock. scripts/check.mjs takes one because two concurrent runs share `.build/` and the
+// workspace, and the second would delete the first's logs; scripts/commit.mjs takes one per clone.
+// Zero dependencies, Node built-ins only.
 
 import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -43,10 +44,12 @@ const quietUnlink = (file) => {
 
 // Returns `{ ok: true, release }`, or `{ ok: false, holder }` when a live process holds the lock.
 // A lock left by a dead holder is taken over; one that does not parse counts as live while young.
+// With `maxAgeMs`, so is one older than that: no run lasts so long, and its pid was reused.
 // The record is written to a temp file and published with `linkSync`, so the lock is never
 // observable empty; a stale lock is renamed aside and re-read before it is deleted, so a takeover
 // cannot remove a lock another run acquired in between.
-export function acquireLock(lockPath, info) {
+export function acquireLock(lockPath, info, { maxAgeMs = Infinity } = {}) {
+  const live = (holder) => holderAlive(holder) && !(Date.now() - Date.parse(holder.startedAt) > maxAgeMs);
   mkdirSync(path.dirname(lockPath), { recursive: true });
   const unique = `${process.pid}.${seq++}`;
   const temp = `${lockPath}.${unique}.tmp`;
@@ -66,7 +69,7 @@ export function acquireLock(lockPath, info) {
         if (err.code !== 'EEXIST') throw err;
       }
       const holder = readHolder(lockPath);
-      if (holderAlive(holder) || (!Number.isInteger(holder?.pid) && ageMs(lockPath) < UNREADABLE_GRACE_MS)) {
+      if (live(holder) || (!Number.isInteger(holder?.pid) && ageMs(lockPath) < UNREADABLE_GRACE_MS)) {
         return { ok: false, holder: holder ?? {} };
       }
       const aside = `${lockPath}.stale.${unique}`;
@@ -76,7 +79,7 @@ export function acquireLock(lockPath, info) {
         if (err.code === 'ENOENT') continue;
         throw err;
       }
-      if (holderAlive(readHolder(aside))) {
+      if (live(readHolder(aside))) {
         const grabbed = readHolder(aside);
         try {
           linkSync(aside, lockPath);
