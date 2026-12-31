@@ -324,6 +324,40 @@ fn starting_while_active_finishes_the_previous_run() {
     assert_eq!(error_code(&engine), None);
 }
 
+#[test]
+fn a_link_at_a_temp_name_is_replaced_not_written_through() {
+    let dir = fresh_dir("temp-link");
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    let mut engine = boot(game(&dir, true, 3600));
+    let path = engine.run_recording_path("linked");
+    std::fs::create_dir_all(replays_dir(&dir)).unwrap();
+    // The names are numbered per process, so a range ahead of the next one covers the run's.
+    let probe = ludion_core::atomic::temp_sibling(&path);
+    let probe = probe.file_name().unwrap().to_str().unwrap();
+    let stem = probe.strip_suffix(".tmp").unwrap();
+    let (stem, next) = stem.rsplit_once('.').unwrap();
+    let next: u64 = next.parse().unwrap();
+    for n in next + 1..next + 257 {
+        let link = replays_dir(&dir).join(format!("{stem}.{n}.tmp"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&outside, link) {
+            eprintln!("skipped: this system makes no file link ({error})");
+            return;
+        }
+    }
+
+    start(&mut engine, "linked");
+    engine.advance_live();
+    recording_stop_and_tick(&mut engine);
+
+    assert_eq!(error_code(&engine), None);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+}
+
 fn recording_stop_and_tick(engine: &mut Engine) {
     recording(engine).stop();
     engine.advance_live();

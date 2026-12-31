@@ -4973,7 +4973,7 @@ impl Engine {
         let opened = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::File::create(&temp))
+            .and_then(|()| ludion_core::atomic::create_temp(&temp))
             .map_err(|error| format!("{}: {error}", temp.display()));
         let armed = opened.and_then(|file| {
             let interval = self

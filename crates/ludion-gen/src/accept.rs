@@ -290,7 +290,8 @@ fn exists_refusal(path: &Path) -> Diagnostic {
 /// Writes a directory tree so it appears whole or not at all: `write` fills a staging sibling of
 /// `out_dir`, which then takes `out_dir`'s place. A failed write removes the staging tree and leaves
 /// nothing behind to block a retry. An `out_dir` another process filled meanwhile is refused with its
-/// files intact.
+/// files intact. The staging folder is created new: what already stands at its name, a link among
+/// them, is refused and left as it is.
 fn publish_tree(
     out_dir: &Path,
     write: impl FnOnce(&Path) -> Result<(), Diagnostic>,
@@ -302,6 +303,8 @@ fn publish_tree(
         std::fs::create_dir_all(parent).map_err(|error| vec![write_failed(parent, error)])?;
     }
     let staging = temp_sibling(out_dir);
+    // Its name can be told ahead of the run, and a write through a link there would leave `out_dir`.
+    std::fs::create_dir(&staging).map_err(|error| vec![write_failed(&staging, error)])?;
     if let Err(error) = write(&staging) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(vec![error.with_help(
@@ -1433,6 +1436,75 @@ inputs:
         let written = out.join("a.yaml").exists();
         std::fs::remove_dir_all(&dir).expect("the scratch dir is removed");
         assert!(written);
+    }
+
+    /// The staging names the next publishes of `out` may take; the counter is shared by the tests
+    /// of this process.
+    fn staging_names(out: &Path) -> Vec<PathBuf> {
+        let taken = temp_sibling(out);
+        let name = taken.file_name().expect("a name").to_string_lossy();
+        let mut parts = name.rsplitn(3, '.').skip(1);
+        let n: u64 = parts.next().expect("a count").parse().expect("digits");
+        let stem = parts.next().expect("a stem");
+        (n + 1..n + 257)
+            .map(|n| out.with_file_name(format!("{stem}.{n}.tmp")))
+            .collect()
+    }
+
+    #[test]
+    fn a_link_at_the_staging_name_is_not_written_through() {
+        let dir = scratch("tree-link");
+        let (out, outside) = (dir.join("goblin"), dir.join("outside"));
+        std::fs::create_dir_all(&outside).expect("a folder");
+        std::fs::write(outside.join("a.yaml"), b"keep").expect("a file");
+        let links = staging_names(&out);
+        for link in &links {
+            link_dir(link, &outside);
+        }
+
+        let diagnostics = publish_tree(&out, |staging| {
+            std::fs::create_dir_all(staging).expect("staging");
+            std::fs::write(staging.join("a.yaml"), b"x").expect("a file");
+            Ok(())
+        })
+        .expect_err("a link stands at the staging name");
+        let message = diagnostics[0].message.clone();
+        let kept = std::fs::read(outside.join("a.yaml")).expect("readable");
+        let published = out.symlink_metadata().is_ok();
+        let left = links
+            .iter()
+            .filter(|link| link.symlink_metadata().is_ok())
+            .count();
+        for link in &links {
+            std::fs::remove_dir(link)
+                .or_else(|_| std::fs::remove_file(link))
+                .ok();
+        }
+        std::fs::remove_dir_all(&dir).expect("the scratch dir is removed");
+
+        assert_eq!(codes(&diagnostics), vec!["L1038"]);
+        assert!(message.contains(".goblin."), "{message}");
+        assert_eq!(kept, b"keep");
+        assert!(!published);
+        assert_eq!(left, links.len());
+    }
+
+    #[test]
+    fn a_leftover_at_the_staging_name_is_refused_and_kept() {
+        let dir = scratch("tree-leftover");
+        let out = dir.join("goblin");
+        let leftovers = staging_names(&out);
+        for leftover in &leftovers {
+            std::fs::create_dir(leftover).expect("a folder");
+            std::fs::write(leftover.join("mine"), b"keep").expect("a file");
+        }
+
+        let diagnostics = publish_tree(&out, |_| Ok(())).expect_err("the name is taken");
+        let kept = leftovers.iter().all(|left| left.join("mine").is_file());
+        std::fs::remove_dir_all(&dir).expect("the scratch dir is removed");
+
+        assert_eq!(codes(&diagnostics), vec!["L1038"]);
+        assert!(kept);
     }
 
     #[test]

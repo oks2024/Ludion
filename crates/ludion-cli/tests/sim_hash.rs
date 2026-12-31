@@ -175,3 +175,26 @@ fn sim_hash_codes_are_explainable() {
         );
     }
 }
+
+/// The staged recording has a name anyone can tell ahead of the run.
+#[test]
+#[cfg(unix)]
+fn a_link_at_the_staged_recording_is_not_written_through() {
+    let dir = std::env::temp_dir().join(format!("ludion-sim-hash-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (outside, target) = (dir.join("outside"), dir.join("session.lrp"));
+    std::fs::write(&outside, "keep").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("session.lrp.recording")).unwrap();
+    hash_of(&[
+        "--scene",
+        fixture("good.yaml").to_str().unwrap(),
+        "--frames",
+        "1",
+        "--record",
+        target.to_str().unwrap(),
+    ]);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    assert!(target.symlink_metadata().unwrap().is_file());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

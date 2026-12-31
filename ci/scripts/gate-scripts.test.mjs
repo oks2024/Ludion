@@ -2,7 +2,7 @@
 //   node --test ci/scripts/gate-scripts.test.mjs
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -700,6 +700,35 @@ test('writeFileAtomic creates parents, overwrites, and leaves no temp sibling', 
     writeFileAtomic(target, Buffer.from('two\n'));
     assert.equal(readFileSync(target, 'utf8'), 'two\n');
     assert.deepEqual(readdirSync(path.dirname(target)), ['out.txt']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('writeFileAtomic writes through no link and removes no folder at its temp name', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'ludion-atomic-'));
+  try {
+    const outside = path.join(root, 'outside');
+    writeFileSync(outside, 'keep');
+    // The temp counter is shared by every write of this process, so a range of names is planted.
+    const temps = (name) => Array.from({ length: 64 }, (_, n) => path.join(root, `.${name}.${process.pid}.${n}.tmp`));
+    try {
+      for (const temp of temps('linked')) symlinkSync(outside, temp, 'file');
+    } catch (err) {
+      if (err.code !== 'EPERM') throw err;
+      t.diagnostic('no privilege for a file link; the link case is not run');
+    }
+    for (const temp of temps('leftover')) writeFileSync(temp, 'crashed');
+    for (const [name, options] of [['linked', 'utf8'], ['leftover', undefined]]) {
+      writeFileAtomic(path.join(root, name), 'new', options);
+      assert.equal(readFileSync(path.join(root, name), 'utf8'), 'new');
+      assert.ok(lstatSync(path.join(root, name)).isFile());
+    }
+    assert.equal(readFileSync(outside, 'utf8'), 'keep');
+    for (const temp of temps('folder')) mkdirSync(temp);
+    assert.throws(() => writeFileAtomic(path.join(root, 'folder'), 'new', { encoding: 'utf8' }));
+    assert.ok(temps('folder').every((temp) => statSync(temp).isDirectory()));
+    assert.ok(!existsSync(path.join(root, 'folder')));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -68,10 +68,24 @@ pub fn run(
     // A recording goes to a sibling and replaces the target only once the run succeeded, so a
     // failed run never truncates an existing session file.
     let staged = record_path.map(staged_path);
-    if let Some(staged) = &staged
-        && let Err(exit) = check_scene::arm_recording(&mut engine, staged)
-    {
-        return exit;
+    // The staged name can be told ahead of the run: a real, empty file takes it before the recording
+    // opens it, so a link there is never written through.
+    if let Some(staged) = &staged {
+        if let Err(error) = ludion_core::atomic::create_temp(staged).map(drop) {
+            let diagnostic = Diagnostic::new(
+                code::OUTPUT_IO,
+                format!(
+                    "could not create replay session `{}`: {error}",
+                    staged.display()
+                ),
+            )
+            .with_help("check that the destination directory exists and is writable");
+            eprintln!("{diagnostic}");
+            return ExitCode::FAILURE;
+        }
+        if let Err(exit) = check_scene::arm_recording(&mut engine, staged) {
+            return exit;
+        }
     }
 
     let result = drive(&mut engine, &input, frames);

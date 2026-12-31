@@ -151,11 +151,34 @@ pub(crate) fn temp_sibling(dest: &Path) -> std::path::PathBuf {
     dest.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
 }
 
+/// Writes a [`temp_sibling`]. What a crashed write left there is removed first, and the open refuses
+/// an existing name, so a link at `tmp` is never written through.
+fn write_temp(tmp: &Path, body: &[u8]) -> std::io::Result<()> {
+    match std::fs::remove_file(tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(std::io::Error::new(
+                e.kind(),
+                format!(
+                    "cannot remove the leftover temp file {}: {e}",
+                    tmp.display()
+                ),
+            ));
+        }
+        _ => {}
+    }
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    file.write_all(body)
+}
+
 /// Publishes `body` at `dest` only if `dest` is absent: a unique temp sibling is written whole, then
 /// hard-linked into place — atomic and no-clobber, so `dest` never exists half-written.
 pub(crate) fn create_new_atomic(dest: &Path, body: &[u8]) -> std::io::Result<()> {
     let tmp = temp_sibling(dest);
-    if let Err(e) = std::fs::write(&tmp, body) {
+    if let Err(e) = write_temp(&tmp, body) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -172,12 +195,9 @@ pub(crate) fn create_new_atomic(dest: &Path, body: &[u8]) -> std::io::Result<()>
 /// Replaces `dest` with `body` through a temp sibling, so `dest` is never half-written. A failure
 /// leaves `dest` as it was and removes the temp.
 pub(crate) fn replace_atomic(dest: &Path, body: &[u8]) -> std::io::Result<()> {
-    replace_atomic_with(
-        dest,
-        body,
-        |tmp, body| std::fs::write(tmp, body),
-        |tmp, dest| std::fs::rename(tmp, dest),
-    )
+    replace_atomic_with(dest, body, write_temp, |tmp, dest| {
+        std::fs::rename(tmp, dest)
+    })
 }
 
 fn replace_atomic_with(
@@ -221,6 +241,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_at_a_temp_name_is_not_written_through() {
+        let dir = temp_project_dir();
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        for (name, write) in [
+            (
+                "new.yaml",
+                create_new_atomic as fn(&Path, &[u8]) -> std::io::Result<()>,
+            ),
+            ("replaced.yaml", replace_atomic),
+        ] {
+            let dest = dir.join(name);
+            // The counter is shared by the tests of this process, so a range of names is planted.
+            for n in 0..256 {
+                let temp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
+                std::os::unix::fs::symlink(&outside, temp).unwrap();
+            }
+            write(&dest, b"body").unwrap();
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "body");
+            assert!(dest.symlink_metadata().unwrap().is_file());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

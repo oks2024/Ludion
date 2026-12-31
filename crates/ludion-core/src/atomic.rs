@@ -68,6 +68,43 @@ pub fn is_foreign_temp_name_for(name: &str, owned: &str) -> bool {
     is_temp_name_for(name, owned) && !name.starts_with(&format!(".{owned}.{}.", std::process::id()))
 }
 
+/// Creates the file of a [`temp_sibling`], open for writing. What a crashed write left there is
+/// removed first, and the open refuses an existing name, so a link at `temp` is never written
+/// through.
+///
+/// ```
+/// use ludion_core::atomic::{create_temp, temp_sibling};
+/// use std::io::Write;
+///
+/// let dir = std::env::temp_dir().join(format!("ludion-temp-doc-{}", std::process::id()));
+/// std::fs::create_dir_all(&dir).unwrap();
+/// let temp = temp_sibling(&dir.join("out.bin"));
+/// create_temp(&temp).unwrap().write_all(b"abc").unwrap();
+/// assert_eq!(std::fs::read(&temp).unwrap(), b"abc");
+/// std::fs::remove_dir_all(&dir).unwrap();
+/// ```
+pub fn create_temp(temp: &Path) -> io::Result<fs::File> {
+    clear_temp(temp)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+}
+
+/// Removes what stands at a temp name: a link itself, never its target.
+fn clear_temp(temp: &Path) -> io::Result<()> {
+    match fs::remove_file(temp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
+            error.kind(),
+            format!(
+                "cannot remove the leftover temp file {}: {error}",
+                temp.display()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Writes `bytes` to `path` through a [`temp_sibling`] and a rename, creating missing parent
 /// directories. On failure the temp is removed and `path` is untouched.
 pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
@@ -78,7 +115,10 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let temp = temp_sibling(path);
-    if let Err(error) = fs::write(&temp, bytes) {
+    let mut file = create_temp(&temp)?;
+    let written = file.write_all(bytes.as_ref());
+    drop(file);
+    if let Err(error) = written {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
@@ -206,7 +246,7 @@ pub fn commit_durable(temp: &Path, path: &Path) -> io::Result<()> {
 }
 
 fn write_synced(temp: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(temp)?;
+    let mut file = create_temp(temp)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -250,7 +290,10 @@ pub fn create_new_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()>
         fs::create_dir_all(parent)?;
     }
     let temp = temp_sibling(path);
-    if let Err(error) = fs::write(&temp, bytes) {
+    let mut file = create_temp(&temp)?;
+    let written = file.write_all(bytes.as_ref());
+    drop(file);
+    if let Err(error) = written {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
@@ -286,8 +329,12 @@ pub fn write_all_atomic(files: &[(&Path, &[u8])]) -> io::Result<()> {
             return Err(error);
         }
         let temp = temp_sibling(path);
-        staged.push(temp.clone());
-        if let Err(error) = fs::write(&temp, bytes) {
+        // Only a temp this call created is listed for removal.
+        let written = create_temp(&temp).and_then(|mut file| {
+            staged.push(temp);
+            file.write_all(bytes)
+        });
+        if let Err(error) = written {
             discard(&staged);
             return Err(error);
         }
@@ -308,6 +355,8 @@ pub fn copy_atomic(from: &Path, to: &Path) -> io::Result<u64> {
         fs::create_dir_all(parent)?;
     }
     let temp = temp_sibling(to);
+    // Not `create_temp`: `fs::copy` carries the source's permissions over only to a file it makes.
+    clear_temp(&temp)?;
     let copied = match fs::copy(from, &temp) {
         Ok(copied) => copied,
         Err(error) => {
@@ -592,6 +641,107 @@ mod tests {
         assert!(is_foreign_temp_name_for(&other, "profile.yaml"));
         let unrelated = format!(".other.yaml.{}.0.tmp", std::process::id() + 1);
         assert!(!is_foreign_temp_name_for(&unrelated, "profile.yaml"));
+    }
+
+    /// Links `outside` under every temp name the next writes to `target` can take. `None` where the
+    /// system makes no file links.
+    fn plant_links(target: &Path, outside: &Path) -> Option<()> {
+        let name = target.file_name().unwrap().to_str().unwrap();
+        let next = NEXT_TEMP.load(Ordering::Relaxed);
+        for n in next..next + 256 {
+            let link = target.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+            file_link(&link, outside)?;
+        }
+        Some(())
+    }
+
+    fn file_link(link: &Path, target: &Path) -> Option<()> {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(target, link) {
+            eprintln!("skipped: no file link without the privilege ({error})");
+            return None;
+        }
+        Some(())
+    }
+
+    /// Runs `write` at a target beside planted temp links: the file they point at keeps its bytes,
+    /// and the target is a real file with the new ones.
+    fn writes_through_no_link(tag: &str, write: impl FnOnce(&Path) -> io::Result<()>) {
+        let dir = scratch(tag);
+        let (target, outside) = (dir.join("t.txt"), dir.join("outside.txt"));
+        fs::write(&outside, "keep").unwrap();
+        if plant_links(&target, &outside).is_some() {
+            write(&target).unwrap();
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+            assert!(fs::symlink_metadata(&target).unwrap().is_file());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_follows_no_temp_link() {
+        writes_through_no_link("link-write", |t| write_atomic(t, "new"));
+    }
+
+    #[test]
+    fn write_durable_follows_no_temp_link() {
+        writes_through_no_link("link-durable", |t| write_durable(t, "new"));
+    }
+
+    #[test]
+    fn create_new_atomic_follows_no_temp_link() {
+        writes_through_no_link("link-create-new", |t| create_new_atomic(t, "new"));
+    }
+
+    #[test]
+    fn write_all_atomic_follows_no_temp_link() {
+        writes_through_no_link("link-all", |t| write_all_atomic(&[(t, b"new")]));
+    }
+
+    #[test]
+    fn copy_atomic_follows_no_temp_link() {
+        writes_through_no_link("link-copy", |t| {
+            let source = t.with_file_name("s.txt");
+            fs::write(&source, "new")?;
+            copy_atomic(&source, t).map(drop)
+        });
+    }
+
+    #[test]
+    fn a_temp_name_that_holds_a_link_gets_a_file_of_its_own() {
+        let dir = scratch("link-temp");
+        let (temp, outside) = (dir.join("temp"), dir.join("outside.txt"));
+        fs::write(&outside, "keep").unwrap();
+        if file_link(&temp, &outside).is_some() {
+            create_temp(&temp).unwrap().write_all(b"new").unwrap();
+            assert!(fs::symlink_metadata(&temp).unwrap().is_file());
+            assert_eq!(fs::read_to_string(&temp).unwrap(), "new");
+            clear_temp(&temp).unwrap();
+            file_link(&temp, &outside).unwrap();
+            clear_temp(&temp).unwrap();
+            assert!(fs::symlink_metadata(&temp).is_err());
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_leftover_temp_file_is_replaced_and_a_leftover_folder_is_named() {
+        let dir = scratch("leftover");
+        let temp = dir.join(".a.txt.1.0.tmp");
+        fs::write(&temp, "a crashed write, longer than the next").unwrap();
+        create_temp(&temp).unwrap().write_all(b"new").unwrap();
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "new");
+
+        fs::remove_file(&temp).unwrap();
+        fs::create_dir(&temp).unwrap();
+        let error = create_temp(&temp).unwrap_err();
+        assert!(error.to_string().contains(".a.txt.1.0.tmp"), "{error}");
+        assert!(temp.is_dir());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

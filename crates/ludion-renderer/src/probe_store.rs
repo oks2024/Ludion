@@ -15,6 +15,7 @@
 
 use std::fmt::Debug;
 use std::fs::File;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -446,7 +447,7 @@ pub(crate) fn write_entry(dir: &Path, key: u64, face: u32, cube: &ProbeCube) {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        std::fs::write(&temp, write_probe_cube(face, cube))?;
+        ludion_core::atomic::create_temp(&temp)?.write_all(&write_probe_cube(face, cube))?;
         std::fs::rename(&temp, &path)
     };
     if write().is_err() {
@@ -769,6 +770,29 @@ mod tests {
         WorldVoxelGrid,
     };
     use ludion_core::math::glam::{Mat4, Quat};
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_at_the_temp_name_is_not_written_through() {
+        let dir = std::env::temp_dir().join(format!("ludion-probe-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("store")).unwrap();
+        let (store, outside) = (dir.join("store"), dir.join("outside"));
+        std::fs::write(&outside, "keep").unwrap();
+        let temp = entry_path(&store, 7).with_extension(format!("{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&outside, &temp).unwrap();
+        let cube = ProbeCube {
+            levels: vec![vec![0; 48]],
+            emissive: None,
+            sunlight: None,
+            irradiance: [[0.0; 3]; 6],
+        };
+        write_entry(&store, 7, 1, &cube);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(entry_path(&store, 7).symlink_metadata().unwrap().is_file());
+        assert_eq!(read_entry(&store, 7, 1, 1), Some(cube));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     struct Fixture {
         scene: RenderScene,

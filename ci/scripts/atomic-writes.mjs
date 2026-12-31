@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The in-place-write lint (audit 2026-10 review): no non-test Rust source in `ludion-cli`, `ludion`,
-// `ludion-engine`, `ludion-testkit` or `ludion-render-graph` calls `fs::write`, `fs::copy` or
+// `ludion-engine`, `ludion-testkit`, `ludion-render-graph` or `ludion-renderer` calls `fs::write`,
+// `fs::copy` or
 // `File::create` directly. Every writer that replaces a user-visible file goes through
 // `ludion_core::atomic` (`write_atomic`, `copy_atomic`: a temp sibling, then a rename), so a crash
 // or a full disk leaves the old file whole instead of a truncated one (r1290;
@@ -32,18 +33,13 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const ROOTS = ['ludion-cli', 'ludion', 'ludion-engine', 'ludion-testkit', 'ludion-render-graph', 'ludion-gen', 'ludion-import', 'ludion-mesh-edit', 'ludion-shader-bindgen'].map(
+export const ROOTS = ['ludion-cli', 'ludion', 'ludion-engine', 'ludion-testkit', 'ludion-render-graph', 'ludion-gen', 'ludion-import', 'ludion-mesh-edit', 'ludion-shader-bindgen', 'ludion-renderer'].map(
   (c) => `crates/${c}/src`,
 );
 
 export const SCRIPT_ROOTS = ['scripts', 'ci/scripts', 'games', 'examples'];
 
 export const ALLOWLIST = [
-  {
-    file: 'crates/ludion-engine/src/engine.rs',
-    needle: 'File::create(&temp)',
-    reason: 'the streamed run recording temp, published by atomic::commit_durable',
-  },
   {
     file: 'crates/ludion-cli/src/check_scene.rs',
     needle: 'File::create(record_path)',
