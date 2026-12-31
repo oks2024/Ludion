@@ -479,3 +479,25 @@ impl IndexMut<ColliderHandle> for ColliderSet {
         collider
     }
 }
+
+#[cfg(feature = "serde-serialize")]
+impl ColliderSet {
+    /// Checks the decoded colliders against the removed list. A flag that the modified list does
+    /// not hold is legal: a quarantine at the end of a step leaves one.
+    pub(crate) fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        self.colliders.check_snapshot("collider")?;
+        if let Some(live) = self
+            .removed_colliders
+            .iter()
+            .find(|h| self.colliders.contains(h.0))
+        {
+            return Err(format!(
+                "collider {} is listed as removed and is live",
+                live.into_raw_parts().0
+            ));
+        }
+        Ok(())
+    }
+}

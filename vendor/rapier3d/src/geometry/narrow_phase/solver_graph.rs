@@ -512,9 +512,9 @@ impl NarrowPhase {
     /// `Some((bucket, solver_body_ids, color))` or `None`. Mirrors [`Self::reconcile_pair`]'s
     /// qualification exactly (the shadow validator proves both against the same spec).
     /// Safety: same contract as `reconcile_pair`, but read-only (one caller per edge at a time).
-    #[cfg(feature = "parallel")]
+    #[cfg(any(feature = "parallel", feature = "serde-serialize"))]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn for_each_desired_manifold(
+    pub(super) unsafe fn for_each_desired_manifold(
         edges_ptr: *mut crate::data::graph::Edge<ContactPair>,
         bqi: &[u64],
         hint: u16,

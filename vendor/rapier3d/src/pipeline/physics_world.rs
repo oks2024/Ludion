@@ -106,6 +106,34 @@ impl Default for PhysicsWorld {
 }
 
 impl PhysicsWorld {
+    /// Checks what stepping a world read from bytes relies on without testing it: stored indices,
+    /// the links between the sets, graphs and islands, and the solver's colour and contact lists.
+    /// `Err` names the list, the bad value and its bound.
+    ///
+    /// The insides of shapes and contact workspaces are not checked.
+    ///
+    /// ```
+    /// # use rapier3d::prelude::*;
+    /// assert!(PhysicsWorld::new().check_snapshot().is_ok());
+    /// ```
+    #[cfg(feature = "serde-serialize")]
+    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        self.colliders.check_snapshot()?;
+        self.bodies.check_snapshot(&self.colliders)?;
+        self.broad_phase.check_snapshot()?;
+        self.narrow_phase.check_graphs(&self.colliders)?;
+        self.impulse_joints.check_snapshot(&self.bodies)?;
+        let contact_edges = self.narrow_phase.contact_edge_count();
+        self.islands.check_snapshot(&self.bodies, contact_edges)?;
+        // Last: it reads the active set and the graphs checked above.
+        self.narrow_phase.check_solver_lists(
+            &self.islands,
+            &self.bodies,
+            &self.colliders,
+            &self.multibody_joints,
+        )
+    }
+
     /// Creates a new physics world with default parameters and gravity `(0, -9.81, 0)`.
     pub fn new() -> Self {
         Self::default()

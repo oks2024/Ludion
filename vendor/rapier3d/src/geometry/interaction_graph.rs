@@ -282,3 +282,44 @@ impl<'a, N: Copy, E> Iterator for InteractionsWithMut<'a, N, E> {
         }))
     }
 }
+
+// Checks a decoded graph against the table that finds its nodes by handle.
+#[cfg(feature = "serde-serialize")]
+impl<N: Copy, E> InteractionGraph<N, E> {
+    /// `entries` are the table's live entries with the node each names, `node_of` its lookup.
+    pub(crate) fn check_snapshot(
+        &self,
+        what: &str,
+        index_of: impl Fn(N) -> crate::data::arena::Index,
+        entries: impl Iterator<Item = (crate::data::arena::Index, NodeIndex)>,
+        node_of: impl Fn(crate::data::arena::Index) -> Option<NodeIndex>,
+    ) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        self.graph.check_snapshot(what)?;
+        let nodes = &self.graph.nodes;
+        for (id, node) in nodes.iter().enumerate() {
+            let (slot, _) = index_of(node.weight).into_raw_parts();
+            if node_of(index_of(node.weight)).map(|n| n.index()) != Some(id) {
+                return Err(format!(
+                    "{what} node {id} holds handle {slot}, whose entry does not name it"
+                ));
+            }
+        }
+        for (handle, node) in entries {
+            if !Self::is_graph_index_valid(node) {
+                continue;
+            }
+            let (slot, _) = handle.into_raw_parts();
+            if nodes.get(node.index()).map(|n| index_of(n.weight)) != Some(handle) {
+                return Err(format!(
+                    "the {what} entry of handle {slot} names node {}, which does not hold it \
+                     ({} nodes)",
+                    node.index(),
+                    nodes.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+}

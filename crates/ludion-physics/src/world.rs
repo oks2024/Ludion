@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
+use crate::blob_check;
 use ludion_core::codes::code;
 use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
@@ -79,6 +80,9 @@ pub enum PhysicsError {
     /// The bytes are not a physics snapshot this build can read — a truncated blob, or one written
     /// by a different codec or a different solver pin.
     Decode(String),
+    /// The bytes decode, but the solver state in them holds something a later step would crash,
+    /// hang or run out of memory on. The message names the list, the bad value and its bound.
+    Damaged(String),
     /// A query's shape could not be built by the solver — the same faults
     /// [`PhysicsWorld::shape_kind`] reports for a scene-authored collider, `L1181` for a degenerate
     /// `convex` hull and `L1182` for a malformed `heightfield` grid.
@@ -105,6 +109,7 @@ impl fmt::Display for PhysicsError {
                 "could not decode the physics snapshot: {why}; the bytes were written by a \
                  different snapshot codec or solver pin"
             ),
+            PhysicsError::Damaged(why) => write!(f, "the physics snapshot is damaged: {why}"),
             PhysicsError::QueryShape { code, reason } => {
                 write!(f, "the query shape could not be built: {reason} ({code})")
             }
@@ -1750,6 +1755,8 @@ impl PhysicsWorld {
     /// # Errors
     /// [`PhysicsError::Decode`] for a truncated or trailing-byte blob, one tagged with another
     /// blob version or solver pin, or one with no tag at all (it predates the version tag).
+    /// [`PhysicsError::Damaged`] for a blob that decodes but holds solver state a later step could
+    /// crash, hang or exhaust memory on. The insides of shapes are not checked.
     pub fn from_bytes(bytes: &[u8], tick_rate: TickRate) -> Result<Self, PhysicsError> {
         let Some(rest) = bytes.strip_prefix(&PHYSICS_BLOB_MAGIC) else {
             return Err(PhysicsError::Decode(
@@ -1771,6 +1778,13 @@ impl PhysicsWorld {
                      then the pose clock (an f32 and the marker LPT1), each optional"
                 ))
             })?;
+        blob_check::check(
+            &snapshot.rapier,
+            &snapshot.table,
+            &snapshot.joints,
+            snapshot.last_step_dt,
+        )
+        .map_err(PhysicsError::Damaged)?;
         let mut world = PhysicsWorld {
             rapier: snapshot.rapier,
             table: snapshot.table,

@@ -1,12 +1,14 @@
 //! One integration-test program for the crate, so the shared code compiles once. A new
 //! `tests/*.rs` must be declared here (`lists-in-step` fails otherwise). Apart: `sweep_alloc`
-//! (its own global allocator), `thrust_threads`, `solver_pool_progress` and `thrust_bench`.
+//! and `blob_damage` (each its own global allocator), `thrust_threads`, `solver_pool_progress` and
+//! `thrust_bench`.
 //! Filter one file with `cargo nextest run -p ludion-physics --test it -E 'test(/^motor::/)'`.
 
 mod common;
 #[path = "common/ragdoll.rs"]
 mod ragdoll;
 
+mod blob_live;
 mod carry_anchor;
 mod churn;
 mod compound;

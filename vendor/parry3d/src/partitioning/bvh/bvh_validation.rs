@@ -1,6 +1,14 @@
-use crate::partitioning::bvh::bvh_tree::BvhNodeIndex;
+use crate::partitioning::bvh::bvh_tree::{BvhNode, BvhNodeIndex};
 use crate::partitioning::Bvh;
 use crate::utils::hashset::HashSet;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+
+/// The deepest tree a snapshot may hold: refit and traversal recurse, one frame a level, on a
+/// worker's 2 MB stack. A level takes about 130 bytes optimized and 400 unoptimized, so this is a
+/// fifth of the stack at worst, and some forty times the depth of a tree of 10,000 leaves.
+const MAX_SNAPSHOT_DEPTH: u32 = 1024;
 
 impl Bvh {
     /// Counts the number of leaves that can be reached from the node at index `id`.
@@ -50,6 +58,125 @@ impl Bvh {
             };
             left_count + right_count
         }
+    }
+
+    /// Checks what stepping and querying a tree rely on without testing it, for a tree read from
+    /// bytes. `Err` names the bad value and its bound.
+    ///
+    /// Change flags and whether a parent encloses its children are not checked: both are
+    /// legitimately stale between steps.
+    ///
+    /// ```
+    /// use parry3d::partitioning::Bvh;
+    ///
+    /// assert!(Bvh::new().check_snapshot().is_ok());
+    /// ```
+    pub fn check_snapshot(&self) -> Result<(), String> {
+        if !self.leaf_node_indices.len_matches_contents() {
+            return Err(format!(
+                "the tree's leaf map counts {} leaves it does not hold",
+                self.leaf_node_indices.len()
+            ));
+        }
+        let nodes = self.nodes.len();
+        let leaves = self.leaf_node_indices.len();
+        if nodes == 0 {
+            return match leaves {
+                0 => Ok(()),
+                _ => Err(format!("an empty tree maps {leaves} leaves")),
+            };
+        }
+        if self.parents.len() < nodes {
+            return Err(format!(
+                "the tree has {} parent links for {nodes} nodes",
+                self.parents.len()
+            ));
+        }
+        let mut visited = vec![false; nodes];
+        visited[0] = true;
+        let mut reached = 0;
+        let mut stack = vec![(0usize, 1u32)];
+        let single_leaf = self.nodes[0].right.leaf_count() == 0;
+        if single_leaf && (nodes != 1 || !self.nodes[0].left.is_leaf()) {
+            return Err(format!(
+                "a tree with one leaf has {nodes} nodes and a root side of {} leaves",
+                self.nodes[0].left.leaf_count()
+            ));
+        }
+        while let Some((id, depth)) = stack.pop() {
+            let wide = &self.nodes[id];
+            let sides: [(&BvhNode, BvhNodeIndex); 2] = [
+                (&wide.left, BvhNodeIndex::left(id as u32)),
+                (&wide.right, BvhNodeIndex::right(id as u32)),
+            ];
+            let count = if single_leaf { 1 } else { 2 };
+            for (side, here) in sides.into_iter().take(count) {
+                if side.is_leaf() {
+                    let leaf = side.children;
+                    if self.leaf_node_indices.get(leaf as usize) != Some(&here) {
+                        return Err(format!(
+                            "tree node {id} holds leaf {leaf}, which the leaf map does not place there"
+                        ));
+                    }
+                    reached += 1;
+                    continue;
+                }
+                let child = side.children as usize;
+                if child >= nodes {
+                    return Err(format!(
+                        "tree node {id} names child {child}, and there are {nodes} nodes"
+                    ));
+                }
+                if core::mem::replace(&mut visited[child], true) {
+                    return Err(format!("tree node {child} is reached twice"));
+                }
+                if self.parents[child] != here {
+                    return Err(format!(
+                        "tree node {child} does not name node {id} as its parent"
+                    ));
+                }
+                let below = &self.nodes[child];
+                let sum = below
+                    .left
+                    .leaf_count()
+                    .checked_add(below.right.leaf_count());
+                if sum != Some(side.leaf_count())
+                    || below.left.leaf_count() == 0
+                    || below.right.leaf_count() == 0
+                {
+                    return Err(format!(
+                        "tree node {id} counts {} leaves below node {child}, which holds {} and {}",
+                        side.leaf_count(),
+                        below.left.leaf_count(),
+                        below.right.leaf_count()
+                    ));
+                }
+                if depth >= MAX_SNAPSHOT_DEPTH {
+                    return Err(format!("the tree is deeper than {MAX_SNAPSHOT_DEPTH}"));
+                }
+                stack.push((child, depth + 1));
+            }
+        }
+        if reached != leaves {
+            return Err(format!(
+                "the tree reaches {reached} leaves and maps {leaves}"
+            ));
+        }
+        let mut free = vec![false; nodes];
+        for &slot in &self.free_wide_nodes {
+            let slot = slot as usize;
+            if slot >= nodes {
+                return Err(format!(
+                    "the tree frees node {slot}, and there are {nodes} nodes"
+                ));
+            }
+            if visited[slot] || core::mem::replace(&mut free[slot], true) {
+                return Err(format!(
+                    "the tree frees node {slot}, which is in use or freed twice"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Panics if the tree isn’t well-formed.

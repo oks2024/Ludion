@@ -455,3 +455,49 @@ impl IndexMut<RigidBodyHandle> for RigidBodySet {
         rb
     }
 }
+
+#[cfg(feature = "serde-serialize")]
+impl RigidBodySet {
+    /// Checks the decoded bodies against the colliders they name and the modified list.
+    pub(crate) fn check_snapshot(
+        &self,
+        colliders: &ColliderSet,
+    ) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        self.bodies.check_snapshot("body")?;
+        let modified: parry::utils::hashset::HashSet<RigidBodyHandle> =
+            self.modified_bodies.iter().copied().collect();
+        // By slot: every listed collider resolves, so its slot is in range.
+        let mut listed = alloc::vec![false; colliders.colliders.capacity()];
+        for (index, body) in self.bodies.iter() {
+            let (slot, _) = index.into_raw_parts();
+            let handle = RigidBodyHandle(index);
+            if body.has_modified_flag() && !modified.contains(&handle) {
+                return Err(format!(
+                    "body {slot} is flagged modified and is not in the modified list"
+                ));
+            }
+            for &collider in body.colliders() {
+                let (co, _) = collider.into_raw_parts();
+                if colliders.get(collider).and_then(|c| c.parent()) != Some(handle) {
+                    return Err(format!(
+                        "body {slot} names collider {co}, which does not name it as its parent"
+                    ));
+                }
+                if core::mem::replace(&mut listed[co as usize], true) {
+                    return Err(format!("body {slot} names collider {co} twice"));
+                }
+            }
+        }
+        for (index, collider) in colliders.colliders.iter() {
+            if collider.parent().is_some() && !listed[index.into_raw_parts().0 as usize] {
+                return Err(format!(
+                    "collider {} names a parent body that does not list it",
+                    index.into_raw_parts().0
+                ));
+            }
+        }
+        Ok(())
+    }
+}

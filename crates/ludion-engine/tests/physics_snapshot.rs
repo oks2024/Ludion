@@ -15,13 +15,17 @@
 //! a pile that collapsed into non-finite values, or that never moved, would hash identically on both
 //! sides and prove nothing.
 
+use ludion_core::time::TickRate;
 use ludion_engine::{Engine, EngineBuilder};
+use ludion_physics::{PhysicsError, PhysicsWorld};
 use ludion_protocol::command::EngineRestoreParams;
+use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::Plane;
 use ludion_testkit::{ScratchDir, Scratched};
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// Ticks the uninterrupted reference run covers.
 const TICKS: usize = 200;
@@ -89,7 +93,7 @@ fn scene(bodies: usize, space: &str) -> String {
 
 /// One scene entity in block style — the only style scene files accept (`L1005` rejects a non-empty
 /// flow sequence). `rotation` is Euler XYZ degrees; `rigid` is false for the static floor.
-fn entity(
+pub(super) fn entity(
     name: &str,
     translation: [f32; 3],
     rotation: [f32; 3],
@@ -326,6 +330,163 @@ fn a_corrupt_physics_blob_is_reported_as_l3033() {
         "the message names the failure: {}",
         diagnostic.message
     );
+}
+
+/// Damages one index in the snapshot's solver state: the body the first row of the physics table
+/// names. The scene has `rows` colliders, the first a static one spawned first, so the table starts
+/// with the row count, entity 0 and the kind of a static body; the body's index follows.
+pub(super) fn damage_a_table_row(snapshot: &mut Value, rows: u64) {
+    let mut blob = base64::decode(snapshot["physics"].as_str().expect("physics")).unwrap();
+    let mut row = rows.to_le_bytes().to_vec();
+    row.extend([0; 12]);
+    let found: Vec<usize> = (0..=blob.len() - row.len())
+        .filter(|&at| blob[at..at + row.len()] == row)
+        // A row goes on with its collider as JSON text, which tells it from other runs of zeros.
+        .filter(|&at| {
+            blob[at..]
+                .iter()
+                .take(64)
+                .copied()
+                .collect::<Vec<_>>()
+                .windows(8)
+                .any(|w| w == b"{\"shape\"")
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one physics table: {found:?}");
+    let body = found[0] + row.len();
+    blob[body..body + 4].copy_from_slice(&1000_u32.to_le_bytes());
+    snapshot["physics"] = Value::String(base64::encode(&blob));
+}
+
+/// A blob that decodes but names something it does not hold is `L3033`, and the running session
+/// goes on as if the restore had never been asked for.
+#[test]
+fn a_damaged_physics_blob_leaves_the_session_as_it_was() {
+    let text = scene(8, "free");
+    let boot = |name: &str| {
+        let mut engine = game(name).map(|b| b.build().expect("boots"));
+        engine.load_inline_scene(&text).unwrap();
+        advance_trace(&mut engine, 20);
+        engine
+    };
+    let mut engine = boot("damaged");
+    let mut twin = boot("damaged-twin");
+    let mut document = snapshot_of(&mut engine);
+    damage_a_table_row(&mut document, 9);
+
+    let diagnostic = engine
+        .execute(Command::EngineRestore(EngineRestoreParams {
+            snapshot: document,
+        }))
+        .expect_err("a damaged physics blob fails the restore");
+    assert_eq!(diagnostic.code.as_str(), "L3033");
+    assert!(
+        diagnostic.message.contains("damaged") && diagnostic.message.contains("table row 0"),
+        "{}",
+        diagnostic.message
+    );
+    assert_eq!(engine.frame(), twin.frame());
+    assert_eq!(engine.world_hash().unwrap(), twin.world_hash().unwrap());
+    assert_eq!(advance_trace(&mut engine, 30), advance_trace(&mut twin, 30));
+}
+
+/// The files under `dir` that end in `.{extension}`.
+fn files_under(dir: &Path, extension: &str, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.map(|e| e.unwrap()) {
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name != "target" && name != "node_modules" {
+                files_under(&path, extension, found);
+            }
+        } else if path.extension().is_some_and(|e| e == extension) {
+            found.push(path);
+        }
+    }
+}
+
+/// Every `physics` text anywhere in `value`.
+fn physics_texts<'a>(name: &str, value: &'a Value, found: &mut Vec<(String, &'a str)>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                match field.as_str() {
+                    Some(text) if key == "physics" => found.push((name.to_string(), text)),
+                    _ => physics_texts(name, field, found),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                physics_texts(name, item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every solver blob committed to the tree (the keyframes of the replays, and the snapshots of the
+/// fuzz corpus) passes the checks a load makes.
+#[test]
+fn every_committed_keyframe_passes_the_checks() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (mut replays, mut snapshots) = (Vec::new(), Vec::new());
+    for dir in ["examples", "games", "crates", "fuzz/corpus"] {
+        files_under(&root.join(dir), "lrp", &mut replays);
+    }
+    files_under(&root.join("fuzz/corpus"), "json", &mut snapshots);
+
+    let mut blocks: Vec<(String, Value)> = Vec::new();
+    for path in replays {
+        let bytes = std::fs::read(&path).unwrap();
+        match ReplayReader::new(&bytes).and_then(|r| r.records()) {
+            Ok(records) => {
+                for record in records {
+                    if let ReplayRecord::Keyframe { frame, snapshot } = record {
+                        blocks.push((format!("{} at {frame:?}", path.display()), snapshot));
+                    }
+                }
+            }
+            Err(why) => println!("skipped {}: {why:?}", path.display()),
+        }
+    }
+    for path in snapshots {
+        match serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()) {
+            Ok(value) => blocks.push((path.display().to_string(), value)),
+            Err(why) => println!("skipped {}: {why}", path.display()),
+        }
+    }
+
+    // A snapshot holds its own solver state and that of every checkpoint slot inside it.
+    let mut texts = Vec::new();
+    for (name, snapshot) in &blocks {
+        physics_texts(name, snapshot, &mut texts);
+    }
+    let mut checked = 0;
+    for (name, text) in texts {
+        let Ok(blob) = base64::decode(text) else {
+            println!("skipped {name}: not base64");
+            continue;
+        };
+        match PhysicsWorld::from_bytes(&blob, TickRate::DEFAULT) {
+            Ok(_) => checked += 1,
+            Err(PhysicsError::Decode(why))
+                if ["layout version", "solver pin", "version tag"]
+                    .iter()
+                    .any(|part| why.contains(part)) =>
+            {
+                println!("skipped {name}: {why}");
+            }
+            Err(why) => panic!("{name}: {why}"),
+        }
+    }
+    println!("{checked} committed blobs load");
+    // The files the public tree holds (the example replays, one game's replay and the fuzz corpus)
+    // give 22 on their own; the floor leaves room for one replay to lose its physics.
+    assert!(checked >= 20, "only {checked} blobs were found");
 }
 
 /// Two overlapping `agents` motors on a layer that ignores itself, and a floor.

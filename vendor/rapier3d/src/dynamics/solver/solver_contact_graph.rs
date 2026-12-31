@@ -25,7 +25,10 @@ const _: () = assert!(NUM_BUCKETS < 1 << (32 - GraphPos::BUCKET_SHIFT));
 
 /// Total bucket count including the generic list — the bucket-count arrays of
 /// the parallel from-scratch rebuild are sized by this.
-#[cfg_attr(not(feature = "parallel"), allow(dead_code))] // Parallel bulk-rebuild path.
+#[cfg_attr(
+    not(any(feature = "parallel", feature = "serde-serialize")),
+    allow(dead_code)
+)]
 pub(crate) const NUM_BUCKETS_WITH_GENERIC: usize = NUM_BUCKETS + 1;
 
 /// Bucket id of a solver color.
@@ -132,6 +135,12 @@ impl SolverContactGraph {
         for b in &mut self.buckets {
             b.clear();
         }
+    }
+
+    /// Every bucket, colours then generic.
+    #[cfg(feature = "serde-serialize")]
+    pub(crate) fn all_buckets(&self) -> &[Vec<ContactRef>] {
+        &self.buckets
     }
 
     /// Inserts a solver-active manifold into its color bucket and returns its

@@ -7,6 +7,8 @@ mod intersections;
 mod pair_management;
 mod pair_update;
 mod queries;
+#[cfg(feature = "serde-serialize")]
+mod snapshot_check;
 mod solver_graph;
 #[cfg(test)]
 #[cfg(feature = "f32")]

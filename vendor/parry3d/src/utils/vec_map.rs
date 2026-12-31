@@ -464,6 +464,11 @@ impl<V> VecMap<V> {
         self.n
     }
 
+    /// Whether the stored length matches the occupied slots, which a decoded map need not.
+    pub fn len_matches_contents(&self) -> bool {
+        self.n == self.v.iter().filter(|slot| slot.is_some()).count()
+    }
+
     /// Returns true if the map contains no elements.
     ///
     /// # Examples

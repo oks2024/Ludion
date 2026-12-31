@@ -1,6 +1,6 @@
 # rapier3d 0.35.3, modified by Ludion
 
-This is rapier3d 0.35.3 (Apache-2.0, Dimforge) with sixteen files changed and `Cargo.toml.orig` removed, as Apache-2.0 §4(b) requires
+This is rapier3d 0.35.3 (Apache-2.0, Dimforge) with twenty-five files changed, one added and `Cargo.toml.orig` removed, as Apache-2.0 §4(b) requires
 stating. Everything else is byte-identical to the crates.io release; the license is `LICENSE-APACHE`.
 
 **Changed:**
@@ -20,6 +20,12 @@ stating. Everything else is byte-identical to the crates.io release; the license
   `set_pending_island_edits`) and `src/dynamics/joint/impulse_joint/mod.rs` (its export).
 - `src/geometry/collider.rs` (`set_friction`, `set_restitution`) and
   `src/geometry/collider_components.rs` (`ColliderChanges::MATERIAL`).
+- Snapshot checks: `PhysicsWorld::check_snapshot` in `src/pipeline/physics_world.rs` calls one `check_snapshot` per type, each in
+  the type's own file: `src/data/arena.rs`, `src/data/graph.rs`, `src/geometry/interaction_graph.rs`, `src/geometry/collider_set.rs`,
+  `src/geometry/broad_phase_bvh/mod.rs`, `src/dynamics/rigid_body_set.rs`, `src/dynamics/joint/impulse_joint/impulse_joint_set.rs`,
+  `src/dynamics/island_manager/manager.rs` and `persistent.rs`, and the new `src/geometry/narrow_phase/snapshot_check.rs`
+  (declared in `narrow_phase/mod.rs`). `src/geometry/narrow_phase/solver_graph.rs` and
+  `src/dynamics/solver/solver_contact_graph.rs` let it read the solver's selection and buckets.
 - `Cargo.toml` is the fork's manifest. The package is `ludion-rapier3d` (the lib keeps the name
   `rapier3d`), a member of Ludion's workspace, so `cargo package --workspace` verifies it with the crates
   that depend on it and it can be published beside them. The `parry3d` dependency is `ludion-parry3d`
@@ -80,6 +86,13 @@ queue is `serde(skip)`. A snapshot taken in between (the tick a joint breaks, or
 of the old joint set, so bodies slept or woke unlike the uninterrupted run. The set now hands the queue out and takes it
 back, and `ludion-physics` saves it beside the body; the set's own serialized form is unchanged. Upstream: not reported.
 
+**Why (snapshot checks):** a world decoded from damaged bytes held indices and links the step uses without testing them, so
+it panicked, hung, ran out of memory or raced two solver threads on one body, at the next step or later. `check_snapshot`
+refuses it before anything is indexed, at a cost linear in its size, without recursion. It refuses nothing a live world
+writes, so it skips what is legally stale between steps (dead handles in lists and island links, change flags, tree bounds,
+NaN). A collider's modified flag is not held against the list: a quarantine at the end of a step leaves one behind. The
+insides of shapes and contact workspaces are not checked. It changes no state and no serialized form. Upstream: not reported.
+
 **Formulas** (`ω` the relative angular velocity in frame-1 coordinates, `(i, j, k)` cyclic):
 - limit angle `θ = 2·atan2(q_i, w)`: `θ̇ = ω_i + [(w·q_k + q_i·q_j)·ω_j + (q_i·q_k − w·q_j)·ω_k] / (w² + q_i²)`
 - motor angle `2·asin(q_i)`: `θ̇ = (w·ω_i + q_k·ω_j − q_j·ω_k) / √(1 − q_i²)`
@@ -89,6 +102,7 @@ rounded SIMD arithmetic is used, so results stay cross-architecture exact.
 
 **Re-apply** onto another release: `patch -p1 < LUDION-PATCH.diff` (or `git apply`) from the
 release's root; if it does not apply, port the two joint formulas, the
-three small material edits, the one-line sleep gate, the prime (the `detect_phase` split, `prime`, the pending-change helpers), the pending island edits, the panic handling and the manifest by hand, then regenerate the diff with `diff -u --strip-trailing-cr`.
+three small material edits, the one-line sleep gate, the prime (the `detect_phase` split, `prime`, the pending-change helpers), the pending island edits, the panic handling,
+the snapshot checks and the manifest by hand, then regenerate the diff with `diff -u --strip-trailing-cr`.
 
 Upstream: not reported.

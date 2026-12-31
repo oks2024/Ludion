@@ -702,3 +702,56 @@ impl ImpulseJointSet {
         deleted
     }
 }
+
+#[cfg(feature = "serde-serialize")]
+impl ImpulseJointSet {
+    /// Checks the decoded joint handles, graph and body table against each other.
+    pub(crate) fn check_snapshot(
+        &self,
+        bodies: &crate::dynamics::RigidBodySet,
+    ) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        self.joint_ids.check_snapshot("joint")?;
+        self.joint_graph.check_snapshot(
+            "joint",
+            |body| body.0,
+            self.rb_graph_ids.iter().map(|(index, node)| (index, *node)),
+            |index| self.rb_graph_ids.get(index).copied(),
+        )?;
+        let graph = &self.joint_graph.graph;
+        if graph.edges.len() != self.joint_ids.len() {
+            return Err(format!(
+                "there are {} joint handles and {} joint edges",
+                self.joint_ids.len(),
+                graph.edges.len()
+            ));
+        }
+        // With equal counts, every handle naming an edge that names it back makes it one to one.
+        for (index, edge) in self.joint_ids.iter() {
+            let (slot, _) = index.into_raw_parts();
+            let found = graph.edges.get(edge.index());
+            if found.map(|e| e.weight.handle) != Some(ImpulseJointHandle(index)) {
+                return Err(format!(
+                    "joint {slot} names edge {}, which does not hold it ({} edges)",
+                    edge.index(),
+                    graph.edges.len()
+                ));
+            }
+        }
+        for (id, edge) in graph.edges.iter().enumerate() {
+            let joint = &edge.weight;
+            let ends = [edge.source(), edge.target()].map(|n| graph.nodes[n.index()].weight);
+            if [joint.body1, joint.body2] != ends
+                || ends.iter().any(|&body| bodies.get(body).is_none())
+            {
+                return Err(format!(
+                    "joint edge {id} connects bodies {} and {}, which its ends do not hold",
+                    joint.body1.into_raw_parts().0,
+                    joint.body2.into_raw_parts().0
+                ));
+            }
+        }
+        Ok(())
+    }
+}

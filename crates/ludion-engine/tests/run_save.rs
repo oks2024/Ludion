@@ -4,6 +4,7 @@
 //! document, stamped with the build.
 
 use super::checkpoints::SharedSink;
+use super::physics_snapshot::{damage_a_table_row, entity};
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
@@ -2949,4 +2950,33 @@ fn a_run_whose_longer_list_lost_a_level_is_refused_and_kept() {
         .find(|path| path.to_string_lossy().contains("suspend.json.bak."))
         .unwrap();
     assert_eq!(std::fs::read(backup).unwrap(), written);
+}
+
+/// A player's suspended run whose solver state is damaged: the resume is refused and the file's
+/// bytes stay in the save folder, also after the next suspend writes a new one.
+#[test]
+fn a_suspended_run_with_damaged_physics_is_refused_and_kept() {
+    let dir = fresh_dir("damaged-physics");
+    let still = |name, y, half| entity(name, [0.0, y, 0.0], [0.0; 3], half, false);
+    let entities = still("floor", -0.5, [10.0, 0.5, 10.0])
+        + &entity("box", [0.0, 2.0, 0.0], [0.0; 3], [0.5; 3], true);
+    suspend_world(tally_game(&dir, true), &entities);
+    let file = suspend_file(&dir);
+    let mut value = read_envelope(&dir);
+    damage_a_table_row(&mut value["snapshot"], 2);
+    value.as_object_mut().unwrap().remove("body_hash");
+    let bytes = serde_json::to_string(&value).unwrap().into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+
+    let mut b = boot_on(&dir);
+    let reason = resume_refused(&mut b, RefusalKind::Unreadable);
+    assert!(reason.contains("damaged"), "{reason}");
+    let (code, help) = run_error(&b);
+    println!("{code}: {reason}\n{help}");
+    assert!(!file.exists());
+    assert_kept(&file, &bytes);
+
+    request_suspend(&mut b);
+    assert!(file.exists(), "a new run is written");
+    assert_kept(&file, &bytes);
 }

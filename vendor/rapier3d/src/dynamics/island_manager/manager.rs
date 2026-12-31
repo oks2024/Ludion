@@ -424,3 +424,98 @@ impl IslandManager {
         }
     }
 }
+
+#[cfg(feature = "serde-serialize")]
+impl IslandManager {
+    /// Checks the decoded active set against the places the bodies record, then the persistent
+    /// islands.
+    pub(crate) fn check_snapshot(
+        &self,
+        bodies: &RigidBodySet,
+        contact_edges: usize,
+    ) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        check_ids("island", &self.islands, self.free_islands.iter().copied())?;
+        let count = self.islands.len();
+        if let Some(awake) = self.awake_island {
+            if self.islands.get(awake).is_none() {
+                return Err(format!(
+                    "the awake island is {awake}, and it is not one of the {count} islands"
+                ));
+            }
+        }
+        for (id, island) in self.islands.iter() {
+            for (place, &handle) in island.bodies.iter().enumerate() {
+                let found = bodies.get(handle).map(|rb| {
+                    (
+                        rb.ids.active_island_id as usize,
+                        rb.ids.active_set_id as usize,
+                    )
+                });
+                if found != Some((id, place)) {
+                    return Err(format!(
+                        "island {id} names body {} at place {place}, which the body does not \
+                         record ({} bodies)",
+                        handle.into_raw_parts().0,
+                        bodies.len()
+                    ));
+                }
+            }
+        }
+        for (handle, rb) in bodies.iter() {
+            let (id, place) = (rb.ids.active_island_id, rb.ids.active_set_id);
+            if id == u32::MAX {
+                continue;
+            }
+            let listed = self
+                .islands
+                .get(id as usize)
+                .and_then(|island| island.bodies.get(place as usize));
+            if listed != Some(&handle) {
+                return Err(format!(
+                    "body {} records island {id} place {place}, which does not hold it \
+                     ({count} islands)",
+                    handle.into_raw_parts().0
+                ));
+            }
+        }
+        self.persistent
+            .check_snapshot(bodies, self.awake_island, contact_edges)
+    }
+}
+
+/// The ids of an island table: occupied and free ones are below the number of both, which is where
+/// the next id comes from once the free list is empty.
+#[cfg(feature = "serde-serialize")]
+pub(super) fn check_ids<V>(
+    what: &str,
+    islands: &VecMap<V>,
+    free: impl ExactSizeIterator<Item = usize>,
+) -> Result<(), alloc::string::String> {
+    use alloc::format;
+
+    if !islands.len_matches_contents() {
+        return Err(format!(
+            "the {what} table counts {} islands it does not hold",
+            islands.len()
+        ));
+    }
+    let bound = islands
+        .len()
+        .checked_add(free.len())
+        .ok_or_else(|| format!("the {what} table overflows"))?;
+    if let Some((id, _)) = islands.iter().find(|(id, _)| *id >= bound) {
+        return Err(format!("{what} id {id} is not below {bound}"));
+    }
+    let mut seen = alloc::vec![false; bound];
+    for id in free {
+        if id >= bound {
+            return Err(format!("free {what} id {id} is not below {bound}"));
+        }
+        if islands.get(id).is_some() || core::mem::replace(&mut seen[id], true) {
+            return Err(format!("free {what} id {id} is in use or listed twice"));
+        }
+    }
+    Ok(())
+}

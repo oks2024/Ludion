@@ -195,6 +195,7 @@
 /// See `dev-docs/physics-pin.md`.
 pub const GATED_BODIES: usize = 512;
 
+mod blob_check;
 mod contacts;
 mod impulse;
 mod joints;

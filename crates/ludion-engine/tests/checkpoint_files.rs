@@ -8,6 +8,7 @@ use super::checkpoints::{
     snapshot_of, trace, unknown_newer_format,
 };
 use super::checkpoints::{BROKEN_CONTENT, floor_game};
+use super::physics_snapshot::{damage_a_table_row, entity};
 use super::player_profile::{
     age, backup_contents, block_backup, block_temps, keeps_one_replaced_file, temp_files,
     unblock_temps,
@@ -1458,4 +1459,56 @@ fn a_named_file_beside_broken_content_is_refused_and_kept_until_it_is_repaired()
         ask(&mut engine, |c| c.persist_file("one", "one"));
         assert_eq!(backup_contents(&path), [old]);
     }
+}
+
+/// A player's checkpoint whose solver state is damaged: the load is refused and the file's bytes
+/// stay beside the others, also after the name is written again.
+#[test]
+fn a_checkpoint_with_damaged_physics_is_refused_and_kept() {
+    let dir = fresh_dir("file-damaged-physics");
+    let physical = format!(
+        "format: 1\nname: hub\nseed: 5\nphysics:\n  space: free\nentities:\n{}{}",
+        entity(
+            "floor",
+            [0.0, -0.5, 0.0],
+            [0.0; 3],
+            [10.0, 0.5, 10.0],
+            false
+        ),
+        entity("box", [0.0, 2.0, 0.0], [0.0; 3], [0.5; 3], true),
+    );
+    let physical_game = |acts| {
+        let mut engine = persisting(&dir, script(acts)).build().expect("boots");
+        engine.load_inline_scene(&physical).unwrap();
+        engine
+    };
+    trace(&mut physical_game(&[(10, Act::PersistFile("one"))]), 12);
+    let file = file_path(&dir, "one");
+    edit_file(&file, |value| {
+        damage_a_table_row(&mut value["slot"], 2);
+        value.as_object_mut().unwrap().remove("body_hash");
+    });
+    let bytes = std::fs::read(&file).unwrap();
+
+    let mut engine = physical_game(&[(3, Act::LoadFile("one")), (6, Act::PersistFile("one"))]);
+    let mut control = physical_game(&[]);
+    assert_eq!(trace(&mut engine, 5), trace(&mut control, 5));
+    let Some(RestoreOutcome::Refused { reason, .. }) = checkpoints(&engine).last_restore() else {
+        panic!("{:?}", checkpoints(&engine).last_restore());
+    };
+    assert!(reason.contains("damaged"), "{reason}");
+    println!("{reason}");
+    let kept = |dir: &Path| {
+        let name = listing(dir)
+            .into_iter()
+            .find(|name| name.starts_with("one.json.bak."))
+            .expect("the damaged file is kept");
+        std::fs::read(dir.join("save/checkpoints").join(name)).unwrap()
+    };
+    assert!(!file.exists());
+    assert_eq!(kept(&dir), bytes);
+
+    trace(&mut engine, 3);
+    assert!(file.exists(), "the name is written again");
+    assert_eq!(kept(&dir), bytes);
 }

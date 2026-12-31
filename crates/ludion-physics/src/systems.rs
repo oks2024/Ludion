@@ -980,6 +980,7 @@ fn write<P: PhysicsPose, R: ParentPose>(
 /// the tick's contacts are identical either way. A no-op when a [`PhysicsWorld`] or a prime
 /// already exists, or when nothing is claimed. `settings` and `tick_rate` must be the ones the
 /// [`install`] call and the schedule use, or the prime is dropped.
+/// A panic in here leaves nothing behind: the [`PrimedPhysics`] is inserted last.
 ///
 /// # Example
 /// ```

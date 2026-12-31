@@ -263,6 +263,14 @@ impl BroadPhaseBvh {
     }
 }
 
+#[cfg(feature = "serde-serialize")]
+impl BroadPhaseBvh {
+    /// Checks the decoded tree. The pair tables are only looked up, so they need none.
+    pub(crate) fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        self.tree.check_snapshot()
+    }
+}
+
 #[cfg(test)]
 #[cfg(all(feature = "dim3", feature = "f32"))]
 mod test {

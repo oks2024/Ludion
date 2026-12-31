@@ -784,3 +784,51 @@ where
         self.index == rhs.index && self.weight == rhs.weight
     }
 }
+
+// Checks a decoded graph, whose links the walks and removals follow without testing them.
+#[cfg(feature = "serde-serialize")]
+impl<N, E> Graph<N, E> {
+    pub(crate) fn check_snapshot(&self, what: &str) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        let (nodes, edges) = (self.nodes.len(), self.edges.len());
+        for (id, edge) in self.edges.iter().enumerate() {
+            if let Some(node) = edge.node.iter().find(|n| n.index() >= nodes) {
+                return Err(format!(
+                    "{what} edge {id} names node {}, and there are {nodes} nodes",
+                    node.index()
+                ));
+            }
+        }
+        for d in 0..2 {
+            let mut linked = 0;
+            for (node, entry) in self.nodes.iter().enumerate() {
+                let mut previous = EdgeIndex::end();
+                let mut next = entry.next[d];
+                while next != EdgeIndex::end() {
+                    let id = next.index();
+                    let Some(edge) = self.edges.get(id) else {
+                        return Err(format!(
+                            "a {what} chain names edge {id}, and there are {edges} edges"
+                        ));
+                    };
+                    // A revisit would need a second `prev`, so this also ends a cycle.
+                    if edge.node[d].index() != node || edge.prev[d] != previous {
+                        return Err(format!(
+                            "{what} edge {id} is out of place in the chain of node {node}"
+                        ));
+                    }
+                    linked += 1;
+                    previous = next;
+                    next = edge.next[d];
+                }
+            }
+            if linked != edges {
+                return Err(format!(
+                    "the {what} graph chains {linked} of its {edges} edges"
+                ));
+            }
+        }
+        Ok(())
+    }
+}

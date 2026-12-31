@@ -270,6 +270,21 @@ fn a_panic_in_the_deferred_optimize_returns() {
     }));
 }
 
+/// The panic of [`a_panic_in_prime_has_a_location`], met by an ordinary tick: the world goes too.
+#[test]
+fn a_panic_in_detection_discards_the_world() {
+    assert_no_failures(THREADS.into_iter().filter_map(|threads| {
+        watched(threads, |marks| {
+            let mut scene = Scene::new();
+            scene.pipeline().arm_detect_panic(false);
+            let _ = marks.send(Mark::Ticking);
+            scene.tick();
+            let _ = marks.send(Mark::Returned);
+            scene.check_panic_and_resume(DETECT, &["solve.rs"]);
+        })
+    }));
+}
+
 #[test]
 fn a_panic_in_prime_has_a_location() {
     assert_no_failures(THREADS.into_iter().filter_map(|threads| {

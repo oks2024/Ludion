@@ -44,6 +44,10 @@ name = "sweep_alloc"
 path = "tests/sweep_alloc.rs"
 
 [[test]]
+name = "blob_damage"
+path = "tests/blob_damage.rs"
+
+[[test]]
 name = "thrust_threads"
 path = "tests/thrust_threads.rs"
 

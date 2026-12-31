@@ -1189,3 +1189,48 @@ impl<T> ops::IndexMut<Index> for Arena<T> {
         self.get_mut(index).expect("No element at index")
     }
 }
+
+// Checks a decoded arena, whose free list insertion follows without testing it.
+#[cfg(all(feature = "alloc", feature = "serde-serialize"))]
+impl<T> Arena<T> {
+    pub(crate) fn check_snapshot(&self, what: &str) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        let occupied = self
+            .items
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Occupied { .. }))
+            .count();
+        if occupied != self.len {
+            return Err(format!(
+                "the {what} arena counts {} entries and holds {occupied}",
+                self.len
+            ));
+        }
+        let slots = self.items.len();
+        let mut seen = vec![false; slots];
+        let mut next = self.free_list_head;
+        while let Some(slot) = next {
+            let index = slot as usize;
+            match self.items.get(index) {
+                Some(Entry::Free { next_free }) => {
+                    if core::mem::replace(&mut seen[index], true) {
+                        return Err(format!("the {what} free list visits slot {slot} twice"));
+                    }
+                    next = *next_free;
+                }
+                Some(Entry::Occupied { .. }) => {
+                    return Err(format!(
+                        "the {what} free list names slot {slot}, which is in use"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "the {what} free list names slot {slot}, and there are {slots} slots"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}

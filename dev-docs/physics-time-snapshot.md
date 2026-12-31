@@ -43,6 +43,18 @@ Two optional tails follow the body, in this order, each written only when off it
 - `LPJ1`: the island edits of joints added, removed or broken since the last step (rapier does not serialize them; the tick a joint breaks and a frozen tick leave some). The bincode list, its length as `u32` LE, the marker. `from_bytes` refuses an empty or partly decoded list.
 - `LPT1`: the pose clock as an `f32` LE and the marker, when it differs from `last_step_dt`.
 
+### What a load refuses
+
+`from_bytes` returns `Damaged`, naming the list, the bad value and its bound, for a blob that decodes but holds what a later step
+relies on without testing: the arenas and their free lists, the graphs and their handle tables, what the sets, islands and joints
+say of each other, the broad phase's tree (at most 1024 deep, refit recurses), the solver colours (two pairs of one colour sharing
+a body would race), the bodies a manifold names, the solver's contact graph, force-event list and contact ids, settings this crate
+never changes, and the handle tables. The checks are `rapier.check_snapshot()` (both vendored forks) and `src/blob_check.rs`.
+
+A blob a live world wrote is never refused (`tests/blob_live.rs`), so what is legally stale between steps passes: dead handles,
+change flags, tree bounds. A NaN or an infinity passes: rapier contains it. The insides of shapes and contact workspaces are not
+checked. A new check comes with a refusal test, and `tests/blob_damage.rs` changes the bytes of a blob in a child process.
+
 ## Verify
 
 ```

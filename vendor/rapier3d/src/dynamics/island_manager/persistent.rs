@@ -743,3 +743,128 @@ impl PersistentIslands {
         }
     }
 }
+
+#[cfg(feature = "serde-serialize")]
+impl PersistentIslands {
+    /// Checks the decoded islands against the places the bodies and the link tables record. A
+    /// link naming a body that is gone is legal: a step not yet run drops it.
+    pub(super) fn check_snapshot(
+        &self,
+        bodies: &RigidBodySet,
+        awake: Option<usize>,
+        contact_edges: usize,
+    ) -> Result<(), alloc::string::String> {
+        use alloc::format;
+
+        super::manager::check_ids(
+            "persistent island",
+            &self.islands,
+            self.free_islands.iter().map(|&id| id as usize),
+        )?;
+        let count = self.islands.len();
+        if self.contact_link_locs.len() > contact_edges {
+            return Err(format!(
+                "there are {} contact link places and {contact_edges} contact edges",
+                self.contact_link_locs.len()
+            ));
+        }
+        // A link joins at least one member of its island, unless neither end is in any island:
+        // a split trusts it.
+        let foreign = |id: usize, ends: [RigidBodyHandle; 2]| {
+            let islands = ends.map(|h| {
+                bodies
+                    .get(h)
+                    .map(|rb| rb.ids.island_id)
+                    .filter(|&i| i != INVALID_ISLAND)
+            });
+            islands.iter().any(Option::is_some) && !islands.contains(&Some(id as u32))
+        };
+        let (mut contacts, mut joints) = (0, 0);
+        for (id, island) in self.islands.iter() {
+            for (place, &handle) in island.bodies.iter().enumerate() {
+                let Some(rb) = bodies.get(handle) else {
+                    return Err(format!(
+                        "persistent island {id} names body {}, and there are {} bodies",
+                        handle.into_raw_parts().0,
+                        bodies.len()
+                    ));
+                };
+                if (rb.ids.island_id as usize, rb.ids.island_index as usize) != (id, place) {
+                    return Err(format!(
+                        "persistent island {id} holds body {} at place {place}, which the body \
+                         does not record",
+                        handle.into_raw_parts().0
+                    ));
+                }
+                if island.sleeping && awake == Some(rb.ids.active_island_id as usize) {
+                    return Err(format!(
+                        "persistent island {id} sleeps and body {} of it is awake",
+                        handle.into_raw_parts().0
+                    ));
+                }
+            }
+            for (place, link) in island.contact_links.iter().enumerate() {
+                let edge = link.edge_id;
+                if self.contact_link_locs.get(edge as usize) != Some(&(id as u32, place as u32)) {
+                    return Err(format!(
+                        "persistent island {id} links contact edge {edge}, which is not placed \
+                         there ({contact_edges} edges)"
+                    ));
+                }
+                if foreign(id, [link.body1, link.body2]) {
+                    return Err(format!(
+                        "persistent island {id} links contact edge {edge} between bodies of another \
+                         of the {count} islands"
+                    ));
+                }
+                contacts += 1;
+            }
+            for (place, link) in island.joint_links.iter().enumerate() {
+                if self.joint_link_locs.get(&link.key) != Some(&(id as u32, place as u32)) {
+                    return Err(format!(
+                        "persistent island {id} holds a joint link at place {place} that is not \
+                         placed there ({count} islands)"
+                    ));
+                }
+                if foreign(id, [link.body1, link.body2]) {
+                    return Err(format!(
+                        "persistent island {id} holds joint link {place} between bodies of another \
+                         of the {count} islands"
+                    ));
+                }
+                joints += 1;
+            }
+        }
+        // Every link names its own place, so equal counts make the tables agree both ways.
+        let placed = self
+            .contact_link_locs
+            .iter()
+            .filter(|&&loc| loc != INVALID_LOC)
+            .count();
+        if placed != contacts || self.joint_link_locs.len() != joints {
+            return Err(format!(
+                "the link tables place {placed} contacts and {} joints, and the islands hold \
+                 {contacts} and {joints}",
+                self.joint_link_locs.len()
+            ));
+        }
+        for (handle, rb) in bodies.iter() {
+            let (id, place) = (rb.ids.island_id, rb.ids.island_index);
+            if id == INVALID_ISLAND {
+                continue;
+            }
+            let listed = self
+                .islands
+                .get(id as usize)
+                .and_then(|island| island.bodies.get(place as usize));
+            if listed != Some(&handle) {
+                return Err(format!(
+                    "body {} records persistent island {id} place {place}, which does not hold it \
+                     ({count} islands)",
+                    handle.into_raw_parts().0
+                ));
+            }
+        }
+        Ok(())
+    }
+}
