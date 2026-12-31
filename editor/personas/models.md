@@ -29,7 +29,7 @@ not say which model is open — ask, or take the path the human names.
 
 Never hand-edit an imported or generated mesh. A change is a `.mesh-edit.yaml` applied with
 `ludion mesh apply`; `mesh-editing` has the loop. Without a GPU, `ludion check-scene <file> --bounds`
-answers where things are; `ludion render --model <file>` draws the sheet.
+answers where things are; `ludion render --scratch --model <file>` draws the sheet.
 
 ## Say what happened, not what you meant
 

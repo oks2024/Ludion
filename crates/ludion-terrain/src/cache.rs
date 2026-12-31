@@ -14,6 +14,7 @@ use crate::grid::HeightGrid;
 use crate::layers::{LayerWeights, evaluate, layer_env};
 use ludion_core::atomic::write_atomic;
 use ludion_core::diagnostics::Diagnostic;
+use std::sync::atomic::{AtomicBool, Ordering};
 use xxhash_rust::xxh3::Xxh3;
 
 /// Bumped whenever the bake maths or the stored layout change, so stale cache files miss.
@@ -164,6 +165,20 @@ pub fn bake_unstored(
     bake_with(doc, read, None)
 }
 
+static STORE_UNWRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// Makes every later [`bake_cached`] of this process leave its store as it is: stored bakes are
+/// still read, and a miss bakes without storing the result. A host that may write nothing but its
+/// own output calls it at startup.
+///
+/// # Example
+/// ```
+/// ludion_terrain::cache::keep_store_unwritten();
+/// ```
+pub fn keep_store_unwritten() {
+    STORE_UNWRITTEN.store(true, Ordering::Relaxed);
+}
+
 fn bake_with(
     doc: &TerrainDocument,
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
@@ -201,7 +216,9 @@ fn bake_with(
         .as_ref()
         .map(|ring| crate::far::build(doc, ring, &pics, &grid))
         .transpose()?;
-    if let Some(entry) = entry {
+    if let Some(entry) = entry
+        && !STORE_UNWRITTEN.load(Ordering::Relaxed)
+    {
         let _ = write_atomic(&entry, encode(&grid, &weights, far.as_ref()));
     }
     Ok(Baked {

@@ -75,7 +75,7 @@ export function opencodePersonaPath(projectDir: string, viewId: string): string 
 
 /** The `ludion` commands opencode runs unasked: none, unlike claude's `permitted.commands`.
  *  opencode's rules cannot tell reliably that a command only reads; claude checks a redirect's
- *  target itself. */
+ *  target itself. Also with --scratch: `ludion render --scratch ... > file` is a combined command. */
 const OPENCODE_UNASKED: readonly string[] = [];
 
 /** The persona file opencode reads: what both agents are told, then what holds for opencode alone. */

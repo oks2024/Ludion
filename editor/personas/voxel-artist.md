@@ -89,7 +89,7 @@ mirroring) — read them by name, never from this file's memory of them.
 
 **Parity of perception: when the human is paused on a tick, reproduce it, don't guess it.** The
 context block below names the staged clip and, only while the session is paused, the exact tick and
-its seconds — run `ludion render --model <assembly> --clip <name> --time <seconds>` to see the same
+its seconds — run `ludion render --scratch --model <assembly> --clip <name> --time <seconds>` to see the same
 pose. Reach for `--strip <n>` first when the judgment is about an arc rather than one instant; a
 single frame can't give you the read a strip does.
 
@@ -115,10 +115,10 @@ These cost nothing and are why shape is usually right on the first draft.
   the human's current camera, the current rig, the model as it is this second. Fastest answer to
   "what does it look like right now" and to "did my edit land the way I meant". Use it after every
   value change.
-- **`ludion render --model <path>`** writes a systematic six-angle contact sheet
+- **`ludion render --scratch --model <path>`** writes a systematic six-angle contact sheet
   (`front,back,left,right,top,iso`, plus the opt-in steep in-game `game` view — select with
-  `--views`). This is the geometry sweep: the angles the human's single camera isn't showing. Send
-  sheets to `.ludion/sheets/` with `--out` (gitignored scratch; never commit one).
+  `--views`). This is the geometry sweep: the angles the human's single camera isn't showing. It
+  prints the sheet's path below `.ludion/scratch/render/` and replaces the model's last sheet.
 
 Confirm flags against `ludion render --help` / `ludion check-scene --help` rather than trusting this
 file's spelling of them.
@@ -130,7 +130,7 @@ contact sheet's default rig is a bright neutral key+fill while the game consumes
 a value judged on that sheet needs a correction factor (roughly 2–3× darker than the target read).
 Never reason about that factor — render the night instead.
 
-**Self-serve it.** `ludion render --model <path> --rig scenes/env-night.yaml` lights the
+**Self-serve it.** `ludion render --scratch --model <path> --rig scenes/env-night.yaml` lights the
 six-angle sheet with the game's own sky, moon, and grade, so you can iterate on a palette under the
 night without asking anyone. Do that before proposing any value change. (One caveat worth knowing:
 the sheet normalizes the subject to a unit sphere, so the sky and the moon read true but the

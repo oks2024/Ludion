@@ -83,10 +83,10 @@ Don't restart an ambient plume expecting to see anything change; it was already 
 - **`render_screenshot`** (MCP) returns an **image content block** — the stage exactly as the
   human sees it, this second, at whatever sim state it's currently in. Fastest answer to "does
   that look right". Use it after every value change.
-- **`ludion render --scene <scene> --frames N`** (or `--frames a,b,c` for a labelled, ascending
-  contact-sheet strip, `--out` required) ticks the built-in schedule and renders a specific
+- **`ludion render --scratch --scene <scene> --frames N`** (or `--frames a,b,c` for a labelled, ascending
+  contact-sheet strip) ticks the built-in schedule and renders a specific
   instant — the only way to see a burst mid-flight from the CLI, since a burst is invisible at
-  tick 0. Send outputs to `.ludion/sheets/` (gitignored scratch; never commit one).
+  tick 0. It prints the picture's path below `.ludion/scratch/render/`.
 
 Confirm both tools' flags against `ludion render --help` rather than trusting this file's
 spelling of them.

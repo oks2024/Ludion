@@ -97,7 +97,7 @@ use std::process::ExitCode;
 
 use crate::diagnostic::report;
 use ludion_core::codes::code;
-use ludion_core::diagnostics::Diagnostic;
+use ludion_core::diagnostics::{Diagnostic, one_line};
 use ludion_engine::{
     DebugCategories, FrameSize, ModelChannel, ModelSheetRequest, ModelSweep, ModelView,
     QualitySetting, RenderScale, SpriteSheetRequest,
@@ -133,6 +133,8 @@ pub struct Request<'a> {
     pub paired: Option<&'a Path>,
     /// `--out`; defaulted in model, sprite, atlas, font and paired modes.
     pub out: Option<&'a Path>,
+    /// `--scratch`: `out` is the document's scratch picture, and sheets are held to its limit.
+    pub scratch: bool,
     /// `--width`.
     pub width: u32,
     /// `--height`.
@@ -215,6 +217,11 @@ pub struct Request<'a> {
     /// a `--sweep` contact sheet are authoring instruments, compared across machines and against
     /// committed references, so they render everything the content authors whatever this box chose.
     pub quality: &'a QualitySetting,
+}
+
+/// A path as the result lines print it: on one line, whatever a file name holds.
+fn shown(path: &Path) -> String {
+    one_line(&path.display().to_string()).to_string()
 }
 
 /// Runs `ludion render`.
@@ -421,7 +428,7 @@ fn run_scene(
             }
             println!(
                 "{}: rendered {width}x{height}{}{}{}{}{} on {}",
-                out.display(),
+                shown(out),
                 resample_note(size),
                 frames_note(frames),
                 debug
@@ -515,7 +522,7 @@ fn run_sequence(
                 .map_or_else(String::new, |end| format!(", ended {end:?}"));
             println!(
                 "{}: rendered {}x{}{} (sequence {} at {}{ended}) on {}",
-                out.display(),
+                shown(out),
                 request.width,
                 request.height,
                 resample_note(size),
@@ -607,7 +614,7 @@ fn run_views(request: &Request, scene: &Path, set: &[String], size: FrameSize) -
         eprintln!("{diagnostic}");
         return ExitCode::FAILURE;
     }
-    println!("{}: {summary}", out.display());
+    println!("{}: {summary}", shown(&out));
     ExitCode::SUCCESS
 }
 
@@ -689,7 +696,7 @@ fn run_dump_voxels(
             }
             println!(
                 "{}: voxel sheet {}x{}, grid {}x{}x{}, {} occupied cell{}",
-                voxel_out.display(),
+                shown(voxel_out),
                 outcome.image.width,
                 outcome.image.height,
                 outcome.extent[0],
@@ -737,7 +744,7 @@ fn run_dump_gi(
             println!(
                 "{}: GI sheet {}x{}, probes {}x{}x{}, bounce {}, dynamic {}, lights {} point + {} \
                  spot baked + {} injected, bake {}",
-                gi_out.display(),
+                shown(gi_out),
                 outcome.image.width,
                 outcome.image.height,
                 outcome.count[0],
@@ -822,7 +829,7 @@ fn run_dump_probes(
     }
     println!(
         "{}: {} probes, face {}, quality {}",
-        dir.display(),
+        shown(dir),
         outcome.probes.len(),
         outcome.face_size,
         quality.label
@@ -936,7 +943,7 @@ fn run_sweep(
             );
             println!(
                 "{}: {} cells in a {}x{} grid, {}x{}{} on {}",
-                out.display(),
+                shown(out),
                 outcome.cells.len(),
                 outcome.cols,
                 outcome.rows,
@@ -986,7 +993,8 @@ fn run_frame_strip(
                 scale,
             );
             println!(
-                "frames {}: {} cells, {}x{}{}{} on {}",
+                "{}: frames {}: {} cells, {}x{}{}{} on {}",
+                shown(out),
                 outcome
                     .cells
                     .iter()
@@ -1120,7 +1128,12 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
         Err(diagnostic) => return report(model, &[diagnostic]),
     };
 
-    let sheet = ludion_engine::render_model_sheet(&ModelSheetRequest {
+    let limit = if request.scratch {
+        crate::render_scratch::SCRATCH_SHEET
+    } else {
+        ludion_engine::SheetLimit::DEFAULT
+    };
+    let sheet_request = ModelSheetRequest {
         models: request.models,
         views: request.views,
         angle: view_angle(request),
@@ -1144,7 +1157,8 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
         root_motion: request.root_motion,
         hold: request.hold,
         channel: request.channel,
-    });
+    };
+    let sheet = ludion_engine::render_model_sheet_within(&sheet_request, limit);
 
     match sheet {
         Ok(outcome) => {
@@ -1177,7 +1191,7 @@ fn run_model(request: &Request, model: &Path) -> ExitCode {
             }
             println!(
                 "{}: rendered {}x{} on {}",
-                out.display(),
+                shown(&out),
                 outcome.image.width,
                 outcome.image.height,
                 outcome.adapter
@@ -1245,12 +1259,12 @@ fn run_swatch(request: &Request, model: &Path) -> ExitCode {
     }
     let light = request.rig.map_or_else(
         || "default studio, AgX".to_string(),
-        |rig| format!("rig {}", rig.display()),
+        |rig| format!("rig {}", shown(rig)),
     );
     println!("lit = front face, shaded = back face, flat panel, {light}");
     println!(
         "{}: rendered {}x{} on {}",
-        out.display(),
+        shown(&out),
         outcome.image.width,
         outcome.image.height,
         outcome.adapter
@@ -1553,7 +1567,7 @@ fn run_sprite(request: &Request, doc: &Path) -> ExitCode {
             }
             println!(
                 "wrote {} ({}x{})",
-                out.display(),
+                shown(&out),
                 outcome.image.width,
                 outcome.image.height
             );
@@ -1620,7 +1634,7 @@ fn run_font(doc: &Path, out: Option<&Path>) -> ExitCode {
                 eprintln!("{diagnostic}");
                 return ExitCode::FAILURE;
             }
-            println!("wrote {} ({}x{})", out.display(), image.width, image.height);
+            println!("wrote {} ({}x{})", shown(&out), image.width, image.height);
             ExitCode::SUCCESS
         }
         Err(diagnostics) => report(doc, &diagnostics),
@@ -1639,7 +1653,7 @@ fn run_atlas_sheet(doc: &Path, out: Option<&Path>) -> ExitCode {
                 eprintln!("{diagnostic}");
                 return ExitCode::FAILURE;
             }
-            println!("wrote {} ({}x{})", out.display(), image.width, image.height);
+            println!("wrote {} ({}x{})", shown(&out), image.width, image.height);
             ExitCode::SUCCESS
         }
         Err(diagnostics) => report(doc, &diagnostics),
@@ -1677,7 +1691,7 @@ fn run_atlas_clip(request: &Request, doc: &Path, clip: &str) -> ExitCode {
             }
             println!(
                 "wrote {} ({}x{})",
-                out.display(),
+                shown(&out),
                 outcome.image.width,
                 outcome.image.height
             );
@@ -1739,7 +1753,7 @@ fn run_paired(request: &Request, doc: &Path) -> ExitCode {
             }
             println!(
                 "wrote {} ({}x{}) on {}",
-                out.display(),
+                shown(&out),
                 outcome.image.width,
                 outcome.image.height,
                 outcome.adapter

@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::common::{Links, file_link};
+
 use ludion_engine::Engine;
 use ludion_protocol::Command as Wire;
 use ludion_protocol::command::{SceneLoadParams, SceneSaveParams};
@@ -29,45 +31,6 @@ const SCENES: [(&str, &str); 3] = [
         "format: 1\nentities:\n  - name: rock\n    components:\n      Mesh:\n        shape:\n          asset: shared/rock.mesh.yaml\n",
     ),
 ];
-
-/// The links a test made, taken out before the scratch tree is removed.
-#[derive(Default)]
-struct Links(Vec<PathBuf>);
-
-impl Links {
-    /// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
-    fn dir(&mut self, link: &Path, target: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        {
-            // `cmd` reads a `/` as the start of a switch.
-            let native = |path: &Path| path.components().collect::<PathBuf>();
-            let made = Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .args([native(link), native(target)])
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-        }
-        self.0.push(link.to_path_buf());
-    }
-
-    fn remove(&mut self, link: &Path) {
-        std::fs::remove_dir(link)
-            .or_else(|_| std::fs::remove_file(link))
-            .unwrap();
-        self.0.retain(|held| held != link);
-    }
-}
-
-impl Drop for Links {
-    fn drop(&mut self) {
-        for link in &self.0 {
-            let _ = std::fs::remove_dir(link).or_else(|_| std::fs::remove_file(link));
-        }
-    }
-}
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1341,16 +1304,4 @@ fn a_manifest_that_is_a_link_out_is_not_read() {
     assert!(!output.status.success() && said.contains("link"), "{said}");
     assert!(!said.contains("secret-line"), "{said}");
     links.remove(&manifest);
-}
-
-/// A file link, or `None` on a machine that does not give the privilege one needs.
-fn file_link(link: &Path, target: &Path) -> Option<Links> {
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(target, link);
-    #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(target, link);
-    made.ok()?;
-    let mut links = Links::default();
-    links.0.push(link.to_path_buf());
-    Some(links)
 }

@@ -1328,6 +1328,30 @@ const UI_CANVAS_HEIGHT: f32 = 1080.0;
 /// - the rig scene's own parse/validation diagnostics (`L1001`–`L1014`) if it is not a valid scene.
 /// - `L2003`/`L2004`/`L2005` from the GPU (adapter, device, or readback).
 pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, Vec<Diagnostic>> {
+    render_model_sheet_within(request, SheetLimit::DEFAULT)
+}
+
+/// [`render_model_sheet`] with the caller's own limit on the sheet's area, which also holds for the
+/// cells [`true_size`](ModelSheetRequest::true_size) makes itself.
+///
+/// ```no_run
+/// use ludion_engine::{ModelSheetRequest, SheetLimit, render_model_sheet_within};
+///
+/// let models = [std::path::Path::new("barrel.voxel.yaml")];
+/// let limit = SheetLimit {
+///     area: 4096 * 4096,
+///     ..SheetLimit::DEFAULT
+/// };
+/// let sheet = render_model_sheet_within(&ModelSheetRequest::new(&models, 1024, 1024), limit)?;
+/// # Ok::<(), Vec<ludion_core::diagnostics::Diagnostic>>(())
+/// ```
+///
+/// # Errors
+/// Those of [`render_model_sheet`], and `L2012` for a sheet over `limit`.
+pub fn render_model_sheet_within(
+    request: &ModelSheetRequest,
+    limit: SheetLimit,
+) -> Result<SheetOutcome, Vec<Diagnostic>> {
     let lineup = request.models.len() > 1;
     check_clip_flags(request)?;
     // A strip spends its one cell on phases exactly as a lineup spends it on models, so the two
@@ -1413,6 +1437,9 @@ pub fn render_model_sheet(request: &ModelSheetRequest) -> Result<SheetOutcome, V
             None,
         )
     };
+
+    let cell = FrameSize::native(layout.cell_w, layout.cell_h);
+    check_sheet(cell, layout.sheet_w, layout.sheet_h, limit)?;
 
     let staged = stage(request, &loaded, cell_count)?;
     // A strip's entities all reference the one staged model; a lineup's each reference their own.
@@ -2175,6 +2202,48 @@ impl SheetLayout {
     fn compute(n: u32, sheet_width: u32, sheet_height: u32) -> SheetLayout {
         SheetLayout::divide(Grid::for_views(n), sheet_width, sheet_height)
     }
+}
+
+/// The most one contact sheet may hold, and the help its refusal gives.
+#[derive(Debug, Clone, Copy)]
+pub struct SheetLimit {
+    /// The sheet's area in pixels.
+    pub area: u64,
+    /// What to do about a larger sheet.
+    pub help: &'static str,
+}
+
+impl SheetLimit {
+    /// 16 cells of 4096 px, about 1 GB of pixels.
+    pub const DEFAULT: SheetLimit = SheetLimit {
+        area: 16384 * 16384,
+        help: "lower `--width`/`--height`, or draw fewer cells",
+    };
+}
+
+/// Refuses (`L2012`) a sheet whose cells the renderer cannot draw, or that holds more than `limit`.
+/// Every sheet asks before it stages or draws anything.
+pub(crate) fn check_sheet(
+    cell: FrameSize,
+    sheet_w: u32,
+    sheet_h: u32,
+    limit: SheetLimit,
+) -> Result<(), Vec<Diagnostic>> {
+    cell.validate().map_err(|diagnostic| vec![diagnostic])?;
+    if u64::from(sheet_w) * u64::from(sheet_h) <= limit.area {
+        return Ok(());
+    }
+    let side = limit.area.isqrt();
+    Err(vec![
+        Diagnostic::new(
+            code::RENDER_EXTENT_INVALID,
+            format!(
+                "a sheet of {sheet_w}x{sheet_h} px is over the {side}x{side} px of area one sheet \
+                 may hold"
+            ),
+        )
+        .with_help(limit.help),
+    ])
 }
 
 impl TrueSizeFraming {
@@ -3293,13 +3362,14 @@ fn resolve_crossfade(
         .map(|tick| crate::extract::held_ticks(hold, tick))
         .collect();
     let lead = quantize(request.time.unwrap_or(0.0) / from_factor, rate);
-    let now = fade_ticks.iter().copied().max().unwrap_or(0) + lead;
+    let longest = fade_ticks.iter().copied().max().unwrap_or(0);
+    let now = longest.saturating_add(lead);
 
     let mut started = Vec::with_capacity(fade_ticks.len());
     let mut reports = Vec::with_capacity(fade_ticks.len());
     for (index, &tick) in fade_ticks.iter().enumerate() {
         let to_time = tick as f64 * rate.seconds_per_tick() * to_factor;
-        let from_time = (tick + lead) as f64 * rate.seconds_per_tick() * from_factor;
+        let from_time = tick.saturating_add(lead) as f64 * rate.seconds_per_tick() * from_factor;
         // The extractor's own arithmetic, so the report names the weight the render drew.
         let raw = tick as f64 * rate.seconds_per_tick() / seconds;
         let to_pose = Some((to_clip, ludion_scene::clip_phase(to_clip, to_time)));
@@ -3322,7 +3392,7 @@ fn resolve_crossfade(
         reports.push(report);
         started.push(PhaseStart {
             started: now - tick,
-            fade: Some((now - tick - lead, now - tick)),
+            fade: Some(((now - tick).saturating_sub(lead), now - tick)),
             params: [0.0; 2],
             look,
         });
@@ -5409,6 +5479,53 @@ mod tests {
         assert!(matches!(&loaded.bounds.kind, ModelKind::Prefab(root) if root == "base"));
         assert!(loaded.bounds.min[2] <= -0.4, "{:?}", loaded.bounds.min);
         assert!(loaded.bounds.max[2] >= 0.4, "{:?}", loaded.bounds.max);
+    }
+
+    #[test]
+    fn a_sheet_is_refused_over_its_area_only() {
+        let refused = |w: u32, h: u32, limit: SheetLimit| {
+            check_sheet(FrameSize::native(64, 64), w, h, limit)
+                .err()
+                .map(|d| d[0].code)
+        };
+        let scratch = SheetLimit {
+            area: 8192 * 8192,
+            ..SheetLimit::DEFAULT
+        };
+        assert_eq!(refused(16384, 16384, SheetLimit::DEFAULT), None);
+        assert_eq!(
+            refused(16384, 16385, SheetLimit::DEFAULT),
+            Some(code::RENDER_EXTENT_INVALID)
+        );
+        assert_eq!(
+            refused(u32::MAX, u32::MAX, SheetLimit::DEFAULT),
+            Some(code::RENDER_EXTENT_INVALID)
+        );
+        // Six `--true-size` cells of 4096 px.
+        assert_eq!(refused(12288, 8192, SheetLimit::DEFAULT), None);
+        assert_eq!(
+            refused(12288, 8192, scratch),
+            Some(code::RENDER_EXTENT_INVALID)
+        );
+        assert_eq!(refused(12000, 2000, scratch), None);
+        assert!(check_sheet(FrameSize::native(8193, 1), 8193, 1, SheetLimit::DEFAULT).is_err());
+    }
+
+    #[test]
+    fn a_crossfade_from_an_endless_time_does_not_overflow() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/gallery/voxels/figure.assembly.yaml");
+        let models = [path.as_path()];
+        let spec = parse_crossfade("wave:wave:0.25").expect("a fade");
+        let request = ModelSheetRequest {
+            crossfade: Some(spec),
+            time: Some(1e300),
+            ..ModelSheetRequest::new(&models, 800, 800)
+        };
+        let loaded = load_model(&path).unwrap_or_else(|d| panic!("{d:#?}"));
+        let posed =
+            resolve_crossfade(&request, &path, &loaded, spec).unwrap_or_else(|d| panic!("{d:#?}"));
+        assert_eq!(posed.now, u64::MAX);
     }
 
     #[test]

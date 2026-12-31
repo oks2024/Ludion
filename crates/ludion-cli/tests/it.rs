@@ -50,6 +50,7 @@ mod render;
 mod render_gi;
 mod render_model;
 mod render_paired;
+mod render_scratch;
 mod render_sprite;
 mod render_terrain;
 mod render_views;

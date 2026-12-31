@@ -41,8 +41,9 @@ use crate::builtin_registry;
 use crate::extract::extract_at;
 use crate::model_sheet::{
     CellCamera, Grid, Insets, LABEL_OFFSET, LABEL_SIZE, Placement, STUDIO_GROUND, SheetLayout,
-    Subject, UNUSED_CELL, assembly_aabb, blit_cell, camera_entity, drawn_points, emit_entities,
-    entity, fill, ground_entity, phase_times, quantize, studio_rig, text_entity, typed,
+    SheetLimit, Subject, UNUSED_CELL, assembly_aabb, blit_cell, camera_entity, check_sheet,
+    drawn_points, emit_entities, entity, fill, ground_entity, phase_times, quantize, studio_rig,
+    text_entity, typed,
 };
 use crate::paired_doc::{PairedReport, check_paired_files};
 use crate::{Anchor, Animation, Mesh, MeshSource, ModelView, Transform};
@@ -128,6 +129,8 @@ pub fn render_paired_sheet(
     let plan = plan(request)?;
     let grid = Grid::near_square(plan.phases.len() as u32);
     let layout = SheetLayout::divide(grid, request.width, request.height);
+    let native = FrameSize::native(layout.cell_w, layout.cell_h);
+    check_sheet(native, layout.sheet_w, layout.sheet_h, SheetLimit::DEFAULT)?;
     let cell = (layout.cell_w, layout.cell_h);
     let dir = request.document.parent().unwrap_or(Path::new("."));
 

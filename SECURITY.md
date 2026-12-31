@@ -34,7 +34,8 @@ the project rather than from the engine: a `yes` there is as much as running the
 
 Two caches appear often. The **terrain store** (`.ludion/terrain`) keeps the bake of a terrain, and
 the **probe store** (`.ludion/cooked/probes`) keeps reflection probes. A command that loads or draws
-such a scene writes them even when it only seems to look.
+such a scene writes them even when it only seems to look; `render --scratch` reads the terrain store
+and never writes it.
 
 ### On the command line
 
@@ -55,6 +56,7 @@ The `ludion` program knows only the engine's own components. A game's own binary
 | `replay` | a recording and the files of its scene | the terrain store | no | no |
 | `dump-graph` | a scene and its files | the terrain store | no | no |
 | `render` | a scene or asset document and its files | the pictures and dumps asked for, the terrain store, temporary files | no | no |
+| `render --scratch` | a scene or asset document and its files, the terrain store | one picture below `.ludion/scratch/render/` of the project, temporary files | no | no |
 | `test` | the scenes of a folder and their goldens | actual pictures and reports under the folder's `target/`, the terrain store; the goldens with `--bless` | no | no |
 | `bake-probes` | a scene and its files | the probe store, the terrain store | no | no |
 | `profile` | a scene and its files; with `--attach`, the host's reply | the terrain store; report files with `--json` or `--perfetto` | only with `--attach`, to the address given | no |

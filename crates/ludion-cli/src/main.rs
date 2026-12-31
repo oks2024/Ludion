@@ -71,6 +71,7 @@ mod perfetto;
 mod placement;
 mod profile;
 mod render;
+mod render_scratch;
 mod replay;
 mod serve;
 mod sim_hash;
@@ -508,9 +509,15 @@ enum Command {
         /// name. A lineup names no single model, so it requires this.
         #[arg(long, required_unless_present_any = [
             "model", "dump_voxels", "dump_gi", "dump_probes", "sprite", "atlas", "font", "paired",
-            "view", "views_sheet",
+            "view", "views_sheet", "scratch",
         ])]
         out: Option<PathBuf>,
+        /// Write one PNG below `.ludion/scratch/render/` of the document's project, replacing the
+        /// last one of the same document, and print its path. An option that writes elsewhere,
+        /// `--out` and the `--dump-*` options among them, is refused beside it, as is a picture over
+        /// 8192x8192 px of area or a run over 3600 ticks (60 seconds).
+        #[arg(long)]
+        scratch: bool,
         /// Output width in pixels (the sheet width in `--model` mode; integer cell division may
         /// shrink the final sheet slightly).
         #[arg(long, default_value_t = 1920, value_parser = clap::value_parser!(u32).range(1..))]
@@ -2579,6 +2586,7 @@ fn main() -> std::process::ExitCode {
             font,
             paired,
             out,
+            scratch,
             width,
             height,
             dump_timings,
@@ -2620,6 +2628,52 @@ fn main() -> std::process::ExitCode {
             channel,
             onion,
         } => {
+            let out = if scratch {
+                let mut command = <Cli as clap::CommandFactory>::command();
+                command.build();
+                let refused = command
+                    .find_subcommand("render")
+                    .zip(matches.subcommand_matches("render"))
+                    .and_then(|(render, given)| render_scratch::refused_option(render, given))
+                    .map(|option| format!("the argument '{option}' cannot be used with '--scratch'"))
+                    .or_else(|| {
+                        (model.len() > 1).then(|| {
+                            "a lineup cannot be used with '--scratch': it names no single model, so \
+                             its picture has no name"
+                                .to_string()
+                        })
+                    });
+                if let Some(refused) = refused {
+                    command
+                        .error(clap::error::ErrorKind::ArgumentConflict, refused)
+                        .exit();
+                }
+                if let Some(refused) = render_scratch::over_limit(width, height, &frames, at, time)
+                {
+                    command
+                        .error(clap::error::ErrorKind::ValueValidation, refused)
+                        .exit();
+                }
+                // The render group requires one of these, and a lineup was refused above.
+                let doc = [&scene, &sprite, &atlas, &font, &paired]
+                    .into_iter()
+                    .flatten()
+                    .chain(&model)
+                    .next()
+                    .expect("clap requires a render target");
+                match render_scratch::destination(doc) {
+                    Ok(path) => {
+                        ludion_terrain::cache::keep_store_unwritten();
+                        Some(path)
+                    }
+                    Err(diagnostic) => {
+                        eprintln!("{diagnostic}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                out
+            };
             if debug_draw.is_some() && frames.len() >= 2 {
                 <Cli as clap::CommandFactory>::command()
                     .error(
@@ -2709,6 +2763,7 @@ fn main() -> std::process::ExitCode {
                 .collect();
             let models: Vec<&std::path::Path> = model.iter().map(PathBuf::as_path).collect();
             render::run(&render::Request {
+                scratch,
                 scene: scene.as_deref(),
                 models: &models,
                 views: &views,
@@ -3121,7 +3176,11 @@ mod tests {
         ("map-drift", "allow deny_warnings dirs json root"),
         ("image-stats", "check images json"),
         ("voxel diff", "a b"),
+        // Its options are `SCRATCH_OPTIONS`, which pass, and the ones it refuses.
+        ("render --scratch", ""),
     ];
+
+    const REFUSED_BESIDE_SCRATCH: &str = "out dump_timings dump_voxels dump_gi dump_probes";
 
     /// A new option on one of these commands fails here, so that one which writes is not run
     /// unasked without anyone having decided it.
@@ -3151,11 +3210,22 @@ mod tests {
         let mut cli = <Cli as clap::CommandFactory>::command();
         cli.build();
         for (command, options) in UNASKED_OPTIONS {
-            let found = command.split(' ').fold(&cli, |parent, name| {
+            let (flags, names): (Vec<&str>, Vec<&str>) =
+                command.split(' ').partition(|word| word.starts_with("--"));
+            let found = names.iter().fold(&cli, |parent, name| {
                 parent
                     .find_subcommand(name)
                     .unwrap_or_else(|| panic!("`ludion {command}` is not a command"))
             });
+            for flag in &flags {
+                assert!(
+                    found.get_arguments().any(|arg| {
+                        arg.get_long() == flag.strip_prefix("--")
+                            && !arg.get_action().takes_values()
+                    }),
+                    "`ludion {command}`: `{flag}` is not a switch of the command"
+                );
+            }
             assert!(
                 found.get_subcommands().next().is_none(),
                 "`ludion {command}` runs without asking in the editor's terminal, subcommands \
@@ -3168,6 +3238,14 @@ mod tests {
                 .collect();
             ids.sort_unstable();
             let mut expected: Vec<&str> = options.split_whitespace().collect();
+            if *command == "render --scratch" {
+                expected = super::render_scratch::SCRATCH_OPTIONS
+                    .iter()
+                    .copied()
+                    .chain(REFUSED_BESIDE_SCRATCH.split(' '))
+                    .filter(|id| !["threads", "quality", "render_size"].contains(id))
+                    .collect();
+            }
             expected.sort_unstable();
             assert_eq!(
                 ids, expected,
@@ -3233,8 +3311,14 @@ mod tests {
         let mut leaves = Vec::new();
         leaf_commands(&cli, "", &mut leaves);
         let table = command_table("On the command line");
+        // A name with a switch is a form of a command, not a command of its own.
         assert_eq!(
-            sorted(table.iter().map(|(name, _)| name.as_str())),
+            sorted(
+                table
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .filter(|name| !name.contains(" --"))
+            ),
             sorted(leaves.iter().map(String::as_str)),
             "SECURITY.md names each command of the command line exactly once"
         );
@@ -3255,9 +3339,15 @@ mod tests {
                 .iter()
                 .find(|(name, _)| name == command)
                 .unwrap_or_else(|| panic!("`{command}` is not in the table"));
+            let writes = match *command {
+                "render --scratch" => {
+                    "one picture below `.ludion/scratch/render/` of the project, temporary files"
+                }
+                _ => "no",
+            };
             assert_eq!(
                 cells[1..],
-                ["no", "no", "no"],
+                [writes, "no", "no"],
                 "`ludion {command}` runs without asking in the editor's terminal, so it may not \
                  write, send or run project code"
             );

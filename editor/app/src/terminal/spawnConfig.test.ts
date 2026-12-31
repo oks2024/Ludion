@@ -78,8 +78,11 @@ describe('settingsJson', () => {
     const allow = JSON.parse(settingsJson('r.mjs')).permissions.allow.join('\n');
     const writers = ['dev', 'gen', 'render', 'replay', 'sim-hash', 'voxel apply', 'new', 'sync'];
     // For a scene with a terrain these two bake it and store the result in the project.
+    // `render` is allowed in one form, which writes its own picture and temporary files.
+    const starting = (command: string) =>
+      permitted.commands.filter((c) => c === command || c.startsWith(`${command} `));
     for (const command of [...writers, 'trace', 'dump-graph']) {
-      expect(permitted.commands.some((c) => c === command || c.startsWith(`${command} `))).toBe(false);
+      expect(starting(command)).toEqual(command === 'render' ? ['render --scratch'] : []);
     }
     expect(allow).not.toContain('cargo');
     expect(allow).not.toContain('Bash(ludion *)');

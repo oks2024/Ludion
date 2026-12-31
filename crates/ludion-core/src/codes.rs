@@ -5102,6 +5102,10 @@ writing to it: one that cannot be read, or that holds a file the command did not
 build` reports that as L0030). `generate-map` and `texture build` raise this code for a target that
 is one of their inputs too. The message names the file and the remedy.
 
+`ludion render --scratch` refuses to write its picture without a `ludion.toml` project at or above the
+document, for a project that is neither above nor below the working directory, and where a link or a
+folder stands in the picture's place.
+
 Fix: check the destination path, its directory and its permissions, and close whatever holds the
 file. A failure reading an input file is L1015.",
     },
@@ -12327,6 +12331,9 @@ render extent (`output x scale`, the size the scene is actually drawn at):
     device to (iOS devices have exactly that limit, so the workstation GPUs do not hide it).
 
 The message names the output extent, the scale-derived render extent and the limit.
+
+A contact sheet (`--sweep`, `--frames a,b`, `--model`, `--paired`) is also refused over 16384x16384
+px of area across its cells; the message then names the sheet and that limit.
 
 Fix: lower `render.size`, `--scale` (`render.scale`), or `--width/--height` until `output x scale`
 fits. Scale 4 on a 4K output is 15360 px and does not.",

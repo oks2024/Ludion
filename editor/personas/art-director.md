@@ -71,7 +71,7 @@ so `WorldHash` moves and a committed replay and golden need re-recording. Say so
 
 ## Two instruments — taste and defects, and the trap they share
 
-- **`ludion render --scene <f> --out <png> --sweep <pointer>=<v,v,…>`** renders one knob at several
+- **`ludion render --scratch --scene <f> --sweep <pointer>=<v,v,…>`** renders one knob at several
   values into one labelled contact sheet: the **taste** instrument, the answer to "which one looks
   right". The pointer is a JSON Pointer (`/entities/<n>/components/PostProcess/<field>`); `--set`
   overrides ride along, in memory only, so trying a look costs no `WorldHash`. A sheet is never a

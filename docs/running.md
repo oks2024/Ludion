@@ -101,6 +101,14 @@ after the stop runs no tick. Peers attach to that address:
   engine-installed systems — path followers and the scene's `physics:` block — never your game's).
   Both require `--scene` and conflict with hosting and every other mode here — the two cheapest
   gates an agent has: *is my scene valid*, and *what does it look like*.
+- **`ludion render --scratch --scene <file>`** (or `--model`, `--sprite`, `--atlas`, `--font`,
+  `--paired`) writes one PNG below `.ludion/scratch/render/` of the document's project, replacing the
+  last one of that document, and prints its path; documents whose paths differ only in the last
+  extension (`c.yaml`, `c.yml`) share one picture. It writes nothing else in the project (`--set`,
+  `--sweep` and `--swatch` on a model use temporary files that are removed again): `--out` and
+  `--dump-*` are refused, and so is a link on the way to the picture, which `LUDION_FOLLOW_LINKS`
+  does not change. A picture over 8192x8192 px of area, or over 3600 ticks (60 seconds) asked of
+  `--frames`, `--at` or `--time`, is refused too.
 - **ludion-mcp — your eyes.** The MCP adapter turns the wire protocol into agent tools. A screenshot
   *is* how you see the game. Register it and point it at your running engine:
 

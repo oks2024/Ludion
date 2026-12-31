@@ -54,6 +54,7 @@ use serde_json::{Value, json};
 
 use crate::builtin_registry;
 use crate::extract::extract_from_camera;
+use crate::model_sheet::{SheetLimit, check_sheet};
 
 /// The most values one sweep may carry. Past sixteen the near-square grid puts cells below a quarter
 /// of the sheet's linear size in each axis, which is too small for the comparison the sheet exists to
@@ -167,6 +168,8 @@ pub fn render_sweep_sheet(
     }
 
     let layout = SheetLayout::compute(values.len() as u32, width, height);
+    let cell = FrameSize::scaled(layout.cell_w, layout.cell_h, scale);
+    check_sheet(cell, layout.sheet_w, layout.sheet_h, SheetLimit::DEFAULT)?;
 
     // --- All CPU-side work happens before the GPU is requested. ---
     let source = ludion_assets::read_typed(path).map_err(|error| {
@@ -315,6 +318,8 @@ pub fn render_frame_strip(
         ]);
     }
     let layout = SheetLayout::row(frames.len() as u32, width, height);
+    let cell = FrameSize::scaled(layout.cell_w, layout.cell_h, scale);
+    check_sheet(cell, layout.sheet_w, layout.sheet_h, SheetLimit::DEFAULT)?;
 
     // --- All CPU-side work happens before the GPU is requested. ---
     let source = ludion_assets::read_typed(path).map_err(|error| {

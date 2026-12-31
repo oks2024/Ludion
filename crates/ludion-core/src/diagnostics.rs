@@ -310,15 +310,34 @@ impl Diagnostic {
 /// Text from a document or a path, written so that a terminal shows it rather than acts on it:
 /// control characters, direction marks and line separators come out as `\u{..}`. Line breaks and
 /// tabs stay, and so do joiners, which names need.
-struct Visible<'a>(&'a str);
+struct Visible<'a> {
+    text: &'a str,
+    keep_breaks: bool,
+}
+
+/// `text` as a [`Diagnostic`] prints it, with line breaks and tabs escaped too, for a path or a name
+/// that belongs to one line of a command's output.
+///
+/// ```
+/// use ludion_core::diagnostics::one_line;
+///
+/// assert_eq!(one_line("a\nb\t.png").to_string(), "a\\u{a}b\\u{9}.png");
+/// ```
+pub fn one_line(text: &str) -> impl std::fmt::Display + '_ {
+    Visible {
+        text,
+        keep_breaks: false,
+    }
+}
 
 impl std::fmt::Display for Visible<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use std::fmt::Write as _;
 
-        let mut chars = self.0.chars().peekable();
+        let mut chars = self.text.chars().peekable();
         while let Some(c) = chars.next() {
-            let line_break = c == '\n' || c == '\t' || (c == '\r' && chars.peek() == Some(&'\n'));
+            let line_break = self.keep_breaks
+                && (c == '\n' || c == '\t' || (c == '\r' && chars.peek() == Some(&'\n')));
             let acts = c.is_control()
                 || matches!(
                     c,
@@ -352,13 +371,17 @@ impl std::fmt::Display for Diagnostic {
     /// The message, path and help print control characters and direction marks as visible `\u{..}`
     /// text; line breaks and tabs stay. The serialized form keeps them as they are.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let message = Visible(&self.message);
+        let shown = |text| Visible {
+            text,
+            keep_breaks: true,
+        };
+        let message = shown(&self.message);
         write!(f, "{}[{}]: {message}", self.severity, self.code)?;
         if let Some(path) = &self.path {
-            write!(f, "\n  --> {}", Visible(path))?;
+            write!(f, "\n  --> {}", shown(path))?;
         }
         if let Some(help) = &self.help {
-            write!(f, "\n  help: {}", Visible(help))?;
+            write!(f, "\n  help: {}", shown(help))?;
         }
         for related in &self.related {
             // Indent nested diagnostics one level so relationships read clearly.
