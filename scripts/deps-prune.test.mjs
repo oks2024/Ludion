@@ -536,13 +536,18 @@ test('one lock set serves both prunes and waits once', async (t) => {
   rmSync(c.root, { recursive: true });
 });
 
-const UNLISTED = [undefined, '', 'list', 'ON', 'On', '1', ' on ', 'on ', 'true', 'lsit'];
-
-test('settings: only exactly "on" removes, and the limit', () => {
+test('settings: removal is on unless turned off, and the limit', () => {
   const settings = (env) => prune.incrementalSettings(env);
-  for (const value of UNLISTED) assert.equal(settings({ LUDION_INCREMENTAL_PRUNE: value }).dryRun, true, `'${value}'`);
-  assert.deepEqual(settings({}), { maxBytes: 40 * 2 ** 30, dryRun: true });
-  assert.deepEqual(settings({ LUDION_INCREMENTAL_PRUNE: 'on', LUDION_INCREMENTAL_MAX_GB: '2' }), { maxBytes: 2 * 2 ** 30, dryRun: false });
+  for (const value of [undefined, '', 'on']) {
+    assert.deepEqual(settings({ LUDION_INCREMENTAL_PRUNE: value }), { maxBytes: 40 * 2 ** 30, dryRun: false }, `'${value}'`);
+  }
+  assert.deepEqual(settings({ LUDION_INCREMENTAL_PRUNE: 'off' }), { maxBytes: 40 * 2 ** 30, dryRun: true });
+  for (const value of ['OFF', 'Off', ' off', 'off ', 'ON', '0', 'false', 'no', 'lsit']) {
+    const unknown = settings({ LUDION_INCREMENTAL_PRUNE: value });
+    assert.equal(unknown.dryRun, true, `'${value}'`);
+    assert.ok(unknown.warning.includes(`'${value}'`), unknown.warning);
+  }
+  assert.deepEqual(settings({ LUDION_INCREMENTAL_MAX_GB: '2' }), { maxBytes: 2 * 2 ** 30, dryRun: false });
   for (const bad of ['-1', 'forty', ' ', 'Infinity']) assert.ok(settings({ LUDION_INCREMENTAL_MAX_GB: bad }).error, bad);
 });
 
@@ -553,18 +558,18 @@ async function likeCheck(c, env) {
   return prune.describeIncremental(result, options);
 }
 
-test('unset leaves a removable folder and says how to remove it; "on" removes it', async () => {
+test('"off" leaves a removable folder and says how to remove it; unset removes it', async () => {
   const c = checkout();
   const [old, newer] = pair(c.inc);
-  const listed = await likeCheck(c, {});
+  const listed = await likeCheck(c, { LUDION_INCREMENTAL_PRUNE: 'off' });
   assert.ok(existsSync(old));
   assert.deepEqual(readdirSync(c.inc).sort(), names([old, newer]));
-  assert.equal(listed.summary, 'incremental prune: would remove 0.00 GB in 1 incremental folder(s), 1 folder(s) of 0.00 GB stay; LUDION_INCREMENTAL_PRUNE=on removes them');
+  assert.equal(listed.summary, 'incremental prune: would remove 0.00 GB in 1 incremental folder(s), 1 folder(s) of 0.00 GB stay; unset LUDION_INCREMENTAL_PRUNE to remove them');
   assert.equal(listed.list.length, 1);
-  const removed = await likeCheck(c, { LUDION_INCREMENTAL_PRUNE: 'on' });
+  const removed = await likeCheck(c, {});
   assert.ok(!existsSync(old) && existsSync(newer));
   assert.equal(removed.summary, 'incremental prune: removed 0.00 GB in 1 incremental folder(s), 1 folder(s) of 0.00 GB stay');
-  const nothing = await likeCheck(c, {});
+  const nothing = await likeCheck(c, { LUDION_INCREMENTAL_PRUNE: 'off' });
   assert.equal(nothing.summary, 'incremental prune: would remove 0.00 GB in 0 incremental folder(s), 1 folder(s) of 0.00 GB stay (nothing is older than 3 days and the rest is under the limit)');
   rmSync(c.root, { recursive: true });
 });

@@ -1,7 +1,7 @@
 // Two prunes of a cargo target folder, both under cargo's own lock: the loose objects of `deps` (below)
-// and old incremental caches (`pruneIncremental`; rules in dev-docs/test-box-failures.md). The incremental
-// ones are only listed unless removal is asked for: `LUDION_INCREMENTAL_PRUNE=on` for check.mjs, `--remove`
-// by hand: node scripts/deps-prune.mjs --incremental <target> [--list | --remove]
+// and old incremental caches (`pruneIncremental`; rules in dev-docs/test-box-failures.md). check.mjs
+// removes the incremental ones unless `LUDION_INCREMENTAL_PRUNE=off`; by hand they are only listed
+// without `--remove`: node scripts/deps-prune.mjs --incremental <target> [--list | --remove]
 //
 // The deps prune removes the loose `.o` objects that macOS's unpacked split-debuginfo leaves in `target/<profile>/deps`.
 // Cargo never collects them, and every entry slows each process's Metal device lookup by ~2 ms per 1000
@@ -414,13 +414,19 @@ function removeTree(dir) {
   }
 }
 
-/** The settings of the environment: `{ maxBytes, dryRun }`, or `{ error }` and nothing is to be removed. */
+/**
+ * The settings of the environment: `{ maxBytes, dryRun }`, with a `warning` for a
+ * `LUDION_INCREMENTAL_PRUNE` that is not understood, or `{ error }` and nothing is to be removed.
+ */
 export function incrementalSettings(env) {
   const raw = env.LUDION_INCREMENTAL_MAX_GB ?? '';
   const gigabytes = raw === '' ? 40 : raw.trim() === '' ? NaN : Number(raw);
   if (!Number.isFinite(gigabytes) || gigabytes < 0) return { error: `LUDION_INCREMENTAL_MAX_GB is not a size in GB: '${raw}'` };
-  // Deleting is asked for by one exact word, so that no default and no typo removes anything.
-  return { maxBytes: gigabytes * GIB, dryRun: env.LUDION_INCREMENTAL_PRUNE !== 'on' };
+  const prune = env.LUDION_INCREMENTAL_PRUNE ?? '';
+  if (prune === '' || prune === 'on') return { maxBytes: gigabytes * GIB, dryRun: false };
+  // A value that is not understood may have been meant as `off`, so it removes nothing.
+  const warning = prune === 'off' ? undefined : `LUDION_INCREMENTAL_PRUNE is neither 'on' nor 'off': '${prune}', taken as 'off'`;
+  return { maxBytes: gigabytes * GIB, dryRun: true, ...(warning && { warning }) };
 }
 
 /**
@@ -509,7 +515,7 @@ const gigabytes = (bytes) => `${(bytes / GIB).toFixed(2)} GB`;
  * What a `pruneIncremental` result says: one `summary`, the `warnings`, and one `list` line per folder.
  * `remedy` ends a listing that has something to remove: how the caller's user removes it.
  */
-export function describeIncremental(result, { checkout, maxBytes, dryRun, remedy = 'LUDION_INCREMENTAL_PRUNE=on removes them' }) {
+export function describeIncremental(result, { checkout, maxBytes, dryRun, remedy = 'unset LUDION_INCREMENTAL_PRUNE to remove them' }) {
   const relative = (file) => path.relative(checkout, file).split(path.sep).join('/');
   const list = result.removed.map((f) => `${gigabytes(f.bytes).padStart(10)}  ${(f.ageMs / DAY_MS).toFixed(1).padStart(6)} days  ${relative(f.path)}`);
   if (result.reason) return { summary: `incremental prune: nothing done: ${result.reason}`, warnings: [], list };

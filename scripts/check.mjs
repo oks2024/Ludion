@@ -79,9 +79,9 @@
 // delete or weaken a gate. Every run appends its timings to target/check-history.jsonl and the
 // summary compares the total against the last green run of the same mode.
 //
-// Old incremental caches of this checkout's target are only listed, in one summary line, unless
-// `LUDION_INCREMENTAL_PRUNE=on` (exactly), which removes those older than 3 days, then the oldest while the
-// rest is above `LUDION_INCREMENTAL_MAX_GB` (40); dev-docs/test-box-failures.md has the rules.
+// Old incremental caches of this checkout's target are removed: those older than 3 days, then the oldest
+// while the rest is above `LUDION_INCREMENTAL_MAX_GB` (40). `LUDION_INCREMENTAL_PRUNE=off` only lists them;
+// dev-docs/test-box-failures.md has the rules.
 //
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
@@ -144,8 +144,8 @@ async function pruneBloatedDeps(label, locks) {
 }
 
 // Cargo never removes old incremental caches either. Once a run, after the first test build, those of
-// this checkout's target past their age and size limits are listed, or removed when the environment says
-// so (scripts/deps-prune.mjs).
+// this checkout's target past their age and size limits are removed, or only listed when the environment
+// says so (scripts/deps-prune.mjs).
 const LOW_DISK_BYTES = 30 * 2 ** 30;
 let incrementalPruned = false;
 // What a listing found removable, said again at the summary: the line above the tests scrolls away.
@@ -158,6 +158,7 @@ async function pruneStaleIncremental(locks) {
   if (settings.error) {
     console.log(`${YELLOW}check: ${settings.error}, so no incremental cache was removed.${RST}`);
   } else {
+    if (settings.warning) console.log(`${YELLOW}check: ${settings.warning}.${RST}`);
     const options = { checkout: REPO_ROOT, ...settings };
     const said = describeIncremental(await pruneIncremental(target, { ...options, locks }), options);
     let listed = '';

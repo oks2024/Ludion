@@ -57,10 +57,11 @@ be performed on a file with a user-mapped section open"* when another process ho
   line per pruned profile. `cargo clean` remains the manual tool. `ludion-audio`'s own
   sink-lifecycle tests run on a fake output and so never pay it.
 - **Incremental caches fill the disk:** cargo never removes `target/<profile>/incremental`. Once a
-  run, after the first test build, `check.mjs` picks this checkout's folders older than 3 days, then
+  run, after the first test build, `check.mjs` removes this checkout's folders older than 3 days, then
   the oldest until those left are under 40 GB (`LUDION_INCREMENTAL_MAX_GB`), and warns under 30 GB
-  free. It only lists them (one line at the summary, the list in `incremental-prune.log` beside the step
-  logs) unless `LUDION_INCREMENTAL_PRUNE=on`, exactly, which removes them. By hand:
+  free. `LUDION_INCREMENTAL_PRUNE=off` only lists them (one line at the summary, the list in
+  `incremental-prune.log` beside the step logs); a value other than `on` or `off` is reported and taken
+  as `off`. By hand:
   `node scripts/deps-prune.mjs --incremental target` lists (`--list` says the same) and `--remove`
   removes; the variable plays no part there.
   It only removes `<target>/<profile>/incremental/<crate>-<hash>`, and keeps the newest folder of each
