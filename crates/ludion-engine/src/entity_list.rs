@@ -41,7 +41,12 @@ impl EntityList {
     /// The carriers of `T` alone, simulation and presentation: [`with`](Self::with) finds the same
     /// ones through it as through [`of`](Self::of), without listing the world.
     pub(crate) fn carriers<T: 'static>(world: &World) -> Self {
-        let slots: Vec<u32> = world.entity_indices_with(TypeId::of::<T>()).collect();
+        Self::carriers_any(world, &[TypeId::of::<T>()])
+    }
+
+    /// [`carriers`](Self::carriers) of any of `types`.
+    pub(crate) fn carriers_any(world: &World, types: &[TypeId]) -> Self {
+        let slots = slots_with_any(world, types);
         let mut ids: Vec<EntityId> = slots
             .iter()
             .filter_map(|&slot| world.live_id_at(slot))
@@ -158,14 +163,8 @@ impl EntityList {
         types: &[TypeId],
         except: &[EntityId],
     ) -> Vec<(usize, EntityId)> {
-        // Each column's slots ascend, so the union is a linear merge, and the list's ids ascend, so
-        // one forward cursor resolves every slot.
-        let slots = types
-            .iter()
-            .map(|&type_id| world.entity_indices_with(type_id).collect::<Vec<u32>>())
-            .filter(|column| !column.is_empty())
-            .reduce(|a, b| merge_ascending(&a, &b))
-            .unwrap_or_default();
+        // The slots ascend and so do the list's ids, so one forward cursor resolves every slot.
+        let slots = slots_with_any(world, types);
         let mut skip = except.iter().peekable();
         let mut out = Vec::with_capacity(slots.len());
         let mut cursor = 0;
@@ -183,6 +182,17 @@ impl EntityList {
         }
         out
     }
+}
+
+/// The slots carrying any of `types`, ascending: each column ascends, so the union is a linear
+/// merge.
+fn slots_with_any(world: &World, types: &[TypeId]) -> Vec<u32> {
+    types
+        .iter()
+        .map(|&type_id| world.entity_indices_with(type_id).collect::<Vec<u32>>())
+        .filter(|column| !column.is_empty())
+        .reduce(|a, b| merge_ascending(&a, &b))
+        .unwrap_or_default()
 }
 
 /// The ascending union of two ascending slot lists, each slot once.

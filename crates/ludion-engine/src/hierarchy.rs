@@ -183,6 +183,29 @@ pub(crate) fn nearest_component<T: ludion_ecs::Component + Copy>(
     up.iter().rev().skip(1).find_map(|&ancestor| own(ancestor))
 }
 
+fn own_visibility(world: &World, id: EntityId) -> Visibility {
+    let own = world.get::<Visibility>(id).ok().flatten().copied();
+    own.unwrap_or_default()
+}
+
+fn join_visibility(above: Visibility, own: Visibility) -> Visibility {
+    Visibility {
+        visible: above.visible && own.visible,
+        cast_shadows: above.cast_shadows && own.cast_shadows,
+    }
+}
+
+/// [`inherited_visibility`] through `memo`: a root allocates nothing and an ancestor is walked
+/// once.
+pub(crate) fn resolve_visibility(
+    memo: &mut InheritMemo<Visibility>,
+    world: &World,
+    id: EntityId,
+) -> Visibility {
+    let own = |id| own_visibility(world, id);
+    memo.resolve(world, id, own, join_visibility, Visibility::default())
+}
+
 /// The entities hidden by [`Visibility`] this frame, computed once so each extract pass asks a set
 /// instead of walking `Parent` chains. Empty, with no walk, when the world has no `Visibility`.
 /// `shadowless` holds the visible entities that cast no shadow; a hidden entity is in `hidden` only.
@@ -196,24 +219,12 @@ impl FrameVisibility {
         let mut hidden = BTreeSet::new();
         let mut shadowless = BTreeSet::new();
         if world.component_count::<Visibility>() != 0 {
-            let own = |id: EntityId| {
-                world
-                    .get::<Visibility>(id)
-                    .ok()
-                    .flatten()
-                    .copied()
-                    .unwrap_or_default()
-            };
-            let join = |acc: Visibility, v: Visibility| Visibility {
-                visible: acc.visible && v.visible,
-                cast_shadows: acc.cast_shadows && v.cast_shadows,
-            };
             let mut memo = InheritMemo::new();
             // Only an entity with its own `Visibility` or a `Parent` can differ from the default.
             for (_, id) in
                 ids.with_any(world, &[TypeId::of::<Visibility>(), TypeId::of::<Parent>()])
             {
-                let seen = memo.resolve(world, id, own, join, Visibility::default());
+                let seen = resolve_visibility(&mut memo, world, id);
                 if !seen.visible {
                     hidden.insert(id);
                 } else if !seen.cast_shadows {
@@ -337,6 +348,14 @@ impl<T: Copy> SlotTable<T> {
         self.presentation.clear();
     }
 
+    /// Drops the value of `id`; another generation's stays.
+    pub(crate) fn remove(&mut self, id: EntityId) {
+        if self.get(id).is_some() {
+            let (slots, at) = self.slots_mut(id);
+            slots[at] = None;
+        }
+    }
+
     pub(crate) fn get(&self, id: EntityId) -> Option<T> {
         let (slots, at) = self.slots(id);
         match slots.get(at) {
@@ -377,11 +396,12 @@ impl<T: Copy> SlotTable<T> {
     }
 }
 
-/// A per-extract memo of a root-to-entity fold over the [`chain`] an entity would get:
+/// A memo of a root-to-entity fold over the [`chain`] an entity would get:
 /// `join(parent_value, own_value)` from the top, starting at `base`. Mirrors [`WorldAffines::parented`]:
 /// the walk stops at the first memoized ancestor, uses no allocation, and memoizes only clean chains
 /// (no cycle, at most [`MAX_HIERARCHY_DEPTH`] ancestors). A dead or presentation parent cuts the
-/// chain, which stays clean. One memo serves one `own`/`join`/`base` triple.
+/// chain, which stays clean. One memo serves one `own`/`join`/`base` triple. An owner that keeps it
+/// while the world changes must [`forget`](Self::forget) every changed entity and its descendants.
 pub(crate) struct InheritMemo<T: Copy> {
     memo: SlotTable<(T, u32)>,
 }
@@ -397,6 +417,11 @@ impl<T: Copy> InheritMemo<T> {
         Self {
             memo: SlotTable::new(),
         }
+    }
+
+    /// Drops the value memoized for `id`; one folded below it stays.
+    pub(crate) fn forget(&mut self, id: EntityId) {
+        self.memo.remove(id);
     }
 
     /// The fold over `chain(entity)`; an unparented, cyclic or too-deep entity folds only itself.
@@ -546,6 +571,11 @@ impl WorldAffines {
     /// Drops every posed joint, so `ParentJoint` children ride their rest joint again.
     pub(crate) fn clear_posed_joints(&mut self) {
         self.posed_joint = SlotTable::new();
+    }
+
+    /// Drops the memoized fold of `entity` alone.
+    pub(crate) fn forget(&mut self, entity: EntityId) {
+        self.memo.remove(entity);
     }
 
     /// Drops every memoized fold, keeping the posed locals and joints.

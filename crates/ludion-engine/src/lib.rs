@@ -578,4 +578,6 @@ mod scene_warning_tests;
 #[cfg(test)]
 mod snapshot_integrity_tests;
 #[cfg(test)]
+mod tick_motion_tests;
+#[cfg(test)]
 mod unwind_tests;

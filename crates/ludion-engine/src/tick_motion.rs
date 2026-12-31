@@ -1,11 +1,15 @@
 //! What moved over the last tick, for [`PostProcess::motion_blur`].
 //!
-//! Render-only state that follows **ticks, never renders**: [`before_tick`] stores poses,
-//! [`after_tick`] keeps the ones that changed, and every extract of that tick reads the same pairs.
-//! A new `World` (load, switch, restore) drops it. A bare host loop that ticks a world it will
-//! extract ticks through [`advance_sampled`](crate::emitter_history::advance_sampled).
+//! Render-only state that follows **ticks, never renders**: [`before_tick`] brings the kept poses
+//! up to date, [`after_tick`] keeps the ones the tick changed, and every extract of that tick reads
+//! the same pairs. Only what the write journal names is posed again ([`tracked`]). A new `World`
+//! (load, switch, restore) drops it. A bare host loop that ticks a world it will extract ticks
+//! through [`advance_sampled`](crate::emitter_history::advance_sampled).
+
+mod tracked;
 
 use std::any::TypeId;
+use std::ops::Range;
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
@@ -15,49 +19,47 @@ use ludion_renderer::{
     CameraMotion, MeshMotion, MotionData, ProjectileItem, RenderCamera, RenderScene,
 };
 
-use crate::components::{Mesh, MeshGrid, MotionBlur, ParentJoint, PostProcess, Static, Transform};
+use crate::components::{Camera, CameraOffset, MotionBlur, ParentJoint, PostProcess, Transform};
 use crate::entity_list::EntityList;
-use crate::extract::{
-    RenderPose, main_post, render_pose_with, resolve_camera, single_camera, socket_key,
-};
-use crate::hierarchy::{FrameVisibility, SlotTable, WorldAffines};
+use crate::extract::{RenderPose, main_post, render_pose_with, resolve_camera, single_camera};
+use crate::hierarchy::WorldAffines;
 use crate::projectiles::Projectiles;
 
-/// The camera as a tick sees it: its entity and its view around `origin`. The aspect is fixed at
-/// 1, which cancels out of a [`CameraMotion`].
-type TickCamera = (Option<EntityId>, RenderCamera);
+pub(crate) use tracked::{MotionWatch, Tracked};
 
-struct TickMotion {
-    /// The render origin every stored pose is relative to, a function of the world alone.
-    origin: Vec3,
+/// The camera as a tick sees it: its entity and its view around the table's origin. The aspect is
+/// fixed at 1, which cancels out of a [`CameraMotion`].
+pub(crate) type TickCamera = (Option<EntityId>, RenderCamera);
+
+pub(crate) struct TickMotion {
     /// [`GameClock::held`] before the tick.
     held: u64,
-    /// Mesh entity to the entity whose pose moves it, and that pose.
-    before: SlotTable<(EntityId, RenderPose)>,
-    camera_before: Option<TickCamera>,
+    /// Its origin is the render origin, a function of the world alone.
+    pub(crate) kept: Tracked,
+    pub(crate) camera_before: Option<TickCamera>,
     /// Ascending by shot key.
     shots_before: Vec<(u64, Vec3)>,
-    resolved: Option<Resolved>,
+    pub(crate) resolved: Option<Resolved>,
 }
 
-struct Resolved {
+pub(crate) struct Resolved {
     /// The sim tick count this describes.
-    tick: u64,
+    pub(crate) tick: u64,
     /// `None` on a cut: nothing blurs.
-    camera: Option<CameraMotion>,
+    pub(crate) camera: Option<CameraMotion>,
     /// The camera after the tick, to detect a later edit.
-    drawn: Option<TickCamera>,
+    pub(crate) drawn: Option<TickCamera>,
     /// Ascending by id.
-    moved: Vec<Moved>,
+    pub(crate) moved: Vec<Moved>,
     /// Shot key and previous minus current position, ascending by key.
     shots: Vec<(u64, Vec3)>,
 }
 
-struct Moved {
-    id: EntityId,
-    key: EntityId,
-    prev: RenderPose,
-    now: RenderPose,
+pub(crate) struct Moved {
+    pub(crate) id: EntityId,
+    pub(crate) key: EntityId,
+    pub(crate) prev: RenderPose,
+    pub(crate) now: RenderPose,
 }
 
 /// The blur the main frame authors, `None` when off.
@@ -67,23 +69,23 @@ fn authored(world: &World) -> Option<MotionBlur> {
     (blur.shutter > 0.0 && blur.max_streak > 0.0).then_some(blur)
 }
 
+/// What [`single_camera`], [`resolve_camera`] and the camera offset read.
+fn cameras(world: &World) -> EntityList {
+    let types = [TypeId::of::<Camera>(), TypeId::of::<CameraOffset>()];
+    EntityList::carriers_any(world, &types)
+}
+
 fn camera(world: &World, ids: &EntityList, origin: Vec3) -> Option<TickCamera> {
     let entity = single_camera(world, ids).ok()?;
     let camera = resolve_camera(world, ids, (1, 1), None, origin).ok()?;
     Some((entity, camera))
 }
 
-/// Calls `each` with every mesh entity that can move and the entity whose pose moves it.
-fn candidates(world: &World, ids: &EntityList, mut each: impl FnMut(EntityId, EntityId)) {
-    let visibility = FrameVisibility::of(world, ids);
-    let sockets = world.component_count::<ParentJoint>() != 0;
-    let types = [TypeId::of::<Mesh>(), TypeId::of::<MeshGrid>()];
-    for (_, id) in ids.with_any(world, &types) {
-        if world.has::<Static>(id) || visibility.hidden(id) {
-            continue;
-        }
-        each(id, if sockets { socket_key(world, id) } else { id });
-    }
+/// Whether a stored pose or camera may no longer be the world's.
+fn edited(world: &World, kept: &Tracked) -> bool {
+    world.has_written::<MotionWatch>()
+        || world.component_count::<ParentJoint>() != 0
+        || kept.awaits_parents()
 }
 
 fn shot_positions(world: &World, out: &mut Vec<(u64, Vec3)>) {
@@ -109,32 +111,39 @@ fn held(world: &World) -> u64 {
 pub(crate) fn before_tick(world: &mut World) {
     if authored(world).is_none() {
         let _ = world.remove_resource::<TickMotion>();
+        if world.is_watched::<MotionWatch>() {
+            world.unwatch::<MotionWatch>();
+        }
         return;
     }
-    let mut state = world
-        .remove_resource::<TickMotion>()
-        .unwrap_or_else(|| TickMotion {
-            origin: Vec3::ZERO,
+    let mut state = world.remove_resource::<TickMotion>().unwrap_or_else(|| {
+        // Watching afresh seeds every carrier, so the first update builds the whole table.
+        world.unwatch::<MotionWatch>();
+        world.watch_any_of::<MotionWatch>(&tracked::watched());
+        TickMotion {
             held: 0,
-            before: SlotTable::new(),
+            kept: Tracked::new(),
             camera_before: None,
             shots_before: Vec::new(),
             resolved: None,
-        });
-    state.resolved = None;
+        }
+    });
     state.held = held(world);
-    let ids = EntityList::of(world);
-    state.origin = camera(world, &ids, Vec3::ZERO).map_or(Vec3::ZERO, |(_, camera)| {
+    // With nothing edited since the last tick resolved it, its camera is still the world's, and
+    // resolving a parented one costs as much as its slot is high.
+    let last = state.resolved.take().and_then(|resolved| resolved.drawn);
+    let last = last.filter(|_| state.kept.origin() == Vec3::ZERO && !edited(world, &state.kept));
+    let lists = cameras(world);
+    let zero = last.or_else(|| camera(world, &lists, Vec3::ZERO));
+    let origin = zero.as_ref().map_or(Vec3::ZERO, |(_, camera)| {
         crate::render_origin::next_origin(None, camera.position)
     });
-    state.camera_before = camera(world, &ids, state.origin);
-    state.before.clear();
-    let transforms = world.read_column::<Transform>();
-    let mut poses = WorldAffines::at(state.origin);
-    candidates(world, &ids, |id, key| {
-        let pose = render_pose_with(&transforms, world, &mut poses, key);
-        state.before.set(id, (key, pose));
-    });
+    state.camera_before = if origin == Vec3::ZERO {
+        zero
+    } else {
+        camera(world, &lists, origin)
+    };
+    state.kept.update(world, origin, |_| {});
     shot_positions(world, &mut state.shots_before);
     world.insert_resource(state);
 }
@@ -154,33 +163,21 @@ pub(crate) fn after_tick(world: &mut World, tick: u64) {
             shots: Vec::new(),
         }
     } else {
-        resolve(world, &state, tick)
+        resolve(world, &mut state, tick)
     });
     world.insert_resource(state);
 }
 
-fn resolve(world: &World, state: &TickMotion, tick: u64) -> Resolved {
-    let ids = EntityList::of(world);
+fn resolve(world: &mut World, state: &mut TickMotion, tick: u64) -> Resolved {
+    let origin = state.kept.origin();
     let mut moved = Vec::new();
-    let transforms = world.read_column::<Transform>();
-    let mut poses = WorldAffines::at(state.origin);
-    candidates(world, &ids, |id, key| {
-        let Some((was_key, prev)) = state.before.get(id) else {
-            return;
-        };
-        if was_key != key {
-            return;
-        }
-        let now = render_pose_with(&transforms, world, &mut poses, key);
-        if now != prev {
-            moved.push(Moved { id, key, prev, now });
-        }
-    });
+    state.kept.update(world, origin, |m| moved.push(m));
     let snaps = crate::interpolation::snap_set(world, moved.iter().map(|m| m.id));
     moved.retain(|m| snaps.binary_search(&m.id).is_err());
     moved.sort_unstable_by_key(|m| m.id);
 
-    let drawn = camera(world, &ids, state.origin);
+    let ids = cameras(world);
+    let drawn = camera(world, &ids, origin);
     let step = match (&state.camera_before, &drawn) {
         (Some((was, prev)), Some((entity, now))) if was == entity => {
             let offset = entity.and_then(|_| crate::camera_offset::active_entity(world, &ids));
@@ -217,6 +214,32 @@ fn resolve(world: &World, state: &TickMotion, tick: u64) -> Resolved {
     }
 }
 
+/// The first position at or after `from` where `before` no longer holds, `before` holding on a
+/// prefix of `owners`. Galloping: near answers are cheap, far ones cost their logarithm.
+fn gallop(owners: &[EntityId], from: usize, before: impl Fn(EntityId) -> bool) -> usize {
+    let (mut low, mut step) = (from, 1);
+    while low + step <= owners.len() && before(owners[low + step - 1]) {
+        low += step;
+        step *= 2;
+    }
+    let high = owners.len().min(low + step);
+    low + owners[low..high].partition_point(|&owner| before(owner))
+}
+
+/// The run of each of `moved` in `owners`, both ascending; an id that owns nothing gets an empty
+/// one. Few movers cost the logarithm of the owners, many about one merge.
+pub(crate) fn owner_runs<'a>(
+    owners: &'a [EntityId],
+    moved: impl Iterator<Item = EntityId> + 'a,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut cursor = 0;
+    moved.map(move |id| {
+        let start = gallop(owners, cursor, |owner| owner < id);
+        cursor = gallop(owners, start, |owner| owner <= id);
+        start..cursor
+    })
+}
+
 /// [`RenderScene::motion`] for an extract at `now`, `None` when the scene authors no blur.
 ///
 /// `mesh_owners` parallels `scene.meshes` from `static_count` on; `shots` are the projectile
@@ -247,10 +270,12 @@ pub(crate) fn motion(
     let Some(resolved) = state.resolved.as_ref().filter(|r| r.tick == now.ticks()) else {
         return Some(data);
     };
+    let origin = state.kept.origin();
+    let edited = edited(world, &state.kept);
     data.camera = if view_override {
         // A free camera has no tick pose.
         CameraMotion::between(&scene.camera, &scene.camera)
-    } else if camera(world, ids, state.origin) == resolved.drawn {
+    } else if !edited || camera(world, ids, origin) == resolved.drawn {
         resolved.camera
     } else {
         None
@@ -259,41 +284,33 @@ pub(crate) fn motion(
         return Some(data);
     }
 
-    let into_scene = state.origin - scene.origin;
+    let into_scene = origin - scene.origin;
     let shifted = |mut pose: Mat4| {
         pose.w_axis += into_scene.extend(0.0);
         pose
     };
     let transforms = world.read_column::<Transform>();
-    let mut poses = WorldAffines::at(state.origin);
-    // A grid or an assembly is a run of meshes with one owner.
-    let mut last: Option<(EntityId, Option<(Mat4, Mat4)>)> = None;
-    let tail = scene.meshes.slice(static_count..);
-    for (offset, (&owner, mesh)) in mesh_owners.iter().zip(tail.iter()).enumerate() {
-        if mesh.viewmodel {
+    let mut poses = WorldAffines::at(origin);
+    // A grid or an assembly is a run of meshes with one owner, and extract walks placements in
+    // slot order, so runs ascend.
+    debug_assert!(mesh_owners.is_sorted());
+    let runs = owner_runs(mesh_owners, resolved.moved.iter().map(|m| m.id));
+    for (m, run) in resolved.moved.iter().zip(runs) {
+        if run.is_empty() {
             continue;
         }
-        let pair = match last {
-            Some((seen, pair)) if seen == owner => pair,
-            _ => {
-                let pair = resolved
-                    .moved
-                    .binary_search_by_key(&owner, |m| m.id)
-                    .ok()
-                    .and_then(|at| {
-                        let m = &resolved.moved[at];
-                        let current = render_pose_with(&transforms, world, &mut poses, m.key);
-                        (current == m.now)
-                            .then(|| (shifted(m.prev.model()), shifted(m.now.model())))
-                    });
-                last = Some((owner, pair));
-                pair
-            }
-        };
-        if let Some((prev, now)) = pair {
-            let index = (static_count + offset) as u32;
+        // An edit since the tick leaves no motion to draw.
+        if edited && render_pose_with(&transforms, world, &mut poses, m.key) != m.now {
+            continue;
+        }
+        let (prev, now) = (shifted(m.prev.model()), shifted(m.now.model()));
+        for offset in run {
+            let index = static_count + offset;
+            let Some(mesh) = scene.meshes.get(index).filter(|mesh| !mesh.viewmodel) else {
+                continue;
+            };
             data.meshes
-                .extend(MeshMotion::between(index, mesh.model, prev, now));
+                .extend(MeshMotion::between(index as u32, mesh.model, prev, now));
         }
     }
     for &(key, item) in shots {

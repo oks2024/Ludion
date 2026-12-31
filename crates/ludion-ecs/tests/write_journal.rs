@@ -2,6 +2,7 @@
 //! dead, never a reset signal), ancestor expansion, restores, the presentation range, and
 //! `par_for_each` agreeing with the sequential query at every thread count.
 
+use std::any::TypeId;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -345,6 +346,85 @@ fn presentation_entities_are_journaled() {
     assert_eq!(world.drain_watched::<Marker>(), vec![pres]);
 }
 
+struct First;
+struct Second;
+
+#[test]
+fn two_keys_over_one_type_drain_independently() {
+    let mut world = World::new();
+    let types = [TypeId::of::<A>()];
+    world.watch_any_of::<First>(&types);
+    world.watch_any_of::<Second>(&types);
+    let e = world.spawn();
+    world.insert(e, A(0)).unwrap();
+    assert_eq!(world.drain_written::<First>(), vec![e]);
+    assert_eq!(world.drain_written::<Second>(), vec![e]);
+    world.get_mut::<A>(e).unwrap().unwrap().0 = 1;
+    assert_eq!(world.drain_written::<First>(), vec![e]);
+    assert!(world.drain_written::<First>().is_empty());
+    assert_eq!(world.drain_written::<Second>(), vec![e]);
+
+    world.unwatch::<First>();
+    assert!(!world.is_watched::<First>() && world.is_watched::<Second>());
+    world.get_mut::<A>(e).unwrap().unwrap().0 = 2;
+    assert!(world.drain_written::<First>().is_empty());
+    assert_eq!(world.drain_written::<Second>(), vec![e]);
+}
+
+#[test]
+fn a_set_keeps_an_entity_until_its_last_type_goes() {
+    let mut world = World::new();
+    let e = world.spawn();
+    world.insert(e, A(0)).unwrap();
+    world.insert(e, B(0)).unwrap();
+    world.watch_any_of::<First>(&[TypeId::of::<A>(), TypeId::of::<B>()]);
+    world.watch_any_of::<First>(&[TypeId::of::<Other>()]);
+    assert_eq!(
+        world.drain_written::<First>(),
+        vec![e],
+        "seeded once, over the first set"
+    );
+
+    world.remove::<A>(e).unwrap();
+    assert_eq!(world.drain_written::<First>(), vec![e]);
+    world.insert(e, Other(0)).unwrap();
+    assert_eq!(world.drain_written::<First>(), vec![e]);
+
+    world.remove::<B>(e).unwrap();
+    assert_eq!(world.drain_written::<First>(), vec![e]);
+    world.get_mut::<Other>(e).unwrap().unwrap().0 = 1;
+    assert!(world.drain_written::<First>().is_empty());
+}
+
+#[test]
+fn drain_written_does_not_expand_to_descendants() {
+    let mut world = World::new();
+    let (root, child) = (world.spawn(), world.spawn());
+    world.insert(root, A(0)).unwrap();
+    world.insert(child, A(0)).unwrap();
+    world.insert(child, Parent(root)).unwrap();
+    world.watch_any_of::<First>(&[TypeId::of::<A>()]);
+    let _ = world.drain_written::<First>();
+    world.get_mut::<A>(root).unwrap().unwrap().0 = 1;
+    assert_eq!(world.drain_written::<First>(), vec![root]);
+}
+
+#[test]
+fn has_written_sees_writes_and_dead_handles_and_takes_nothing() {
+    let mut world = World::new();
+    assert!(!world.has_written::<First>());
+    let e = world.spawn();
+    world.insert(e, A(0)).unwrap();
+    world.watch_any_of::<First>(&[TypeId::of::<A>()]);
+    assert!(world.has_written::<First>() && world.has_written::<First>());
+    let _ = world.drain_written::<First>();
+    assert!(!world.has_written::<First>());
+    world.despawn(e).unwrap();
+    assert!(world.has_written::<First>());
+    assert_eq!(world.drain_written::<First>(), vec![e]);
+    assert!(!world.has_written::<First>());
+}
+
 /// The contract as a naive model, driven by random ops against the real journal.
 #[test]
 fn randomized_ops_match_the_naive_model() {
@@ -358,8 +438,11 @@ fn randomized_ops_match_the_naive_model() {
     let mut rng = DeterministicRng::new(0x30_39);
     let mut world = World::new();
     world.watch_with::<Marker>();
+    world.watch_any_of::<First>(&[TypeId::of::<Other>(), TypeId::of::<A>()]);
     let mut live: Vec<(EntityId, Model)> = Vec::new();
     let mut expected: BTreeSet<EntityId> = BTreeSet::new();
+    // The same contract for the set watch: its carriers are those with `Other` or `A`.
+    let mut either: BTreeSet<EntityId> = BTreeSet::new();
 
     for step in 0..2000 {
         let pick = if live.is_empty() {
@@ -367,7 +450,7 @@ fn randomized_ops_match_the_naive_model() {
         } else {
             rng.gen_range_usize(0..live.len())
         };
-        match rng.gen_range_u32(0..9) {
+        match rng.gen_range_u32(0..11) {
             0 | 1 => {
                 let e = world.spawn();
                 live.push((e, Model::default()));
@@ -377,6 +460,9 @@ fn randomized_ops_match_the_naive_model() {
                 world.insert(*e, Marker).unwrap();
                 m.marker = true;
                 expected.insert(*e);
+                if m.other || m.a {
+                    either.insert(*e);
+                }
             }
             3 if !live.is_empty() => {
                 let (e, m) = &mut live[pick];
@@ -384,6 +470,9 @@ fn randomized_ops_match_the_naive_model() {
                 assert_eq!(had, m.marker);
                 if had {
                     expected.insert(*e);
+                    if m.other || m.a {
+                        either.insert(*e);
+                    }
                 }
                 m.marker = false;
             }
@@ -391,6 +480,7 @@ fn randomized_ops_match_the_naive_model() {
                 let (e, m) = &mut live[pick];
                 world.insert(*e, Other(0)).unwrap();
                 m.other = true;
+                either.insert(*e);
                 if m.marker {
                     expected.insert(*e);
                 }
@@ -399,14 +489,18 @@ fn randomized_ops_match_the_naive_model() {
                 let (e, m) = &mut live[pick];
                 let some = world.get_mut::<Other>(*e).unwrap().is_some();
                 assert_eq!(some, m.other);
-                if some && m.marker {
-                    expected.insert(*e);
+                if some {
+                    either.insert(*e);
+                    if m.marker {
+                        expected.insert(*e);
+                    }
                 }
             }
             6 if !live.is_empty() => {
                 let (e, m) = &mut live[pick];
                 world.insert(*e, A(0)).unwrap();
                 m.a = true;
+                either.insert(*e);
                 if m.marker {
                     expected.insert(*e);
                 }
@@ -417,8 +511,11 @@ fn randomized_ops_match_the_naive_model() {
                     assert!(m.other && m.a);
                 }
                 for (e, m) in &live {
-                    if m.other && m.a && m.marker {
-                        expected.insert(*e);
+                    if m.other && m.a {
+                        either.insert(*e);
+                        if m.marker {
+                            expected.insert(*e);
+                        }
                     }
                 }
             }
@@ -428,6 +525,29 @@ fn randomized_ops_match_the_naive_model() {
                 if m.marker || expected.contains(&e) {
                     expected.insert(e);
                 }
+                if m.other || m.a {
+                    either.insert(e);
+                }
+            }
+            9 if !live.is_empty() => {
+                let (e, m) = &mut live[pick];
+                if world.remove::<Other>(*e).unwrap().is_some() {
+                    either.insert(*e);
+                    if m.marker {
+                        expected.insert(*e);
+                    }
+                }
+                m.other = false;
+            }
+            10 if !live.is_empty() => {
+                let (e, m) = &mut live[pick];
+                if world.remove::<A>(*e).unwrap().is_some() {
+                    either.insert(*e);
+                    if m.marker {
+                        expected.insert(*e);
+                    }
+                }
+                m.a = false;
             }
             _ => {}
         }
@@ -435,6 +555,9 @@ fn randomized_ops_match_the_naive_model() {
             let got: BTreeSet<_> = world.drain_watched::<Marker>().into_iter().collect();
             assert_eq!(got, expected, "step {step}");
             expected.clear();
+            let got: BTreeSet<_> = world.drain_written::<First>().into_iter().collect();
+            assert_eq!(got, either, "set watch, step {step}");
+            either.clear();
         }
     }
 }

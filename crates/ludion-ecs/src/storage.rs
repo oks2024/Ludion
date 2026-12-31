@@ -44,6 +44,8 @@ pub trait AnyStorage: Any + Send + Sync {
     fn remove_entity(&mut self, entity_index: u32) -> bool;
     /// Removes the rows of all `entity_indices` in one pass; used by batch despawn.
     fn remove_entities(&mut self, entity_indices: &[u32]);
+    /// Whether the storage holds a row for `entity_index`.
+    fn has_row(&self, entity_index: u32) -> bool;
     /// The entity indices holding a row, in ascending order (the storage's iteration contract).
     fn entity_indices(&self) -> Box<dyn Iterator<Item = u32> + '_>;
     /// The Rust type name of the stored component, for diagnostics.
@@ -241,6 +243,10 @@ impl<T: 'static + Send + Sync> AnyStorage for Storage<T> {
 
     fn remove_entities(&mut self, entity_indices: &[u32]) {
         self.remove_many(entity_indices);
+    }
+
+    fn has_row(&self, entity_index: u32) -> bool {
+        self.contains(entity_index)
     }
 
     fn entity_indices(&self) -> Box<dyn Iterator<Item = u32> + '_> {

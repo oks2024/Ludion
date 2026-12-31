@@ -704,12 +704,101 @@ impl World {
         let keys: Vec<u32> = self
             .storage_opt::<M>()
             .map_or_else(Vec::new, |s| s.as_slices().0.to_vec());
-        self.journal.watch(TypeId::of::<M>(), &keys);
+        let key = TypeId::of::<M>();
+        self.journal.watch(key, &[key], &keys);
     }
 
-    /// Stops watching `M` and drops its pending dirty bits and dead handles; idempotent. With no
-    /// marker left the write hot path is disarmed. A later [`watch_with`](World::watch_with)
-    /// seeds every carrier again.
+    /// Starts journaling writes to every entity carrying any of `types`, under the key `K`;
+    /// idempotent per key. `K` is a type private to the consumer, so its dirty bits are no one
+    /// else's, even where another consumer watches the same component type.
+    ///
+    /// Writes are recorded as under [`watch_with`](World::watch_with), and an entity stops being
+    /// watched when it loses the last of `types`. Carriers are seeded. Take the writes with
+    /// [`drain_written`](World::drain_written) and stop with [`unwatch`](World::unwatch).
+    ///
+    /// ```
+    /// use std::any::TypeId;
+    /// use ludion_ecs::World;
+    /// use serde::{Deserialize, Serialize};
+    /// use schemars::JsonSchema;
+    ///
+    /// #[derive(Serialize, Deserialize, JsonSchema)]
+    /// struct Position(f32);
+    /// #[derive(Serialize, Deserialize, JsonSchema)]
+    /// struct Shape;
+    /// struct Drawing;
+    ///
+    /// let mut world = World::new();
+    /// let rock = world.spawn();
+    /// world.insert(rock, Shape).unwrap();
+    /// world.watch_any_of::<Drawing>(&[TypeId::of::<Position>(), TypeId::of::<Shape>()]);
+    /// assert_eq!(world.drain_written::<Drawing>(), vec![rock]);
+    ///
+    /// world.insert(rock, Position(2.0)).unwrap();
+    /// world.remove::<Shape>(rock).unwrap();
+    /// assert_eq!(world.drain_written::<Drawing>(), vec![rock]);
+    /// ```
+    pub fn watch_any_of<K: 'static>(&mut self, types: &[TypeId]) {
+        let keys: Vec<u32> = types
+            .iter()
+            .filter_map(|t| self.storages.get(t))
+            .flat_map(|s| s.entity_indices())
+            .collect();
+        self.journal.watch(TypeId::of::<K>(), types, &keys);
+    }
+
+    /// Takes the entities written since the last drain that were watched under `K` at that time,
+    /// sorted and deduplicated, dead handles included; empty if `K` is not watched.
+    ///
+    /// The contract is [`drain_watched`](World::drain_watched)'s without the descendant expansion:
+    /// a written parent is reported alone, and a consumer that needs its children keeps its own
+    /// links.
+    ///
+    /// ```
+    /// use std::any::TypeId;
+    /// use ludion_ecs::{Parent, World};
+    ///
+    /// struct Drawing;
+    ///
+    /// let mut world = World::new();
+    /// let (root, child) = (world.spawn(), world.spawn());
+    /// world.insert(child, Parent(root)).unwrap();
+    /// world.watch_any_of::<Drawing>(&[TypeId::of::<Parent>()]);
+    /// let _ = world.drain_written::<Drawing>();
+    ///
+    /// world.get_mut::<Parent>(child).unwrap();
+    /// assert_eq!(world.drain_written::<Drawing>(), vec![child]);
+    /// ```
+    #[must_use = "the drained ids are consumed; dropping them loses the writes"]
+    pub fn drain_written<K: 'static>(&mut self) -> Vec<EntityId> {
+        self.drain(TypeId::of::<K>(), false)
+    }
+
+    /// Whether a drain of `K` would return anything. Takes nothing.
+    ///
+    /// ```
+    /// use std::any::TypeId;
+    /// use ludion_ecs::{Parent, World};
+    ///
+    /// struct Drawing;
+    ///
+    /// let mut world = World::new();
+    /// world.watch_any_of::<Drawing>(&[TypeId::of::<Parent>()]);
+    /// assert!(!world.has_written::<Drawing>());
+    /// let (root, child) = (world.spawn(), world.spawn());
+    /// world.insert(child, Parent(root)).unwrap();
+    /// assert!(world.has_written::<Drawing>());
+    /// let _ = world.drain_written::<Drawing>();
+    /// assert!(!world.has_written::<Drawing>());
+    /// ```
+    #[must_use]
+    pub fn has_written<K: 'static>(&self) -> bool {
+        self.journal.has_written(TypeId::of::<K>())
+    }
+
+    /// Stops watching the key `M` and drops its pending dirty bits and dead handles; idempotent.
+    /// With no marker left the write hot path is disarmed. A later
+    /// [`watch_with`](World::watch_with) seeds every carrier again.
     ///
     /// ```
     /// use ludion_ecs::World;
@@ -728,13 +817,13 @@ impl World {
     /// world.watch_with::<Static>();
     /// assert_eq!(world.drain_watched::<Static>(), vec![wall]);
     /// ```
-    pub fn unwatch<M: Component>(&mut self) {
+    pub fn unwatch<M: 'static>(&mut self) {
         self.journal.unwatch(TypeId::of::<M>());
     }
 
-    /// Whether `M` is currently watched.
+    /// Whether the key `M` is currently watched.
     #[must_use]
-    pub fn is_watched<M: Component>(&self) -> bool {
+    pub fn is_watched<M: 'static>(&self) -> bool {
         self.journal.is_watching(TypeId::of::<M>())
     }
 
@@ -747,22 +836,25 @@ impl World {
     /// watched ancestor expands to its watched [`Parent`] descendants, which moved with it.
     #[must_use = "the drained ids are consumed; dropping them loses the writes"]
     pub fn drain_watched<M: Component>(&mut self) -> Vec<EntityId> {
-        let marker = TypeId::of::<M>();
-        let Some((dirty, gone)) = self.journal.take_marker(marker) else {
+        self.drain(TypeId::of::<M>(), true)
+    }
+
+    fn drain(&mut self, key: TypeId, expand: bool) -> Vec<EntityId> {
+        let Some((dirty, gone)) = self.journal.take_marker(key) else {
             return Vec::new();
         };
         let mut ids: Vec<EntityId> = dirty
             .ones()
             .map(|i| resolve_id(&self.entities, &self.presentation, i))
             .collect();
-        if self.doomed_has_children(&ids) {
+        if expand && self.doomed_has_children(&ids) {
             let map = ChildMap::build_full(self);
             let roots = ids.clone();
             for root in roots {
                 ids.extend(
                     map.descendants(root)
                         .into_iter()
-                        .filter(|d| self.journal.watches(marker, d.index)),
+                        .filter(|d| self.journal.watches(key, d.index)),
                 );
             }
         }
@@ -821,7 +913,11 @@ impl World {
             .storage_opt_mut::<T>()
             .and_then(|s| s.remove(entity.index));
         if removed.is_some() {
-            self.journal.on_remove(TypeId::of::<T>(), entity.index);
+            let storages = &self.storages;
+            self.journal
+                .on_remove(TypeId::of::<T>(), entity.index, |t| {
+                    storages.get(&t).is_some_and(|s| s.has_row(entity.index))
+                });
         }
         Ok(removed)
     }

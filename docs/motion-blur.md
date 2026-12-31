@@ -88,8 +88,14 @@ inserts `NoInterpolate` (`ludion docs presentation`).
 
 ## Cost
 
-With blur on, every mesh entity that is not `Static` has its pose compared each tick, moving or
-not. Mark what never moves `Static` (`ludion docs culling`), which skips that.
+With blur on, only what a tick writes is compared: a mesh entity that had a component written,
+and its descendants under `Parent`. A still mesh costs nothing, `Static` or not. Writing an
+unchanged `Transform` every tick is what costs, and so does a `ParentJoint`, whose entity and
+descendants are compared every tick, as is a mesh whose `Parent` names no live entity. The camera
+pays one full pass each time it crosses a border of the 1 km grid.
+
+With 50,000 still meshes and one moving, blur adds under 0.05 ms a tick; comparing all of them
+would add about 2 ms (unpinned M5).
 
 A pixel near several motions costs up to about three times a plain one.
 

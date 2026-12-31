@@ -966,8 +966,11 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
   motion that a later temporal pass can read; a plain gather runs before bloom (`ludion docs
   motion-blur`). Remaining: tile-max / neighbour-max gather, quality scaling, a budget group, a
   pinned golden and a measured cost.
-  Still meshes, 10k meshes, unpinned M5, indicative: blur on minus off, tick + extract, is 0.43 ms
-  unmarked and 0.19 ms `Static`.
+  Unpinned M5, indicative, blur on minus off, tick + extract. Only what a tick writes is compared
+  (an external game's request 0025), so still meshes with one mover add under 0.05 ms at 10k and
+  50k, `Static` or not (comparing every mesh: 0.38 and 2.2 ms unmarked). At 50k, a system
+  writing every `Transform` adds 1.4 ms (was 2.2) and every mesh moving 5.4 ms (was 8.4); with
+  one entity hidden, 1.8 ms (was 2.0) and 5.4 ms (was 8.3).
 - **Clustered forward (Forward+)** — trigger: measured light-count pressure past the 16-light cap
   plus nearest-16 selection. Deferred shading is rejected as a direction, not merely deferred.
   **Answered by `Plan/clustered-forward.md`**: the trigger fired (torch-lit districts plus

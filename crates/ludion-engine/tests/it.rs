@@ -249,6 +249,7 @@ mod sprite_sheet;
 mod sprite_w3;
 mod static_kit;
 mod static_scene;
+mod still_motion_bench;
 mod surface_gallery;
 mod surface_ribbon;
 mod sweep;

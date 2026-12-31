@@ -1,7 +1,9 @@
-//! The opt-in write journal behind [`World::watch_with`](crate::World::watch_with).
+//! The opt-in write journal behind [`World::watch_with`](crate::World::watch_with) and
+//! [`World::watch_any_of`](crate::World::watch_any_of).
 //!
-//! A *marker* component type `M` selects which entities are watched: those carrying `M`. Every
-//! mutable access to a watched entity sets a dirty bit for that marker; a drain takes the bits.
+//! A *marker* is a key type with a set of component types: it watches the entities carrying any of
+//! them. Every mutable access to a watched entity sets a dirty bit for that marker; a drain takes
+//! the bits.
 //!
 //! Invariant: `watched` and `dirty` bits only ever name live slots. A despawn or a restore moves
 //! the bits into the marker's `gone` list as the old handle, generation included, so a consumer
@@ -60,6 +62,10 @@ impl SlotBits {
         }
     }
 
+    fn is_clear(&self) -> bool {
+        self.ranges.iter().flatten().all(|&word| word == 0)
+    }
+
     pub(crate) fn take(&mut self) -> Self {
         std::mem::take(self)
     }
@@ -83,10 +89,12 @@ impl SlotBits {
     }
 }
 
-/// One watched marker type's state.
+/// One marker's state.
 struct Marker {
-    type_id: TypeId,
-    /// The live entities carrying the marker.
+    key: TypeId,
+    /// The component types whose carriers are watched.
+    types: Vec<TypeId>,
+    /// The live entities carrying one of `types`.
     watched: SlotBits,
     /// Watched (or just-unwatched) live entities written since the last drain.
     dirty: SlotBits,
@@ -113,21 +121,22 @@ impl WriteJournal {
         self.any.test(index)
     }
 
-    /// Whether the marker `type_id` currently watches the entity at `index`.
-    pub(crate) fn watches(&self, type_id: TypeId, index: u32) -> bool {
+    /// Whether the marker `key` currently watches the entity at `index`.
+    pub(crate) fn watches(&self, key: TypeId, index: u32) -> bool {
         self.markers
             .iter()
-            .any(|m| m.type_id == type_id && m.watched.test(index))
+            .any(|m| m.key == key && m.watched.test(index))
     }
 
-    /// Registers `type_id` (idempotent), seeding every existing carrier (`existing_keys`) as
-    /// watched and dirty, so the first drain returns all of them.
-    pub(crate) fn watch(&mut self, type_id: TypeId, existing_keys: &[u32]) {
-        if self.markers.iter().any(|m| m.type_id == type_id) {
+    /// Registers `key` over `types` (idempotent per key), seeding every existing carrier
+    /// (`existing_keys`) as watched and dirty, so the first drain returns all of them.
+    pub(crate) fn watch(&mut self, key: TypeId, types: &[TypeId], existing_keys: &[u32]) {
+        if self.is_watching(key) {
             return;
         }
         let mut marker = Marker {
-            type_id,
+            key,
+            types: types.to_vec(),
             watched: SlotBits::default(),
             dirty: SlotBits::default(),
             gone: Vec::new(),
@@ -140,10 +149,10 @@ impl WriteJournal {
         self.markers.push(marker);
     }
 
-    /// Drops the marker `type_id` with its dirty bits and `gone` list (idempotent), and rebuilds
+    /// Drops the marker `key` with its dirty bits and `gone` list (idempotent), and rebuilds
     /// the union of the remaining markers' watched bits.
-    pub(crate) fn unwatch(&mut self, type_id: TypeId) {
-        self.markers.retain(|m| m.type_id != type_id);
+    pub(crate) fn unwatch(&mut self, key: TypeId) {
+        self.markers.retain(|m| m.key != key);
         self.any = SlotBits::default();
         for marker in &self.markers {
             for index in marker.watched.ones() {
@@ -152,8 +161,15 @@ impl WriteJournal {
         }
     }
 
-    pub(crate) fn is_watching(&self, type_id: TypeId) -> bool {
-        self.markers.iter().any(|m| m.type_id == type_id)
+    pub(crate) fn is_watching(&self, key: TypeId) -> bool {
+        self.markers.iter().any(|m| m.key == key)
+    }
+
+    /// Whether the marker `key` has anything a drain would return.
+    pub(crate) fn has_written(&self, key: TypeId) -> bool {
+        self.markers
+            .iter()
+            .any(|m| m.key == key && (!m.gone.is_empty() || !m.dirty.is_clear()))
     }
 
     /// Marks the entity at `index` dirty for every marker watching it.
@@ -183,25 +199,38 @@ impl WriteJournal {
         }
     }
 
-    /// A component of type `type_id` was inserted at `index`; the marker itself starts watching.
+    /// A component of type `type_id` was inserted at `index`; markers over that type start
+    /// watching.
     pub(crate) fn on_insert(&mut self, type_id: TypeId, index: u32) {
-        if let Some(marker) = self.markers.iter_mut().find(|m| m.type_id == type_id) {
-            marker.watched.set(index);
-            self.any.set(index);
+        for marker in &mut self.markers {
+            if marker.types.contains(&type_id) {
+                marker.watched.set(index);
+                self.any.set(index);
+            }
         }
         self.touch(index);
     }
 
-    /// A component of type `type_id` was removed at `index`; losing the marker stops watching
-    /// after the removal itself is journaled.
-    pub(crate) fn on_remove(&mut self, type_id: TypeId, index: u32) {
+    /// A component of type `type_id` was removed at `index`. A marker over that type stops
+    /// watching when `carries` finds none of its other types there, after the removal itself is
+    /// journaled.
+    pub(crate) fn on_remove(
+        &mut self,
+        type_id: TypeId,
+        index: u32,
+        carries: impl Fn(TypeId) -> bool,
+    ) {
         self.touch(index);
-        let Some(marker) = self.markers.iter_mut().find(|m| m.type_id == type_id) else {
-            return;
-        };
-        marker.watched.clear(index);
-        let still = self.markers.iter().any(|m| m.watched.test(index));
-        if !still {
+        let mut dropped = false;
+        for marker in &mut self.markers {
+            if marker.types.contains(&type_id)
+                && !marker.types.iter().any(|&t| t != type_id && carries(t))
+            {
+                marker.watched.clear(index);
+                dropped = true;
+            }
+        }
+        if dropped && !self.markers.iter().any(|m| m.watched.test(index)) {
             self.any.clear(index);
         }
     }
@@ -236,9 +265,9 @@ impl WriteJournal {
         self.any = SlotBits::default();
     }
 
-    /// Takes the dirty bits and the `gone` list of `type_id`; `None` if it is not watched.
-    pub(crate) fn take_marker(&mut self, type_id: TypeId) -> Option<(SlotBits, Vec<EntityId>)> {
-        let marker = self.markers.iter_mut().find(|m| m.type_id == type_id)?;
+    /// Takes the dirty bits and the `gone` list of `key`; `None` if it is not watched.
+    pub(crate) fn take_marker(&mut self, key: TypeId) -> Option<(SlotBits, Vec<EntityId>)> {
+        let marker = self.markers.iter_mut().find(|m| m.key == key)?;
         Some((marker.dirty.take(), std::mem::take(&mut marker.gone)))
     }
 }
@@ -276,8 +305,8 @@ mod tests {
         struct B;
         let (a, b) = (TypeId::of::<A>(), TypeId::of::<B>());
         let mut journal = WriteJournal::default();
-        journal.watch(a, &[1, 2]);
-        journal.watch(b, &[2, 3]);
+        journal.watch(a, &[a], &[1, 2]);
+        journal.watch(b, &[b], &[2, 3]);
         journal.unwatch(a);
         assert!(journal.is_armed() && !journal.watches_any(1));
         assert!(journal.watches_any(2) && journal.watches_any(3));
