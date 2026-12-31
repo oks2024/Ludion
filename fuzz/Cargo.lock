@@ -989,6 +989,7 @@ dependencies = [
  "ludion-engine",
  "ludion-font",
  "ludion-import",
+ "ludion-physics",
  "ludion-protocol",
  "ludion-scene",
  "ludion-sim",

@@ -13,6 +13,8 @@ mod mutate;
 mod readers;
 mod saves;
 #[cfg(test)]
+mod shapes_seed;
+#[cfg(test)]
 mod short_run;
 
 // The engine's own sources, private to their crates, compiled here as they ship.
@@ -577,18 +579,41 @@ fn run(engine: &mut Engine, command: Command) -> Result<Dispatched, Diagnostic> 
 
 /// Target 9 — `engine.restore` never panics on a hostile snapshot, and a state it accepts is
 /// captured whole: a second engine restored from the capture has the same `WorldHash` and captures
-/// the same snapshot, then and ten ticks later. No system panics on either. The engines root at a
-/// directory that does not exist, so no path in the snapshot resolves into the checkout.
+/// the same snapshot, then and ten ticks later. No system panics on either. The engines root at
+/// [`restore_root`], so no path in the snapshot resolves into the checkout.
 pub fn restore_snapshot(data: &[u8]) -> bool {
     serde_json::from_slice::<Value>(data)
         .is_ok_and(|snapshot| restored_twice(snapshot, bare_engine).is_some())
+}
+
+/// The mesh the `shapes.json` seed stands on.
+const GROUND_MESH: &[u8] = include_bytes!("../fixtures/ground.mesh.yaml");
+
+/// The folder [`restore_snapshot`] roots its engines at. It holds [`GROUND_MESH`] and nothing
+/// else: the first tick after a restore reads a collider's mesh again, and drops the body when the
+/// file is missing.
+fn restore_root() -> PathBuf {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join("ludion-fuzz-restore");
+        let mesh = root.join("ground.mesh.yaml");
+        if !std::fs::read(&mesh).is_ok_and(|held| held == GROUND_MESH) {
+            std::fs::create_dir_all(&root).expect("the restore folder");
+            // Several fuzz processes start at once: each writes its own file and renames it whole.
+            let own = root.join(format!("ground.{}.tmp", std::process::id()));
+            std::fs::write(&own, GROUND_MESH).expect("the mesh file");
+            std::fs::rename(&own, &mesh).expect("the mesh file in place");
+        }
+        root
+    })
+    .clone()
 }
 
 /// [`restore_snapshot`] on a parsed document: `None` when it is refused, else whether the hash and
 /// the ten ticks succeeded. Both engines failing alike is equal, and no violation, unless a system
 /// panicked.
 fn restored_twice(snapshot: Value, make: EngineMaker) -> Option<bool> {
-    let engine = || make(std::env::temp_dir().join("ludion-fuzz-no-project"));
+    let engine = || make(restore_root());
     let restore = |engine: &mut Engine, snapshot| {
         run(
             engine,

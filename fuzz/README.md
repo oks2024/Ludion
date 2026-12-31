@@ -22,7 +22,7 @@ so the coverage-guided path and the fallback driver run identical code.
 | `kind_roundtrip`        | every `ludion_scene::KINDS` checker, plus each kind's `check_*`/`emit_*` pair (prefabs with the built-in registry) | never panics; canonical output re-checks as the same document, up to the sorting its writer does, and re-emits byte-identical; a `KINDS` row with no fuzz arm fails on the first input |
 | `png_decode`            | `ludion_assets::decode_png`                          | never panics; an `Ok` image is `width × height` RGBA8 |
 | `wav_decode`            | `ludion_assets::decode_wav`                          | never panics |
-| `restore_snapshot`      | `Command::EngineRestore` on a fresh `Engine` (project root nonexistent) | never panics, no system panics; the snapshot of a restored state restores into a second engine with the same `WorldHash` and the same snapshot, then and ten ticks later. Both engines failing alike passes, unless a system panicked |
+| `restore_snapshot`      | `Command::EngineRestore` on a fresh `Engine` (project root: a temporary folder that holds only `fixtures/ground.mesh.yaml`) | never panics, no system panics; the snapshot of a restored state restores into a second engine with the same `WorldHash` and the same snapshot, then and ten ticks later. Both engines failing alike passes, unless a system panicked |
 | `gltf_import`           | `ludion_import::import` (`ExternalFiles::Refused`), without levels and with generated ones | never panics; touches no file; no level is empty unless its base is |
 | `font_bake`             | `ludion_font::bake::bake` (an SDF and a bitmap source over the bytes) | never panics; `Err` is fine |
 | `ogg_stream`            | the music reader of `ludion-audio` (compiled by path), page checksums repaired, 200 packets | never panics |
@@ -37,7 +37,7 @@ so the coverage-guided path and the fallback driver run identical code.
 Seed corpora are under `corpus/<target>/` (real scene files, valid envelope JSON, hand-built valid
 LFR1 headers, the committed `games/breakout/run.lrp` and a recording that restores checkpoints, one
 document per checked kind, a scene with every top-level key, small PNG/WAV/glTF files (among them
-animated, skinned and refused ones), the committed Silkscreen face and its truncations, two real engine
+animated, skinned and refused ones), the committed Silkscreen face and its truncations, three real engine
 snapshots, small Ogg, KTX2, `.cube` and frame files, command lists, and the files an engine writes for a player). Minimized crash reproducers, when found, are
 committed under `findings/<target>/`.
 
@@ -94,7 +94,13 @@ game instead, so that the load which migrates is run too. After such a change th
 with `cargo test --manifest-path fuzz/Cargo.toml --lib --locked write_the_save_seeds -- --ignored`.
 They leave physics out of their game: they compare a loaded world with the saved one as JSON, and a
 changed `Collider` number comes back spelled as the `f32` it loads as. The physics block is fuzzed
-by `restore_snapshot`, whose `physics.json` seed holds one.
+by `restore_snapshot`, whose `physics.json` and `shapes.json` seeds hold one.
+
+`shapes.json` has bodies that slide on a mesh, a heightfield, a hull and a compound, so its physics block
+holds the contact caches of each. The mesh is read again on the first tick after a restore, so the target's
+engines root at `<temp dir>/ludion-fuzz-restore`, which holds `fixtures/ground.mesh.yaml` and nothing else.
+After a change of the blob or of a component, write the seed again with
+`cargo test --manifest-path fuzz/Cargo.toml --lib --locked write_the_shapes_seed -- --ignored`.
 
 ## When a finding appears
 

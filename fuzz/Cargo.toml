@@ -30,6 +30,8 @@ ludion-components = { path = "../crates/ludion-components" }
 ludion-assets = { path = "../crates/ludion-assets" }
 ludion-engine = { path = "../crates/ludion-engine" }
 ludion-sim = { path = "../crates/ludion-sim" }
+# Read by the test that keeps the physics seed honest.
+ludion-physics = { path = "../crates/ludion-physics" }
 ludion-import = { path = "../crates/ludion-import" }
 ludion-font = { path = "../crates/ludion-font", features = ["bake"] }
 ludion-client = { path = "../crates/ludion-client" }

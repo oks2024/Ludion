@@ -177,40 +177,45 @@ impl Hull {
     /// Adds the convex polygon `ring`, roughly facing `normal`, as planar faces. parry merges
     /// nearly coplanar triangles into one face, whose corners can then be millimetres off its plane.
     fn merged_face(&mut self, ring: &[u32], normal: [f32; 3]) {
-        let at = |i: u32| self.verts[i as usize];
-        let (Some(&first), Some(&last)) = (ring.first(), ring.last()) else {
-            return;
-        };
-        if ring.len() < 3 {
-            return;
-        }
-        let flat = ring
-            .iter()
-            .all(|&i| dot(normal, sub(at(i), at(first))).abs() <= FLAT);
-        if flat {
-            self.face(ring, normal, false);
-            return;
-        }
-        // The face of the hull on the edge `last..first`: the corner no other one is above.
-        let outward = |i: u32| {
-            let n = unit(cross(sub(at(i), at(first)), sub(at(last), at(first))))?;
-            Some(if dot(n, normal) < 0.0 {
-                scale(n, -1.0)
-            } else {
-                n
-            })
-        };
-        let mut apex = 1;
-        for k in 2..ring.len() - 1 {
-            if outward(ring[apex]).is_none_or(|n| dot(n, sub(at(ring[k]), at(first))) > 0.0) {
-                apex = k;
+        // A stack of its own: a split may be as deep as the ring is long.
+        let mut rings = vec![ring];
+        while let Some(ring) = rings.pop() {
+            let at = |i: u32| self.verts[i as usize];
+            let (Some(&first), Some(&last)) = (ring.first(), ring.last()) else {
+                continue;
+            };
+            if ring.len() < 3 {
+                continue;
             }
+            let flat = ring
+                .iter()
+                .all(|&i| dot(normal, sub(at(i), at(first))).abs() <= FLAT);
+            if flat {
+                self.face(ring, normal, false);
+                continue;
+            }
+            // The face of the hull on the edge `last..first`: the corner no other one is above.
+            let outward = |i: u32| {
+                let n = unit(cross(sub(at(i), at(first)), sub(at(last), at(first))))?;
+                Some(if dot(n, normal) < 0.0 {
+                    scale(n, -1.0)
+                } else {
+                    n
+                })
+            };
+            let mut apex = 1;
+            for k in 2..ring.len() - 1 {
+                if outward(ring[apex]).is_none_or(|n| dot(n, sub(at(ring[k]), at(first))) > 0.0) {
+                    apex = k;
+                }
+            }
+            if let Some(n) = outward(ring[apex]) {
+                self.face(&[first, ring[apex], last], n, false);
+            }
+            // The part before the apex is taken next, so its faces come first.
+            rings.push(&ring[apex..]);
+            rings.push(&ring[..=apex]);
         }
-        if let Some(n) = outward(ring[apex]) {
-            self.face(&[first, ring[apex], last], n, false);
-        }
-        self.merged_face(&ring[..=apex], normal);
-        self.merged_face(&ring[apex..], normal);
     }
 
     /// Moves a hull built in local space into the view by `frame`.
@@ -492,3 +497,7 @@ pub(crate) mod visited {
         COUNT.replace(0)
     }
 }
+
+#[cfg(test)]
+#[path = "merged_face_tests.rs"]
+mod merged_face_tests;

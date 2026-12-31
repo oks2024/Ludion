@@ -125,7 +125,7 @@ short_runs! {
     kind_roundtrip: 2000, 1, 1,
     png_decode: 2000, 1, 1,
     wav_decode: 2000, 1, 1,
-    restore_snapshot: 400, 60, 1,
+    restore_snapshot: 400, 81, 1,
     gltf_import: 2000, 120, 1,
     font_bake: 400, 1, 1,
     ogg_stream: 2000, 16, 1,
