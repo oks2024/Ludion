@@ -1039,15 +1039,17 @@ const _: () = assert!(core::mem::offset_of!(MotionBlurParams, view_z) == 32);
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct MotionMaxParams {
     pub aspect: f32,
-    pub stride: i32,
-    pub start: i32,
-    pub count: i32,
+    pub pad0: f32,
+    pub stride: [i32; 2],
+    pub start: [i32; 2],
+    pub count: [i32; 2],
 }
-const _: () = assert!(core::mem::size_of::<MotionMaxParams>() == 16);
+const _: () = assert!(core::mem::size_of::<MotionMaxParams>() == 32);
 const _: () = assert!(core::mem::offset_of!(MotionMaxParams, aspect) == 0);
-const _: () = assert!(core::mem::offset_of!(MotionMaxParams, stride) == 4);
-const _: () = assert!(core::mem::offset_of!(MotionMaxParams, start) == 8);
-const _: () = assert!(core::mem::offset_of!(MotionMaxParams, count) == 12);
+const _: () = assert!(core::mem::offset_of!(MotionMaxParams, pad0) == 4);
+const _: () = assert!(core::mem::offset_of!(MotionMaxParams, stride) == 8);
+const _: () = assert!(core::mem::offset_of!(MotionMaxParams, start) == 16);
+const _: () = assert!(core::mem::offset_of!(MotionMaxParams, count) == 24);
 
 /// WGSL `struct PaintBlendParams`.
 ///
@@ -4959,7 +4961,7 @@ pub fn create_max_source_max_samp_max_params_bgl(device: &wgpu::Device) -> wgpu:
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(16),
+                    min_binding_size: wgpu::BufferSize::new(32),
                 },
                 count: None,
             },

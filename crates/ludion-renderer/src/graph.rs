@@ -37,10 +37,10 @@
 //!   see the painted colour. The projector then paints the `multiply`/`add` decals.
 //! - **transparents** — the sky, ground markers, sprites/billboards (alpha, depth-tested), particles
 //!   and text, over the same target.
-//! - **velocity / velocity_tiles / velocity_neighbours / motion_blur** — present only with motion blur
-//!   ([`PostChain::motion_blur`]) and no debug view: each pixel's screen motion over one tick, the
-//!   longest motion in each fixed tile and then among the tiles around it, and a gather of `scene`
-//!   along them, after `transparents`. Bloom, depth of field and `composite` read the blurred target in place of `scene`;
+//! - **velocity / velocity_rows / velocity_tiles / velocity_neighbours / motion_blur** — present only
+//!   with motion blur ([`PostChain::motion_blur`]) and no debug view: each pixel's screen motion over
+//!   one tick, the longest motion along each row of a fixed tile, down those rows and then among the
+//!   tiles around it, and a gather of `scene` along them, after `transparents`. Bloom, depth of field and `composite` read the blurred target in place of `scene`;
 //!   the exposure meter keeps reading `scene`.
 //! - **bloom_threshold / bloom_down_1..5 / bloom_up_4..0** — a six-level bloom pyramid: a bright-pass
 //!   writing level 0, five progressive 13-tap downsamples (Karis-averaged on the first, so a lone
@@ -302,8 +302,12 @@ pub mod pass {
     /// target: the camera's from `scene_depth`, then the moving meshes' redrawn over it. Present only
     /// when [`PostChain::motion_blur_scheduled`](super::PostChain::motion_blur_scheduled).
     pub const VELOCITY: &str = "velocity";
-    /// The longest [`VELOCITY`] motion in each tile of the render extent, one texel per tile
-    /// ([`motion_tiles`](super::motion_tiles)); present with it.
+    /// The longest [`VELOCITY`] motion along each row of each tile, one texel per tile column and
+    /// render row; present with it.
+    pub const VELOCITY_ROWS: &str = "velocity_rows";
+    /// The longest [`VELOCITY`] motion in each tile of the render extent, taken down
+    /// [`VELOCITY_ROWS`], one texel per tile ([`motion_tiles`](super::motion_tiles)); present with
+    /// it.
     pub const VELOCITY_TILES: &str = "velocity_tiles";
     /// The longest [`VELOCITY_TILES`] motion among the tiles a streak can reach from, one texel per
     /// tile; present with it.
@@ -1344,7 +1348,7 @@ impl PostChain {
             && !self.exposure_meter_view
     }
 
-    /// Whether this frame runs the four motion passes: the scene blurs movement and
+    /// Whether this frame runs the five motion passes: the scene blurs movement and
     /// no debug view stands in for the finished picture. The one predicate the graph and the recorder
     /// share.
     pub fn motion_blur_scheduled(self) -> bool {
@@ -1931,6 +1935,10 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         let tiles = TextureDesc::layer_color(columns, rows);
         (
             graph.transient(pass::VELOCITY, TextureDesc::layer_color(render_w, render_h)),
+            graph.transient(
+                pass::VELOCITY_ROWS,
+                TextureDesc::layer_color(columns, render_h),
+            ),
             graph.transient(pass::VELOCITY_TILES, tiles.clone()),
             graph.transient(pass::VELOCITY_NEIGHBOURS, tiles),
             graph.transient(
@@ -2271,7 +2279,7 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     }
     // The blurred scene replaces `scene` for bloom, depth of field and `composite`, so streaked
     // highlights bloom; the exposure meter keeps the unblurred one.
-    let blurred = motion.map(|(velocity, tiles, neighbours, blurred)| {
+    let blurred = motion.map(|(velocity, rows, tiles, neighbours, blurred)| {
         let pass = graph.add_external_pass(
             pass::VELOCITY,
             pass::VELOCITY,
@@ -2283,9 +2291,15 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
             graph.read_buffers(pass, &[instances, args]);
         }
         graph.add_external_pass(
-            pass::VELOCITY_TILES,
-            pass::VELOCITY_TILES,
+            pass::VELOCITY_ROWS,
+            pass::VELOCITY_ROWS,
             vec![velocity],
+            vec![rows],
+        );
+        graph.add_external_pass(
+            pass::VELOCITY_TILES,
+            pass::VELOCITY_TILES,
+            vec![rows],
             vec![tiles],
         );
         graph.add_external_pass(
@@ -6010,7 +6024,7 @@ mod tests {
     }
 
     #[test]
-    fn motion_blur_adds_four_passes_and_nothing_when_off() {
+    fn motion_blur_adds_five_passes_and_nothing_when_off() {
         let size = FrameSize::native(1920, 1080);
         let chain = PostChain {
             dof: true,
@@ -6031,6 +6045,7 @@ mod tests {
             after..after,
             [
                 pass::VELOCITY,
+                pass::VELOCITY_ROWS,
                 pass::VELOCITY_TILES,
                 pass::VELOCITY_NEIGHBOURS,
                 pass::MOTION_BLUR,
@@ -6043,6 +6058,7 @@ mod tests {
             before..before,
             [
                 "velocity",
+                "velocity_rows",
                 "velocity_tiles",
                 "velocity_neighbours",
                 "motion_blur",
@@ -6056,9 +6072,12 @@ mod tests {
             reads_of(&on, pass::MOTION_BLUR),
             ["scene", "velocity", "scene_depth", "velocity_neighbours"]
         );
-        assert_eq!(reads_of(&on, pass::VELOCITY_TILES), ["velocity"]);
+        assert_eq!(reads_of(&on, pass::VELOCITY_ROWS), ["velocity"]);
+        assert_eq!(reads_of(&on, pass::VELOCITY_TILES), ["velocity_rows"]);
         assert_eq!(reads_of(&on, pass::VELOCITY_NEIGHBOURS), ["velocity_tiles"]);
         assert_eq!(motion_tiles(size.render), (27, (72, 40)));
+        assert_eq!(format_of(&on, "velocity_rows"), "rg16float");
+        assert_eq!(extent_of(&on, "velocity_rows"), (72, 1080));
         for tiles in ["velocity_tiles", "velocity_neighbours"] {
             assert_eq!(format_of(&on, tiles), "rg16float");
             assert_eq!(extent_of(&on, tiles), (72, 40));

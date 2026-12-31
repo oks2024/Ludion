@@ -1,6 +1,6 @@
 //! The motion-blur recorders: the velocity target (the camera's motion rebuilt from `scene_depth`,
-//! then the moving meshes redrawn over it), its longest motion per tile and around each tile, and
-//! the gather along them.
+//! then the moving meshes redrawn over it), its longest motion per tile (rows, then down them) and
+//! around each tile, and the gather along them.
 
 use ludion_core::math::glam::{Mat4, Vec3};
 
@@ -10,10 +10,11 @@ use crate::motion::CameraMotion;
 use crate::scene::RenderScene;
 use crate::shader_gen;
 
-/// The frame's motion, resolved to what the four passes upload.
+/// The frame's motion, resolved to what the five passes upload.
 pub(super) struct MotionFrame {
     /// `None` on a cut: the velocity target stays cleared, so nothing blurs.
     moved: Option<Moved>,
+    rows: shader_gen::MotionMaxParams,
     tiles: shader_gen::MotionMaxParams,
     neighbours: shader_gen::MotionMaxParams,
     blur: shader_gen::MotionBlurParams,
@@ -84,14 +85,18 @@ impl MotionFrame {
         let (width, height) = size.render;
         let (tile, _) = motion_tiles(size.render);
         let ring = motion_ring(motion.max_streak, height, tile);
-        let longest = |stride: i32, start: i32, count: i32| shader_gen::MotionMaxParams {
-            aspect: width as f32 / height as f32,
-            stride,
-            start,
-            count,
-        };
-        let tiles = longest(tile as i32, 0, tile as i32);
-        let neighbours = longest(1, -ring, 2 * ring + 1);
+        let longest =
+            |stride: [i32; 2], start: [i32; 2], count: [i32; 2]| shader_gen::MotionMaxParams {
+                aspect: width as f32 / height as f32,
+                pad0: 0.0,
+                stride,
+                start,
+                count,
+            };
+        let edge = tile as i32;
+        let rows = longest([edge, 1], [0, 0], [edge, 1]);
+        let tiles = longest([1, edge], [0, 0], [1, edge]);
+        let neighbours = longest([1, 1], [-ring; 2], [2 * ring + 1; 2]);
         let blur = shader_gen::MotionBlurParams {
             aspect: width as f32 / height as f32,
             shutter: motion.shutter,
@@ -110,6 +115,7 @@ impl MotionFrame {
         };
         Self {
             moved,
+            rows,
             tiles,
             neighbours,
             blur,
@@ -183,7 +189,13 @@ impl FrameRecorder<'_> {
             .expect("the motion passes are only scheduled with motion")
     }
 
-    /// Each tile's longest motion (its one read the velocity target).
+    /// The longest motion along each row of each tile (its one read the velocity target).
+    pub(super) fn record_velocity_rows(&self, pass: &mut RecordedPass<'_>) {
+        let params = bytemuck::bytes_of(&self.motion_frame().rows);
+        self.fullscreen_effect(pass, ShaderId::MotionMax, &[], params);
+    }
+
+    /// Each tile's longest motion (its one read the rows).
     pub(super) fn record_velocity_tiles(&self, pass: &mut RecordedPass<'_>) {
         let params = bytemuck::bytes_of(&self.motion_frame().tiles);
         self.fullscreen_effect(pass, ShaderId::MotionMax, &[], params);

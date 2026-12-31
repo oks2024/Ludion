@@ -964,8 +964,11 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
   **Answered 2026-12-26 (an external game's request):** `PostProcess.motion_blur` ships. Velocity is a
   function of two ticks of world state, in its own `velocity` resource holding unscaled per-tick
   motion that a later temporal pass can read; a plain gather runs before bloom (`ludion docs
-  motion-blur`). Remaining: tile-max / neighbour-max gather, quality scaling, a budget group, a
-  pinned golden and a measured cost.
+  motion-blur`). Remaining: quality scaling, a budget group, a pinned golden and pinned numbers.
+  The GPU time was mostly in the tile pass; reducing rows first measured several times faster (same
+  bytes), likely because its few thousand fragments had hundreds of loads each. Left out as not worth their cost: skipping the per-tap
+  checks where a neighbourhood moves alike, and dropping the second loop's velocity load for taps
+  that are not nearer.
   Unpinned M5, indicative, blur on minus off, tick + extract. Only what a tick writes is compared
   (an external game's request 0025), so still meshes with one mover add under 0.05 ms at 10k and
   50k, `Static` or not (comparing every mesh: 0.38 and 2.2 ms unmarked). At 50k, a system

@@ -5607,7 +5607,7 @@ struct FrameRecorder<'a> {
     decals: DecalFrame,
     /// The frame's surface ribbons, drawn by the lit decal pass.
     ribbons: surface_ribbon::RibbonDraws,
-    /// The four motion passes' upload; `Some` exactly when the graph declares them.
+    /// The five motion passes' upload; `Some` exactly when the graph declares them.
     motion: Option<motion_blur::MotionFrame>,
     /// This frame's local-light shadow grants, or `None` when the graph schedules no `local_shadow`
     /// pass, and the world bounds of every `scene.meshes` instance the per-view cull tests (empty
@@ -5688,6 +5688,7 @@ impl PassRecorder for FrameRecorder<'_> {
             pass::DECAL_RECEIVERS => self.record_decal_receivers(pass),
             pass::DECALS_LIT => self.record_decals_lit(pass),
             pass::VELOCITY => self.record_velocity(pass),
+            pass::VELOCITY_ROWS => self.record_velocity_rows(pass),
             pass::VELOCITY_TILES => self.record_velocity_tiles(pass),
             pass::VELOCITY_NEIGHBOURS => self.record_velocity_neighbours(pass),
             pass::MOTION_BLUR => self.record_motion_blur(pass),

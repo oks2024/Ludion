@@ -97,7 +97,10 @@ pays one full pass each time it crosses a border of the 1 km grid.
 With 50,000 still meshes and one moving, blur adds under 0.05 ms a tick; comparing all of them
 would add about 2 ms (unpinned M5).
 
-A pixel near several motions costs up to about three times a plain one.
+On the GPU, blur adds about 0.3 to 0.5 ms to a 1080p frame at 6 samples and about 0.3 to 1 ms at
+16, where reducing each tile in one pass added about 1.3 to 2 ms and 1.5 to 3 ms (middle values over
+three scenes, unpinned M5; a busy machine can double them). The cost grows with `samples` and with
+the share of the picture that moves.
 
 ## Next
 
