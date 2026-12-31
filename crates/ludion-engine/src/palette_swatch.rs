@@ -191,13 +191,16 @@ fn read_palette(model: &Path, set: &[SceneOverride]) -> Result<Palette, Vec<Diag
     let refuse = |message: String, help: &str| {
         vec![Diagnostic::new(code::MODEL_SHEET_INPUT, message).with_help(help.to_string())]
     };
-    let source = std::fs::read_to_string(model).map_err(|error| {
+    let source = ludion_assets::read_typed(model).map_err(|error| {
         refuse(
             format!(
                 "could not read model document `{}`: {error}",
                 model.display()
             ),
-            "pass a readable `.voxel.yaml` or `.assembly.yaml` document",
+            ludion_assets::link_help(
+                &error,
+                "pass a readable `.voxel.yaml` or `.assembly.yaml` document",
+            ),
         )
     })?;
     let no_palette = || {

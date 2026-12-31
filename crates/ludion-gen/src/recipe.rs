@@ -10,7 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use ludion_assets::real_path_within;
+use ludion_assets::real_path_to_read;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_scene::GenerationDocument;
@@ -96,7 +96,7 @@ pub fn resolve(recipe_path: &Path) -> Result<Resolved, Vec<Diagnostic>> {
                 )),
         ]
     };
-    let workflow_real_path = real_path_within(&root, &workflow_path)
+    let workflow_real_path = real_path_to_read(&root, &workflow_path)
         .map_err(unreadable_workflow)?
         .ok_or_else(|| vec![workflow_outside_root(&doc.workflow)])?;
     let workflow_source =
@@ -169,7 +169,7 @@ fn checked_image(
              committed — a scratch candidate goes through `gen run --image <path>` instead",
         ));
     }
-    let real = real_path_within(root, path)
+    let real = real_path_to_read(root, path)
         .map_err(|error| unreadable(path, &error))?
         .ok_or_else(outside)?;
     let mut header = Vec::new();
@@ -320,7 +320,15 @@ pub fn content_hash(bytes: &[u8]) -> String {
 }
 
 fn read_to_string(path: &Path) -> Result<String, Diagnostic> {
-    std::fs::read_to_string(path).map_err(|error| unreadable(path, &error))
+    ludion_assets::read_typed(path).map_err(|error| {
+        let help = ludion_assets::link_help(&error, "");
+        let refused = unreadable(path, &error);
+        if help.is_empty() {
+            refused
+        } else {
+            refused.with_help(help)
+        }
+    })
 }
 
 fn unreadable(path: &Path, error: &std::io::Error) -> Diagnostic {

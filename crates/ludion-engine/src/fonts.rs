@@ -83,17 +83,18 @@ impl FontLibrary {
                 inner: Arc::new(inner),
             };
         }
-        let source = match std::fs::read(&table_path).map(|bytes| {
+        let source = match ludion_assets::read(root.dir(), &table_path).map(|bytes| {
             inner.table_hash = Some(ludion_assets::content_hash(&bytes));
             String::from_utf8(bytes).map_err(std::io::Error::other)
         }) {
             Ok(Ok(source)) => source,
             Ok(Err(error)) | Err(error) => {
-                inner.table_fault = Some(fault(
-                    FONTS_FILE,
-                    &format!("cannot read: {error}"),
-                    Vec::new(),
-                ));
+                let mut refused = fault(FONTS_FILE, &format!("cannot read: {error}"), Vec::new());
+                let help = ludion_assets::link_help(&error, "");
+                if !help.is_empty() {
+                    refused = refused.with_help(help);
+                }
+                inner.table_fault = Some(refused);
                 return FontLibrary {
                     inner: Arc::new(inner),
                 };
@@ -136,7 +137,7 @@ impl FontLibrary {
     pub(crate) fn is_current(&self, root: ludion_assets::AssetRoot<'_>) -> bool {
         let table_path = root.dir().join(FONTS_FILE);
         let table_now = if table_path.is_file() {
-            std::fs::read(&table_path)
+            ludion_assets::read(root.dir(), &table_path)
                 .ok()
                 .map(|bytes| ludion_assets::content_hash(&bytes))
         } else {

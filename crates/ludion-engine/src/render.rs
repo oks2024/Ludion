@@ -567,13 +567,16 @@ fn scene_file_world(
     path: &Path,
     overrides: &[SceneOverride],
 ) -> Result<(ludion_scene::Scene, World, Vec<AppliedOverride>), Vec<Diagnostic>> {
-    let source = std::fs::read_to_string(path).map_err(|error| {
+    let source = ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            )),
         ]
     })?;
 

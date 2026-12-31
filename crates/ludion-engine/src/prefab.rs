@@ -742,12 +742,15 @@ pub(crate) fn prefab_key(path: &str) -> Result<String, Vec<Diagnostic>> {
 /// through [`prefab_key`] (a recorded `PrefabInstance.source`) is confined here, before any read.
 pub(crate) fn read_prefab_text(root: &std::path::Path, key: &str) -> Result<String, Diagnostic> {
     prefab_key(key).map_err(|mut found| found.swap_remove(0))?;
-    std::fs::read_to_string(root.join(key)).map_err(|error| {
+    ludion_assets::read_to_string(root, &root.join(key)).map_err(|error| {
         Diagnostic::new(
             code::PREFAB_UNRESOLVED,
             format!("cannot read prefab `{key}`: {error}"),
         )
-        .with_help("the path is relative to the content root")
+        .with_help(ludion_assets::link_help(
+            &error,
+            "the path is relative to the content root",
+        ))
     })
 }
 

@@ -868,7 +868,7 @@ fn discover(root: &Path, section: &ImportSection) -> Result<Table, Diagnostic> {
         }
         let dir = root.join(Path::new(&source).parent().unwrap_or(Path::new("")));
         // Before the folder is read: a link on the way may lead anywhere.
-        if ludion_assets::real_path_within(root, &dir)
+        if ludion_assets::real_path_to_read(root, &dir)
             .map_err(|error| source_refusal(&dir, error))?
             .is_none()
         {

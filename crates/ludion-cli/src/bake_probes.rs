@@ -19,10 +19,14 @@ use crate::diagnostic;
 /// scene indirectly, so every scene is listed. A document outside `dir` is not seen.
 pub(crate) fn probe_scenes(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    collect_yaml(dir, &mut files);
+    let mut chain: Vec<PathBuf> = dir.canonicalize().into_iter().collect();
+    collect_yaml(dir, dir, &mut chain, &mut files);
     let texts: Vec<(PathBuf, String)> = files
         .into_iter()
-        .filter_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)))
+        .filter_map(|path| {
+            let text = ludion_assets::read_to_string(dir, &path).ok()?;
+            Some((path, text))
+        })
         .collect();
     let names_probe = |text: &str| text.contains("ReflectionProbe");
     if !texts.iter().any(|(_, text)| names_probe(text)) {
@@ -47,17 +51,33 @@ fn is_scene(text: &str) -> bool {
 }
 
 /// Every `.yaml` under `dir`, recursively, skipping dot-directories (`.ludion` holds derived files).
-fn collect_yaml(dir: &Path, out: &mut Vec<PathBuf>) {
+/// A link that leads out of the project of `root` is said and left out, and a link to a folder the
+/// walk is already below is not entered. `chain` holds the real paths of the folders down to `dir`.
+fn collect_yaml(root: &Path, dir: &Path, chain: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if hidden && path.is_dir() {
+            continue;
+        }
+        let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        if link && let Err(error) = ludion_assets::check_links(root, &path) {
+            ludion_assets::warn_link(format!("the search for probe scenes skips it: {error}"));
+            continue;
+        }
         if path.is_dir() {
-            if !hidden {
-                collect_yaml(&path, out);
+            let Ok(real) = path.canonicalize() else {
+                continue;
+            };
+            if link && chain.iter().any(|held| held.starts_with(&real)) {
+                continue;
             }
+            chain.push(real);
+            collect_yaml(root, &path, chain, out);
+            chain.pop();
         } else if path.extension().is_some_and(|ext| ext == "yaml") {
             out.push(path);
         }
@@ -254,8 +274,46 @@ mod tests {
         }
     }
 
+    fn link_dir(link: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            // `cmd` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.components().collect::<std::path::PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(link), native(target)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    fn unlink(link: &Path) {
+        std::fs::remove_dir(link)
+            .or_else(|_| std::fs::remove_file(link))
+            .unwrap();
+    }
+
     const SCENE: &str = "format: 1\nentities: []\n";
     const PROBE_SCENE: &str = "format: 1\nentities:\n  - components:\n      ReflectionProbe: {}\n";
+
+    #[test]
+    fn the_walk_enters_no_link_out_and_no_link_to_a_folder_it_lies_in() {
+        let dir = tree(&[
+            ("project/ludion.toml", "name = \"p\"\n"),
+            ("project/levels/a.yaml", PROBE_SCENE),
+            ("elsewhere/b.yaml", PROBE_SCENE),
+        ]);
+        let project = dir.path().join("project");
+        link_dir(&project.join("levels/loop"), &project);
+        link_dir(&project.join("shared"), &dir.path().join("elsewhere"));
+        let found = probe_scenes(&project);
+        unlink(&project.join("levels/loop"));
+        unlink(&project.join("shared"));
+        assert_eq!(found, [project.join("levels/a.yaml")]);
+    }
 
     #[test]
     fn a_tree_without_a_probe_lists_nothing() {

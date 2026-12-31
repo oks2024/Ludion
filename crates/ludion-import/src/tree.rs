@@ -52,13 +52,17 @@ fn import_tree(
 ) -> Result<GltfImported, Vec<Diagnostic>> {
     let out = &ownership::without_missing_dots(out);
     let clips_dir = out.join(crate::CLIP_DIR);
-    let bytes = std::fs::read(input).map_err(|error| {
+    let bytes = ludion_assets::check_typed(input).and_then(|()| std::fs::read(input));
+    let bytes = bytes.map_err(|error| {
         vec![
             Diagnostic::new(
                 code::IMPORT_INVALID_GLTF,
                 format!("could not read `{}`: {error}", input.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            )),
         ]
     })?;
     let base_dir = input.parent().unwrap_or(Path::new("."));
@@ -94,6 +98,7 @@ fn import_tree(
     }
     validate_clips(&import)?;
 
+    check_tree(&import, out).map_err(|diagnostic| vec![diagnostic])?;
     let stale = import.stale_outputs(out);
     if !stale.is_empty() {
         return Err(vec![
@@ -130,6 +135,34 @@ fn import_tree(
         clips: import.clips.len(),
         warnings: std::mem::take(&mut import.warnings),
     })
+}
+
+/// Refuses (`L1203`) a tree that a link takes out of the project `out` is spelled in, before any of
+/// it is listed or written.
+fn check_tree(import: &crate::Import, out: &Path) -> Result<(), Diagnostic> {
+    let folders = [crate::MESH_DIR, crate::CLIP_DIR, crate::TEXTURE_DIR];
+    // A name in each folder, since each is listed whether or not the plan writes there.
+    let listed = folders.map(|folder| format!("{folder}/_"));
+    let planned = std::iter::once(crate::PREFAB_FILE)
+        .chain(listed.iter().map(String::as_str))
+        .chain(import.meshes.iter().map(|mesh| mesh.rel_path.as_str()))
+        .chain(import.clips.iter().map(|clip| clip.rel_path.as_str()))
+        .chain(
+            import
+                .textures
+                .iter()
+                .map(|texture| texture.rel_path.as_str()),
+        );
+    for name in planned {
+        let path = out.join(name);
+        ludion_assets::check_output(&path).map_err(|error| {
+            crate::diagnostics::output_io(format!("`{}` is not written: {error}", out.display()))
+                .with_help(
+                    "replace the link by the real folder, or pass an `--out` outside the project",
+                )
+        })?;
+    }
+    Ok(())
 }
 
 /// Refuses (`L0030`) to write over a tree this input did not make. A prefab at `out` names its

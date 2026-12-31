@@ -140,6 +140,35 @@ pub fn bake_cached(
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
     store: &Path,
 ) -> Result<Baked, Vec<Diagnostic>> {
+    bake_with(doc, read, Some(store))
+}
+
+/// [`bake_cached`] with no store: nothing is looked up and nothing is written.
+///
+/// # Errors
+/// As [`bake_far`](crate::bake_far).
+///
+/// # Example
+/// ```
+/// let doc = ludion_terrain::parse(
+///     "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\n",
+/// )
+/// .unwrap();
+/// let baked = ludion_terrain::cache::bake_unstored(&doc, &|_| Err("no files".into())).unwrap();
+/// assert!(!baked.hit);
+/// ```
+pub fn bake_unstored(
+    doc: &TerrainDocument,
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<Baked, Vec<Diagnostic>> {
+    bake_with(doc, read, None)
+}
+
+fn bake_with(
+    doc: &TerrainDocument,
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    store: Option<&Path>,
+) -> Result<Baked, Vec<Diagnostic>> {
     let found = crate::validate(doc);
     if !found.is_empty() {
         return Err(found);
@@ -150,8 +179,9 @@ pub fn bake_cached(
         .map(|Loaded { path, bytes, .. }| (path.clone(), bytes.clone()))
         .collect();
     let key = key(doc, &files);
-    let entry = store.join(entry_name(key));
-    if let Some(stored) = std::fs::read(&entry).ok().and_then(|bytes| decode(&bytes))
+    let entry = store.map(|store| store.join(entry_name(key)));
+    let kept = entry.as_ref().and_then(|entry| std::fs::read(entry).ok());
+    if let Some(stored) = kept.and_then(|bytes| decode(&bytes))
         && usable(&stored, doc)
     {
         let (grid, weights, far) = stored;
@@ -171,7 +201,9 @@ pub fn bake_cached(
         .as_ref()
         .map(|ring| crate::far::build(doc, ring, &pics, &grid))
         .transpose()?;
-    let _ = write_atomic(&entry, encode(&grid, &weights, far.as_ref()));
+    if let Some(entry) = entry {
+        let _ = write_atomic(&entry, encode(&grid, &weights, far.as_ref()));
+    }
     Ok(Baked {
         grid,
         weights,

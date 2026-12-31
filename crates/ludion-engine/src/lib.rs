@@ -531,7 +531,7 @@ pub use sweep::{
     render_sweep_sheet,
 };
 pub use target_assist::target_assist_step;
-pub use terrain::{terrain_cache_dir, water_depth_at};
+pub use terrain::{terrain_cache_dir, terrain_file_faults, water_depth_at};
 pub use thrust::{
     THRUST_CONTACT, THRUST_FORWARD, THRUST_FREE, THRUST_LIMIT, THRUST_NORMAL, THRUST_PLANE,
     THRUST_STUCK, THRUST_VELOCITY, move_thrust,

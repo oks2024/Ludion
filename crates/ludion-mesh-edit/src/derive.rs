@@ -65,6 +65,8 @@ pub struct DerivedFile {
 /// there.
 #[derive(Clone, Debug)]
 pub struct Derived {
+    /// The edit document's folder, whose project no write leaves.
+    edit_dir: PathBuf,
     out_dir: PathBuf,
     document_path: PathBuf,
     document: String,
@@ -118,7 +120,7 @@ impl Derived {
     /// tree; `L1015` when the tree cannot be listed or its document read; `L1038` when a file cannot
     /// be written, encoded or removed.
     pub fn write(&self) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
-        let existing = list_existing(&self.out_dir)?;
+        let existing = list_existing(&self.edit_dir, &self.out_dir)?;
         let foreign: Vec<Diagnostic> = existing
             .iter()
             .filter(|(relative, _)| !is_derive_owned(relative))
@@ -211,7 +213,7 @@ impl Derived {
                 )),
             }
         }
-        match list_existing(&self.out_dir) {
+        match list_existing(&self.edit_dir, &self.out_dir) {
             Ok(existing) => {
                 for (_, path) in existing {
                     if files.iter().any(|(written, _)| *written == path) {
@@ -331,7 +333,17 @@ pub fn derive(edit_path: &Path) -> Result<Derived, Vec<Diagnostic>> {
     let source_path = join(edit_dir, &source_rel);
     // The derive edits texture maps only, so the source's triangles — and their surface tags —
     // carry over unchanged.
+    check_unlinked(edit_dir, &source_path, Some("/source"))?;
     let source = read_source(&source_path)?;
+    // The maps lie beside the source; a link among them may not leave the edit's project either.
+    let mut maps_named = source.textures.clone();
+    for slot in ALL_MAPS {
+        if let Some(reference) = reference_mut(&mut maps_named, slot) {
+            let map = join(edit_dir, &parent(&source_rel)).join(&reference.path);
+            // The source document names the map: the edit has no pointer for it.
+            check_unlinked(edit_dir, &map, None)?;
+        }
+    }
     let Some(uvs) = source.uvs.clone() else {
         return Err(vec![
             inapplicable(format!(
@@ -394,9 +406,14 @@ pub fn derive(edit_path: &Path) -> Result<Derived, Vec<Diagnostic>> {
 
     let document = ludion_scene::emit_mesh(&derived);
     self_check(&document)?;
+    let document_path = out_dir.join(DERIVED_DOCUMENT);
+    for path in std::iter::once(&document_path).chain(textures.iter().map(|map| &map.path)) {
+        check_written(edit_dir, path)?;
+    }
 
     Ok(Derived {
-        document_path: out_dir.join(DERIVED_DOCUMENT),
+        edit_dir: edit_dir.to_path_buf(),
+        document_path,
         out_dir,
         document,
         generated_from,
@@ -904,11 +921,55 @@ fn size_on_existing(pointer: &str, map: MeshEditMap, why: &str) -> Diagnostic {
     .with_help("`size` is legal only on the first op targeting a map that does not exist yet")
 }
 
-fn read_text(path: &Path) -> Result<String, Vec<Diagnostic>> {
-    std::fs::read_to_string(path).map_err(|error| {
+/// Refuses a derived file that a link takes out of the edit's project.
+fn check_written(edit_dir: &Path, path: &Path) -> Result<(), Vec<Diagnostic>> {
+    // The second asks every project the path is spelled in: an edit opened through a link lies in a
+    // folder that may hold a manifest of its own.
+    let checked = ludion_assets::check_destination(edit_dir, path)
+        .and_then(|()| ludion_assets::check_output(path));
+    checked.map_err(|error| {
+        let shown = if path.file_name().is_some_and(|name| name == "_") {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
         vec![
-            read_io(format!("could not read `{}`: {error}", slash(path)))
-                .with_help("the path is resolved relative to the current directory"),
+            write_io(format!("`{}` is not written: {error}", slash(shown))).with_help(
+                "replace the link by the real file or folder, or name an `out:` in the edit that \
+                 no link takes outside the project",
+            ),
+        ]
+    })
+}
+
+/// Refuses a file the edit names that a link takes out of its project.
+fn check_unlinked(
+    edit_dir: &Path,
+    path: &Path,
+    pointer: Option<&str>,
+) -> Result<(), Vec<Diagnostic>> {
+    ludion_assets::check_links(edit_dir, path).map_err(|error| {
+        let mut refused = Diagnostic::new(
+            code::MESH_EDIT_DATA,
+            format!("`{}` is not read: {error}", slash(path)),
+        )
+        .with_help(ludion_assets::link_help(&error, "check the file"));
+        if let Some(pointer) = pointer {
+            refused = refused.with_path(pointer);
+        }
+        vec![refused]
+    })
+}
+
+fn read_text(path: &Path) -> Result<String, Vec<Diagnostic>> {
+    ludion_assets::read_typed(path).map_err(|error| {
+        vec![
+            read_io(format!("could not read `{}`: {error}", slash(path))).with_help(
+                ludion_assets::link_help(
+                    &error,
+                    "the path is resolved relative to the current directory",
+                ),
+            ),
         ]
     })
 }
@@ -1105,14 +1166,18 @@ fn is_hash_png(name: &str) -> bool {
 
 /// Every file under `dir`, as (components relative to `dir`, full path), sorted so a diagnostic
 /// names them in the same order on every machine. A directory that does not exist yet has none.
-fn list_existing(dir: &Path) -> Result<Vec<(Vec<String>, PathBuf)>, Vec<Diagnostic>> {
+fn list_existing(
+    edit_dir: &Path,
+    dir: &Path,
+) -> Result<Vec<(Vec<String>, PathBuf)>, Vec<Diagnostic>> {
     let mut found = Vec::new();
-    walk(dir, &mut Vec::new(), &mut found)?;
+    walk(edit_dir, dir, &mut Vec::new(), &mut found)?;
     found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
 }
 
 fn walk(
+    edit_dir: &Path,
     dir: &Path,
     prefix: &mut Vec<String>,
     found: &mut Vec<(Vec<String>, PathBuf)>,
@@ -1134,7 +1199,12 @@ fn walk(
         let name = file_name(&path);
         prefix.push(name);
         if path.is_dir() {
-            walk(&path, prefix, found)?;
+            // A name inside asks where a folder link leads: what lies behind one that leaves the
+            // project is neither listed nor removed.
+            if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                check_written(edit_dir, &path.join("_"))?;
+            }
+            walk(edit_dir, &path, prefix, found)?;
         } else {
             found.push((prefix.clone(), path));
         }

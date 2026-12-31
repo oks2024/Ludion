@@ -127,7 +127,7 @@ pub(crate) fn is_room_source(library: Option<&PrefabLibrary>, root: &Path, key: 
             return sniff(held);
         }
     }
-    std::fs::read_to_string(root.join(key)).is_ok_and(|text| sniff(&text))
+    ludion_assets::read_to_string(root, &root.join(key)).is_ok_and(|text| sniff(&text))
 }
 
 impl PrefabLibrary {
@@ -150,10 +150,16 @@ impl PrefabLibrary {
                         "the recording holds the map, kit and fragment texts its session read",
                     )
                 }),
-            None => std::fs::read_to_string(self.root.join(key)).map_err(|found| {
-                invalid(format!("cannot read `{key}`: {found}"))
-                    .with_help("the path is relative to the content root")
-            }),
+            None => {
+                ludion_assets::read_to_string(&self.root, &self.root.join(key)).map_err(|found| {
+                    invalid(format!("cannot read `{key}`: {found}")).with_help(
+                        ludion_assets::link_help(
+                            &found,
+                            "the path is relative to the content root",
+                        ),
+                    )
+                })
+            }
         };
         let text = read.inspect_err(|failed| {
             self.unread.insert(key.to_owned(), failed.clone());

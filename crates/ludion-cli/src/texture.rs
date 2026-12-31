@@ -18,7 +18,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use ludion_core::ownership::{foreign_output, same_file, without_missing_dots};
 use ludion_texgen::validate::{self, Level, Rule};
-use ludion_texgen::{FsResolver, Image, MapSet, Maps};
+use ludion_texgen::{FsResolver, Image, MapSet, Maps, Resolver, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -77,11 +77,21 @@ impl Rules {
                     .with_help("the shape is `<validator> = { min, max, level }` plus `[textures.\"<recipe file>\"]` tables; `ludion explain L1289`"),
             ]
         };
-        let text = std::fs::read_to_string(path).map_err(|error| {
+        let text = ludion_assets::read_typed(path).map_err(|error| {
             invalid(format!(
                 "could not read rules `{}`: {error}",
                 path.display()
             ))
+            .into_iter()
+            .map(|refused| {
+                let help = ludion_assets::link_help(&error, "").to_string();
+                if help.is_empty() {
+                    refused
+                } else {
+                    refused.with_help(help)
+                }
+            })
+            .collect::<Vec<_>>()
         })?;
         let rules: Rules = toml::from_str(&text)
             .map_err(|error| invalid(format!("rules `{}`: {error}", path.display())))?;
@@ -277,6 +287,16 @@ fn io_error(message: String) -> Diagnostic {
         .with_help("check the path (relative to the current directory) and permissions")
 }
 
+fn unread_recipe(recipe: &Path, error: &std::io::Error) -> Diagnostic {
+    let read = io_error(format!("could not read `{}`: {error}", recipe.display()));
+    let help = ludion_assets::link_help(error, "");
+    if help.is_empty() {
+        read
+    } else {
+        read.with_help(help)
+    }
+}
+
 fn recipe_file(recipe: &Path) -> String {
     recipe
         .file_name()
@@ -324,15 +344,51 @@ fn canonical_or_parent(path: &Path) -> PathBuf {
     }
 }
 
+/// The recipe's files, none of them read through a link out of its project.
+struct Confined {
+    files: FsResolver,
+    dir: PathBuf,
+}
+
+impl Confined {
+    fn check(&self, reference: &str, from: Option<&str>) -> Result<(), String> {
+        // A `std:` recipe is built in, and a refused spelling is the reader's to report.
+        if reference.starts_with("std:") {
+            return Ok(());
+        }
+        let id = ludion_core::paths::sibling(from.unwrap_or(""), reference);
+        if ludion_core::paths::content_refusal(&id).is_some() {
+            return Ok(());
+        }
+        ludion_assets::check_links(&self.dir, &self.dir.join(&id)).map_err(|error| {
+            match ludion_assets::link_help(&error, "") {
+                "" => format!("cannot read `{id}`: {error}"),
+                help => format!("cannot read `{id}`: {error}; {help}"),
+            }
+        })
+    }
+}
+
+impl Resolver for Confined {
+    fn read(&self, reference: &str, from: Option<&str>) -> Result<Source, String> {
+        self.check(reference, from)?;
+        self.files.read(reference, from)
+    }
+
+    fn read_bytes(&self, reference: &str, from: Option<&str>) -> Result<(String, Vec<u8>), String> {
+        self.check(reference, from)?;
+        self.files.read_bytes(reference, from)
+    }
+}
+
 /// Reads and loads a recipe from disk, with the root seed replaced when `seed` is given.
 fn load_recipe(recipe: &Path, seed: Option<u64>) -> Result<ludion_texgen::Loaded, Vec<Diagnostic>> {
-    let text = std::fs::read_to_string(recipe).map_err(|e| {
-        vec![io_error(format!(
-            "could not read `{}`: {e}",
-            recipe.display()
-        ))]
-    })?;
-    let resolver = FsResolver::new(recipe_dir(recipe));
+    let text = ludion_assets::read_typed(recipe).map_err(|e| vec![unread_recipe(recipe, &e)])?;
+    let dir = recipe_dir(recipe);
+    let resolver = Confined {
+        files: FsResolver::new(dir),
+        dir: dir.to_path_buf(),
+    };
     match seed {
         None => ludion_texgen::load(&text, &resolver),
         Some(seed) => ludion_texgen::load_with_seed(&text, &resolver, seed),
@@ -635,6 +691,9 @@ pub fn run_build(
         Err(diagnostics) => return fail(recipe, &diagnostics, json),
     };
     let out_dir = out.map_or_else(|| default_out(recipe), Path::to_path_buf);
+    if let Err(diagnostic) = check_set(&out_dir) {
+        return fail(recipe, &[diagnostic], json);
+    }
     let sidecar = match sidecar_bytes(recipe, &out_dir, size, &built.set) {
         Ok(bytes) => bytes,
         Err(diagnostic) => return fail(recipe, &[diagnostic], json),
@@ -780,6 +839,27 @@ fn own_maps(text: &str, recipe: &str) -> Option<Vec<String>> {
         maps.push(EMISSIVE.to_string());
     }
     Some(maps)
+}
+
+/// Refuses a set folder, or a file of one, that a link takes out of the project.
+fn check_set(out_dir: &Path) -> Result<(), Diagnostic> {
+    // The sidecar first: the folder itself being the link, it is what the message names.
+    for name in [
+        SIDECAR,
+        BASE_COLOR,
+        METALLIC_ROUGHNESS,
+        NORMAL,
+        OCCLUSION,
+        EMISSIVE,
+        "height.png",
+    ] {
+        crate::diagnostic::check_output(
+            &out_dir.join(name),
+            ", or pass an `--out` outside the project",
+        )
+        .map_err(|refused| *refused)?;
+    }
+    Ok(())
 }
 
 /// Refuses a build that would write onto a file the recipe reads, or over maps it did not make,
@@ -971,6 +1051,14 @@ fn claim_preview(
     let dir = preview
         .dir
         .map_or_else(|| default.clone(), without_missing_dots);
+    let written = preview_files(preview.render, built.set.emissive.is_some(), false);
+    for name in written.into_iter().chain([MARKER, SIDECAR]) {
+        crate::diagnostic::check_output(
+            &dir.join(name),
+            ", or pass a `--preview-out` outside the project",
+        )
+        .map_err(|refused| *refused)?;
+    }
     let is_default = preview.dir.is_none() || same_file(&dir, &default);
     let is_out = same_file(&dir, out_dir);
     if dir.symlink_metadata().is_ok() && !dir.is_dir() {
@@ -1125,7 +1213,7 @@ fn drift(path: &Path, why: &str) -> Diagnostic {
 
 /// The sidecar a built set records, or why it cannot be read.
 fn recorded(out_dir: &Path) -> Result<Sidecar, String> {
-    std::fs::read_to_string(out_dir.join(SIDECAR))
+    ludion_assets::read_typed(&out_dir.join(SIDECAR))
         .map_err(|e| e.to_string())
         .and_then(|text| serde_json::from_str::<Sidecar>(&text).map_err(|e| e.to_string()))
 }
@@ -1137,6 +1225,9 @@ pub fn run_check(recipe: &Path, out: Option<&Path>, rules: Option<&Path>, json: 
         Err(diagnostics) => return fail(recipe, &diagnostics, json),
     };
     let out_dir = out.map_or_else(|| default_out(recipe), Path::to_path_buf);
+    if let Err(diagnostic) = check_set(&out_dir) {
+        return fail(recipe, &[diagnostic], json);
+    }
     let sidecar_path = out_dir.join(SIDECAR);
     let recorded = recorded(&out_dir);
     let recorded = match recorded {
@@ -1311,15 +1402,12 @@ pub fn run_seeds(
     if let Err(diagnostics) = ludion_texgen::check_size(size) {
         return fail(recipe, &diagnostics, json);
     }
-    let recipe_seed = match std::fs::read_to_string(recipe) {
+    let recipe_seed = match ludion_assets::read_typed(recipe) {
         Ok(text) => match ludion_texgen::parse(&text) {
             Ok(parsed) => parsed.seed,
             Err(diagnostics) => return fail(recipe, &diagnostics, json),
         },
-        Err(e) => {
-            let read = io_error(format!("could not read `{}`: {e}", recipe.display()));
-            return fail(recipe, &[read], json);
-        }
+        Err(e) => return fail(recipe, &[unread_recipe(recipe, &e)], json),
     };
     let file = recipe_file(recipe);
     let mut results = Vec::new();

@@ -1388,14 +1388,17 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
         Ok(engine) => engine,
         Err(diagnostics) => return report_diagnostics(scene, &diagnostics),
     };
-    let source = match std::fs::read_to_string(scene) {
+    let source = match ludion_assets::read_typed(scene) {
         Ok(source) => source,
         Err(error) => {
             let diagnostic = Diagnostic::new(
                 ludion_core::codes::code::SCENE_IO,
                 format!("could not read `{}`: {error}", scene.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions");
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            ));
             return report_diagnostics(scene, &[diagnostic]);
         }
     };
@@ -2111,7 +2114,7 @@ fn run_check_docs(builder: EngineBuilder, scene: &Path) -> ExitCode {
 fn count_data_docs(root: &Path, save_dir: &Path) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for (_, path) in ludion_engine::content_root_yaml(root, Some(save_dir)) {
-        let Ok(source) = std::fs::read_to_string(&path) else {
+        let Ok(source) = ludion_assets::read_to_string(root, &path) else {
             continue;
         };
         let skipped = match ludion_scene::sniff_kind(&source) {
@@ -3462,6 +3465,36 @@ entities:
             Some(ExitCode::SUCCESS)
         );
         assert_eq!(ran(game()), Some(ExitCode::FAILURE));
+    }
+
+    /// A scene named through a link out of its project is not opened, as `ludion check-scene` says.
+    #[test]
+    fn a_scene_named_through_a_link_out_fails_check_scene() {
+        let dir = fixture("typed-link");
+        let (project, outside) = (dir.join("project"), dir.join("outside"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+        std::fs::write(outside.join("scene.yaml"), SCENE).unwrap();
+        let link = project.join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &outside])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let through = run_check_scene(game(), &link.join("scene.yaml"));
+        let outright = run_check_scene(game(), &outside.join("scene.yaml"));
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        assert_eq!(through, ExitCode::FAILURE);
+        assert_eq!(outright, ExitCode::SUCCESS);
     }
 
     /// A malformed scene exits non-zero through the same path.

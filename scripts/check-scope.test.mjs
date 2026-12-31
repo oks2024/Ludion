@@ -220,7 +220,7 @@ test('game assets select the drift gates', () => {
   assert.equal(classify(['games/breakout/src/main.rs'], WS).drift, false);
 });
 
-const DOCS_FILTER = '(binary_id(=ludion-cli::it) & test(/^docs::/)) | (binary_id(=ludion-cli::it) & test(/^explain::/)) | binary_id(=ludion-cli::new) | binary_id(=ludion-protocol::strict_sweep) | binary_id(=ludion-scene::kind_precheck)';
+const DOCS_FILTER = '(binary_id(=ludion-cli::it) & test(/^docs::/)) | (binary_id(=ludion-cli::it) & test(/^explain::/)) | (binary_id(=ludion-cli::it) & test(/^links::/)) | binary_id(=ludion-cli::new) | binary_id(=ludion-protocol::strict_sweep) | binary_id(=ludion-scene::kind_precheck)';
 
 test('docs/ and its embedded mirror build ludion-cli and run only the docs-reading tests', () => {
   for (const p of ['docs/scenes.md', 'crates/ludion-cli/embedded-docs/x.md']) {

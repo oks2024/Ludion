@@ -79,8 +79,14 @@ fn key_of(root: &Path, doc: &Path) -> Result<String, Vec<Diagnostic>> {
 }
 
 fn read_doc(path: &Path) -> Result<SequenceDoc, Vec<Diagnostic>> {
-    let source = std::fs::read_to_string(path)
-        .map_err(|error| doc_error(format!("could not read `{}`: {error}", path.display())))?;
+    let source = ludion_assets::read_typed(path).map_err(|error| {
+        let mut found = doc_error(format!("could not read `{}`: {error}", path.display()));
+        let help = ludion_assets::link_help(&error, "");
+        if !help.is_empty() {
+            found = found.into_iter().map(|d| d.with_help(help)).collect();
+        }
+        found
+    })?;
     match ludion_scene::peek_kind_checked(&source) {
         Ok(Some(kind)) if kind == SEQUENCE_KIND => {}
         Ok(other) => {

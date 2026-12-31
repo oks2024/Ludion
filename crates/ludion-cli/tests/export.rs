@@ -223,6 +223,45 @@ fn a_windows_export_refuses_a_bad_icon_before_building() {
 }
 
 #[test]
+fn a_windows_export_reads_no_icon_through_a_link_out_of_the_project() {
+    let game = project(
+        "export_windows_linked_icon",
+        "name = \"demo\"\ndefault_scene = \"scenes/main.yaml\"\n[windows]\nicon = \"art/app.ico\"\n",
+    );
+    let elsewhere = game.parent().unwrap().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("app.ico"), "not an icon").unwrap();
+    let link = game.join("art");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    #[cfg(windows)]
+    {
+        // `cmd` reads a `/` as the start of a switch.
+        let native = |path: &Path| path.components().collect::<PathBuf>();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([native(&link), native(&elsewhere)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    let out = game.parent().unwrap().join("out");
+    let output = export_windows(&game, &out, &[]);
+    fs::remove_dir(&link)
+        .or_else(|_| fs::remove_file(&link))
+        .unwrap();
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    for part in ["L0023", "[windows] icon", "LUDION_FOLLOW_LINKS=1"] {
+        assert!(err.contains(part), "no `{part}`: {err}");
+    }
+    assert!(
+        !err.contains("is not an ICO file"),
+        "read through the link: {err}"
+    );
+}
+
+#[test]
 fn a_windows_export_refuses_a_folder_that_is_not_an_export() {
     let game = project("export_windows_occupied", GOOD);
     let out = game.parent().unwrap().join("occupied");

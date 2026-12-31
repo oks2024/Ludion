@@ -121,13 +121,16 @@ pub fn profile_scene(
         engine.set_anti_aliasing(mode);
     }
     engine.set_quality(quality);
-    let source = std::fs::read_to_string(path).map_err(|error| {
+    let source = ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            )),
         ]
     })?;
     engine.observe_load();

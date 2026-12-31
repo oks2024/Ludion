@@ -35,7 +35,11 @@ fn unconfined_roots_are_built_only_by_harness_modules() {
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
             let text = fs::read_to_string(&file).unwrap();
             let allowed = krate == "ludion-engine" && HARNESS_FILES.contains(&name.as_str());
-            if text.contains("local_document_unconfined") && !allowed {
+            // Both constructors let a document's paths climb out of its folder.
+            let climbs = ["local_document_unconfined", "local_document_in_project"]
+                .iter()
+                .any(|name| text.contains(name));
+            if climbs && !allowed {
                 offenders.push(format!("{krate}/src/{name}"));
             }
         }

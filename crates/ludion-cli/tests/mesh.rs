@@ -18,7 +18,7 @@ use std::process::{Command, Output};
 
 /// Two quads, each 1×1 in `x`/`y`, at `z = ∓0.25`. Triangles 0–1 are the front quad (wound to face
 /// −Z, UVs in `[0, 0.5]²`), 2–3 the back (facing +Z, UVs in `[0.5, 1]²`).
-const PLATE_MESH: &str = "\
+pub(crate) const PLATE_MESH: &str = "\
 format: 1
 kind: mesh
 name: plate
@@ -605,4 +605,35 @@ fn apply_view_unknown_is_l1175_and_writes_nothing() {
         "clap names the missing flag: {}",
         stderr(&orphan)
     );
+}
+
+/// With no manifest, the folder asked about is relative: a link on the way to the working folder
+/// is not one that leads out.
+#[test]
+fn an_edit_run_from_a_folder_reached_through_a_link_reads_the_maps_beside_it() {
+    let dir = tree("mesh_apply_through_a_link");
+    let alias = dir.with_file_name("mesh_apply_through_a_link_alias");
+    let _ = std::fs::remove_dir(&alias).or_else(|_| std::fs::remove_file(&alias));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    #[cfg(windows)]
+    {
+        // `cmd` reads a `/` as the start of a switch.
+        let native = |path: &Path| path.components().collect::<PathBuf>();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([native(&alias), native(&dir)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
+        .current_dir(alias.join("meshes"))
+        .args(["mesh", "apply", "plate-lit.mesh-edit.yaml"])
+        .output()
+        .unwrap();
+    std::fs::remove_dir(&alias)
+        .or_else(|_| std::fs::remove_file(&alias))
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
 }

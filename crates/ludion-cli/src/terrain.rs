@@ -69,14 +69,17 @@ impl Loaded {
 
 /// Reads, parses, file-checks and bakes `recipe`; the failure is already reported.
 fn load(recipe: &Path, json: bool, no_cache: bool) -> Result<Loaded, ExitCode> {
-    let source = match std::fs::read_to_string(recipe) {
+    let source = match ludion_assets::read_typed(recipe) {
         Ok(source) => source,
         Err(error) => {
             let diagnostic = Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", recipe.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions");
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            ));
             return Err(fail(recipe, &[diagnostic], json));
         }
     };
@@ -88,20 +91,19 @@ fn load(recipe: &Path, json: bool, no_cache: bool) -> Result<Loaded, ExitCode> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let climb = ludion_assets::project_climb(dir);
-    let missing = ludion_terrain::check_files(&doc, climb, &|file| dir.join(file).is_file());
-    if !missing.is_empty() {
-        return Err(fail(recipe, &missing, json));
+    let faults = ludion_engine::terrain_file_faults(dir, dir, &doc);
+    if !faults.is_empty() {
+        return Err(fail(recipe, &faults, json));
     }
 
     // Folded as `check_files` folds it, so what exists there is what is read here.
     let read = |file: &str| {
-        std::fs::read(dir.join(ludion_core::paths::normalize(file)))
+        ludion_assets::read(dir, &dir.join(ludion_core::paths::normalize(file)))
             .map_err(|error| error.to_string())
     };
     let store = ludion_engine::terrain_cache_dir(dir);
     let started = Stopwatch::start();
-    let baked = if no_cache {
+    let baked = if no_cache || !ludion_assets::check_store(&store) {
         ludion_terrain::bake(&doc, &read).and_then(|grid| {
             let weights = ludion_terrain::bake_layers(&doc, &grid, &read)?;
             Ok((grid, weights, "off"))
@@ -414,13 +416,16 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 
 /// The nav classes of `scene`, or the default config's.
 fn scene_classes(scene: &Path) -> Result<Vec<ludion_engine::NavClass>, Vec<Diagnostic>> {
-    let text = std::fs::read_to_string(scene).map_err(|error| {
+    let text = ludion_assets::read_typed(scene).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", scene.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            )),
         ]
     })?;
     let parsed = ludion_scene::parse(&text)?;

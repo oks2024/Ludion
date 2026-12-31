@@ -197,7 +197,7 @@ fn extract_phase(
     extract_at(
         driver.world(),
         viewport,
-        ludion_assets::AssetRoot::local_document_unconfined(dir),
+        ludion_assets::AssetRoot::local_document_in_project(dir),
         SimTime::from_ticks(phase.tick, TickRate::DEFAULT),
         QualityParams::FULL.particle_density,
     )
@@ -211,7 +211,7 @@ fn plan(request: &PairedSheetRequest) -> Result<Plan, Vec<Diagnostic>> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| request.document.display().to_string());
-    let root = ludion_assets::AssetRoot::local_document_unconfined(dir);
+    let root = ludion_assets::AssetRoot::local_document_in_project(dir);
     let report = check_paired_files(root, &rel)?;
     let doc = &report.doc;
 

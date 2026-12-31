@@ -276,6 +276,12 @@ pub(crate) fn create(
     );
     library.validate(&key, &text)?;
     let destination = root.join(&key);
+    if let Err(error) = ludion_assets::check_destination(&root, &destination) {
+        return Err(create_refusal(
+            format!("cannot create prefab `{key}`: {error}"),
+            ludion_assets::link_help(&error, "check the content root is writable"),
+        ));
+    }
     if destination.exists() {
         match std::fs::read_to_string(&destination)
             .ok()
@@ -309,6 +315,16 @@ pub(crate) fn create(
     let saved = library.holds(&key).then(|| library.clone());
     if saved.is_some() {
         library.replace(&key, &text)?;
+    }
+    // Looked at again: the file and the library have been read since.
+    if let Err(error) = ludion_assets::check_destination(&root, &destination) {
+        if let Some(saved) = saved {
+            *library = saved;
+        }
+        return Err(create_refusal(
+            format!("cannot create prefab `{key}`: {error}"),
+            ludion_assets::link_help(&error, "check the content root is writable"),
+        ));
     }
     if let Err(error) = ludion_core::atomic::write_atomic(&root.join(&key), text) {
         if let Some(saved) = saved {
@@ -847,7 +863,21 @@ pub(crate) fn apply(
         .resource_mut::<PrefabLibrary>()
         .expect("checked above");
     let saved = library.clone();
+    if !unchanged && let Err(error) = ludion_assets::check_destination(&root, &root.join(&source)) {
+        return Err(apply_refusal(
+            format!("cannot write prefab `{source}`: {error}"),
+            ludion_assets::link_help(&error, "the file must be writable"),
+        ));
+    }
     library.replace(&source, &new_text)?;
+    // Looked at again: the library has read files since.
+    if !unchanged && let Err(error) = ludion_assets::check_destination(&root, &root.join(&source)) {
+        *library = saved;
+        return Err(apply_refusal(
+            format!("cannot write prefab `{source}`: {error}"),
+            ludion_assets::link_help(&error, "the file must be writable"),
+        ));
+    }
     if !unchanged
         && let Err(error) = ludion_core::atomic::write_atomic(&root.join(&source), &new_text)
     {

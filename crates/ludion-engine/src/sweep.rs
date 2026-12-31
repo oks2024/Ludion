@@ -169,13 +169,16 @@ pub fn render_sweep_sheet(
     let layout = SheetLayout::compute(values.len() as u32, width, height);
 
     // --- All CPU-side work happens before the GPU is requested. ---
-    let source = std::fs::read_to_string(path).map_err(|error| {
+    let source = ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            )),
         ]
     })?;
     let project_root = path.parent().unwrap_or(Path::new("."));
@@ -314,13 +317,16 @@ pub fn render_frame_strip(
     let layout = SheetLayout::row(frames.len() as u32, width, height);
 
     // --- All CPU-side work happens before the GPU is requested. ---
-    let source = std::fs::read_to_string(path).map_err(|error| {
+    let source = ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            )),
         ]
     })?;
     let project_root = path.parent().unwrap_or(Path::new("."));

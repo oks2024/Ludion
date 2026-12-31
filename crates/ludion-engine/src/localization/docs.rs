@@ -122,7 +122,7 @@ pub(crate) fn install_content_docs(world: &mut World, root: &Path) -> bool {
     let mut strings: BTreeMap<String, StringsDoc> = BTreeMap::new();
     let mut locales: BTreeMap<String, LocalesDoc> = BTreeMap::new();
     for (key, path) in crate::content_root_yaml(root, None) {
-        let Ok(source) = std::fs::read_to_string(&path) else {
+        let Ok(source) = ludion_assets::read_to_string(root, &path) else {
             continue;
         };
         let kind = match ludion_scene::sniff_kind(&source) {

@@ -109,7 +109,7 @@ fn refuse_shared_outputs(sources: &[PathBuf], out_dir: Option<&Path>) -> Option<
 
 /// The files `source` would write, or none when it cannot be read or does not validate.
 fn planned_outputs(source_path: &Path, out_dir: Option<&Path>) -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string(source_path) else {
+    let Ok(text) = ludion_assets::read_typed(source_path) else {
         return Vec::new();
     };
     let source_dir = source_path.parent().unwrap_or_else(|| Path::new("."));
@@ -257,10 +257,19 @@ fn drift(code: DiagnosticCode, path: &Path, reason: &str) -> Diagnostic {
         .with_help("run `ludion generate-atlas` (without --check) to regenerate it")
 }
 
+/// Refuses a pair that a link takes out of the project, before either file is looked at.
+fn check_pair(source_path: &Path, pair: [&Path; 2]) -> Result<(), ExitCode> {
+    for path in pair {
+        crate::diagnostic::check_output(path, ", or pass an `--out-dir` outside the project")
+            .map_err(|refused| diagnostic::report(source_path, &[*refused]))?;
+    }
+    Ok(())
+}
+
 /// Reads a source, dispatches on its `kind:` and bakes it. Shared by `generate_one` (which writes
 /// the pair) and `check_one` (which compares it).
 fn bake_source(source_path: &Path, out_dir: Option<&Path>) -> Result<Baked, ExitCode> {
-    let text = match std::fs::read_to_string(source_path) {
+    let text = match ludion_assets::read_typed(source_path) {
         Ok(text) => text,
         Err(error) => {
             eprintln!(
@@ -269,7 +278,10 @@ fn bake_source(source_path: &Path, out_dir: Option<&Path>) -> Result<Baked, Exit
                     code::SCENE_IO,
                     format!("could not read `{}`: {error}", source_path.display()),
                 )
-                .with_help("check the path (relative to the current directory) and permissions")
+                .with_help(ludion_assets::link_help(
+                    &error,
+                    "check the path (relative to the current directory) and permissions",
+                ))
             );
             return Err(ExitCode::FAILURE);
         }
@@ -312,6 +324,7 @@ fn bake_atlas_source(
         .map_err(|diagnostic| diagnostic::report(source_path, &[diagnostic]))?;
     let png_path = dir.join(format!("{stem}.png"));
     let yaml_path = dir.join(format!("{stem}.atlas.yaml"));
+    check_pair(source_path, [&png_path, &yaml_path])?;
     // A refused input is left out, unopened: `load_inputs` reports it.
     let inputs = doc.inputs.iter().enumerate().filter_map(|(index, entry)| {
         Some((
@@ -381,6 +394,7 @@ fn bake_font_source(
         format!("the font file `{}`", doc.file),
         face_path.clone(),
     );
+    check_pair(source_path, [&png_path, &yaml_path])?;
     refuse_input_overwrite(
         code::FONT_DOCUMENT_STRUCTURE,
         source_path,
@@ -388,7 +402,7 @@ fn bake_font_source(
         &[&png_path, &yaml_path],
     )
     .map_err(|diagnostics| diagnostic::report(source_path, &diagnostics))?;
-    let bytes = std::fs::read(&face_path).map_err(|error| {
+    let bytes = ludion_assets::read(source_dir, &face_path).map_err(|error| {
         let diagnostic = Diagnostic::new(
             code::FONT_FILE,
             format!(
@@ -397,7 +411,10 @@ fn bake_font_source(
             ),
         )
         .with_path("/file")
-        .with_help("the TTF/OTF is resolved beside the font source");
+        .with_help(ludion_assets::link_help(
+            &error,
+            "the TTF/OTF is resolved beside the font source",
+        ));
         diagnostic::report(source_path, &[diagnostic])
     })?;
 

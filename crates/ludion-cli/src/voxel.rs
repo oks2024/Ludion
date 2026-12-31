@@ -480,7 +480,7 @@ pub fn run_from_json(
 /// Byte-compares the regenerated text against the committed model, writing nothing: exit 0 when
 /// identical, non-zero with a first-divergence report otherwise.
 fn check_against(committed_path: &Path, text: &str) -> ExitCode {
-    let committed = match std::fs::read_to_string(committed_path) {
+    let committed = match ludion_assets::read_typed(committed_path) {
         Ok(committed) => committed,
         Err(error) => {
             eprintln!(
@@ -492,7 +492,10 @@ fn check_against(committed_path: &Path, text: &str) -> ExitCode {
                         committed_path.display()
                     ),
                 )
-                .with_help("generate it first with `ludion voxel from-json --out <model>`")
+                .with_help(ludion_assets::link_help(
+                    &error,
+                    "generate it first with `ludion voxel from-json --out <model>`",
+                ))
             );
             return ExitCode::FAILURE;
         }
@@ -792,11 +795,19 @@ fn print_exposure_note(doc: &VoxelDocument) {
 /// Validates `text` and, only if it checks clean, writes it to `path` atomically
 /// — so the file on disk is never observed half-written or invalid.
 fn write_validated(path: &Path, text: &str, read: &mut PaletteReader<'_>) -> Result<(), ExitCode> {
+    check_model_output(path)?;
     validate_model(path, text, read)?;
     if let Err(error) = write_atomic(path, text) {
         return Err(report_write_failure(path, &error));
     }
     Ok(())
+}
+
+/// Refuses a model that a link takes out of its project. A verb that writes in place has no other
+/// destination to give.
+fn check_model_output(path: &Path) -> Result<(), ExitCode> {
+    diagnostic::check_output(path, ", or name a model outside the project")
+        .map_err(|refused| diagnostic::report(path, &[*refused]))
 }
 
 /// [`write_validated`] for a verb that never overwrites: the write itself is the existence check,
@@ -808,6 +819,7 @@ fn create_validated(
     help: &str,
     read: &mut PaletteReader<'_>,
 ) -> Result<(), ExitCode> {
+    check_model_output(path)?;
     validate_model(path, text, read)?;
     create_text(path, text, verb, help)
 }
@@ -861,14 +873,17 @@ fn report_write_failure(path: &Path, error: &std::io::Error) -> ExitCode {
 }
 
 fn read_file(path: &Path) -> Result<String, ExitCode> {
-    std::fs::read_to_string(path).map_err(|error| {
+    ludion_assets::read_typed(path).map_err(|error| {
         eprintln!(
             "{}",
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions")
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            ))
         );
         ExitCode::FAILURE
     })

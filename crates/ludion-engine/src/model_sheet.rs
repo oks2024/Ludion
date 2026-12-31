@@ -1635,7 +1635,7 @@ fn extract_cell(
     extract_at(
         driver.world(),
         viewport,
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         now,
         QualityParams::FULL.particle_density,
     )
@@ -2373,7 +2373,7 @@ pub fn palette_reader_beside(
         .to_string_lossy()
         .into_owned();
     move |from: &str| {
-        let root = ludion_assets::AssetRoot::local_document_unconfined(&dir);
+        let root = ludion_assets::AssetRoot::local_document_in_project(&dir);
         crate::palette_source::read_palette(root, &name, from).map(|(text, ..)| text)
     }
 }
@@ -2398,7 +2398,7 @@ fn load_models(models: &[&Path]) -> Result<Vec<LoadedModel>, Vec<Diagnostic>> {
 
 /// Reads the document at `model`, dispatches on its `kind:`, validates it, and computes its bounds.
 fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
-    let source = std::fs::read_to_string(model).map_err(|error| {
+    let source = ludion_assets::read_typed(model).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::MODEL_SHEET_INPUT,
@@ -2407,10 +2407,11 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                     model.display()
                 ),
             )
-            .with_help(
+            .with_help(ludion_assets::link_help(
+                &error,
                 "pass a readable `.voxel.yaml`, `.mesh.yaml`, `.assembly.yaml`, \
                  or `.prefab.yaml` model document (check the path and permissions)",
-            ),
+            )),
         ]
     })?;
 
@@ -2480,7 +2481,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
                 // it, so the mesh and clips the document names resolve relative to it. `extract`
                 // loads the same assembly again from the cell's root, the harness's established
                 // double-parse.
-                let root = ludion_assets::AssetRoot::local_document_unconfined(
+                let root = ludion_assets::AssetRoot::local_document_in_project(
                     model.parent().unwrap_or_else(|| Path::new(".")),
                 );
                 let data = crate::character::load(root, &file_name)?;
@@ -2523,7 +2524,7 @@ fn load_model(model: &Path) -> Result<LoadedModel, Vec<Diagnostic>> {
         // Rooted at the file's own directory, like a character: the parts' meshes and the clips
         // resolve relative to it. Its bounds are the rest-pose box of one expanded instance.
         Some("prefab") => {
-            let root = ludion_assets::AssetRoot::local_document_unconfined(
+            let root = ludion_assets::AssetRoot::local_document_in_project(
                 model.parent().unwrap_or_else(|| Path::new(".")),
             );
             let (data, _) = crate::prefab_clips::load_with_sources(root, &file_name)?;
@@ -2802,7 +2803,7 @@ impl<'a> ClipSource<'a> {
             LoadedExtra::Character(data) => Ok(ClipSource::Character(data)),
             LoadedExtra::Prefab(data) => Ok(ClipSource::Prefab(data)),
             _ => {
-                let root = ludion_assets::AssetRoot::local_document_unconfined(
+                let root = ludion_assets::AssetRoot::local_document_in_project(
                     model.parent().unwrap_or_else(|| Path::new(".")),
                 );
                 let rel = loaded.bounds.file_name.as_str();
@@ -4080,7 +4081,14 @@ fn copy_dependencies(
 ) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
     let keys = staged_keys(source, files, code)?;
     let source_dir = source.parent().unwrap_or_else(|| Path::new("."));
+    let root = ludion_assets::AssetRoot::local_document_in_project(source_dir);
     for (authored, staged) in &keys {
+        // A copy follows links; a file that cannot be read for another reason is the copy's to say.
+        if let Err(refused) = ludion_assets::check_readable(root, authored)
+            && refused.code == ludion_core::codes::code::CONTENT_PATH_OUTSIDE_ROOT
+        {
+            return Err(vec![refused]);
+        }
         let dest = slot.join(staged);
         let dest_dir = dest.parent().unwrap_or(slot);
         std::fs::create_dir_all(dest_dir)
@@ -4261,16 +4269,17 @@ struct RigLift {
 /// An invalid rig reports the scene's own diagnostics verbatim — the rig is an ordinary scene file
 /// and its author should read the ordinary scene errors.
 fn load_rig(path: &Path) -> Result<RigLift, Vec<Diagnostic>> {
-    let source = std::fs::read_to_string(path).map_err(|error| {
+    let source = ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::MODEL_SHEET_INPUT,
                 format!("could not read rig scene `{}`: {error}", path.display()),
             )
-            .with_help(
+            .with_help(ludion_assets::link_help(
+                &error,
                 "pass a readable scene file to `--rig` (check the path and permissions), e.g. \
                  `examples/gallery/night-street.yaml`",
-            ),
+            )),
         ]
     })?;
 

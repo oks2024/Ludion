@@ -107,12 +107,15 @@ impl FromStr for TraceChannel {
 /// Reads and parses a JSON input script (`L4002` on IO failure, `L4003` on parse failure): the
 /// loader behind `ludion sim-hash --script` and `ludion trace --script`.
 pub fn load_input_script(path: &Path) -> Result<InputScript, Diagnostic> {
-    let source = std::fs::read_to_string(path).map_err(|error| {
+    let source = ludion_assets::read_typed(path).map_err(|error| {
         Diagnostic::new(
             code::INPUT_SCRIPT_IO,
             format!("could not read `{}`: {error}", path.display()),
         )
-        .with_help("check the path (relative to the current directory) and permissions")
+        .with_help(ludion_assets::link_help(
+            &error,
+            "check the path (relative to the current directory) and permissions",
+        ))
     })?;
     serde_json::from_str(&source).map_err(|error| {
         Diagnostic::new(

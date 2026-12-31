@@ -25,6 +25,7 @@ const PROSE_FILE = /^[^/]+\.md$|^LICENSE-/;
 export const DOCS_TESTS = [
   ['ludion-cli', 'it', 'docs'],
   ['ludion-cli', 'it', 'explain'],
+  ['ludion-cli', 'it', 'links'],
   ['ludion-cli', 'new'],
   ['ludion-scene', 'kind_precheck'],
   ['ludion-protocol', 'strict_sweep'],

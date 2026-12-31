@@ -26,8 +26,13 @@ pub(super) fn load_icon(project: &Path, icon: &Path) -> Result<Vec<u8>, Diagnost
     if let Some(refusal) = paths::content_refusal(&icon.to_string_lossy()) {
         return Err(refuse(refusal.describe().to_string()));
     }
-    let bytes = std::fs::read(project.join(icon))
-        .map_err(|err| refuse(format!("could not be read: {err}")))?;
+    let bytes = ludion_assets::read(project, &project.join(icon)).map_err(|err| {
+        let diagnostic = refuse(format!("could not be read: {err}"));
+        match ludion_assets::link_help(&err, "") {
+            "" => diagnostic,
+            help => diagnostic.with_help(help),
+        }
+    })?;
     ico_to_res(&bytes).map_err(|reason| refuse(format!("is not an ICO file: {reason}")))
 }
 

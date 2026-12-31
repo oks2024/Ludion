@@ -862,3 +862,59 @@ fn generated_project_passes_cargo_test() {
         String::from_utf8_lossy(&compare.stderr),
     );
 }
+
+/// Removes the scaffold's `.ludion/engine` link itself, never what it leads to.
+struct EngineLink(PathBuf);
+
+impl Drop for EngineLink {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0).or_else(|_| fs::remove_file(&self.0));
+    }
+}
+
+#[test]
+fn a_scaffolded_project_reads_through_its_engine_link_without_the_variable() {
+    let (base, _lock) = common::stable_scratch("scaffold_links");
+    let run = |folder: &Path, args: &[&str]| {
+        Command::new(ludion())
+            .args(args)
+            .current_dir(folder)
+            .env_remove("LUDION_FOLLOW_LINKS")
+            .output()
+            .expect("run ludion")
+    };
+    let made = run(&base, &["new", "linked"]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let proj = base.join("linked");
+    let link = EngineLink(proj.join(".ludion/engine"));
+    assert!(
+        fs::symlink_metadata(&link.0).is_ok_and(|entry| entry.is_symlink()),
+        "the scaffold links the engine"
+    );
+
+    ludion_assets::check_links(&proj, &proj.join(".ludion/engine/Cargo.toml")).unwrap();
+    fs::write(proj.join("plain.yaml"), "format: 1\nentities: []\n").unwrap();
+    for args in [
+        &["check-scene", "plain.yaml"][..],
+        &["map-drift"],
+        &["docs"],
+    ] {
+        let output = run(&proj, args);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // A fresh scaffold has no map, which `map-drift` says for itself.
+        if args == ["map-drift"] {
+            assert!(said.contains("L1041"), "{said}");
+        } else {
+            assert!(output.status.success(), "{args:?}: {said}");
+        }
+        assert!(!said.contains("LUDION_FOLLOW_LINKS"), "{args:?}: {said}");
+    }
+}

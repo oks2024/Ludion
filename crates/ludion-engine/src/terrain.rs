@@ -7,6 +7,7 @@
 //! A body remembers the cache key it was built from, so a restore beside an edited document, or an
 //! edited file it reads, rebuilds it.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -311,28 +312,79 @@ pub(crate) fn recipe(
     let doc = ludion_terrain::parse(text).map_err(|faults| fold(source, faults))?;
     let path = ludion_assets::resolve(root, source)?;
     let dir = dir_of(&path);
-    let climb = ludion_assets::project_climb(dir);
-    let missing = ludion_terrain::check_files(&doc, climb, &|file| dir.join(file).is_file());
-    if !missing.is_empty() {
-        return Err(fold(source, missing));
+    let faults = terrain_file_faults(content_root, dir, &doc);
+    if !faults.is_empty() {
+        return Err(fold(source, faults));
     }
     Ok((doc, path))
+}
+
+/// Every `L1778` of the files a terrain recipe in `dir` names: a path badly spelled or climbing too
+/// far, a missing file, and a link out of the project found from `project`
+/// ([`ludion_assets::check_links`]).
+///
+/// # Example
+/// ```
+/// use std::path::Path;
+///
+/// let doc = ludion_terrain::parse(
+///     "format: 1\nkind: terrain\nsize: [65, 65]\nspacing: 1.0\nheights:\n  png: h.png\n  range: [0.0, 1.0]\n",
+/// );
+/// if let Ok(doc) = doc {
+///     let dir = Path::new("no-such-folder");
+///     assert!(!ludion_engine::terrain_file_faults(dir, dir, &doc).is_empty());
+/// }
+/// ```
+pub fn terrain_file_faults(project: &Path, dir: &Path, doc: &TerrainDocument) -> Vec<Diagnostic> {
+    let linked = RefCell::new(Vec::new());
+    let climb = ludion_assets::project_climb(dir);
+    let mut faults = ludion_terrain::check_files(doc, climb, &|file| {
+        let path = dir.join(file);
+        let there = path.is_file();
+        if there && let Err(error) = ludion_assets::check_links(project, &path) {
+            linked.borrow_mut().push(
+                Diagnostic::new(
+                    code::TERRAIN_FILE,
+                    format!("the file `{file}` is not read: {error}"),
+                )
+                .with_help(ludion_assets::link_help(&error, "check the file")),
+            );
+        }
+        there
+    });
+    faults.extend(linked.into_inner());
+    faults
 }
 
 fn dir_of(file: &Path) -> &Path {
     file.parent().unwrap_or_else(|| Path::new(""))
 }
 
+/// The folder whose project keeps the bake of a recipe in `recipe`: the recipe's own, unless links
+/// put it outside the content root's project.
+fn store_folder<'a>(content_root: &'a Path, recipe: &'a Path) -> &'a Path {
+    let project = ludion_assets::project_root(content_root)
+        .map_or_else(|| content_root.to_path_buf(), |(root, _)| root);
+    match (recipe.canonicalize(), project.canonicalize()) {
+        (Ok(recipe_really), Ok(project)) if !recipe_really.starts_with(&project) => content_root,
+        _ => recipe,
+    }
+}
+
 fn load(content_root: &Path, source: &str) -> Result<LoadedTerrain, Diagnostic> {
     let (document, path) = recipe(content_root, source)?;
     let read = |file: &str| {
-        ludion_assets::load_bytes(AssetRoot::content(dir_of(&path)), file)
+        ludion_assets::load_bytes(AssetRoot::content(dir_of(&path)).within(content_root), file)
             .map(|asset| asset.bytes)
             .map_err(|cause| cause.message)
     };
-    let store = terrain_cache_dir(dir_of(&path));
-    let baked = ludion_terrain::cache::bake_cached(&document, &read, &store)
-        .map_err(|faults| fold(source, faults))?;
+    let store = terrain_cache_dir(store_folder(content_root, dir_of(&path)));
+    let baked = if ludion_assets::check_store(&store) {
+        ludion_terrain::cache::bake_cached(&document, &read, &store)
+    } else {
+        ludion_terrain::cache::bake_unstored(&document, &read)
+    }
+    .map_err(|faults| fold(source, faults))?;
     Ok(LoadedTerrain {
         document,
         grid: baked.grid,
@@ -536,6 +588,23 @@ heights:
         dir
     }
 
+    /// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
+    fn link_folder(link: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            // `cmd` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.components().collect::<PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(link), native(target)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
     fn scratch_with(name: &str, document: &str) -> PathBuf {
         let dir = scratch(name);
         std::fs::write(dir.join(SOURCE), document).unwrap();
@@ -644,6 +713,49 @@ heights:
         assert_shared(engine.world());
         assert!(top.join(".ludion/terrain").is_dir());
         assert!(!scenes.join(".ludion").exists());
+    }
+
+    #[test]
+    fn a_load_bakes_without_a_store_that_is_a_link_out() {
+        let top = scratch("linked-store");
+        let (project, elsewhere) = (top.join("project"), top.join("elsewhere"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("ludion.toml"), "").unwrap();
+        std::fs::write(project.join(SOURCE), DOCUMENT).unwrap();
+        let link = project.join(".ludion");
+        link_folder(&link, &elsewhere);
+        let engine = engine(&project, scene(&[SOURCE]));
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        assert_shared(engine.world());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_recipe_in_the_linked_engine_checkout_keeps_its_bake_in_the_project() {
+        let top = scratch("engine-recipe");
+        let (project, checkout) = (top.join("project"), top.join("checkout"));
+        for dir in [&project.join(".ludion"), &checkout.join("crates/ludion")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(project.join("ludion.toml"), "").unwrap();
+        for file in ["Cargo.toml", "crates/ludion/Cargo.toml"] {
+            std::fs::write(checkout.join(file), "").unwrap();
+        }
+        std::fs::write(checkout.join(SOURCE), DOCUMENT).unwrap();
+        let link = project.join(".ludion/engine");
+        link_folder(&link, &checkout);
+        let source = format!(".ludion/engine/{SOURCE}");
+        let engine = engine(&project, scene(&[&source]));
+        let found = loaded(engine.world(), &source).expect("loaded");
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        assert!(found.is_ok());
+        assert!(!checkout.join(".ludion").exists(), "nothing written there");
+        assert!(project.join(".ludion/terrain").is_dir());
     }
 
     #[test]

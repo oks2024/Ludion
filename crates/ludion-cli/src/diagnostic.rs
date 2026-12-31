@@ -6,6 +6,7 @@
 //! per-verb left to get wrong: `Display` already leads with `error[...]` or `warning[...]`, and only
 //! an error fails the verb.
 
+use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, render_report};
 use std::path::Path;
 use std::process::ExitCode;
@@ -33,6 +34,21 @@ pub(crate) fn json_envelope(
         serde_json::to_value(diagnostics).expect("diagnostics serialize"),
     );
     object
+}
+
+/// Refuses to write, or to compare with what it would write, a file that a link takes out of the
+/// project it is spelled in. `instead` ends the help: what else the verb can be given.
+pub(crate) fn check_output(path: &Path, instead: &str) -> Result<(), Box<Diagnostic>> {
+    ludion_assets::check_output(path).map_err(|error| {
+        let refused = Diagnostic::new(
+            code::OUTPUT_IO,
+            format!("`{}` is not written: {error}", path.display()),
+        )
+        .with_help(format!(
+            "replace the link by the real file or folder{instead}"
+        ));
+        Box::new(refused)
+    })
 }
 
 /// Prints a usage error — a bad flag or argument combination only; anything about files, the

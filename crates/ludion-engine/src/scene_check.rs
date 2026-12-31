@@ -203,7 +203,12 @@ pub(crate) fn read_scene_text(root: &Path, key: &str) -> Result<String, String> 
     if let Some(refusal) = ludion_core::paths::content_refusal(key) {
         return Err(refusal.describe().to_owned());
     }
-    std::fs::read_to_string(root.join(key)).map_err(|error| error.to_string())
+    ludion_assets::read_to_string(root, &root.join(key)).map_err(|error| {
+        match ludion_assets::link_help(&error, "") {
+            "" => error.to_string(),
+            help => format!("{error}; {help}"),
+        }
+    })
 }
 
 /// [`expand_scene`] over any `resolve`, which gets each prefab path as written.

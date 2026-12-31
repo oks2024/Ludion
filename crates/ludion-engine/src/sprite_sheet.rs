@@ -318,7 +318,7 @@ pub fn render_atlas_sheet(atlas: &Path) -> Result<Image, Vec<Diagnostic>> {
     let doc = ludion_scene::check_atlas(&source)?;
     let root = atlas.parent().unwrap_or_else(|| Path::new("."));
     let packed = ludion_assets::load_png(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &doc.color_map,
     )
     .map_err(|d| vec![d])?;
@@ -438,7 +438,7 @@ pub fn render_atlas_clip(request: &AtlasClipRequest) -> Result<AtlasClipOutcome,
         .ok_or_else(|| vec![unknown_clip(&request.clip, &doc)])?;
     let root = request.atlas.parent().unwrap_or_else(|| Path::new("."));
     let packed = ludion_assets::load_png(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &doc.color_map,
     )
     .map_err(|d| vec![d])?;
@@ -538,7 +538,7 @@ fn palette_defect(palette_path: &Path, mut diagnostic: Diagnostic) -> Diagnostic
 
 /// Reads a document file, reporting an unreadable path as the workspace's ordinary `L1015`.
 fn read_document(path: &Path, kind: &str) -> Result<String, Vec<Diagnostic>> {
-    std::fs::read_to_string(path).map_err(|error| {
+    ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
@@ -547,8 +547,11 @@ fn read_document(path: &Path, kind: &str) -> Result<String, Vec<Diagnostic>> {
                     path.display()
                 ),
             )
-            .with_help(format!(
-                "pass a readable `kind: {kind}` document (check the path and permissions)"
+            .with_help(ludion_assets::link_help(
+                &error,
+                &format!(
+                    "pass a readable `kind: {kind}` document (check the path and permissions)"
+                ),
             )),
         ]
     })

@@ -210,6 +210,62 @@ kept as a `.bak` the game does not offer): without the guard, every close from t
 
 `Engine::closing_tick()` runs it in a test.
 
+## Links in a project
+
+A symlink or junction that leads out of the project is not followed: the file is refused where it is
+opened, and the message names the link, not what is behind it. That holds for
+
+- every file the project's content names, `ludion.toml` itself included: a game whose manifest is a
+  link out does not start;
+- a scene or other document you name on a command line by a path inside the project, an input script
+  (`--script`), and a glTF or PNG you give to `import`. Every folder with a `ludion.toml` above the
+  file counts, so a link to another project is a link out too;
+- the files that `generate-map`, `generate-atlas`, `texture build`, `voxel`, `mesh apply` and `import`
+  make, or compare with `--check`, and every save. None of these is written over a file that is itself
+  a link either, wherever it leads.
+
+These work as before: links that stay inside the project, a project reached through a link, and the
+`.ludion/engine` link, which is for reading only (also that of a project nested in another). Not
+checked are
+
+- a path you type that is spelled outside the project, or a document in a folder with no `ludion.toml`
+  above it. After a `cd` through a link some shells hand a program the real folder, and a document
+  named from there counts as outside;
+- the player's own files (saves, settings, recordings), and other files you name: pictures
+  (`image-stats`, `lut`, `gen --image`), LUTs, budget and quality files and snapshots;
+- where you send output: pictures and reports go where `--out` says, and `ludion test` writes its
+  reports and blessed goldens where `target/` and `goldens/` lead.
+
+One link to another project is followed for a path you type: when that project lies inside the engine
+checkout that it links itself as `.ludion/engine`, its files are read.
+
+To share art or other files with a folder outside, copy them in or import them with `[[import]]`; to
+write there, give an `--out` outside the project. For a project you trust, `LUDION_FOLLOW_LINKS=1` in
+your own environment follows such links, for reads and for the terrain store only, with one warning
+per run; no file of a project can set it for the `ludion` program. A game started with `cargo run`
+inside a project also takes variables the project's `.cargo/config.toml` sets; that program is the
+project's own code anyway. Four readers follow no link out even with the variable: the side files of a
+glTF import, the workflow and images of a `gen` recipe, the sources of an `[[import]]` table, and the
+walk that packs an `export`. The first three do read files below the engine link.
+
+What is skipped rather than refused:
+
+- The walks that collect a game's data documents, the scenes with reflection probes and the maps of
+  `map-drift` do not enter a link out, and say so. A link to a parent folder does not keep them from
+  ending.
+- A sound or music track refused for its link is silent with one warning, and is asked again once the
+  link is gone.
+- A terrain store (`.ludion/terrain`) behind a link out is not used, by an `export` neither: bakes are
+  made again on each run, with a warning. A terrain recipe that lies outside the project keeps its
+  bake in the project that was loaded.
+- `ludion sync` refuses to cook textures into a store that is, or lies behind, a link, while a game
+  still reads cooked textures through one. The store of reflection probes (`.ludion/cooked/probes`) is
+  used through a link, for reading, writing and clearing out, which removes only files named like
+  probe entries or their temporary files.
+
+The check cannot see two things: a drive that cannot say where a file really is (some RAM disks),
+and links a network server resolves itself.
+
 ## Gotchas
 
 - **`ludion replay` on the CLI is built-in-only** too; replay a recording of *your* game through

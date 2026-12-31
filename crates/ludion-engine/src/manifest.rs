@@ -128,11 +128,14 @@ pub fn load(project_dir: &Path) -> Result<Manifest, Diagnostic> {
     let invalid = |message: String, help: &str| {
         Diagnostic::new(MANIFEST_INVALID, message).with_help(help.to_string())
     };
-    let text = std::fs::read_to_string(&path).map_err(|err| {
+    let text = ludion_assets::read_to_string(project_dir, &path).map_err(|err| {
         invalid(
             format!("could not read `{}`: {err}", path.display()),
+            ludion_assets::link_help(
+            &err,
             "run from the game's project directory or pass `--project <dir>`; `ludion new` writes a \
              `ludion.toml`",
+        ),
         )
     })?;
     let manifest: Manifest = toml::from_str(&text).map_err(|err| {

@@ -26,8 +26,8 @@ character-course       → ludion  [schemars, serde, serde_json]
     dev: core, engine, import, scene, sim, testkit
 hello-paddle           → ludion  [schemars, serde]
     dev: assets, client, core, engine, protocol, testkit  [serde_json]
-ludion                 → ai, assets{watch}(wire), audio, core, cover, ecs, engine, nav, physics,
-      projectiles, protocol, render-graph, scene, server(wire), sim, spatial,
+ludion                 → ai, assets, audio, core, cover, ecs, engine, nav, physics, projectiles,
+      protocol, render-graph, scene, server(wire), sim, spatial,
       window(apple-rumble|window)  [clap(wire), crossbeam-channel, ctrlc, schemars, serde,
       serde_json, wgpu, winit(window)]
     dev: renderer, testkit
@@ -114,7 +114,7 @@ gilrs           ← window
 notify          ← assets(watch)
 ludion-rapier3d ← physics
 saphyr-parser   ← scene, testkit
-assets/watch    ← ludion(wire), cli, server
+assets/watch    ← cli, server
 font/bake       ← cli
 
 no wgpu in the tree: ai, assets, audio, camera, client, components, cook, core, cover, ecs, font,

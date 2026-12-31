@@ -14,8 +14,40 @@ use crate::engine::{Engine, base_key};
 use crate::save_set::{NumberFind, Unsaveable};
 
 /// Joins a client-supplied `path` onto the content root, refusing anything that is not a plain path
-/// below it (`L3040`). Every scene command resolves through here, so every client gets the rule.
+/// below it, or that a link takes out of the project (`L3040`). Every scene command that reads
+/// resolves through here, so every client gets the rule; a write resolves through
+/// [`resolve_for_write`].
 pub(crate) fn resolve_in_root(engine: &Engine, path: &str) -> Result<PathBuf, Diagnostic> {
+    // A load or a check starts here: a folder since replaced by a link is looked at again.
+    ludion_assets::forget_checked_folders();
+    let resolved = join_in_root(engine, path)?;
+    ludion_assets::check_links(engine.project_root(), &resolved)
+        .map_err(|error| link_refusal(path, &error))?;
+    Ok(resolved)
+}
+
+/// [`resolve_in_root`] for a destination: a path that is itself a link, or that a link takes out of
+/// the project, is not written.
+fn resolve_for_write(engine: &Engine, path: &str) -> Result<PathBuf, Diagnostic> {
+    ludion_assets::forget_checked_folders();
+    let resolved = join_in_root(engine, path)?;
+    ludion_assets::check_destination(engine.project_root(), &resolved)
+        .map_err(|error| link_refusal(path, &error))?;
+    Ok(resolved)
+}
+
+fn link_refusal(path: &str, error: &std::io::Error) -> Diagnostic {
+    Diagnostic::new(
+        code::WIRE_PATH_OUTSIDE_ROOT,
+        format!("scene path `{path}` is not used: {error}"),
+    )
+    .with_help(ludion_assets::link_help(
+        error,
+        "check the file and its folders",
+    ))
+}
+
+fn join_in_root(engine: &Engine, path: &str) -> Result<PathBuf, Diagnostic> {
     match relative_refusal(path) {
         None => Ok(engine.project_root().join(path)),
         Some(refusal) => Err(Diagnostic::new(
@@ -211,7 +243,7 @@ pub(crate) fn save(
     engine: &mut Engine,
     params: SceneSaveParams,
 ) -> Result<ResponseBody, Diagnostic> {
-    let resolved = resolve_in_root(engine, &params.path)?;
+    let resolved = resolve_for_write(engine, &params.path)?;
     let (scene, chain, unsaveable) = prepare_save(engine, &params.path)?;
     let existing = read_destination(&resolved)?;
     let mut destination_based = false;
@@ -340,6 +372,9 @@ pub(crate) fn save(
             ));
         }
     }
+    // Looked at again: files have been read since the destination was judged.
+    ludion_assets::check_destination(engine.project_root(), &resolved)
+        .map_err(|error| link_refusal(&params.path, &error))?;
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
     diagnostics.extend(crate::save_set::lost_numbers(&scene, &unsaveable.finds));
@@ -509,7 +544,8 @@ impl BaseChain {
         while let Some(key) = pending.pop() {
             let resolved = engine.project_root().join(&key);
             let known = engine.scene_base(&resolved);
-            let disk = match std::fs::read_to_string(&resolved) {
+            let read = ludion_assets::read_to_string(engine.project_root(), &resolved);
+            let disk = match read {
                 Ok(text) => Some(text),
                 Err(error) => {
                     self.note_unread(&key, error);
@@ -554,7 +590,7 @@ fn scene_text_at(engine: &Engine, key: &str) -> std::io::Result<String> {
     let resolved = engine.project_root().join(key);
     match engine.scene_base(&resolved) {
         Some(text) => Ok(text.to_owned()),
-        None => std::fs::read_to_string(&resolved),
+        None => ludion_assets::read_to_string(engine.project_root(), &resolved),
     }
 }
 

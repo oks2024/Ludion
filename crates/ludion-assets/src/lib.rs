@@ -239,7 +239,11 @@ pub const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Copy, Debug)]
 pub struct AssetRoot<'a> {
     dir: &'a Path,
+    /// The folder whose project a confined read stays in, links followed.
+    project: &'a Path,
     confined: bool,
+    /// Whether an open asks where a link leads.
+    links: bool,
 }
 
 impl<'a> AssetRoot<'a> {
@@ -247,7 +251,9 @@ impl<'a> AssetRoot<'a> {
     pub fn content(dir: &'a Path) -> Self {
         AssetRoot {
             dir,
+            project: dir,
             confined: true,
+            links: true,
         }
     }
 
@@ -256,8 +262,33 @@ impl<'a> AssetRoot<'a> {
     pub fn local_document_unconfined(dir: &'a Path) -> Self {
         AssetRoot {
             dir,
+            project: dir,
             confined: false,
+            links: false,
         }
+    }
+
+    /// [`local_document_unconfined`](Self::local_document_unconfined), except that a document that
+    /// lies in a project (a `ludion.toml` is found) reads nothing through a link out of it, as the
+    /// game would not. For a CLI check of one document.
+    pub fn local_document_in_project(dir: &'a Path) -> Self {
+        // The parent of a bare file name is empty, which names no folder to look for a project from.
+        let folder = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        AssetRoot {
+            links: project_root(folder).is_some(),
+            ..Self::local_document_unconfined(dir)
+        }
+    }
+
+    /// This root for paths written relative to a folder of a project found from `project`, the
+    /// engine's content root: a link from that folder to another one of the content stays allowed
+    /// where no `ludion.toml` says how far the project goes.
+    pub fn within(self, project: &'a Path) -> Self {
+        AssetRoot { project, ..self }
     }
 
     /// The directory paths are joined to.
@@ -603,9 +634,14 @@ pub fn named_file_below(
     let path = dir.join(written);
     match real_path_within(&root, &path) {
         Ok(Some(_)) => Ok(path),
+        Ok(None) if links::followed_out_of(&root, &path, written) => Ok(path),
         Ok(None) => Err(refused(
             "goes through a link that leads out of the project, or to nothing",
-        )),
+        )
+        .with_help(format!(
+            "{LINK_HELP}; or name the file relative to `{}`; {limit}",
+            folder.display()
+        ))),
         // Nothing is there, or a file stands where the path wants a folder: the read says which.
         Err(error)
             if matches!(
@@ -697,15 +733,36 @@ fn read_bounded(path: &Path, label: &str) -> Result<AssetBytes, Diagnostic> {
     }
 }
 
+/// The path [`resolve`] gives, on a confined root only where no link leads out of the project
+/// ([`check_links`]).
+fn resolve_to_open(root: AssetRoot<'_>, relative: &str) -> Result<PathBuf, Diagnostic> {
+    let path = resolve(root, relative)?;
+    if !root.links {
+        return Ok(path);
+    }
+    match check_links(root.project, &path) {
+        Ok(()) => Ok(path),
+        Err(error) if link_help(&error, "").is_empty() => {
+            Err(io_error(&path, relative, error.to_string()))
+        }
+        Err(error) => Err(Diagnostic::new(
+            code::CONTENT_PATH_OUTSIDE_ROOT,
+            format!("asset path `{relative}` is not read: {error}"),
+        )
+        .with_help(link_help(&error, LINK_HELP))),
+    }
+}
+
 /// Reads the asset at `root`/`relative` to bytes and computes its content hash. `relative` is
 /// resolved by [`resolve`] and the read is bounded ([`MAX_ASSET_BYTES`]).
 ///
 /// # Errors
-/// - `L1321` if `relative` is absolute, prefixed or (on a confined root) climbs out of it.
+/// - `L1321` if `relative` is absolute, prefixed or (on a confined root) climbs out of it, or a
+///   link takes it out of the project ([`check_links`]).
 /// - `L1101` if the file cannot be read (missing, not a regular file, over the size limit, or
 ///   permission-denied).
 pub fn load_bytes(root: AssetRoot<'_>, relative: &str) -> Result<AssetBytes, Diagnostic> {
-    read_bounded(&resolve(root, relative)?, relative)
+    read_bounded(&resolve_to_open(root, relative)?, relative)
 }
 
 /// Reads and decodes the PNG at `root`/`relative` to a top-to-bottom RGBA8 [`Image`]; the path is
@@ -774,7 +831,7 @@ fn check_png_side(declared: &png::Info<'_>, label: &str) -> Result<(), Diagnosti
 /// # std::fs::remove_dir_all(&root).ok();
 /// ```
 pub fn check_png_header(root: AssetRoot<'_>, relative: &str) -> Result<(), Diagnostic> {
-    let file = open_regular(&resolve(root, relative)?, relative)?;
+    let file = open_regular(&resolve_to_open(root, relative)?, relative)?;
     let reader = png::Decoder::new(std::io::BufReader::new(file))
         .read_info()
         .map_err(|error| png_error(relative, format!("not a readable PNG: {error}")))?;
@@ -804,7 +861,7 @@ pub fn check_png_header(root: AssetRoot<'_>, relative: &str) -> Result<(), Diagn
 /// # std::fs::remove_dir_all(&root).ok();
 /// ```
 pub fn check_readable(root: AssetRoot<'_>, relative: &str) -> Result<(), Diagnostic> {
-    open_regular(&resolve(root, relative)?, relative).map(drop)
+    open_regular(&resolve_to_open(root, relative)?, relative).map(drop)
 }
 
 /// Decodes PNG `bytes` (named `label` for diagnostics) into `(width, height, rgba8)`.
@@ -1152,6 +1209,16 @@ fn wav_error(label: &str, detail: &str) -> Diagnostic {
 }
 
 #[cfg(test)]
+mod link_tests;
+
+mod links;
+pub use links::{
+    FOLLOW_LINKS_VAR, LINK_HELP, check_destination, check_links, check_output, check_store,
+    check_typed, forget_checked_folders, link_help, read, read_to_string, read_typed,
+    real_path_to_read, warn_link,
+};
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1342,7 +1409,7 @@ mod tests {
     }
 
     /// A fresh scratch tree holding a `project` with its manifest.
-    fn project_tree(name: &str) -> PathBuf {
+    pub(crate) fn project_tree(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ludion-assets-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(dir.join("project")).unwrap();
@@ -1382,7 +1449,7 @@ mod tests {
     }
 
     /// A directory link `link` -> `target`; a junction on Windows, which needs no privilege.
-    fn link_dir(link: &Path, target: &Path) {
+    pub(crate) fn link_dir(link: &Path, target: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
@@ -1400,7 +1467,7 @@ mod tests {
 
     /// A file link, or `false` with a line saying why the test is skipped: Windows makes one only
     /// for an administrator or in developer mode.
-    fn link_file(link: &Path, target: &Path) -> bool {
+    pub(crate) fn link_file(link: &Path, target: &Path) -> bool {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
@@ -1412,7 +1479,7 @@ mod tests {
     }
 
     /// Takes the links out first, so that removing the scratch tree follows none of them.
-    fn remove_tree(dir: &Path, links: &[&str]) {
+    pub(crate) fn remove_tree(dir: &Path, links: &[&str]) {
         for link in links {
             let link = dir.join(link);
             std::fs::remove_dir(&link)

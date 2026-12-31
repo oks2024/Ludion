@@ -1735,6 +1735,9 @@ const STAMP_RECHECK: Duration = Duration::from_millis(500);
 struct Stamped {
     stamp: Stamp,
     read_at: Instant,
+    /// The file failed because a link takes it out of the project: a copy put where the link was
+    /// may stamp the same.
+    refused: bool,
 }
 
 impl Stamped {
@@ -1742,10 +1745,18 @@ impl Stamped {
         Stamped {
             stamp: stamp_of(path),
             read_at: Instant::now(),
+            refused: false,
         }
     }
 
-    /// Whether the file `name` under `root` still has this stamp. Inside the `recheck` window the
+    /// Notes why the file `name` under `root` failed, when a link is the reason.
+    fn note_refusal(mut self, root: &Path, name: &str) -> Stamped {
+        self.refused = ludion_assets::check_links(root, &root.join(name)).is_err();
+        self
+    }
+
+    /// Whether the file `name` under `root` still has this stamp, and is still refused if a link
+    /// refused it. Inside the `recheck` window the
     /// answer is yes without touching the filesystem (`Duration::ZERO` is always due); when due, the
     /// file is stamped again and an unchanged one restarts the window.
     fn is_current(&mut self, root: &Path, name: &str, recheck: Duration) -> bool {
@@ -1753,7 +1764,8 @@ impl Stamped {
             return true;
         }
         let fresh = Stamped::read(&root.join(name));
-        if fresh.stamp != self.stamp {
+        let unlinked = || ludion_assets::check_links(root, &root.join(name)).is_ok();
+        if fresh.stamp != self.stamp || self.refused && unlinked() {
             return false;
         }
         self.read_at = fresh.read_at;
@@ -1794,11 +1806,12 @@ fn resolve(
     {
         return decoded.buffer.clone();
     }
-    let stamp = Stamped::read(&content_root.join(sound));
+    let mut stamp = Stamped::read(&content_root.join(sound));
     let buffer = match load_wav(ludion_assets::AssetRoot::content(content_root), sound) {
         Ok(pcm) => Some(Arc::new(to_device_buffer(&pcm, out_rate, out_channels))),
         Err(diagnostic) => {
             diagnostics.push(skipped(diagnostic, sound));
+            stamp = stamp.note_refusal(content_root, sound);
             None
         }
     };
@@ -5602,6 +5615,62 @@ mod tests {
             .is_none()
         );
         assert_eq!(cache["broken.wav"].stamp.stamp, before);
+    }
+
+    #[test]
+    fn a_sound_refused_for_its_link_plays_once_the_link_is_gone() {
+        let root = scratch_root("unlinked-sound");
+        let (project, elsewhere) = (root.join("project"), root.join("elsewhere"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+        std::fs::write(elsewhere.join("hit.wav"), wav_bytes(&[0, 100, -100])).unwrap();
+        let link = project.join("sounds");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &elsewhere])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let (mut cache, mut said) = (HashMap::new(), Vec::new());
+        let mut ask = |said: &mut Vec<Diagnostic>| {
+            let found = resolve(
+                &mut cache,
+                &mut Vec::new(),
+                said,
+                &project,
+                "sounds/hit.wav",
+                44100,
+                1,
+                Duration::ZERO,
+            );
+            found.is_some()
+        };
+        let plays = [ask(&mut said), ask(&mut said)];
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        assert_eq!(plays, [false, false]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        // A copy of the same length and time, where the link was.
+        std::fs::create_dir(&link).unwrap();
+        std::fs::copy(elsewhere.join("hit.wav"), link.join("hit.wav")).unwrap();
+        let written = std::fs::metadata(elsewhere.join("hit.wav"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let copy = std::fs::File::options()
+            .write(true)
+            .open(link.join("hit.wav"))
+            .unwrap();
+        copy.set_modified(written).unwrap();
+        drop(copy);
+        assert!(ask(&mut said));
     }
 
     /// The cache is keyed on the file, not just its path: a sound regenerated under a running host

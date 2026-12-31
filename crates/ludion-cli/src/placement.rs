@@ -405,7 +405,7 @@ fn read_boxes(root: &Path, entities: &[SceneEntity]) -> BTreeMap<String, Option<
                 scope.spawn(move || {
                     paths
                         .iter()
-                        .map(|path| (path.clone(), read_box(&root.join(path))))
+                        .map(|path| (path.clone(), read_box(root, path)))
                         .collect::<Vec<_>>()
                 })
             })
@@ -417,8 +417,8 @@ fn read_boxes(root: &Path, entities: &[SceneEntity]) -> BTreeMap<String, Option<
     })
 }
 
-fn read_box(path: &Path) -> Option<Box3> {
-    let text = std::fs::read_to_string(path).ok()?;
+fn read_box(root: &Path, path: &str) -> Option<Box3> {
+    let text = ludion_assets::read_to_string(root, &root.join(path)).ok()?;
     let document = ludion_scene::check_mesh(&text).ok()?;
     let (lo, hi) = crate::check_scene::mesh_box(&document)?;
     Some((lo.map(|v| v as f32), hi.map(|v| v as f32)))

@@ -13,8 +13,9 @@
 //! A doc kind is `(kind string + schemars schema + a monomorphized loader)`; `ludion-scene` never
 //! names `T`, so this module owns the one place `T`'s fields are known — deserialization.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::{Mutex, PoisonError};
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, Severity};
@@ -707,7 +708,7 @@ pub(crate) fn resolve_doc_path(
     let Some(key) = doc_key(root, &abs) else {
         return Ok(None);
     };
-    Ok(std::fs::read_to_string(&abs)
+    Ok(ludion_assets::read_to_string(root, &abs)
         .ok()
         .map(|source| (key, source)))
 }
@@ -801,7 +802,7 @@ pub(crate) fn load_doc_stores(
     // which game kinds went unread and how many files that cost — never the file list.
     let mut skipped_per_kind: BTreeMap<String, usize> = BTreeMap::new();
     for (key, path) in &files {
-        let source = match std::fs::read_to_string(path) {
+        let source = match ludion_assets::read_to_string(root, path) {
             Ok(source) => source,
             Err(error) => {
                 diagnostics.push(unreadable_doc(key, path, &error));
@@ -908,7 +909,8 @@ pub(crate) fn load_doc_stores(
 pub fn content_root_yaml(root: &Path, save_dir: Option<&Path>) -> Vec<(String, PathBuf)> {
     let skip = save_dir.and_then(|dir| save_dir_key(root, dir));
     let mut files = Vec::new();
-    collect_yaml(root, root, skip.as_deref(), &mut files);
+    let mut chain = vec![root.canonicalize().unwrap_or_else(|_| root.to_path_buf())];
+    collect_yaml(root, root, skip.as_deref(), &mut chain, &mut files);
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
 }
@@ -941,14 +943,23 @@ pub(crate) fn key_under_save_dir(key: &str, save_key: &str) -> bool {
 /// Recursively collects every `*.yaml` file under `dir`, keyed by its slash-normalized path relative
 /// to `root`. Unreadable directories are skipped (they hold no reachable docs), and so are
 /// dot-directories — `.ludion/` is the engine's own scratch/output convention and never holds
-/// content, so a stray scratch YAML there must not fail a game's boot. The caller sorts, so the
-/// arbitrary `read_dir` order does not leak.
-fn collect_yaml(root: &Path, dir: &Path, skip: Option<&str>, out: &mut Vec<(String, PathBuf)>) {
+/// content, so a stray scratch YAML there must not fail a game's boot. A link that leads out of the
+/// project is not entered and is said once; neither is a link to a folder the walk is already below,
+/// which would not end. `chain` holds the real paths of the folders from `root` down to `dir`. The
+/// caller sorts, so the arbitrary `read_dir` order does not leak.
+fn collect_yaml(
+    root: &Path,
+    dir: &Path,
+    skip: Option<&str>,
+    chain: &mut Vec<PathBuf>,
+    out: &mut Vec<(String, PathBuf)>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
         if path.is_dir() {
             let name = entry.file_name();
             // Build output, not content: a default `project_root(".")` — every
@@ -965,13 +976,44 @@ fn collect_yaml(root: &Path, dir: &Path, skip: Option<&str>, out: &mut Vec<(Stri
             {
                 continue;
             }
-            collect_yaml(root, &path, skip, out);
+            if link && leads_out(root, &path) {
+                continue;
+            }
+            // Only a link needs a look at where it really is.
+            let real = match chain.last() {
+                Some(parent) if !link => parent.join(&name),
+                _ => match path.canonicalize() {
+                    Ok(real) => real,
+                    Err(_) => continue,
+                },
+            };
+            if link && chain.iter().any(|held| held.starts_with(&real)) {
+                continue;
+            }
+            chain.push(real);
+            collect_yaml(root, &path, skip, chain, out);
+            chain.pop();
         } else if path.extension().and_then(|e| e.to_str()) == Some("yaml")
             && let Ok(rel) = path.strip_prefix(root)
+            && !(link && leads_out(root, &path))
         {
             out.push((rel.to_string_lossy().replace('\\', "/"), path));
         }
     }
+}
+
+/// Whether the link `path` leads out of the project of `root` and so is left out of the walk, which
+/// says so once: what a document names there is refused where it is named.
+fn leads_out(root: &Path, path: &Path) -> bool {
+    static SAID: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let Err(error) = ludion_assets::check_links(root, path) else {
+        return false;
+    };
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said.insert(path.to_path_buf()) {
+        ludion_assets::warn_link(format!("the content walk skips it: {error}"));
+    }
+    true
 }
 
 /// Prefixes a doc diagnostic's message with the file it came from, so a multi-file walk's collected
@@ -992,7 +1034,10 @@ fn unreadable_doc(key: &str, path: &Path, error: &std::io::Error) -> Diagnostic 
             path.display()
         ),
     )
-    .with_help("check the file exists and is readable UTF-8 text")
+    .with_help(ludion_assets::link_help(
+        error,
+        "check the file exists and is readable UTF-8 text",
+    ))
 }
 
 /// An `L1155` for a doc whose `kind:` this engine does not know, on an engine no *game* registered a

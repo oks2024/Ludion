@@ -1105,6 +1105,8 @@ fn bake_terrains(
     content: &Content,
 ) -> Result<Vec<(String, ludion_terrain::cache::Baked)>, Failure> {
     let project_store = ludion_engine::terrain_cache_dir(project);
+    // Asked at the first terrain: a project with none is told nothing about the store.
+    let mut stored = None;
     let mut faults = Vec::new();
     let mut baked = Vec::new();
     for (relative, recipe) in &content.files {
@@ -1140,7 +1142,12 @@ fn bake_terrains(
                 .and_then(|file| std::fs::read(&file.source))
                 .map_err(|error| format!("could not read `{file}` in the bundle: {error}"))
         };
-        match ludion_terrain::cache::bake_cached(&document, &read, &project_store) {
+        let bake = if *stored.get_or_insert_with(|| ludion_assets::check_store(&project_store)) {
+            ludion_terrain::cache::bake_cached(&document, &read, &project_store)
+        } else {
+            ludion_terrain::cache::bake_unstored(&document, &read)
+        };
+        match bake {
             Ok(bake) => baked.push((relative.clone(), bake)),
             Err(found) => faults.extend(prefix(found)),
         }
@@ -1903,6 +1910,55 @@ mod tests {
             store
                 .join(ludion_terrain::cache::entry_name(baked.key))
                 .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_export_takes_no_bake_from_a_store_behind_a_link_out() {
+        let (root, project) = bare_project("terrain-linked-store");
+        std::fs::write(project.join("scenes/ground.terrain.yaml"), TERRAIN_RECIPE).unwrap();
+        std::fs::write(project.join("scenes/h.png"), gray16_png(9)).unwrap();
+        // Outside: another terrain's bake under this one's key.
+        let height = std::fs::read(project.join("scenes/h.png")).unwrap();
+        let read = |_: &str| Ok(height.clone());
+        let doc = ludion_terrain::parse(TERRAIN_RECIPE).unwrap();
+        let mut planted = ludion_terrain::cache::bake_unstored(&doc, &read).unwrap();
+        let taller = ludion_terrain::parse(&TERRAIN_RECIPE.replace("4.0", "9.0")).unwrap();
+        let taller = ludion_terrain::cache::bake_unstored(&taller, &read).unwrap();
+        planted.grid = taller.grid;
+        let elsewhere = root.join("elsewhere");
+        let entry =
+            ludion_terrain::cache::store_entry(&planted, &elsewhere.join("terrain")).unwrap();
+        let bytes = std::fs::read(&entry).unwrap();
+        let link = project.join(".ludion");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        #[cfg(windows)]
+        {
+            // `cmd` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.components().collect::<PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(&link), native(&elsewhere)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let shipped = export_named(&root, &project, "probe", &[]);
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        assert_eq!(shipped.unwrap().terrains, 1);
+        let name = ludion_terrain::cache::entry_name(planted.key);
+        let bundled = root.join("out/content/.ludion/terrain").join(name);
+        assert_ne!(std::fs::read(bundled).unwrap(), bytes, "not read");
+        assert_eq!(std::fs::read(&entry).unwrap(), bytes, "not written");
+        assert_eq!(
+            std::fs::read_dir(elsewhere.join("terrain"))
+                .unwrap()
+                .count(),
+            1
         );
         let _ = std::fs::remove_dir_all(&root);
     }

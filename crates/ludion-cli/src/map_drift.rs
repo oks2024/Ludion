@@ -12,7 +12,7 @@
 //! dirs is still checked as an override claimant; a plain claim of an undiscovered map is ignored.
 //! Scenes claiming a script or a Rust test stay with the engine's JS gate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -76,6 +76,16 @@ struct Gate<'a> {
     allow: &'a [(String, Option<String>)],
     findings: Findings,
     outputs: usize,
+    walk: Walk,
+}
+
+/// What the walk has seen over every scanned folder.
+#[derive(Default)]
+struct Walk {
+    /// The real paths of the folders walked.
+    folders: BTreeSet<PathBuf>,
+    /// The refusals said, one per link.
+    skipped: BTreeSet<String>,
 }
 
 /// Runs `ludion map-drift`.
@@ -112,6 +122,7 @@ pub fn run(
         allow: &allowed,
         findings: Findings::default(),
         outputs: 0,
+        walk: Walk::default(),
     };
     let maps = gate.check(dirs);
 
@@ -169,16 +180,17 @@ impl Gate<'_> {
         let mut maps = Vec::new();
         let mut scenes = Vec::new();
         for dir in dirs {
-            walk(&self.root.join(dir), &mut |path| {
-                let name = file_name(path);
-                if name.ends_with(".map.yaml") {
-                    maps.push(normalize(path));
-                } else if (name.ends_with(".yaml") || name.ends_with(".yml"))
-                    && !EXCLUDED_SUFFIXES.iter().any(|s| name.ends_with(s))
-                {
-                    scenes.push(normalize(path));
-                }
-            });
+            self.walk
+                .run(&self.root, &self.root.join(dir), &mut |path| {
+                    let name = file_name(path);
+                    if name.ends_with(".map.yaml") {
+                        maps.push(normalize(path));
+                    } else if (name.ends_with(".yaml") || name.ends_with(".yml"))
+                        && !EXCLUDED_SUFFIXES.iter().any(|s| name.ends_with(s))
+                    {
+                        scenes.push(normalize(path));
+                    }
+                });
         }
         maps.sort();
         maps.dedup();
@@ -346,7 +358,7 @@ impl Gate<'_> {
                 return;
             }
         };
-        match std::fs::read(out) {
+        match ludion_assets::read(&self.root, out) {
             Ok(existing) if existing == yaml.as_bytes() => {}
             Ok(_) => self.findings.add(
                 &out_rel,
@@ -358,6 +370,11 @@ impl Gate<'_> {
                     ),
                 )
                 .with_help(format!("regenerate it with `{fix}` and commit the result")),
+            ),
+            Err(error) if !ludion_assets::link_help(&error, "").is_empty() => self.fault(
+                &out_rel,
+                format!("the output of {map_rel} is not compared: {error}"),
+                ludion_assets::link_help(&error, ""),
             ),
             Err(error) => self.fault(
                 &out_rel,
@@ -548,19 +565,51 @@ fn head_generated_from(path: &Path) -> Option<String> {
     None
 }
 
-/// Calls `visit` on every file under `dir`, depth-first in name order; a missing dir is skipped.
-fn walk(dir: &Path, visit: &mut dyn FnMut(&Path)) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            walk(&path, visit);
-        } else {
-            visit(&path);
+impl Walk {
+    /// Calls `visit` on every file under `dir`, each folder once however many links lead to it: the
+    /// folders that are not links first, each in name order. A link that leads out of the project of
+    /// `root` is named once and skipped. A missing dir is skipped.
+    fn run(&mut self, root: &Path, dir: &Path, visit: &mut dyn FnMut(&Path)) {
+        let mut linked = VecDeque::from([dir.to_path_buf()]);
+        while let Some(next) = linked.pop_front() {
+            self.folder(root, &next, &mut linked, visit);
+        }
+    }
+
+    fn folder(
+        &mut self,
+        root: &Path,
+        dir: &Path,
+        linked: &mut VecDeque<PathBuf>,
+        visit: &mut dyn FnMut(&Path),
+    ) {
+        if !dir
+            .canonicalize()
+            .is_ok_and(|real| self.folders.insert(real))
+        {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+            if link && let Err(error) = ludion_assets::check_links(root, &path) {
+                if self.skipped.insert(error.to_string()) {
+                    ludion_assets::warn_link(format!("map-drift skips it: {error}"));
+                }
+                continue;
+            }
+            if !path.is_dir() {
+                visit(&path);
+            } else if link {
+                linked.push_back(path);
+            } else {
+                self.folder(root, &path, linked, visit);
+            }
         }
     }
 }

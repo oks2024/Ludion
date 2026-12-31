@@ -160,7 +160,7 @@ fn resolve_uri(
         base_dir
     };
     if let Some((root, _)) = ludion_assets::project_root(folder)
-        && ludion_assets::real_path_within(&root, &path)
+        && ludion_assets::real_path_to_read(&root, &path)
             .map_err(unreadable)?
             .is_none()
     {

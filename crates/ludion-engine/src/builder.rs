@@ -1843,6 +1843,15 @@ impl EngineBuilder {
             )
             .with_help("check the path (relative to the current directory) and permissions"));
         }
+        // The folder of the file is the content root below, so a link on the way to it is asked
+        // about here.
+        if let Err(error) = ludion_assets::check_typed(&resolved) {
+            return Err(Diagnostic::new(
+                code::CONTENT_PATH_OUTSIDE_ROOT,
+                format!("scene `{}` is not read: {error}", resolved.display()),
+            )
+            .with_help(ludion_assets::link_help(&error, "check the path")));
+        }
         let project_root = resolved
             .parent()
             .map(Path::to_path_buf)

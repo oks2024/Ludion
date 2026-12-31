@@ -21,7 +21,7 @@ pub(crate) fn run(mut reporter: Reporter) -> ExitCode {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
     let report = match check_paired_files(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &rel,
     ) {
         Ok(report) => report,

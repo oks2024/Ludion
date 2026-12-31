@@ -274,10 +274,22 @@ impl ProjectileVisuals {
                 continue;
             };
             let root = AssetRoot::content(root);
-            if ludion_assets::resolve(root, asset).is_ok_and(|p| p.is_file()) {
-                continue;
-            }
             let (field, noun) = (kind.field(), kind.noun());
+            if let Ok(file) = ludion_assets::resolve(root, asset) {
+                // Asked before the file is looked for: a missing one behind a link out is refused
+                // for the link.
+                if let Err(error) = ludion_assets::check_links(root.dir(), &file) {
+                    return Err(Diagnostic::new(
+                        code::PROJECTILE_LOOK_ASSET,
+                        format!("projectile look {noun} `{asset}` is not read: {error}"),
+                    )
+                    .with_path(format!("{at}/look/{field}"))
+                    .with_help(ludion_assets::link_help(&error, "check the file")));
+                }
+                if file.is_file() {
+                    continue;
+                }
+            }
             let help = match crate::extract::suggest_asset(root, asset) {
                 Some(near) => format!("did you mean `{near}`?"),
                 None => format!(

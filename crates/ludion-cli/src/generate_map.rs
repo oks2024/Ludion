@@ -206,6 +206,8 @@ pub(crate) fn resolve_overrides(
     Ok(MapOverrides { kit, seed, mirror })
 }
 
+const OUT_INSTEAD: &str = ", or pass an `--out` outside the project";
+
 /// Generates one map and writes its canonical scene.
 fn generate_one(
     map_path: &Path,
@@ -216,6 +218,9 @@ fn generate_one(
     let out_path = out
         .map(without_missing_dots)
         .unwrap_or_else(|| default_out(map_path));
+    if let Err(refused) = crate::diagnostic::check_output(&out_path, OUT_INSTEAD) {
+        return report(map_path, &[*refused]);
+    }
     if let Some(refusal) = input_clash(map_path, &out_path, overrides) {
         eprintln!("{refusal}");
         return ExitCode::FAILURE;
@@ -272,6 +277,9 @@ fn check_one(
     let out_path = out
         .map(without_missing_dots)
         .unwrap_or_else(|| default_out(map_path));
+    if let Err(refused) = crate::diagnostic::check_output(&out_path, OUT_INSTEAD) {
+        return report(map_path, &[*refused]);
+    }
     if let Some(refusal) = input_clash(map_path, &out_path, overrides) {
         eprintln!("{refusal}");
         return ExitCode::FAILURE;
@@ -611,7 +619,7 @@ fn self_check_idempotent(
 /// fragment. A map that does not parse is left to the compile to report.
 fn input_clash(map_path: &Path, out_path: &Path, overrides: &MapOverrides) -> Option<Diagnostic> {
     let mut inputs = vec![("the map source", map_path.to_path_buf())];
-    if let Ok(mut doc) = std::fs::read_to_string(map_path)
+    if let Ok(mut doc) = ludion_assets::read_typed(map_path)
         .map_err(drop)
         .and_then(|text| ludion_scene::parse_map(&text).map_err(drop))
     {
@@ -719,13 +727,16 @@ pub(crate) fn default_out(map_path: &Path) -> PathBuf {
 
 /// Reads a referenced file to a string, mapping an IO error to an `L1015` diagnostic naming it.
 fn read_file(path: &Path) -> Result<String, Vec<Diagnostic>> {
-    std::fs::read_to_string(path).map_err(|error| {
+    ludion_assets::read_typed(path).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (resolved relative to the map file) and permissions"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (resolved relative to the map file) and permissions",
+            )),
         ]
     })
 }

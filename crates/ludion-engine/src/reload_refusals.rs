@@ -144,7 +144,8 @@ impl Engine {
             return;
         };
         let refusal = refused.map(|diagnostic| {
-            let bytes = std::fs::read(self.project_root().join(&key)).ok();
+            let root = self.project_root();
+            let bytes = ludion_assets::read(root, &root.join(&key)).ok();
             let source = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok());
             ReloadRefusal {
                 path: key.clone(),

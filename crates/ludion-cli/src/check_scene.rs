@@ -171,14 +171,17 @@ pub fn run(
     placement: Option<PlacementOptions>,
     rows: bool,
 ) -> ExitCode {
-    let source = match std::fs::read_to_string(path) {
+    let source = match ludion_assets::read_typed(path) {
         Ok(source) => source,
         Err(error) => {
             let diagnostic = Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read `{}`: {error}", path.display()),
             )
-            .with_help("check the path (relative to the current directory) and permissions");
+            .with_help(ludion_assets::link_help(
+                &error,
+                "check the path (relative to the current directory) and permissions",
+            ));
             return Reporter::new(path, None, bounds_views.json).fail(vec![diagnostic]);
         }
     };
@@ -1156,7 +1159,7 @@ fn run_atlas(mut reporter: Reporter, source: &str) -> ExitCode {
     // together — exactly how a `Sprite`'s `atlas:` resolves it at extract.
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let image = match ludion_assets::load_png(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &atlas.color_map,
     ) {
         Ok(image) => image,
@@ -1166,10 +1169,13 @@ fn run_atlas(mut reporter: Reporter, source: &str) -> ExitCode {
                 format!("atlas colour map `{}`: {}", atlas.color_map, cause.message),
             )
             .with_path("/maps/color")
-            .with_help(
-                "a `kind: atlas` document and its packed image are written together; regenerate \
-                 the pair with `ludion generate-atlas`",
-            );
+            .with_help(match cause.help {
+                // A refused link has its own way out.
+                Some(help) if cause.code == code::CONTENT_PATH_OUTSIDE_ROOT => help,
+                _ => "a `kind: atlas` document and its packed image are written together; \
+                      regenerate the pair with `ludion generate-atlas`"
+                    .to_string(),
+            });
             return reporter.fail(vec![diagnostic]);
         }
     };
@@ -1403,14 +1409,14 @@ fn run_assembly(mut reporter: Reporter, source: &str, views: &VoxelViews) -> Exi
         .unwrap_or_else(|| path.display().to_string());
 
     let oversize = ludion_engine::assembly_over_limit(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &rel,
     );
     if !oversize.is_empty() {
         return reporter.fail(oversize);
     }
     let (data, assembly, parts) = match ludion_engine::load_assembly_meshed_documents(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &rel,
     ) {
         Ok(loaded) => loaded,
@@ -1826,7 +1832,7 @@ fn run_prefab(mut reporter: Reporter, source: &str) -> ExitCode {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
         let data = match ludion_engine::load_prefab_clips(
-            ludion_assets::AssetRoot::local_document_unconfined(root),
+            ludion_assets::AssetRoot::local_document_in_project(root),
             &rel,
         ) {
             Ok(data) => data,
@@ -1918,7 +1924,7 @@ fn run_character(mut reporter: Reporter, source: &str) -> ExitCode {
         .unwrap_or_else(|| path.display().to_string());
 
     let data = match ludion_engine::load_character(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &rel,
     ) {
         Ok(data) => data,
@@ -1929,7 +1935,7 @@ fn run_character(mut reporter: Reporter, source: &str) -> ExitCode {
         Err(diagnostics) => return reporter.fail(diagnostics),
     };
     let contacts = match ludion_engine::contact_heights(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &data,
     ) {
         Ok(contacts) => contacts,
@@ -2411,10 +2417,9 @@ fn run_terrain(mut reporter: Reporter, source: &str) -> ExitCode {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let climb = ludion_assets::project_climb(dir);
-    let missing = ludion_terrain::check_files(&doc, climb, &|file| dir.join(file).is_file());
-    if !missing.is_empty() {
-        return reporter.fail(missing);
+    let faults = ludion_engine::terrain_file_faults(dir, dir, &doc);
+    if !faults.is_empty() {
+        return reporter.fail(faults);
     }
     reporter.ok(serde_json::json!({}), || {
         println!("{}: OK (terrain)", path.display());

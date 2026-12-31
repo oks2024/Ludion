@@ -273,7 +273,9 @@ fn named_by_document(root: AssetRoot<'_>, path: &str) -> Vec<String> {
     };
     // A mesh document is as large as its geometry: the head tells the kind.
     let mut head = Vec::new();
-    let read = std::fs::File::open(&full).and_then(|file| file.take(4096).read_to_end(&mut head));
+    let read = ludion_assets::check_links(root.dir(), &full)
+        .and_then(|()| std::fs::File::open(&full))
+        .and_then(|file| file.take(4096).read_to_end(&mut head));
     if read.is_err() {
         return Vec::new();
     }
@@ -282,7 +284,7 @@ fn named_by_document(root: AssetRoot<'_>, path: &str) -> Vec<String> {
         KindSniff::Kind(kind @ ("atlas" | "assembly" | "voxel")) => kind,
         _ => return Vec::new(),
     };
-    let Ok(source) = std::fs::read_to_string(&full) else {
+    let Ok(source) = ludion_assets::read_to_string(root.dir(), &full) else {
         return Vec::new();
     };
     let files: Vec<String> = match kind {
@@ -359,7 +361,8 @@ impl Engine {
                 let text = reloaded.clone();
                 let text = text.or_else(|| self.doc_texts.get(path).map(|doc| doc.text.clone()));
                 let text = text.or_else(|| {
-                    std::fs::read_to_string(ludion_assets::resolve(root, path).ok()?).ok()
+                    let file = ludion_assets::resolve(root, path).ok()?;
+                    ludion_assets::read_to_string(root.dir(), &file).ok()
                 })?;
                 Some(named_by_sequence(&text, passed))
             })

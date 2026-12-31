@@ -14,7 +14,7 @@ default = ["wire", "window"]
 # The WebSocket host a viewer or agent attaches to: `ludion::run`, `host_scene`, and the listener
 # `launch` binds. On by default; a shipped build turns it off and hosts through `launch` alone —
 # no listener, no `ludion-server` (so no tokio) in the tree, and no argv shell (so no clap).
-wire = ["dep:ludion-server", "dep:clap", "dep:ludion-assets"]
+wire = ["dep:ludion-server", "dep:clap", "ludion-assets/watch"]
 # The game's own window `run --window` opens beside the listener: winit for the event loop and
 # `ludion-window` for the device-event builders and the pad thread it shares with the
 # viewer. On by default; a build
@@ -37,13 +37,10 @@ ludion-engine = { path = "../ludion-engine", version = "0.1.0" }
 # behind a game's ~10-line `main`. Optional, behind the default-on `wire` feature: a packaged build
 # hosts through `ludion::launch` with no listener at all, and then the server is not in its tree.
 ludion-server = { path = "../ludion-server", version = "0.1.0", optional = true }
-# The asset watcher's handle, named by the host so either shell can hold the watch open for the
-# server's life. `watch` is the same opt-in feature `ludion-server` enables; asking for it here
-# states the dependency instead of relying on that unification. Optional behind `wire`, so the
-# feature-less tree still carries no `notify`.
-ludion-assets = { path = "../ludion-assets", version = "0.1.0", features = [
-    "watch",
-], optional = true }
+# The link rule for a file read beside a scene, already in the tree through `ludion-engine`. `wire`
+# adds `watch`, the opt-in feature `ludion-server` enables too, for the asset watcher's handle that
+# either shell holds open for the server's life; without it the tree carries no `notify`.
+ludion-assets = { path = "../ludion-assets", version = "0.1.0" }
 # Prelude re-exports: `Diagnostic`, `EntityId`, and the deterministic time types.
 ludion-core = { path = "../ludion-core", version = "0.1.0" }
 # Prelude re-exports: `Registry`, `Schedule`, `World`, `SystemCtx`, `Parent`, the `Component` marker.
@@ -102,11 +99,6 @@ ludion-scene = { path = "../ludion-scene", version = "0.1.0" }
 # game's own dependencies, since the facade does not re-export the macros.
 serde = { workspace = true }
 schemars = { workspace = true }
-
-# The one example that reads `ludion_assets`, which only `wire` brings in.
-[[example]]
-name = "font_text"
-required-features = ["wire"]
 
 [dev-dependencies]
 # `ScratchDir` for tests. Path only, so it is no part of a published manifest.

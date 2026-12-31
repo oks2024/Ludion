@@ -79,7 +79,7 @@ fn unplayable(path: &Path, cause: &str) -> Diagnostic {
 /// Whether `name` under `content_root` opens as Ogg Vorbis. Header-level: a mid-stream decode
 /// failure shows only on the device path.
 pub(crate) fn check_track(content_root: &Path, name: &str) -> Result<(), Diagnostic> {
-    Track::open(content_root.join(name)).map(drop)
+    Track::open_in(content_root, name).map(drop)
 }
 
 fn mismatched(set: &str, stem: &str, why: &str) -> Diagnostic {
@@ -161,7 +161,7 @@ fn open_set(
             continue;
         }
         let path = content_root.join(name);
-        let track = match Track::open(path.clone()) {
+        let track = match Track::open_in(content_root, name) {
             Ok(track) => track,
             Err(diagnostic) => {
                 set.unplayable.push((name.clone(), diagnostic));
@@ -226,6 +226,20 @@ struct Track {
 }
 
 impl Track {
+    /// [`Track::open`] of the track a game names below `content_root`, refused where a link takes
+    /// it out of the project.
+    fn open_in(content_root: &Path, name: &str) -> Result<Track, Diagnostic> {
+        let path = content_root.join(name);
+        ludion_assets::check_links(content_root, &path).map_err(|error| {
+            let refused = unplayable(&path, &error.to_string());
+            match ludion_assets::link_help(&error, "") {
+                "" => refused,
+                help => refused.with_help(help),
+            }
+        })?;
+        Track::open(path)
+    }
+
     fn open(path: PathBuf) -> Result<Track, Diagnostic> {
         let file = File::open(&path).map_err(|error| unplayable(&path, &error.to_string()))?;
         let reader = VorbisStream::open(BufReader::new(file)).map_err(|error| match error {
@@ -598,7 +612,7 @@ impl MusicFeed {
         self.diagnostics.push(diagnostic.clone());
         self.failed.insert(
             name.to_string(),
-            Stamped::read(&self.content_root.join(name)),
+            Stamped::read(&self.content_root.join(name)).note_refusal(&self.content_root, name),
         );
         true
     }
@@ -650,7 +664,7 @@ impl MusicFeed {
         {
             return None;
         }
-        let track = match Track::open(self.content_root.join(name)) {
+        let track = match Track::open_in(&self.content_root, name) {
             Ok(track) => track,
             Err(diagnostic) => {
                 self.note_failure(name, &diagnostic);
@@ -1712,6 +1726,83 @@ mod tests {
             assert_eq!(error.code, code::MUSIC_TRACK_UNPLAYABLE);
             assert_eq!(error.code.as_str(), "L5003");
         }
+    }
+
+    #[test]
+    fn a_track_behind_a_link_out_of_the_project_is_not_opened() {
+        let root = scratch_root("linked-out");
+        let (project, elsewhere) = (root.join("project"), root.join("elsewhere"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+        std::fs::copy(testdata().join(TONE), elsewhere.join(TONE)).unwrap();
+        let link = project.join("music");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        #[cfg(windows)]
+        {
+            // `cmd` reads a `/` as the start of a switch.
+            let native = |path: &Path| path.components().collect::<PathBuf>();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([native(&link), native(&elsewhere)])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let found = check_track(&project, &format!("music/{TONE}"));
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        let found = found.expect_err("a link out is not followed");
+        assert_eq!(found.code, code::MUSIC_TRACK_UNPLAYABLE);
+        assert!(found.message.contains("music"), "{}", found.message);
+        assert!(found.help.unwrap().contains("LUDION_FOLLOW_LINKS=1"));
+    }
+
+    #[test]
+    fn a_track_refused_for_its_link_plays_once_the_link_is_gone() {
+        let root = scratch_root("unlinked");
+        let (project, elsewhere) = (root.join("project"), root.join("elsewhere"));
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+        std::fs::copy(testdata().join(TONE), elsewhere.join(TONE)).unwrap();
+        let link = project.join("music");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &elsewhere])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let (mut feed, _rx) = feed(project.clone(), 44100, 2);
+        feed.recheck = Duration::ZERO;
+        let track = format!("music/{TONE}");
+        let plays = [0, 1].map(|_| feed.play(&track, 1.0, true, 0).is_some());
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        assert_eq!(plays, [false, false]);
+        assert_eq!(feed.diagnostics.len(), 1, "{:?}", feed.diagnostics);
+        // A copy of the same length and time, where the link was.
+        std::fs::create_dir(&link).unwrap();
+        std::fs::copy(elsewhere.join(TONE), link.join(TONE)).unwrap();
+        let written = std::fs::metadata(elsewhere.join(TONE))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let copy = std::fs::File::options()
+            .write(true)
+            .open(link.join(TONE))
+            .unwrap();
+        copy.set_modified(written).unwrap();
+        drop(copy);
+        assert!(feed.play(&track, 1.0, true, 0).is_some());
     }
 
     #[test]

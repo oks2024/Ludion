@@ -5795,7 +5795,8 @@ impl Engine {
                     return;
                 }
                 let path = self.project_root.join(&switch.scene_path);
-                match std::fs::read_to_string(&path) {
+                ludion_assets::forget_checked_folders();
+                match ludion_assets::read_to_string(&self.project_root, &path) {
                     Ok(text) => text,
                     Err(error) => {
                         self.report_transition(Some(target_unresolved_on_disk(&path, &error)));
@@ -5876,7 +5877,7 @@ impl Engine {
             return None;
         }
         let resolved = self.project_root.join(path);
-        let text = std::fs::read_to_string(&resolved).ok()?;
+        let text = ludion_assets::read_to_string(&self.project_root, &resolved).ok()?;
         Some((path.to_string(), resolved, text))
     }
 
@@ -8333,6 +8334,7 @@ impl Engine {
     /// document passes (`validate_docs`) are not run, so one that refuses because of the scene's
     /// entities is not foreseen.
     pub(crate) fn would_load(&self, text: &str, key: &str) -> Result<(), Vec<Diagnostic>> {
+        ludion_assets::forget_checked_folders();
         let root = &self.project_root;
         let mut reads = self.load_reads();
         let built = instantiate_named_world(
@@ -8356,7 +8358,8 @@ impl Engine {
         wanted: u64,
     ) -> Option<crate::base_provenance::BaseProvenance> {
         crate::docs::doc_key(&self.project_root, file)?;
-        self.record_of(file, &std::fs::read_to_string(file).ok()?, wanted)
+        let text = ludion_assets::read_to_string(&self.project_root, file).ok()?;
+        self.record_of(file, &text, wanted)
     }
 
     /// The scene a reload of `path` must reload: the loaded scene's path when `path` is one of its
@@ -8893,6 +8896,7 @@ impl Engine {
         document: String,
         key: &str,
     ) -> Result<u32, Vec<Diagnostic>> {
+        ludion_assets::forget_checked_folders();
         self.load_scene_with_profile(document, key, self.boot_profile_pending)
     }
 
@@ -11206,10 +11210,11 @@ fn target_unresolved_on_disk(path: &Path, error: &std::io::Error) -> Diagnostic 
             path.display()
         ),
     )
-    .with_help(
+    .with_help(ludion_assets::link_help(
+        error,
         "check the district's scene file exists under the project root and is readable; the switch \
          was rejected and the sim continues in the current district",
-    )
+    ))
 }
 
 /// `L1321` for a live switch whose target path would leave the project root.

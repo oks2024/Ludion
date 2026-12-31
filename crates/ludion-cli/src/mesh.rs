@@ -273,7 +273,7 @@ fn map_hits(
             continue;
         };
         let image = ludion_assets::load_png(
-            ludion_assets::AssetRoot::local_document_unconfined(dir),
+            ludion_assets::AssetRoot::local_document_in_project(dir),
             &reference.path,
         )
         .map_err(|mut error| {
@@ -315,7 +315,7 @@ fn base_color_texel(mesh_path: &Path, maps: &[MapHit]) -> Result<Option<[u8; 4]>
     };
     let dir = mesh_path.parent().unwrap_or_else(|| Path::new("."));
     let image = ludion_assets::load_png(
-        ludion_assets::AssetRoot::local_document_unconfined(dir),
+        ludion_assets::AssetRoot::local_document_in_project(dir),
         &hit.path,
     )?;
     let base = ((texel[1] as usize) * (image.width as usize) + texel[0] as usize) * 4;
@@ -684,12 +684,15 @@ fn check_tree(
 // --- shared -------------------------------------------------------------------------------------
 
 fn read_mesh(path: &Path, json: bool) -> Result<MeshDocument, ExitCode> {
-    let text = std::fs::read_to_string(path).map_err(|error| {
+    let text = ludion_assets::read_typed(path).map_err(|error| {
         let diagnostic = Diagnostic::new(
             code::SCENE_IO,
             format!("could not read `{}`: {error}", path.display()),
         )
-        .with_help("check the path (relative to the current directory) and permissions");
+        .with_help(ludion_assets::link_help(
+            &error,
+            "check the path (relative to the current directory) and permissions",
+        ));
         fail(path, std::slice::from_ref(&diagnostic), json)
     })?;
     ludion_scene::check_mesh(&text).map_err(|diagnostics| fail(path, &diagnostics, json))

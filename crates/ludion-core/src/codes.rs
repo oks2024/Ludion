@@ -2038,7 +2038,8 @@ pub mod code {
     /// `L1321` — the general rule for a content or payload path leaving the content root: absolute,
     /// prefixed, reserved, or climbing above the project root (the nearest directory holding
     /// `ludion.toml`, else the content root) once its `..` segments fold. Raised by
-    /// `ludion_assets::resolve`, so every asset read shares it; the per-kind path codes stay.
+    /// `ludion_assets::resolve`, so every asset read shares it; the per-kind path codes stay. Also
+    /// raised where an asset is opened, for a file a link takes out of the project.
     pub const CONTENT_PATH_OUTSIDE_ROOT: DiagnosticCode = DiagnosticCode::new("L1321");
 
     /// `L1322` — a `PointLight`/`SpotLight` `shadow_distance` is non-finite or ≤ 0, or its
@@ -18099,6 +18100,12 @@ mod tests {
     fn with_severity_is_called_only_at_named_sites() {
         // (path suffix, call count, why)
         const SITES: &[(&str, usize, &str)] = &[
+            (
+                "ludion-assets/src/links.rs",
+                1,
+                "L1321: a link out of the project is refused, or warned about where the user's \
+                 environment says to follow it",
+            ),
             (
                 "ludion-import/src/lib.rs",
                 1,

@@ -228,10 +228,20 @@ impl TouchLayout {
     /// As [`parse`](Self::parse), and `L0021` for a file that exists but cannot be read.
     pub fn load_beside(scene: &Path) -> Result<Option<TouchLayout>, Diagnostic> {
         let file = scene.with_file_name(TOUCH_LAYOUT_FILE);
-        match std::fs::read_to_string(&file) {
+        let folder = scene
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        match ludion_assets::read_to_string(folder, &file) {
             Ok(source) => Self::parse(&source, &file).map(Some),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(invalid(&file, "", format!("could not be read: {error}"))),
+            Err(error) => {
+                let refused = invalid(&file, "", format!("could not be read: {error}"));
+                Err(match ludion_assets::link_help(&error, "") {
+                    "" => refused,
+                    help => refused.with_help(help),
+                })
+            }
         }
     }
 
@@ -602,6 +612,39 @@ mod tests {
     #[test]
     fn the_kind_is_an_engine_kind_the_walk_skips() {
         assert!(ludion_scene::kind_entry(KIND).is_some_and(|entry| !entry.doc_store));
+    }
+
+    #[test]
+    fn a_layout_behind_a_link_out_of_the_project_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("ludion-touch-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (project, elsewhere) = (dir.join("project"), dir.join("elsewhere"));
+        std::fs::create_dir_all(project.join("plain")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+        std::fs::write(elsewhere.join(TOUCH_LAYOUT_FILE), LAYOUT).unwrap();
+        let link = project.join("scenes");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &elsewhere])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        let through = TouchLayout::load_beside(&link.join("main.yaml"));
+        let none = TouchLayout::load_beside(&project.join("plain/main.yaml"));
+        std::fs::remove_dir(&link)
+            .or_else(|_| std::fs::remove_file(&link))
+            .unwrap();
+        let refused = through.expect_err("a link out is not followed");
+        assert!(refused.message.contains("link"), "{}", refused.message);
+        assert!(refused.help.unwrap().contains("LUDION_FOLLOW_LINKS=1"));
+        assert_eq!(none, Ok(None));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const LAYOUT: &str = "\

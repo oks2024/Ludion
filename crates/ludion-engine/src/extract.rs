@@ -9274,10 +9274,11 @@ pub(crate) fn mesh_error(
 /// is a plausible typo. Goes through [`ludion_core::suggest::nearest`] — the one nearest-match
 /// helper every other diagnostic in the engine uses — so a transposed letter (`lantren` for
 /// `lantern`) suggests here exactly as it does for a misspelled component or field name. A file that
-/// exists but failed to load is not a typo, so it gets no suggestion.
+/// exists but failed to load is not a typo, so it gets no suggestion, and a folder a link takes out
+/// of the project is not listed.
 pub(crate) fn suggest_asset(project_root: AssetRoot<'_>, rel: &str) -> Option<String> {
     let joined = project_root.dir().join(rel);
-    if joined.exists() {
+    if ludion_assets::check_links(project_root.dir(), &joined).is_err() || joined.exists() {
         return None;
     }
     let dir = joined.parent()?;

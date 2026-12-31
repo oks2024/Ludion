@@ -1848,7 +1848,7 @@ fn resolve_target_names(dir: &Path, to: &str) -> Option<Vec<String>> {
 
     let scene_path = dir.join(format!("{stem}.yaml"));
     if scene_path.exists()
-        && let Ok(text) = std::fs::read_to_string(&scene_path)
+        && let Ok(text) = ludion_assets::read_to_string(dir, &scene_path)
         && let Ok(scene) = ludion_scene::parse(&text)
     {
         return Some(entity_names(&scene));

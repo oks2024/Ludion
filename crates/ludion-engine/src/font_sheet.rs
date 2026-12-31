@@ -51,19 +51,22 @@ const PANGRAM: &str = "The quick brown fox jumps over the lazy dog 0123456789";
 /// - Every diagnostic [`ludion_scene::check_font`] reports.
 /// - `L1101`/`L1102` if the atlas image beside it cannot be read or decoded.
 pub fn render_font_sheet(doc: &Path) -> Result<Image, Vec<Diagnostic>> {
-    let source = std::fs::read_to_string(doc).map_err(|error| {
+    let source = ludion_assets::read_typed(doc).map_err(|error| {
         vec![
             Diagnostic::new(
                 code::SCENE_IO,
                 format!("could not read font document `{}`: {error}", doc.display()),
             )
-            .with_help("pass a readable `kind: font` document (check the path and permissions)"),
+            .with_help(ludion_assets::link_help(
+                &error,
+                "pass a readable `kind: font` document (check the path and permissions)",
+            )),
         ]
     })?;
     let parsed = ludion_scene::check_font(&source)?;
     let root = doc.parent().unwrap_or_else(|| Path::new("."));
     let atlas = ludion_assets::load_png(
-        ludion_assets::AssetRoot::local_document_unconfined(root),
+        ludion_assets::AssetRoot::local_document_in_project(root),
         &parsed.image,
     )
     .map_err(|d| vec![d])?;

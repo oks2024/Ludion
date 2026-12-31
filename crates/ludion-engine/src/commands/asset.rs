@@ -40,6 +40,8 @@ pub(crate) fn reload(
     engine: &mut Engine,
     params: AssetReloadParams,
 ) -> Result<ResponseBody, Diagnostic> {
+    // A folder since replaced by a link is looked at again.
+    ludion_assets::forget_checked_folders();
     let Some(path) = params.path else {
         // No path: nothing to reload, and the reply lists what stands refused.
         let refused = crate::reload_refusals(engine.world()).iter();
@@ -94,7 +96,8 @@ pub(crate) fn reload(
     // and prefab branches: a base is a scene, which neither of them may parse as a prefab.
     if let Some(scene) = engine.base_reload_target(&path)? {
         crate::commands::scene::load_path(engine, scene)?;
-        let bytes = std::fs::read(engine.project_root().join(&path)).unwrap_or_default();
+        let root = engine.project_root();
+        let bytes = ludion_assets::read(root, &root.join(&path)).unwrap_or_default();
         engine.push_event(Event::AssetReloaded(AssetReloadedData {
             path: path.clone(),
             hash: format!("{:016x}", ludion_assets::content_hash(&bytes)),

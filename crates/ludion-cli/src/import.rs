@@ -63,7 +63,8 @@ pub fn run(
 
 /// Imports a PNG as a `kind: sprite` document.
 fn run_png(input: &Path, out: &Path, quantize: Option<usize>, name: Option<String>) -> ExitCode {
-    let bytes = match std::fs::read(input) {
+    let read = ludion_assets::check_typed(input).and_then(|()| std::fs::read(input));
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!(
@@ -72,7 +73,10 @@ fn run_png(input: &Path, out: &Path, quantize: Option<usize>, name: Option<Strin
                     code::ASSET_FILE_IO,
                     format!("could not read `{}`: {error}", input.display()),
                 )
-                .with_help("check the path (relative to the current directory) and permissions")
+                .with_help(ludion_assets::link_help(
+                    &error,
+                    "check the path (relative to the current directory) and permissions"
+                ))
             );
             return ExitCode::FAILURE;
         }
@@ -102,6 +106,7 @@ fn run_png(input: &Path, out: &Path, quantize: Option<usize>, name: Option<Strin
             }
         };
 
+    let instead = ", or pass an `--out` outside the project";
     // `--out` names the document itself, so a sprite import can write beside its siblings; a
     // directory is the convenience case, not the contract.
     let out_path = if out.is_dir() {
@@ -109,6 +114,9 @@ fn run_png(input: &Path, out: &Path, quantize: Option<usize>, name: Option<Strin
     } else {
         out.to_path_buf()
     };
+    if let Err(refused) = diagnostic::check_output(&out_path, instead) {
+        return diagnostic::report(input, &[*refused]);
+    }
     let text = ludion_scene::emit_sprite(&imported.doc);
     if let Err(error) = create_new_atomic(&out_path, &text) {
         if error.kind() == std::io::ErrorKind::AlreadyExists && out_path.exists() {
