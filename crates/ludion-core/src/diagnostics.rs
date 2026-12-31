@@ -307,6 +307,37 @@ impl Diagnostic {
     }
 }
 
+/// Text from a document or a path, written so that a terminal shows it rather than acts on it:
+/// control characters, direction marks and line separators come out as `\u{..}`. Line breaks and
+/// tabs stay, and so do joiners, which names need.
+struct Visible<'a>(&'a str);
+
+impl std::fmt::Display for Visible<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::fmt::Write as _;
+
+        let mut chars = self.0.chars().peekable();
+        while let Some(c) = chars.next() {
+            let line_break = c == '\n' || c == '\t' || (c == '\r' && chars.peek() == Some(&'\n'));
+            let acts = c.is_control()
+                || matches!(
+                    c,
+                    '\u{61c}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                );
+            if acts && !line_break {
+                write!(f, "{}", c.escape_unicode())?;
+            } else {
+                f.write_char(c)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl std::fmt::Display for Diagnostic {
     /// Renders rustc-style:
     ///
@@ -317,13 +348,17 @@ impl std::fmt::Display for Diagnostic {
     /// ```
     ///
     /// A [`Severity::Warning`] leads with `warning[...]` instead, exactly as rustc does.
+    ///
+    /// The message, path and help print control characters and direction marks as visible `\u{..}`
+    /// text; line breaks and tabs stay. The serialized form keeps them as they are.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}[{}]: {}", self.severity, self.code, self.message)?;
+        let message = Visible(&self.message);
+        write!(f, "{}[{}]: {message}", self.severity, self.code)?;
         if let Some(path) = &self.path {
-            write!(f, "\n  --> {path}")?;
+            write!(f, "\n  --> {}", Visible(path))?;
         }
         if let Some(help) = &self.help {
-            write!(f, "\n  help: {help}")?;
+            write!(f, "\n  help: {}", Visible(help))?;
         }
         for related in &self.related {
             // Indent nested diagnostics one level so relationships read clearly.
@@ -489,6 +524,54 @@ mod tests {
         let rendered = parent.to_string();
         assert!(rendered.contains("error[L0001]: parent"));
         assert!(rendered.contains("  error[L0001]: child"));
+    }
+
+    #[test]
+    fn display_writes_control_characters_as_visible_text() {
+        let child = Diagnostic::new(code::UNKNOWN_DIAGNOSTIC_CODE, "child\u{1b}[2J");
+        let d = Diagnostic::new(code::UNKNOWN_DIAGNOSTIC_CODE, "a\u{1b}[31mb\u{7}\u{9b}")
+            .with_path("/p\u{1b}]0;x")
+            .with_help("h\u{8}\u{0}")
+            .with_related(child);
+        assert_eq!(
+            d.to_string(),
+            "error[L0001]: a\\u{1b}[31mb\\u{7}\\u{9b}\n  --> /p\\u{1b}]0;x\n  help: \
+             h\\u{8}\\u{0}\n  error[L0001]: child\\u{1b}[2J"
+        );
+    }
+
+    #[test]
+    fn display_writes_direction_marks_and_line_separators_as_visible_text() {
+        for c in [
+            '\u{61c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}',
+            '\u{2066}', '\u{2069}',
+        ] {
+            let d = Diagnostic::new(code::UNKNOWN_DIAGNOSTIC_CODE, format!("a{c}b"));
+            let shown = format!("a{}b", c.escape_unicode());
+            assert_eq!(d.to_string().strip_prefix("error[L0001]: "), Some(&*shown));
+        }
+    }
+
+    #[test]
+    fn display_escapes_a_carriage_return_that_ends_no_line() {
+        let d = Diagnostic::new(code::UNKNOWN_DIAGNOSTIC_CODE, "safe\rforged\r");
+        assert_eq!(d.to_string(), "error[L0001]: safe\\u{d}forged\\u{d}");
+    }
+
+    #[test]
+    fn display_keeps_line_breaks_tabs_and_joined_emoji() {
+        let text = "one\r\ntwo\n\tthree \u{1f469}\u{200d}\u{1f52c}";
+        let d = Diagnostic::new(code::UNKNOWN_DIAGNOSTIC_CODE, text);
+        assert_eq!(d.to_string().strip_prefix("error[L0001]: "), Some(text));
+    }
+
+    #[test]
+    fn serializing_leaves_control_characters_as_they_are() {
+        let d = Diagnostic::new(code::UNKNOWN_DIAGNOSTIC_CODE, "a\u{1b}\u{202e}");
+        assert_eq!(
+            serde_json::to_string(&d).unwrap(),
+            "{\"code\":\"L0001\",\"message\":\"a\\u001b\u{202e}\"}"
+        );
     }
 
     #[test]

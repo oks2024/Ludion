@@ -60,6 +60,32 @@ fn broken_scene_prints_code_pointer_and_suggestion() {
     assert!(stderr.contains("2 errors found"), "stderr was: {stderr}");
 }
 
+/// A name in a document cannot drive the terminal: its control characters print as text.
+#[test]
+fn a_name_with_an_escape_sequence_prints_no_raw_escape() {
+    let dir = std::env::temp_dir().join(format!("ludion-check-escape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = dir.join("escape.yaml");
+    std::fs::write(
+        &scene,
+        "format: 1\nname: escape\nentities:\n  - name: a\n    components:\n      \"Red\\x1b[31m\": {}\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
+        .arg("check-scene")
+        .arg(&scene)
+        .output()
+        .expect("failed to run the ludion binary");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    assert!(!output.stdout.contains(&0x1b));
+    assert!(!output.stderr.contains(&0x1b));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Red\\u{1b}[31m"), "stderr was: {stderr}");
+}
+
 /// A missing file is an L1015 diagnostic, not a panic.
 #[test]
 fn missing_file_is_l1015() {
