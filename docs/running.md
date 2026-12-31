@@ -28,7 +28,8 @@ with `--window`, until the window closes. On macOS and Linux, SIGTERM and a clos
 stop it as Ctrl-C does, with exit code 0; `nohup` does not keep a host alive, so run it under a
 supervisor (or, on Linux, `setsid`). A second Ctrl-C or signal exits at once with 130 if it comes
 500 ms or more after the first (an earlier one is ignored); a Ctrl-C held that long does too, and can
-cut the save. A sim that does not stop, or a
+cut the save. On Windows, closing the
+console window or logging off ends the host without a save. A sim that does not stop, or a
 load that does not end, within 5 s is reported as `L4022` and the host exits non-zero. With
 `--window`, a load is given up on after 14 s with a listener and 7 s without one. A load that ends
 after the stop runs no tick. Peers attach to that address:
@@ -194,7 +195,7 @@ When a person or a lost device ends a hosted game, it gets one last tick, in whi
 
 - **Yes:** the window's close button, Alt+F4, Ctrl-C (SIGTERM and SIGHUP too), Cmd+Q, the end of a Mac session, a render fault.
 - **No:** the game's own quit, `engine.shutdown`, a `ludion dev` rebuild, `Embedded::stop`, the C interface.
-- **Windows:** closing the console does not save, closing the window does; logging off does not either.
+- **Windows:** closing the console window or logging off does not save; closing the game window, Alt+F4 and Ctrl-C do.
 
 ```rust,ignore
 fn save_on_close(world: &mut World, _ctx: &SystemCtx) {
