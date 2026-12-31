@@ -6,7 +6,9 @@
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +33,38 @@ describe('privatePaths', () => {
       '.exarch', 'CLAUDE.local.md', 'Plan-Private', 'ci/teamcity', 'games/vigil', 'infra',
     ]);
   });
+});
+
+// Each path is private (Lore-only), noise (in neither VCS) or public. git answers from the real
+// .gitignore in a scratch repository, so a tree with no git work tree runs this too.
+test('the real ignore files sort sample paths into private, noise and public', (t) => {
+  const read = (f) => readFileSync(path.join(ROOT, f), 'utf8');
+  const samples = {
+    private: ['.exarch/a.md', 'infra/a/b.sh', 'ci/teamcity/a.mjs', 'CLAUDE.local.md', 'Plan-Private/a.md', 'games/vigil/src/lib.rs'],
+    noise: [
+      'target/debug/a', 'crates/a/target/debug/a', 'fuzz/target/a', 'node_modules/a/i.js', 'scripts/node_modules/a/i.js',
+      'editor/app/node_modules/a/i.js', 'a.local', 'editor/app/.env.local', '.build/a.log', 'crates/a/.build/a.log',
+    ],
+    public: [
+      'README.md', 'crates/a/src/target.rs', 'docs/targets/a.md', 'a/my_node_modules/b.js', 'docs/local.md',
+      'deeper/infra/a', 'a/CLAUDE.local.md',
+    ],
+  };
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ludion-ignore-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  const git = (args, input) => spawnSync('git', ['-c', 'core.excludesFile=', ...args], { cwd: dir, env, input, encoding: 'utf8' });
+  assert.equal(git(['init', '-q']).status, 0);
+  writeFileSync(path.join(dir, '.gitignore'), read('.gitignore'));
+  const all = Object.values(samples).flat();
+  const r = git(['check-ignore', '--no-index', '--stdin', '-z'], all.join('\0'));
+  assert.equal(r.status, 0, r.stderr);
+  const ignored = new Set(r.stdout.split('\0'));
+  const priv = privatePaths(read('.gitignore'), read('.loreignore'));
+  const answer = (p) => (!ignored.has(p) ? 'public' : isPrivate(p, priv) ? 'private' : 'noise');
+  for (const [want, paths] of Object.entries(samples)) {
+    assert.deepEqual(paths.map((p) => [p, answer(p)]), paths.map((p) => [p, want]));
+  }
 });
 
 test('isPrivate matches the path and anything under it, not a sibling prefix', () => {

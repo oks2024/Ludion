@@ -804,6 +804,24 @@ test('the privacy canary skips a public clone, fails a private checkout with no 
   }
 });
 
+test('the privacy canary refuses an empty token list instead of scanning for nothing', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ludion-canary-'));
+  try {
+    mkdirSync(path.join(dir, 'ci', 'teamcity'), { recursive: true });
+    writeFileSync(path.join(dir, 'ci', 'teamcity', 'privacy-tokens.txt'), '# only a comment\n\n');
+    const privateCheckout = canaryIn(dir);
+    assert.equal(privateCheckout.status, 3, privateCheckout.stdout);
+    assert.match(privateCheckout.stderr, /empty/);
+
+    writeFileSync(path.join(dir, 'empty.txt'), '');
+    const explicit = canaryIn(dir, ['--tokens', 'empty.txt']);
+    assert.equal(explicit.status, 2, explicit.stdout);
+    assert.match(explicit.stderr, /empty\.txt is empty/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('every node --test lane names existing test files, never a glob', () => {
   // A glob matching nothing makes `node --test` pass with zero tests.
   const laneFiles = [

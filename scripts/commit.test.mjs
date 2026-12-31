@@ -1122,6 +1122,118 @@ describe('commit.mjs', { concurrency: true }, () => {
     });
   });
 
+  describe('privacy-canary: what is scanned', () => {
+    const TOKEN = 'zzsecretzz';
+    // `abcde` is under the length a binary or a UTF-16 search takes.
+    function scanWorld(t) {
+      const w = makeWorld(t, { remote: false });
+      const a = w.workspace('a', { init: 'master' });
+      const tokens = path.join(w.root, 'tokens.txt');
+      writeFileSync(tokens, `# tokens\n${TOKEN}\nabcde\n`);
+      const scan = (...args) => {
+        const r = a.script('privacy-canary.mjs', '--tokens', tokens, ...args);
+        assert.ok(!r.out.toLowerCase().replaceAll('\0', '').includes(TOKEN), `printed the token:\n${r.out}`);
+        return r;
+      };
+      return { w, a, scan };
+    }
+    const lines = (r) => r.out.split('\n');
+    const binary = (text) => Buffer.concat([Buffer.from([0x89, 0x50, 0, 0, 0xff]), Buffer.from(text), Buffer.from([0, 0xfe])]);
+
+    test('47. a token in a file or folder name is found, and masked in the report', (t) => {
+      const { a, scan } = scanWorld(t);
+      a.write('notes/ZZSecretZZ-plan.txt', 'clean\n');
+      a.write(`${TOKEN}/abcde.bin`, binary('clean'));
+      const r = scan();
+      expectCode(r, 1);
+      assert.ok(lines(r).includes('notes/***-plan.txt: token #2'), r.out);
+      assert.ok(lines(r).includes('***/***.bin: token #2'), r.out);
+      assert.ok(lines(r).includes('***/***.bin: token #3'), r.out);
+    });
+
+    test('48. a token in a binary is found, plain and as UTF-16; a short one is not looked for', (t) => {
+      const { a, scan } = scanWorld(t);
+      a.write('plain.png', binary(`x${TOKEN.toUpperCase()}x`));
+      a.write('wide.dat', binary(Buffer.from(TOKEN, 'utf16le')));
+      a.write('short.png', binary('abcde'));
+      const r = scan();
+      expectCode(r, 1);
+      assert.ok(lines(r).includes('plain.png: token #2'), r.out);
+      assert.ok(lines(r).includes('wide.dat: token #2'), r.out);
+      assert.doesNotMatch(r.out, /short\.png/);
+    });
+
+    test('49. a UTF-16 token is found in a UTF-16 file and past the sniffed head of a text file', (t) => {
+      const { a, scan } = scanWorld(t);
+      a.write('bom.txt', Buffer.from(`\ufeffhello ${TOKEN}\n`, 'utf16le'));
+      a.write('late.txt', Buffer.concat([Buffer.from('a\n'.repeat(5000)), Buffer.from(TOKEN, 'utf16le')]));
+      const r = scan();
+      expectCode(r, 1);
+      assert.ok(lines(r).includes('bom.txt: token #2'), r.out);
+      assert.ok(lines(r).includes('late.txt: token #2'), r.out);
+    });
+
+    test('50. a text hit names the line and the token number, in the tree and in a message', (t) => {
+      const { a, scan } = scanWorld(t);
+      a.write('x.txt', `one\ntwo ${TOKEN}\n`);
+      const tree = scan();
+      expectCode(tree, 1);
+      assert.ok(lines(tree).includes('x.txt:2: token #2'), tree.out);
+      const message = scan('--message', `subject\n\n${TOKEN}`);
+      expectCode(message, 1);
+      assert.ok(lines(message).includes('message:3: token #2'), message.out);
+    });
+
+    test('51. --staged reads what is staged, not the file on disk', (t) => {
+      const { a, scan } = scanWorld(t);
+      a.write('x.txt', `${TOKEN}\n`);
+      a.write('b.png', binary(TOKEN));
+      a.git('add', 'x.txt', 'b.png');
+      a.write('x.txt', 'clean\n');
+      rmSync(path.join(a.dir, 'b.png'));
+      const dirty = scan('--staged');
+      expectCode(dirty, 1);
+      assert.ok(lines(dirty).includes('x.txt:1: token #2'), dirty.out);
+      assert.ok(lines(dirty).includes('b.png: token #2'), dirty.out);
+
+      a.git('rm', '-q', '--cached', 'b.png');
+      a.git('add', 'x.txt');
+      a.write('x.txt', `${TOKEN}\n`);
+      expectCode(scan('--staged'), 0);
+    });
+
+    test('52. --tree scans a tree, or what it changes against another', (t) => {
+      const { a, scan } = scanWorld(t);
+      const commit = () => {
+        a.git('commit', '-q', '--allow-empty', '-m', 'c');
+        return a.git('rev-parse', 'HEAD');
+      };
+      a.write('old.txt', `${TOKEN}\n`);
+      a.write('gone.txt', `${TOKEN}\n`);
+      a.git('add', 'old.txt', 'gone.txt');
+      const first = commit();
+      a.git('rm', '-q', 'gone.txt');
+      a.write('new.txt', 'clean\n');
+      a.git('add', 'new.txt');
+      a.git('update-index', '--add', '--cacheinfo', `160000,${first},sub`);
+      const second = commit();
+      a.write('new.txt', `${TOKEN} on disk only\n`);
+
+      const whole = scan('--tree', second);
+      expectCode(whole, 1);
+      assert.ok(lines(whole).includes('old.txt:1: token #2'), whole.out);
+      assert.doesNotMatch(whole.out, /new\.txt|gone\.txt/);
+
+      const change = scan('--tree', second, '--against', first);
+      expectCode(change, 0);
+      assert.match(change.out, /2 listed, 1 scanned, 1 not searchable \(submodules, links\), clean/);
+
+      for (const args of [['--against', first], ['--tree', second, '--staged'], ['--tree', second, '--history'], ['--tree', second, '--message', 'm'], ['--tree', 'no-such-tree']]) {
+        expectCode(scan(...args), 2);
+      }
+    });
+  });
+
   describe('the message scan follows the mirror', () => {
     const TOKEN = 'zzsecretzz';
     function tokenWorld(t) {

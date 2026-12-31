@@ -7,8 +7,9 @@
 //
 // Token list: `ci/teamcity/privacy-tokens.txt` (a private path, so a public clone has none) — one
 // token per line (a token's number is its line in the list), `#` comments and blank lines ignored,
-// case-insensitive plain substring matching, no regex. Absent list with no `ci/teamcity/` ⇒
-// "skipped", exit 0: a public clone cannot leak what it was never given, and the gate must not
+// case-insensitive plain substring matching, no regex. A list with no token in it counts as absent
+// on a private checkout (exit 3), and is a usage error when named by `--tokens` (exit 2). Absent list
+// with no `ci/teamcity/` ⇒ "skipped", exit 0: a public clone cannot leak what it was never given, and the gate must not
 // turn red there. Absent list with `ci/teamcity/` present (a Lore checkout) ⇒ exit 3: the private
 // paths are here, so a skip would pass a scan that never ran (distinct from exit 1, a hit, so a
 // caller never tells the user to reword). A missing explicit `--tokens` path ⇒ exit 2.
@@ -17,8 +18,16 @@
 // `git check-ignore` reports — tracked or untracked, and not ignored — which is everything a
 // mirror commit could publish. Untracked files count because the mirror lags Lore: a file Lore
 // already holds is untracked in git until the next snapshot writes it into public history.
-// Binary files are skipped by extension, then by a NUL in the first 8 KB. A hit prints
-// `path:line: token <token>` — the token, never the line, which may hold the secret twice over.
+//
+// What is searched, in every mode that reads files: the path, and the content. A text hit prints
+// `path:line: token #N` (N is the token's line in the list), a hit in a path or in a binary
+// `path: token #N`. A token is never printed: the part of a path that holds one reads `***`.
+// A binary (by extension, or a NUL in the first 8 KB) is searched as bytes, plain and as UTF-16LE,
+// only for tokens of 6 or more characters — shorter ones turn up in compressed data by chance.
+// Text files get the UTF-16LE search too, under the same length rule.
+//
+// Staged and tree modes read git's blobs, never the disk. A submodule or a symbolic link has a path
+// to search but no content: it is counted as not searchable.
 //
 // Message mode: `--message <text>` / `--message-file <path>` scans one commit message the same
 // way; `scripts/commit.mjs` runs it before staging.
@@ -34,18 +43,22 @@
 // Usage:  node scripts/privacy-canary.mjs [--tokens <path>]
 //         node scripts/privacy-canary.mjs --message <text> | --message-file <path>
 //         node scripts/privacy-canary.mjs --staged
+//         node scripts/privacy-canary.mjs --tree <tree> [--against <tree>]
 //         node scripts/privacy-canary.mjs --history
 //
 //   --tokens <path>         token list to use instead of ci/teamcity/privacy-tokens.txt
 //   --message <text>        scan this text instead of the tree
 //   --message-file <path>   scan this file's content instead of the tree
-//   --staged                scan only the files staged in git's index (what `commit.mjs --mirror-only`
+//   --staged                scan only what is staged in git's index (what `commit.mjs --mirror-only`
 //                           is about to publish) instead of the tree
+//   --tree <tree>           scan the files of a git tree or commit instead of the tree on disk; takes
+//                           no other mode
+//   --against <tree>        with --tree: only what <tree> adds or changes against this one
 //   --history               scan the published commits instead of the tree; takes no other mode
 //
 // Exit 0 clean or skipped (public clone), 1 on any hit (`--history`: any hit in a commit that is
-// not known), 2 on a usage error or a missing `origin/main`, 3 on a missing list on a private
-// checkout. Tree output is sorted by path, history output newest first.
+// not known), 2 on a usage error or a missing `origin/main`, 3 on a missing or empty list on a
+// private checkout. Tree output is sorted by path, history output newest first.
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
 import { spawnSync } from 'node:child_process';
@@ -65,6 +78,8 @@ const BINARY_EXTENSIONS = new Set([
   '.png', '.qoi', '.lz4', '.rgba', '.lrp', '.wav', '.mp4', '.ico', '.icns', '.zst', '.gz', '.woff', '.woff2',
 ]);
 const BINARY_SNIFF_BYTES = 8 * 1024;
+const BYTE_SEARCH_MIN_CHARS = 6;
+const UNSEARCHABLE_MODES = new Set(['120000', '160000']);
 const READ_BATCH = 64;
 
 // ── args ────────────────────────────────────────────────────────────────────
@@ -76,6 +91,8 @@ try {
       message: { type: 'string' },
       'message-file': { type: 'string' },
       staged: { type: 'boolean', default: false },
+      tree: { type: 'string' },
+      against: { type: 'string' },
       history: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -103,6 +120,14 @@ if (values.history && (values.message !== undefined || values['message-file'] !=
   console.error('privacy-canary: --history takes no --message, --message-file or --staged');
   process.exit(2);
 }
+if (values.tree !== undefined && (values.message !== undefined || values['message-file'] !== undefined || values.staged || values.history)) {
+  console.error('privacy-canary: --tree takes no --message, --message-file, --staged or --history');
+  process.exit(2);
+}
+if (values.against !== undefined && values.tree === undefined) {
+  console.error('privacy-canary: --against is only valid with --tree');
+  process.exit(2);
+}
 
 // ── token list ──────────────────────────────────────────────────────────────
 const tokensRel = values.tokens ?? DEFAULT_TOKENS;
@@ -125,9 +150,13 @@ const tokens = readFileSync(tokensPath, 'utf8')
   .filter(({ token }) => token && !token.startsWith('#'))
   .map((t) => ({ ...t, lower: t.token.toLowerCase() }));
 if (!tokens.length) {
-  console.log(`privacy-canary: token list ${tokensRel} is empty — nothing to scan for`);
-  process.exit(0);
+  console.error(`privacy-canary: token list ${tokensRel} is empty — nothing would be scanned for`);
+  process.exit(values.tokens !== undefined ? 2 : 3);
 }
+// The tokens a byte search takes, as they appear in a buffer read as latin1.
+const byteTokens = tokens
+  .filter((t) => t.lower.length >= BYTE_SEARCH_MIN_CHARS)
+  .map((t) => ({ number: t.number, plain: Buffer.from(t.lower).toString('latin1').toLowerCase(), wide: t.lower.split('').join('\0') }));
 
 // ── scanning ────────────────────────────────────────────────────────────────
 // Whole-text substring test first, so the per-line walk only runs for a file that actually
@@ -140,7 +169,7 @@ function scanText(text) {
   const lines = lower.split('\n');
   for (let i = 0; i < lines.length; i++) {
     for (const t of present) {
-      if (lines[i].includes(t.lower)) hits.push({ line: i + 1, token: t.token });
+      if (lines[i].includes(t.lower)) hits.push({ line: i + 1, token: t.number });
     }
   }
   return hits;
@@ -151,8 +180,48 @@ function isBinary(file, buf) {
   return buf.subarray(0, BINARY_SNIFF_BYTES).includes(0);
 }
 
-function git(args, input) {
-  const r = spawnSync('git', args, { cwd: REPO_ROOT, input, maxBuffer: 64 * 1024 * 1024 });
+// A path with every part that holds a token replaced, and the numbers of those tokens.
+function maskPath(file) {
+  const lower = file.toLowerCase();
+  const spans = [];
+  const numbers = [];
+  for (const t of tokens) {
+    let at = lower.indexOf(t.lower);
+    if (at >= 0) numbers.push(t.number);
+    for (; at >= 0; at = lower.indexOf(t.lower, at + 1)) spans.push([at, at + t.lower.length]);
+  }
+  if (!spans.length) return { shown: file, numbers };
+  // A few characters change length in lower case; offsets then no longer fit the original.
+  if (lower.length !== file.length) return { shown: '***', numbers };
+  spans.sort((a, b) => a[0] - b[0]);
+  let shown = '';
+  let end = 0;
+  for (const [from, to] of spans) {
+    if (from > end || !shown.endsWith('***')) shown += `${file.slice(end, from)}***`;
+    end = Math.max(end, to);
+  }
+  return { shown: shown + file.slice(end), numbers };
+}
+
+// Every hit of one file: its path, then its content.
+function scanFile(file, buf) {
+  const { shown, numbers } = maskPath(file);
+  const hits = numbers.map((token) => ({ file: shown, token }));
+  if (!buf) return hits;
+  const binary = isBinary(file, buf);
+  if (!binary) hits.push(...scanText(buf.toString('utf8')).map((h) => ({ file: shown, ...h })));
+  // UTF-16LE puts a NUL beside every ASCII character, so a buffer without one holds none.
+  if (binary || buf.includes(0)) {
+    const bytes = buf.toString('latin1').toLowerCase();
+    for (const t of byteTokens) {
+      if ((binary && bytes.includes(t.plain)) || bytes.includes(t.wide)) hits.push({ file: shown, token: t.number });
+    }
+  }
+  return hits;
+}
+
+function git(args, input, maxBuffer = 64 * 1024 * 1024) {
+  const r = spawnSync('git', args, { cwd: REPO_ROOT, input, maxBuffer });
   if (r.error) {
     console.error(`privacy-canary: failed to spawn git: ${r.error.message}`);
     process.exit(2);
@@ -163,15 +232,6 @@ function git(args, input) {
 // Tracked-or-untracked minus ignored. `--no-index` is load-bearing: without it check-ignore never
 // reports a tracked path, and the private block in `.gitignore` covers paths the current mirror
 // still tracks. Exit 1 from check-ignore means "nothing ignored", not an error.
-function stagedFiles() {
-  const r = git(['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR']);
-  if (r.status !== 0) {
-    console.error(`privacy-canary: git diff --cached failed:\n${r.stderr}`);
-    process.exit(2);
-  }
-  return r.stdout.toString('utf8').split('\0').filter(Boolean);
-}
-
 function publicFiles() {
   const ls = git(['ls-files', '-co', '--exclude-standard', '-z']);
   if (ls.status !== 0) {
@@ -188,23 +248,80 @@ function publicFiles() {
   return tracked.filter((f) => !ignored.has(f));
 }
 
-async function scanTree() {
-  const files = (values.staged ? stagedFiles() : publicFiles()).sort();
+async function scanDisk() {
+  const files = publicFiles().sort();
   const hits = [];
   let scanned = 0;
   for (let i = 0; i < files.length; i += READ_BATCH) {
     const batch = files.slice(i, i + READ_BATCH);
     const bufs = await Promise.all(batch.map((f) => readFile(path.join(REPO_ROOT, f)).catch(() => null)));
     for (let j = 0; j < batch.length; j++) {
-      const buf = bufs[j];
       // A tracked file missing from the working tree (deleted, not yet committed) has nothing
       // to publish.
-      if (!buf || isBinary(batch[j], buf)) continue;
+      if (!bufs[j]) continue;
       scanned++;
-      for (const h of scanText(buf.toString('utf8'))) hits.push({ file: batch[j], ...h });
+      hits.push(...scanFile(batch[j], bufs[j]));
     }
   }
   return { hits, scanned };
+}
+
+// The files a git listing adds or changes: `ls-tree` records are `<mode> <type> <oid>\t<path>`,
+// raw diff records `:<mode> <mode> <oid> <oid> <status>` followed by the path.
+function listedEntries(args) {
+  const r = git(args);
+  if (r.status !== 0) {
+    console.error(`privacy-canary: git ${args[0]} failed:\n${r.stderr}`);
+    process.exit(2);
+  }
+  const fields = r.stdout.toString('utf8').split('\0').filter(Boolean);
+  if (args[0] === 'ls-tree') {
+    return fields.map((record) => {
+      const tab = record.indexOf('\t');
+      const [mode, , oid] = record.slice(0, tab).split(' ');
+      return { mode, oid, file: record.slice(tab + 1) };
+    });
+  }
+  const entries = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , oid, status] = fields[i].split(' ');
+    if (status !== 'D') entries.push({ mode, oid, file: fields[i + 1] });
+  }
+  return entries;
+}
+
+// Blob bytes by oid. Anything but a blob for an oid fails the run: it would pass unread.
+function readBlobs(oids) {
+  const blobs = new Map();
+  if (!oids.length) return blobs;
+  const r = git(['cat-file', '--batch'], `${oids.join('\n')}\n`, 1024 * 1024 * 1024);
+  if (r.status !== 0) {
+    console.error(`privacy-canary: git cat-file failed:\n${r.stderr}`);
+    process.exit(2);
+  }
+  let pos = 0;
+  while (pos < r.stdout.length) {
+    const eol = r.stdout.indexOf(0x0a, pos);
+    const [oid, type, size] = r.stdout.subarray(pos, eol).toString('utf8').split(' ');
+    if (type !== 'blob') {
+      console.error(`privacy-canary: git cat-file did not return object ${oid}`);
+      process.exit(2);
+    }
+    blobs.set(oid, r.stdout.subarray(eol + 1, eol + 1 + Number(size)));
+    pos = eol + 1 + Number(size) + 1;
+  }
+  return blobs;
+}
+
+function scanObjects() {
+  let args = ['diff', '--cached', '--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRT', '--'];
+  if (values.against !== undefined) args = ['diff-tree', '-r', '-z', '--no-renames', '--no-abbrev', values.against, values.tree, '--'];
+  else if (values.tree !== undefined) args = ['ls-tree', '-r', '-z', '--full-tree', values.tree, '--'];
+  const entries = listedEntries(args).sort((a, b) => (a.file < b.file ? -1 : 1));
+  const searchable = entries.filter((e) => !UNSEARCHABLE_MODES.has(e.mode));
+  const blobs = readBlobs([...new Set(searchable.map((e) => e.oid))]);
+  const hits = entries.flatMap((e) => scanFile(e.file, UNSEARCHABLE_MODES.has(e.mode) ? null : blobs.get(e.oid)));
+  return { hits, listed: entries.length, scanned: searchable.length };
 }
 
 // The findings of one published commit, as `<field> <what>` strings.
@@ -258,7 +375,7 @@ function scanHistory() {
 }
 
 function report(hits, label) {
-  for (const h of hits) console.log(`${h.file}:${h.line}: token <${h.token}>`);
+  for (const h of hits) console.log(`${h.file}${h.line ? `:${h.line}` : ''}: token #${h.token}`);
   console.log(`privacy-canary: ${hits.length} hit(s) in ${label} — private tokens must not reach the public mirror`);
   process.exit(1);
 }
@@ -273,6 +390,13 @@ if (values.message !== undefined || values['message-file'] !== undefined) {
 
 if (values.history) scanHistory();
 
-const { hits, scanned } = await scanTree();
-if (hits.length) report(hits, `${scanned} scanned files`);
-console.log(`privacy-canary: ${scanned} files scanned, clean`);
+if (values.staged || values.tree !== undefined) {
+  const { hits, listed, scanned } = scanObjects();
+  const counts = `${listed} listed, ${scanned} scanned, ${listed - scanned} not searchable (submodules, links)`;
+  if (hits.length) report(hits, counts);
+  console.log(`privacy-canary: ${counts}, clean`);
+} else {
+  const { hits, scanned } = await scanDisk();
+  if (hits.length) report(hits, `${scanned} scanned files`);
+  console.log(`privacy-canary: ${scanned} files scanned, clean`);
+}

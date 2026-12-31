@@ -31,7 +31,7 @@
 .*.[0-9]*.[0-9]*.tmp
 
 # Rust build artifacts
-/target
+target/
 **/*.rs.bk
 *.pdb
 
@@ -42,7 +42,10 @@
 
 # npm toolchain, isolated to `editor/` (engine-architecture.md §6) — installed packages are never
 # committed; `package-lock.json` is, so `npm ci` stays reproducible.
-editor/**/node_modules/
+node_modules/
+
+# Machine-local overrides (`.env.local` and the like).
+*.local
 
 # `scripts/check.mjs` per-step logs — throwaway, recreated every run. Unanchored, at any depth: the
 # root one is the check script's, and a crate that runs its own verify (`crates/ludion-mcp/`) keeps a

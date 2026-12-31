@@ -89,7 +89,7 @@ import {
   rmSync, mkdirSync, createWriteStream, readFileSync, writeFileSync, appendFileSync,
   readdirSync, existsSync, unlinkSync, copyFileSync, statfsSync, constants as fsConstants,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -444,6 +444,13 @@ const hasNextest = () => (nextestProbe ??= available('cargo', ['nextest', '--ver
 // URL). With no token list (a public clone) it reports "skipped" and passes. Mirrors ci.yml's
 // `privacy canary`.
 const privacyStep = { name: 'privacy', cmd: 'node', args: ['scripts/privacy-canary.mjs'], log: 'privacy.log' };
+// The same canary over the commits already published. It needs the private token list and git's copy
+// of origin/main, which a public clone and a Lore-only CI checkout respectively lack.
+const privacyHistoryStep = { name: 'privacy-history', cmd: 'node', args: ['scripts/privacy-canary.mjs', '--history'], log: 'privacy-history.log' };
+const hasPublishedHistory =
+  existsSync(path.join(REPO_ROOT, 'ci', 'teamcity', 'privacy-tokens.txt')) &&
+  existsSync(path.join(REPO_ROOT, '.git')) &&
+  spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], { cwd: REPO_ROOT, stdio: 'ignore' }).status === 0;
 // The large-file gate (decision 20 of the private publication plan): every file over 1 MB in the
 // same tracked-plus-untracked-not-ignored set the privacy canary scans must be named in
 // scripts/size-allowlist.txt. Mirrors ci.yml's `size gate`.
@@ -1162,6 +1169,7 @@ async function main() {
   const lanes = [];
   // The cheap node gates, every mode; sequenced so their logs never interleave.
   lanes.push(runChainAll([privacyStep, sizeStep, claudeMdStep, ecsBudgetStep, listsInStepStep, diagnosticPrintsStep, atomicWritesStep, scheduleCommentsStep]));
+  lanes.push(hasPublishedHistory ? single(privacyHistoryStep) : Promise.resolve([skipped(privacyHistoryStep.name, 'no token list or no origin/main')]));
   if (runRust) {
     // No build lock among these, so each gets a lane of its own.
     const vigilLane = (step) => (hasVigil ? single(step) : Promise.resolve([vigilAbsent(step.name)]));
