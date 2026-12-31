@@ -266,6 +266,8 @@ What is skipped rather than refused:
 The check cannot see two things: a drive that cannot say where a file really is (some RAM disks),
 and links a network server resolves itself.
 
+What each command reads, writes, sends and runs is tabled in the engine checkout's `SECURITY.md`.
+
 ## Gotchas
 
 - **`ludion replay` on the CLI is built-in-only** too; replay a recording of *your* game through

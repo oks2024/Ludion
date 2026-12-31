@@ -3176,4 +3176,91 @@ mod tests {
             );
         }
     }
+
+    /// The names in the first column of the command table under `### {title}` in `SECURITY.md`,
+    /// each with the other cells of its row.
+    fn command_table(title: &str) -> Vec<(String, Vec<String>)> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../SECURITY.md");
+        let text = std::fs::read_to_string(path).expect("the security policy");
+        let (_, section) = text
+            .split_once(&format!("\n### {title}"))
+            .unwrap_or_else(|| panic!("{path} has no `### {title}` section"));
+        let mut rows = Vec::new();
+        let lines = section
+            .lines()
+            .skip_while(|line| !line.starts_with('|'))
+            .take_while(|line| line.starts_with('|'))
+            .skip(2);
+        for line in lines {
+            let cells: Vec<String> = line
+                .trim_matches('|')
+                .split('|')
+                .map(|cell| cell.trim().to_string())
+                .collect();
+            assert_eq!(cells.len(), 5, "five cells: {line}");
+            for name in cells[0].split(", ") {
+                let name = name
+                    .strip_prefix('`')
+                    .and_then(|name| name.strip_suffix('`'))
+                    .unwrap_or_else(|| panic!("the first column holds `names` only: {line}"));
+                rows.push((name.to_string(), cells[1..].to_vec()));
+            }
+        }
+        rows
+    }
+
+    fn leaf_commands(command: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+        for sub in command.get_subcommands().filter(|c| c.get_name() != "help") {
+            let name = format!("{prefix}{}", sub.get_name());
+            if sub.get_subcommands().next().is_none() {
+                out.push(name);
+            } else {
+                leaf_commands(sub, &format!("{name} "), out);
+            }
+        }
+    }
+
+    fn sorted<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let mut names: Vec<&str> = names.collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn the_security_policy_tables_every_command_once() {
+        let mut cli = <Cli as clap::CommandFactory>::command();
+        cli.build();
+        let mut leaves = Vec::new();
+        leaf_commands(&cli, "", &mut leaves);
+        let table = command_table("On the command line");
+        assert_eq!(
+            sorted(table.iter().map(|(name, _)| name.as_str())),
+            sorted(leaves.iter().map(String::as_str)),
+            "SECURITY.md names each command of the command line exactly once"
+        );
+
+        // `SCHEMA_PENDING` is a part of `METHODS`, which a test of the protocol holds.
+        assert_eq!(
+            sorted(
+                command_table("Over the wire")
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+            ),
+            sorted(ludion_protocol::Command::METHODS.iter().copied()),
+            "SECURITY.md names each wire method exactly once"
+        );
+
+        for (command, _) in UNASKED_OPTIONS {
+            let (_, cells) = table
+                .iter()
+                .find(|(name, _)| name == command)
+                .unwrap_or_else(|| panic!("`{command}` is not in the table"));
+            assert_eq!(
+                cells[1..],
+                ["no", "no", "no"],
+                "`ludion {command}` runs without asking in the editor's terminal, so it may not \
+                 write, send or run project code"
+            );
+        }
+    }
 }
