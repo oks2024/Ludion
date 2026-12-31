@@ -82,6 +82,8 @@ export const ALLOWLIST = [
   { file: 'scripts/check.mjs', needle: 'copyFileSync(path.join(targetDir', reason: 'bin copy into the per-run bin dir' },
   { file: 'scripts/check.mjs', needle: 'appendFileSync(HISTORY', reason: 'append-only run history' },
   { file: 'scripts/commit.mjs', needle: 'writeFileSync(messageFile', reason: 'temp commit-message file' },
+  { file: 'scripts/commit-test-world.mjs', needle: 'writeFileSync(', reason: "the commit tests' scratch worlds in a fresh temp dir" },
+  { file: 'scripts/commit-test-world.mjs', needle: 'copyFileSync(', reason: "the commit tests' scratch worlds in a fresh temp dir" },
   { file: 'scripts/mirror-gap.mjs', needle: "values['paths-file']", reason: 'caller-named scratch output' },
   { file: 'scripts/physics-features.mjs', needle: "'src', 'lib.rs'", reason: 'fresh probe dir under target/' },
   { file: 'scripts/physics-features.mjs', needle: 'fs.copyFileSync(', reason: 'fresh probe dir under target/' },

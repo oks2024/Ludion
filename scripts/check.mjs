@@ -487,7 +487,7 @@ const vigilNodeStep = { name: 'vigil-node', cmd: 'node', args: ['--test', 'games
 const vigilLabStep = { name: 'vigil-lab', cmd: 'node', args: ['games/vigil/art/town/lib/labcheck.mjs'], log: 'vigil-lab.log' };
 // The commit wrapper's own tests: pure Node plus git over scratch repositories and a fake `lore`.
 // Mirrors ci.yml's `commit wrapper tests`.
-const commitWrapperStep = { name: 'commit-wrapper', cmd: 'node', args: ['--test', 'scripts/commit.test.mjs', 'scripts/mirror-lib.test.mjs', 'scripts/public-tree.test.mjs', 'scripts/deps-prune.test.mjs'], log: 'commit-wrapper.log' };
+const commitWrapperStep = { name: 'commit-wrapper', cmd: 'node', args: ['--test', 'scripts/commit.test.mjs', 'scripts/commit-private.test.mjs', 'scripts/commit-guards.test.mjs', 'scripts/privacy-canary.test.mjs', 'scripts/mirror-lib.test.mjs', 'scripts/public-tree.test.mjs', 'scripts/deps-prune.test.mjs'], log: 'commit-wrapper.log' };
 // The public-tree lane (scripts/public-tree.mjs): the git-visible export — no vigil, no private
 // paths — must build and pass the `no-gpu` tests and the frontend gates on its own. `--full` only:
 // it builds a second workspace. Not in ci.yml: hosted CI checks out the public repository, which
