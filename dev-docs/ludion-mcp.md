@@ -92,7 +92,8 @@ through `Session::call`. On success, `render.screenshot` becomes an image + text
 `ResponseBody` becomes pretty-printed JSON in a text block. On an engine `Diagnostic`, an `isError`
 tool result carries `diagnostic.to_string()`. The synthetic `ludion_status` tool reconnects if needed
 and reports the server hello (engine version, protocol version, schema hash) plus the current sim and gameplay
-frames and WorldHash from a `sim.hash` probe.
+frames and WorldHash from a `sim.hash` probe, and the `run` object of `engine.describe` (`run: not
+reported` from an engine without one).
 
 `Session` owns the lazy `Option<Client>`. `ensure_connected` calls `Client::connect` (which performs
 the handshake and the connect-time schema-drift check) on first use; `call` probes with

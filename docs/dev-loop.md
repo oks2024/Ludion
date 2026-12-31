@@ -101,7 +101,9 @@ field is reported as a dotted path (`inner.b`). The full per-entity list is `rep
 restore reapplies the world only: data-docs come from the files on disk, not from the session's
 live-reload log, and keys held at snapshot time are released. This is
 the drift-safety rule (`ludion docs components --section "Keep components drift-safe"`) made visible —
-a loud report beats silent data loss. If a drop surprises you, `ludion explain L3016`.
+a loud report beats silent data loss. If a drop surprises you, `ludion explain L3016`. After a panic in
+a running game, a code fix leaves the restored game paused with no panic listed, and a `scene.load`
+keeps that pause: send `sim.resume`.
 
 **The world is your state; the scene file is not auto-reloaded.** `dev` watches `src/` (code) — it does
 **not** replace the live world when you edit a scene file, because the running world *is* the

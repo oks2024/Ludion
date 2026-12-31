@@ -148,6 +148,29 @@ pub(crate) fn record_kind(command: &Command) -> Option<RecordKind> {
     }
 }
 
+/// Whether `command`, having applied, counts in `run.edits` of `engine.describe`: everything the
+/// recorder writes but input, run control, the render size, checkpoint bookkeeping and sequence
+/// playback. `asset.reload` is not recorded as a command, so it does not count, even of a `base:`
+/// file. A new recorded command counts until listed here, so a client is told too much rather than
+/// too little.
+pub(crate) fn edits_world(command: &Command) -> bool {
+    record_kind(command).is_some()
+        && !matches!(
+            command,
+            Command::InputInject(_)
+                | Command::RenderSize(_)
+                | Command::SimPause
+                | Command::SimResume
+                | Command::SimStep(_)
+                | Command::SimSetSpeed(_)
+                | Command::CheckpointCapture(_)
+                | Command::CheckpointDiscard(_)
+                | Command::SequencePlay(_)
+                | Command::SequenceSeek(_)
+                | Command::SequenceSkip(_)
+        )
+}
+
 /// Whether a replay file may hold `command` as a command record: what [`record_kind`] has the
 /// recorder write as one, and `scene.load`, which recordings older than their `SceneLoad` record hold.
 pub(crate) fn replayable_command(command: &Command) -> bool {

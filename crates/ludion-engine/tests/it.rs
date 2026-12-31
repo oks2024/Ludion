@@ -223,6 +223,7 @@ mod rumble;
 mod run_recording;
 mod run_save;
 mod run_save_drift;
+mod run_state;
 mod save_dir_walk;
 mod scatter_bench;
 mod scene_base;

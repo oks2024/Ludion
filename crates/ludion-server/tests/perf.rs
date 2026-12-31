@@ -499,14 +499,18 @@ fn needs_gpu_a_capture_after_a_scene_load_keeps_its_transport() {
     let window = next_window(&mut client);
     assert!(window.last_frame > 30, "the rings must pass the capture");
 
+    // Back to engine pace for the capture after the load, which keeps the speed.
+    client
+        .call(Command::SimSetSpeed(SimSetSpeedParams { speed: 1.0 }))
+        .expect("speed is accepted");
     client
         .call(Command::SceneLoad(SceneLoadParams {
             path: "again.yaml".into(),
         }))
         .expect("the scene loads over the wire");
 
-    // The load's fresh driver resets the speed, so this runs at engine pace; 30 frames leave the
-    // readback lag and async encode room under load while staying below the window's frames.
+    // At engine pace, 30 frames leave the readback lag and async encode room under load while
+    // staying below the window's frames.
     let ok = capture(&mut client, 30).expect("the capture is accepted and answered");
     let ResponseBody::ProfileReport { report } = ok.body else {
         panic!("profile.capture must answer with a profile_report body");

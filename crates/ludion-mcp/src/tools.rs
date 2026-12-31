@@ -154,7 +154,9 @@ pub(crate) fn catalog() -> Vec<ToolSpec> {
         name: STATUS_TOOL.to_string(),
         description: "Report the ludion-mcp adapter's connection state and the engine's hello \
                       (engine version, protocol version, schema hash) plus the current sim and \
-                      gameplay frames and WorldHash. Connects (or reconnects) to the engine if \
+                      gameplay frames and WorldHash, and what runs: the run state and speed, a \
+                      playing replay, the outstanding panic, and how many edits the engine has \
+                      applied. Connects (or reconnects) to the engine if \
                       needed. Use this to check whether `ludion serve` is reachable before driving it."
             .to_string(),
         input_schema: empty_object(),

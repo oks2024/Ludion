@@ -453,7 +453,7 @@ fn needs_gpu_frames_subscription_streams_rendered_frames_and_stops_when_idle() {
 }
 
 /// A load discards the stream ring yet still delivers a frame to a frames subscriber, stamped with
-/// the new timeline; the load's fresh driver runs, so the index is not asserted.
+/// the new timeline.
 #[test]
 fn needs_gpu_a_scene_load_still_delivers_a_frame_on_the_new_timeline() {
     if !gpu_available() {

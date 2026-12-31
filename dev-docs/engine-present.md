@@ -32,8 +32,9 @@ the crate at large is `ludion devdocs ludion-engine`.
   what keeps goldens, screenshots and the frame stream byte-identical.
 - **The presenter blends per refresh when packets carry `BlendData`** (`EngineBuilder::present_interpolation`; off
   collects none and draws once per frame). `alpha = (now − tick.at) / period`, clamped, never extrapolated. A packet
-  blends only toward the directly preceding frame's data: a skipped frame index, a `rebased` stamp or missing data
-  snaps to the newer scene (a skipped packet lost its `PresentCuts`). `Instant::now` stays inside `run_loop`.
+  blends only toward the directly preceding frame's data: another world, a skipped frame index, a `rebased` stamp or
+  missing data snaps to the newer scene (a skipped packet lost its `PresentCuts`). `Instant::now` stays inside
+  `run_loop`.
 - **Two ticks may have different render origins** (`RenderScene::origin`). `blend` works in the newer scene's space, and previous positions are read only through `PrevTick` (`ludion-renderer/src/prev_tick.rs`), whose accessors subtract the move; a new position read from the previous tick is a new accessor there.
 - **Motion blur's previous poses follow ticks, never renders** (`ludion-engine/src/tick_motion.rs`). `before_tick` stores poses and `after_tick` keeps what moved, so any extract of a tick, live or paused, reads the same pairs. They are held around an origin derived from the world, never `Engine.render_origin`, which depends on what was rendered. A new host loop that ticks a world it will extract calls `emitter_history::advance_sampled`.
 - **The motion table is kept across ticks** (`ludion-engine/src/tick_motion/tracked.rs`): only what the `MotionWatch` journal names, and its descendants, is posed again, so a still mesh costs nothing. A stored pose or the camera has three inputs: the types in `tracked::watched()`, the `ParentJoint` carriers, and the entities waiting for their parent, the last two revisited every tick.

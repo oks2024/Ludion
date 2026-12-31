@@ -595,7 +595,8 @@ fn live_loop(
     let mut tick_trace = TickTrace::from_env(tick_period(engine));
     // The newest tick's wall-clock stamp, handed to the presenter with that tick's scene. A deadline
     // reset, a speed change or a resume from pause marks the next stamp `rebased`.
-    let mut latest_tick: Option<TickStamp> = None;
+    // Each stamp is kept beside its run's `Engine::frame_timeline`.
+    let mut latest_tick: Option<(u64, TickStamp)> = None;
     let mut rebase_pending = false;
     // The oldest input arrival not yet folded into a tick's stamp.
     let mut pending_input: Option<Instant> = None;
@@ -667,13 +668,14 @@ fn live_loop(
                 if reset {
                     next_tick = now + period;
                 }
-                latest_tick = Some(TickStamp {
+                let stamp = TickStamp {
                     at: now,
                     period,
                     rebased: rebase_pending || reset,
                     input: pending_input.take(),
                     motion: consumed_motion,
-                });
+                };
+                latest_tick = Some((engine.frame_timeline(), stamp));
                 rebase_pending = false;
             }
         }
@@ -690,7 +692,8 @@ fn live_loop(
             absorb_render_failure(engine, egress_state, fault);
         }
         if egress.is_some() || engine.present_attached() {
-            emit_egress(engine, egress.as_ref(), egress_state, latest_tick);
+            let stamp = current_stamp(latest_tick, engine.frame_timeline());
+            emit_egress(engine, egress.as_ref(), egress_state, stamp);
         }
         discard_undeliverable_events(engine, egress.is_some());
         shutdown.set_activity(ACTIVITY_IDLE);
@@ -808,12 +811,16 @@ pub fn sim_thread_stuck(activity: Activity, grace: Duration) -> Diagnostic {
 /// [`Engine::execute`], answering a handler that panics with `L4016`.
 fn execute_guarded(engine: &mut Engine, command: Command) -> CommandResult {
     let method = command.method();
+    let before = engine.before_command(&command);
     // `AssertUnwindSafe` is a real claim: a handler may have half-applied its edit before it
     // panicked. It is sound because `command_panicked` pauses the sim, so no tick runs on the
     // wreckage, and the world is left as the panic left it — that shape is the evidence.
     match panic::catch_unwind(AssertUnwindSafe(|| engine.execute(command))) {
         Ok(result) => result,
-        Err(payload) => Err(engine.command_panicked(method, &panic_payload_text(payload.as_ref()))),
+        Err(payload) => {
+            let message = panic_payload_text(payload.as_ref());
+            Err(engine.command_panicked(method, &message, before))
+        }
     }
 }
 
@@ -988,11 +995,11 @@ struct EgressState {
     /// once, while a poll or a queued input (applied at the next tick, which advances the frame index
     /// on its own) submits nothing.
     frame_dirty: bool,
-    /// The frame index last blitted into an attached window (`None` before any, and on every headless
-    /// host). A frame is presented at most once: the window is redrawn when the frame index moves,
-    /// never on the wire client's schedule — the present shares no slot with the stream and waits on
-    /// nothing.
-    last_presented: Option<FrameIndex>,
+    /// The timeline and frame index last blitted into an attached window (`None` before any, and on
+    /// every headless host). A frame is presented at most once: the window is redrawn when either
+    /// moves (a load starts a new timeline at frame 0), never on the wire client's schedule — the
+    /// present shares no slot with the stream and waits on nothing.
+    last_presented: Option<(u64, FrameIndex)>,
     /// Set once a render reports no GPU adapter (`L2003`), a lost device (`L2011`), a stalled GPU
     /// (`L2013`) or a dead window surface (`L2007`); suppresses further render attempts until a new
     /// frame subscription opens, so a dead GPU is not re-extracted every pass.
@@ -1071,6 +1078,18 @@ struct FrameSinkRequest {
     readback: bool,
     /// Hand the extracted scene to the presenter thread.
     handover: bool,
+}
+
+/// Whether the window already shows `frame` of the run `timeline` ([`Engine::frame_timeline`]).
+fn presented_already(last: Option<(u64, FrameIndex)>, timeline: u64, frame: FrameIndex) -> bool {
+    last == Some((timeline, frame))
+}
+
+/// The last tick's stamp, unless a load or restore has started another run since it was taken.
+fn current_stamp(latest: Option<(u64, TickStamp)>, timeline: u64) -> Option<TickStamp> {
+    latest
+        .filter(|&(stamped, _)| stamped == timeline)
+        .map(|(_, stamp)| stamp)
 }
 
 /// Decides one pass's frame work. Pure, so the rules below are the whole contract and are tested
@@ -1212,7 +1231,7 @@ fn emit_egress(
         // with no room to deliver, we neither submit nor collect for the stream — the in-flight
         // readbacks wait in the ring.
         room: channels.is_some_and(|channels| !channels.frames.is_full()),
-        presented_already: state.last_presented == Some(frame),
+        presented_already: presented_already(state.last_presented, engine.frame_timeline(), frame),
     });
 
     if plan.discard {
@@ -1228,7 +1247,7 @@ fn emit_egress(
                         state.last_submitted = Some(frame);
                     }
                     if sinks.handover {
-                        state.last_presented = Some(frame);
+                        state.last_presented = Some((engine.frame_timeline(), frame));
                     }
                     if plan.drain {
                         // The pass carried no readback of its own (it was the window's), so the
@@ -1476,6 +1495,31 @@ impl Drop for TickTrace {
 mod tests {
     use super::*;
     use ludion_protocol::perf::ProfileCaptureParams;
+
+    #[test]
+    fn a_frame_of_another_timeline_is_not_presented_already() {
+        let shown = Some((1, FrameIndex::new(0)));
+        assert!(presented_already(shown, 1, FrameIndex::new(0)));
+        assert!(!presented_already(shown, 2, FrameIndex::new(0)));
+        assert!(!presented_already(shown, 1, FrameIndex::new(1)));
+        assert!(!presented_already(None, 1, FrameIndex::new(0)));
+    }
+
+    #[test]
+    // A stamp needs some `Instant`; nothing reads this one.
+    #[allow(clippy::disallowed_methods)]
+    fn a_tick_stamp_of_another_timeline_is_not_handed_on() {
+        let stamp = TickStamp {
+            at: Instant::now(),
+            period: Duration::from_millis(16),
+            rebased: false,
+            input: None,
+            motion: Some([3.0, 4.0]),
+        };
+        assert!(current_stamp(Some((1, stamp)), 1).is_some());
+        assert!(current_stamp(Some((1, stamp)), 2).is_none());
+        assert!(current_stamp(None, 1).is_none());
+    }
 
     #[test]
     fn join_sim_returns_a_finished_thread_and_reports_a_parked_one() {

@@ -70,7 +70,9 @@ systems had already reported goes out ahead of the panic,
 since it is the likely cause; nothing else is read from the world. Four discovery paths, one report:
 `sim.step` answers with the diagnostic rather than an Ack (`take_system_panic` is single-taker, so a
 later step never re-reports a stale panic), a `log` subscriber gets the event, stderr gets the line,
-and the frame stamp stops advancing. Everything that does not tick still answers.
+and the frame stamp stops advancing. Everything that does not tick still answers. `engine.describe`
+keeps the panic in `run.panic`, apart from the taken one, until `sim.resume` or a rebuild of the world
+(a load, a restore, a level switch, a checkpoint restore).
 
 The exception is state the engine can build again, which `reset_on_unwind` or the system's own cleanup
 drops on the way out: the navigation grids in `nav_update` and the cover places in `cover_update`, both
@@ -97,13 +99,14 @@ world is loaded or restored (`scene.load`, `engine.restore`, a run-save resume, 
 return), and kept across a scene switch or restart, a checkpoint restore and `sequence.seek`. After a
 playback's return load, its failure's cause and a return scene that did not load are listed again.
 
-**A panicking command handler answers `L4016` and the loop keeps serving.** `reply()` wraps
-`engine.execute` in `catch_unwind`; the same policy as `L4007` applies, via `Engine::command_panicked`:
-the driver pauses, the world stays as the panic left it, the command is not recorded, and the stashed
-`pending_doc_reload` is dropped so it cannot be recorded against the next command. The panic location
-is on the host's stderr (the ECS hook only swallows panics inside a system). A panic *outside* both
-boundaries ends the sim thread; the hosts report it as `L4017` and exit non-zero
-(`ludion-server`'s teardown, `Embedded::stop`).
+**A panicking command handler answers `L4016` and the loop keeps serving.** `reply()` wraps `engine.execute` in
+`catch_unwind`; the same policy as `L4007` applies, via `Engine::command_panicked`: `run.panic` reports it, the driver
+pauses, the world stays as the panic left it, the command is not recorded, and the stashed `pending_doc_reload` is
+dropped so it cannot be recorded against the next command. The panic location is on the host's stderr (the ECS hook only
+swallows panics inside a system). The speed is set back to the one from before the command (`BeforeCommand`), since a
+handler that rebuilt the world before it panicked left a new driver, and whether the game was running before decides if
+the next load runs. A panic *outside* both boundaries ends the sim thread; the hosts report it as `L4017` and exit
+non-zero (`ludion-server`'s teardown, `Embedded::stop`).
 
 **Egress** is `live`'s outbound mirror: two `crossbeam_channel`s a transport hands to `run_live`. Each
 pass, `emit_egress` drains `Engine::take_events()` into one `EgressEvent` per open subscriber on its

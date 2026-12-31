@@ -242,6 +242,12 @@ fn mcp_drives_a_served_engine_end_to_end() {
         "stepping a system-free world must not change its hash",
     );
 
+    // The status tool names what runs; the engine was served `--paused` and stepped.
+    let status = mcp.call_tool(5, "ludion_status", json!({}));
+    let text = status["content"][0]["text"].as_str().expect("status text");
+    assert!(text.contains("run state:        paused"), "{text}");
+    assert!(text.contains("edits:"), "{text}");
+
     // Tear down: drop the MCP child (its `Drop` kills it), then hard-kill serve. `_serve_stdout` is
     // held open until here so serve never hit a broken pipe on its human-readable startup block.
     drop(mcp);

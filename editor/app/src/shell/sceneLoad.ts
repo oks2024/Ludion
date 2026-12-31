@@ -1,6 +1,7 @@
-// Every `scene.load` this editor sends on the main session. A load starts the sim again, so in Edit
-// mode the pause is sent once more: left running, the strip would lie and every save would ask about
-// a played world. A load by another client is theirs to pause.
+// Every `scene.load` this editor sends on the main session. A load keeps the pause, but a game built
+// on an older engine starts again, so in Edit mode the pause is sent once more: left running, the
+// strip would lie and every save would ask about a played world. A load by another client is theirs
+// to pause.
 
 export interface SceneLoadDeps {
   /** Sends the load; rejects when it is refused. */

@@ -292,8 +292,9 @@ fn run_loop(
     }
     let mut current: Option<PresentPacket> = None;
     let mut prev_blend: Option<(Arc<RenderScene>, Arc<BlendData>)> = None;
-    // The last drawn frame, and whether it was drawn at alpha 1 (a settled image needs no redraw).
-    let mut drawn: Option<(FrameIndex, bool)> = None;
+    // The last drawn world and frame, and whether it was drawn at alpha 1 (a settled image needs no
+    // redraw).
+    let mut drawn: Option<(u64, FrameIndex, bool)> = None;
     // The extra look the last drawn image carried; a settled frame redraws when it changes.
     let mut drawn_extra: Option<[f32; 2]> = None;
     let mut dead = false;
@@ -330,7 +331,9 @@ fn run_loop(
         }
         let mut new_tick = false;
         if let Some(packet) = packet
-            && current.as_ref().is_none_or(|c| c.frame != packet.frame)
+            && current
+                .as_ref()
+                .is_none_or(|c| (c.world, c.frame) != (packet.world, packet.frame))
         {
             if let (Some(trace), Some(tick)) = (trace.as_mut(), packet.tick) {
                 trace.note_tick(packet.frame, tick);
@@ -357,7 +360,7 @@ fn run_loop(
             };
             let settled = blending.is_none();
             let extra = latch_extra(look.map(LookMotion::load), cur);
-            if !(settled && drawn == Some((cur.frame, true)) && extra == drawn_extra) {
+            if !(settled && drawn == Some((cur.world, cur.frame, true)) && extra == drawn_extra) {
                 let scene = blending.map(|(prev_scene, prev, next, alpha)| {
                     Arc::new(blend(prev_scene, prev, &cur.scene, next, alpha))
                 });
@@ -378,7 +381,7 @@ fn run_loop(
                 };
                 match result {
                     Ok(()) => {
-                        drawn = Some((cur.frame, settled));
+                        drawn = Some((cur.world, cur.frame, settled));
                         drawn_extra = extra;
                         blended_now = !settled;
                         // Every render consumes the pending arrival, latched or not, so a later
@@ -425,7 +428,7 @@ fn run_loop(
                 }
             }
             Ok(PresentOutcome::Presented) => {
-                if let (Some(trace), Some((frame, _))) = (trace.as_mut(), drawn) {
+                if let (Some(trace), Some((_, frame, _))) = (trace.as_mut(), drawn) {
                     let now = Instant::now();
                     if latched_now {
                         trace.note_latched(latch_oldest, now);
@@ -448,7 +451,8 @@ fn run_loop(
 
 /// Folds the blend cuts of `replaced` — a packet the presenter never took — into `packet`, the
 /// next one published, and returns the first tick whose cuts `packet` now carries (`covers_from` is
-/// `replaced`'s own). A gap in frame numbers means a tick was never published: the chain restarts.
+/// `replaced`'s own). A gap in frame numbers means a tick was never published, and another world
+/// shares no entities: either restarts the chain.
 /// A replaced packet without blend data, or a re-based one, forces a snap.
 fn merge_replaced(
     replaced: PresentPacket,
@@ -462,7 +466,7 @@ fn merge_replaced(
     {
         tick.input = Some(tick.input.map_or(older, |own| own.min(older)));
     }
-    if replaced.frame.0 + 1 != packet.frame.0 {
+    if replaced.world != packet.world || replaced.frame.0 + 1 != packet.frame.0 {
         return packet.frame;
     }
     let rebased = replaced.tick.is_some_and(|tick| tick.rebased);
@@ -507,9 +511,9 @@ fn latched_scene(
     Some(out)
 }
 
-/// The previous tick's scene and blend data when `next` can blend toward it: both ticks carry data, every
-/// tick between them reached the presenter as a merged cut set (`covers_from`) and `next` was not a
-/// re-based tick.
+/// The previous tick's scene and blend data when `next` can blend toward it: both ticks are of one
+/// world and carry data, every tick between them reached the presenter as a merged cut set
+/// (`covers_from`) and `next` was not a re-based tick.
 fn blend_source(
     current: Option<&PresentPacket>,
     next: &PresentPacket,
@@ -517,7 +521,7 @@ fn blend_source(
 ) -> Option<(Arc<RenderScene>, Arc<BlendData>)> {
     let current = current?;
     next.blend.as_ref()?;
-    let contiguous = current.frame.0 + 1 == covers_from.0;
+    let contiguous = current.world == next.world && current.frame.0 + 1 == covers_from.0;
     let rebased = next.tick.is_some_and(|tick| tick.rebased);
     (contiguous && !rebased)
         .then(|| current.blend.clone().map(|d| (current.scene.clone(), d)))
@@ -1326,6 +1330,50 @@ mod tests {
         );
         drop(gate_tx);
         drop(presenter);
+    }
+
+    /// A load starts over at frame 0, so the frame index alone does not say that a packet is old.
+    #[test]
+    fn the_same_frame_of_another_world_is_rendered_once() {
+        let (presenter, log, gate_tx) = spawn_fake();
+        let loaded = |world| PresentPacket { world, ..packet(0) };
+        presenter.publish(loaded(0));
+        until("the first world rendered", || {
+            log.lock().unwrap().renders.len() == 1
+        });
+        presenter.publish(loaded(1));
+        for _ in 0..3 {
+            gate_tx.send(()).unwrap();
+        }
+        until("the second world rendered", || {
+            log.lock().unwrap().renders.len() == 2
+        });
+        // Idle for a while, then the same world and frame again: the image is settled.
+        std::thread::sleep(IDLE_WAIT * 3);
+        presenter.publish(loaded(1));
+        for _ in 0..5 {
+            gate_tx.send(()).unwrap();
+        }
+        until("repeat presents", || log.lock().unwrap().presents >= 6);
+        assert_eq!(log.lock().unwrap().renders, [0, 0]);
+        drop(gate_tx);
+        drop(presenter);
+    }
+
+    #[test]
+    fn two_worlds_never_blend_or_merge_their_cuts() {
+        let now = Instant::now();
+        let in_world = |world, packet: PresentPacket| PresentPacket { world, ..packet };
+        let old = pair(1, now, &[KEY_B]);
+        let same = in_world(0, pair(2, now, &[]));
+        let other = in_world(1, pair(2, now, &[]));
+        assert!(blend_source(Some(&old), &same, FrameIndex(2)).is_some());
+        assert!(blend_source(Some(&old), &other, FrameIndex(2)).is_none());
+
+        let mut next = in_world(1, pair(2, now, &[]));
+        let covers = merge_replaced(old, &mut next, FrameIndex(1));
+        assert_eq!(covers, FrameIndex(2), "the chain restarts");
+        assert!(next.blend.unwrap().snaps.is_empty(), "no cut crosses");
     }
 
     #[test]

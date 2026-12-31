@@ -397,16 +397,52 @@ fn render_status(status: &Status) -> String {
         .game_frame
         .map(|f| f.to_string())
         .unwrap_or_else(|| "n/a".to_string());
+    let run = match &status.run {
+        Some(run) => render_run(run),
+        None => "\n  run:              not reported".to_string(),
+    };
     format!(
         "connected to {url}\n  engine version:   {engine}\n  protocol version: {proto}\n  \
          schema hash:      {schema}\n  current frame:    {frame}\n  game frame:       {game_frame}\n  \
-         world hash:       {hash}",
+         world hash:       {hash}{run}",
         url = status.url,
         engine = status.engine_version,
         proto = status.protocol_version,
         schema = status.schema_hash,
         hash = status.world_hash,
     )
+}
+
+/// The status lines for the `run` object of `engine.describe`.
+fn render_run(run: &Value) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or("?").to_string();
+    let mut lines = format!(
+        "\n  run state:        {} at speed {}",
+        text(&run["state"]),
+        run["speed"]
+    );
+    let playback = &run["playback"];
+    if !playback.is_null() {
+        let paused = if playback["paused"] == true {
+            " (paused)"
+        } else {
+            ""
+        };
+        lines.push_str(&format!(
+            "\n  replay:           {}{paused}",
+            text(&playback["name"])
+        ));
+    }
+    let panic = &run["panic"];
+    if !panic.is_null() {
+        lines.push_str(&format!(
+            "\n  panic:            {}: {}",
+            text(&panic["code"]),
+            text(&panic["message"])
+        ));
+    }
+    lines.push_str(&format!("\n  edits:            {}", run["edits"]));
+    lines
 }
 
 /// Writes one structured line to stderr. **Never stdout** — that is the protocol channel.
@@ -418,6 +454,49 @@ fn log(message: &str) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn status(run: Option<Value>) -> Status {
+        Status {
+            url: "ws://127.0.0.1:9411".to_string(),
+            engine_version: "0.1.0".to_string(),
+            protocol_version: 1,
+            schema_hash: "abc".to_string(),
+            frame: Some(12),
+            game_frame: Some(12),
+            world_hash: "0123".to_string(),
+            run,
+        }
+    }
+
+    #[test]
+    fn status_tells_what_runs() {
+        let text = render_status(&status(Some(json!({
+            "state": "paused",
+            "speed": 0.25,
+            "playback": { "name": "run", "paused": true },
+            "panic": { "code": "L4007", "message": "system `burn` panicked", "severity": "error" },
+            "edits": 3,
+        }))));
+        for line in [
+            "run state:        paused at speed 0.25",
+            "replay:           run (paused)",
+            "panic:            L4007: system `burn` panicked",
+            "edits:            3",
+        ] {
+            assert!(text.contains(line), "`{line}` in {text}");
+        }
+
+        let quiet = render_status(&status(Some(json!({
+            "state": "running", "speed": 1.0, "playback": null, "panic": null, "edits": 0,
+        }))));
+        assert!(
+            !quiet.contains("replay:") && !quiet.contains("panic:"),
+            "{quiet}"
+        );
+
+        let older = render_status(&status(None));
+        assert!(older.contains("run:              not reported"), "{older}");
+    }
 
     /// Drives the server over an in-memory transport with the given input lines, returning each
     /// response line parsed as JSON. No engine is contacted (only `initialize`/`tools/list`/`ping`).

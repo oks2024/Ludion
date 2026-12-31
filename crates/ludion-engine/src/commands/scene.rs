@@ -6,6 +6,7 @@ use ludion_core::paths::relative_refusal;
 use ludion_protocol::ResponseBody;
 use ludion_protocol::command::{SceneCheckParams, SceneLoadParams, SceneSaveParams};
 use ludion_protocol::event::{Event, SceneChangeKind, SceneChangedData};
+use ludion_sim::RunState;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -83,6 +84,9 @@ pub(crate) fn load(
 
 /// The body of [`load`]: reads the scene at content-root `path`, loads it and tells the
 /// `scene.changed` subscribers. Returns the entity count.
+///
+/// The host keeps its pause and its speed. The one pause that ends here is one no client asked for:
+/// a panic's in a running game, or the one left by a replay whose return failed.
 pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagnostic> {
     let resolved = resolve_in_root(engine, &path)?;
     let document = std::fs::read_to_string(&resolved).map_err(|error| {
@@ -96,9 +100,14 @@ pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagno
         )
     })?;
     let base = document.clone();
+    let (mut run_state, speed) = engine.host_pacing();
+    if engine.unasked_pause() {
+        run_state = RunState::Running;
+    }
     let count = engine
         .load_scene_document(document, &path)
         .map_err(collapse)?;
+    engine.set_host_pacing((run_state, speed));
     engine.set_full_copy(&resolved, false);
     engine.set_scene_base(resolved, base);
     engine.set_current_scene_path(Some(path.clone()));

@@ -1,5 +1,5 @@
-// Picking a scene in Edit mode against a real engine, where a load starts the sim again: the editor
-// pauses it once more, so the played question is not asked at every save that follows.
+// Picking a scene in Edit mode against a real engine: the sim stays paused after the load, so the
+// played question is not asked at every save that follows.
 //
 // Starts its own running server (`editor/liveEngine.ts`) over a temporary copy of the gallery and
 // writes only there.

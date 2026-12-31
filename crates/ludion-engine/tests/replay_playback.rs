@@ -15,11 +15,11 @@ use ludion_protocol::{
     Command, ResponseBody,
     command::{
         ComponentSetParams, InputInjectParams, PrefabApplyParams, PrefabCreateParams,
-        PrefabSpawnParams, RenderSizeParams, SceneSaveParams,
+        PrefabSpawnParams, RenderSizeParams, SceneLoadParams, SceneSaveParams,
     },
     replay::{ReplayReader, ReplayWriter},
 };
-use ludion_sim::{Device, DeviceFacts, GamepadFamily, InputState, Key, WorldHash};
+use ludion_sim::{Device, DeviceFacts, GamepadFamily, InputState, Key, RunState, WorldHash};
 use ludion_testkit::ScratchDir;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -324,6 +324,33 @@ fn a_return_scene_that_does_not_load_stays_in_the_list() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert!(listed[0].0.contains("did not load"), "{listed:?}");
     assert_eq!(listed[0].1, 1, "{listed:?}");
+}
+
+#[test]
+fn a_return_that_loads_nothing_leaves_a_pause_the_next_load_ends() {
+    let dir = fresh_dir("return-nothing");
+    std::fs::write(dir.join("back.yaml"), "not a scene\n").unwrap();
+    record(&dir, "run", None);
+    let mut engine = game(&dir, true, None).build().expect("boots");
+    playback(&mut engine).play("run", "back.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"), "{:?}", outcome(&engine));
+    // One replayed tick: between ticks the driver is paused.
+    engine.advance_live();
+    engine.stop_playback();
+    assert_eq!(listed_failures(&engine).len(), 1);
+    assert_eq!(
+        engine.run_state(),
+        RunState::Paused,
+        "the replayed world is still up"
+    );
+
+    engine
+        .execute(Command::SceneLoad(SceneLoadParams {
+            path: "hub.yaml".into(),
+        }))
+        .expect("the scene loads");
+    assert_eq!(engine.run_state(), RunState::Running);
 }
 
 #[test]

@@ -335,7 +335,8 @@ fn a_command_panic_stops_the_recording_and_keeps_the_ticks_before_it() {
         engine.advance_live();
     }
 
-    let diagnostic = engine.command_panicked("component.set", "the fuse blew");
+    let before = engine.before_command(&Command::EngineDescribe);
+    let diagnostic = engine.command_panicked("component.set", "the fuse blew", before);
     assert_eq!(diagnostic.code, code::COMMAND_PANICKED);
     assert!(
         diagnostic
@@ -377,7 +378,8 @@ fn a_command_panic_records_the_prefab_texts_not_yet_handed_over() {
     engine.set_recording(sink.clone()).unwrap();
     crate::spawn_prefab(engine.world_mut(), "crate.prefab.yaml", None, None, false).unwrap();
 
-    engine.command_panicked("component.set", "the fuse blew");
+    let before = engine.before_command(&Command::EngineDescribe);
+    engine.command_panicked("component.set", "the fuse blew", before);
 
     let records = ReplayReader::new(&sink.bytes()).unwrap().records().unwrap();
     assert!(

@@ -7,8 +7,12 @@
 
 use ludion_client::Client;
 use ludion_engine::{Engine, dispatch};
-use ludion_protocol::command::{EntitySpawnParams, QueryEntitiesParams};
+use ludion_protocol::command::{
+    ComponentSetParams, EntitySpawnParams, QueryEntitiesParams, SceneLoadParams, SceneSaveParams,
+    SimSetSpeedParams,
+};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_testkit::ScratchDir;
 use serde_json::json;
 use std::collections::BTreeMap;
 use tungstenite::Message;
@@ -592,4 +596,87 @@ fn a_socket_that_never_upgrades_does_not_hold_shutdown() {
         "shutdown took {:?}",
         started.elapsed()
     );
+}
+
+/// **The run state and a load.** `run.edits` counts both clients' edits, and a load over the wire
+/// keeps the pause: nothing ticks, so a save writes the authored values.
+#[test]
+fn edits_are_counted_across_clients_and_a_load_keeps_the_pause() {
+    const LEVEL: &str = "format: 1\nentities:\n  - name: a\n    components:\n      Transform: {}\n  - name: b\n    components:\n      Transform: {}\n";
+    let root = ScratchDir::new("wire-run-state");
+    std::fs::write(root.join("level.yaml"), LEVEL).unwrap();
+    let mut engine = Engine::builder()
+        .project_root(root.path())
+        .system("drift", |world, _| {
+            for (transform,) in world.query::<(&mut ludion_engine::components::Transform,)>() {
+                transform.translation[0] += 1.0;
+            }
+        })
+        .build()
+        .expect("the builder validates");
+    let load = Command::SceneLoad(SceneLoadParams {
+        path: "level.yaml".into(),
+    });
+    dispatch(&mut engine, Command::SimPause).unwrap();
+    dispatch(&mut engine, load.clone()).unwrap();
+    dispatch(&mut engine, Command::SimPause).unwrap();
+    // The canonical form of the authored scene.
+    dispatch(&mut engine, save("level.yaml")).unwrap();
+    let authored = std::fs::read_to_string(root.join("level.yaml")).unwrap();
+    let server = ludion_server::Server::bind(engine, "127.0.0.1:0").expect("server binds");
+    let mut a = Client::connect(&server.url()).unwrap();
+    let mut b = Client::connect(&server.url()).unwrap();
+
+    let ids: Vec<_> = match a
+        .call(Command::QueryEntities(QueryEntitiesParams {
+            filter: vec!["Transform".to_string()],
+            include: vec![],
+            world: false,
+            entities: None,
+        }))
+        .unwrap()
+        .body
+    {
+        ResponseBody::QueryResult { entities } => entities.iter().map(|e| e.entity).collect(),
+        other => panic!("expected a query result, got {other:?}"),
+    };
+    let before = edits(&mut a);
+    for (client, id) in [&mut a, &mut b].into_iter().zip(ids) {
+        client
+            .call(Command::ComponentSet(ComponentSetParams {
+                entity: id,
+                component: "Transform".into(),
+                value: transform(0.0, 0.0, 0.0),
+            }))
+            .unwrap();
+    }
+    assert_eq!(edits(&mut a), before + 2);
+
+    a.call(Command::SimSetSpeed(SimSetSpeedParams { speed: 0.25 }))
+        .unwrap();
+    b.call(load).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let after = a.call(Command::SimHash).unwrap();
+    assert_eq!(after.frame.map(|f| f.as_u64()), Some(0));
+    a.call(save("level.yaml")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("level.yaml")).unwrap(),
+        authored
+    );
+}
+
+fn save(path: &str) -> Command {
+    Command::SceneSave(SceneSaveParams {
+        path: path.into(),
+        force: false,
+    })
+}
+
+fn edits(client: &mut Client) -> u64 {
+    match client.call(Command::EngineDescribe).unwrap().body {
+        ResponseBody::EngineDescription { description } => description["run"]["edits"]
+            .as_u64()
+            .expect("a count of edits"),
+        other => panic!("expected a description, got {other:?}"),
+    }
 }

@@ -16,12 +16,14 @@ use crate::engine::Engine;
 
 /// `sim.pause` — stop ticking (the queue keeps draining and answering).
 pub(crate) fn pause(engine: &mut Engine) -> Result<ResponseBody, Diagnostic> {
+    engine.adopt_panic_pause();
     engine.driver_mut().pause();
     Ok(ResponseBody::Ack)
 }
 
 /// `sim.resume` — resume free-running ticks.
 pub(crate) fn resume(engine: &mut Engine) -> Result<ResponseBody, Diagnostic> {
+    engine.clear_outstanding_panic();
     engine.driver_mut().resume();
     Ok(ResponseBody::Ack)
 }
@@ -82,6 +84,7 @@ pub(crate) fn step(engine: &mut Engine, params: SimStepParams) -> Result<Respons
              very long step blocks every other client",
         ));
     }
+    engine.adopt_panic_pause();
     let ran = engine.step_ticks(params.ticks);
     if let Some(panic) = engine.take_system_panic() {
         engine.note_applied_before_error(Command::SimStep(SimStepParams {

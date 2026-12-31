@@ -96,6 +96,21 @@ the full component and method surface in one call — plus a `documents` object,
 `{"<kind>": <JSON Schema>}` for every registered data-doc kind (`ludion docs data-docs`), the same
 schema the host validates a `kind:` file against. A scene loaded from a `base:` adds a `scene_base` section (`ludion docs scene-format`).
 
+Its `run` object says what runs: `{"state": "running|paused|stepping", "speed": 1.0, "playback":
+null, "panic": null, "edits": 0}`. `playback` is `{"name", "paused"}` while a replay plays, and
+`state` then follows that `paused`. `panic` is the diagnostic of a system or command panic (`L4007`,
+`L4016`); `sim.resume` and anything that rebuilds the world (a load, a restore, a level switch, a
+checkpoint restore) clear it, `sim.pause` and `sim.step` do not. `edits` counts the applied commands
+that changed the world, loads and restores included, and an editing command that panicked, since it
+may have changed it; input, run control, `render.size`, checkpoint capture and discard and sequence playback
+do not count. `asset.reload` does not count either, not even of a `base:` file, which loads the
+scene again: its `scene.changed` event tells of that. The count never resets while the engine lives,
+so a count that moved between two reads means someone edited.
+
+A `scene.load` starts at frame 0 and keeps the pause and the speed: send `sim.resume` to run. The
+one pause that ends with the load is one no client asked for: a panic's in a running game, or the
+one left by a replay whose return failed.
+
 A request is strict: an unknown field in `params` (or an unknown envelope key) is refused with `L3001`,
 its `path` naming the field (`/params/hsh`) and its `help` suggesting the nearest valid one, rather
 than being ignored. `sim.step` runs synchronously, so `ticks` above 216000 (an hour at 60 Hz) is

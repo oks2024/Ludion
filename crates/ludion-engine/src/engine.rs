@@ -728,6 +728,10 @@ pub struct Engine {
     /// The name of the recording playing, set for the whole playback (the cursor's absence while it
     /// ticks does not clear it).
     playback_name: Option<String>,
+    /// How many commands [`edits_world`](crate::recording::edits_world) has counted since the
+    /// engine was built: `run.edits` in `engine.describe`. Never reset and in no snapshot, so a
+    /// client can tell that someone edited.
+    world_edits: u64,
     /// The game's own version string (`EngineBuilder::game_version`), part of [`Engine::game_identity`].
     game_version: Option<String>,
     /// True from build until the first world rebuild: the profile the build read is what that first
@@ -862,6 +866,12 @@ struct SessionState {
     /// event pushed alongside it; this field is what gives the request that *caused* the tick a real
     /// answer instead of an Ack.
     last_system_panic: Option<Diagnostic>,
+    /// The panic `engine.describe` reports: a system's or a command's, until `sim.resume` or a
+    /// rebuild of the world. Unlike `last_system_panic`, reading it does not take it.
+    outstanding_panic: Option<Diagnostic>,
+    /// The sim is paused and no client asked for it, so the next `scene.load` runs. It outlives a
+    /// switch and a checkpoint restore, which leave the pause as it is.
+    unasked_pause: bool,
     /// The game data-doc reloads applied this session: one entry per `(kind, key)` holding its latest
     /// canonical text and its reload count, in first-appearance order. Recorded by both the live `asset.reload` doc branch
     /// ([`reload_doc_from_disk`](Engine::reload_doc_from_disk)) and the replay reapply
@@ -899,6 +909,15 @@ struct SessionState {
     written_unsound: BTreeSet<PathBuf>,
 }
 
+/// What a panicking command's handler may have replaced before it panicked, taken before it runs.
+#[derive(Clone, Copy)]
+pub(crate) struct BeforeCommand {
+    run_state: RunState,
+    speed: Speed,
+    unasked_pause: bool,
+    edits_world: bool,
+}
+
 impl SessionState {
     /// Drops just the transient logs and warnings (the doc-reload log and the scene residue are
     /// decided separately by the caller). Shared by [`reset`](SessionState::reset) and
@@ -914,6 +933,8 @@ impl SessionState {
         self.last_transition_error = None;
         self.last_transition_report = None;
         self.last_system_panic = None;
+        self.outstanding_panic = None;
+        self.unasked_pause = false;
         self.reported.clear();
     }
 
@@ -1214,6 +1235,7 @@ impl Engine {
             playback_hook: None,
             probe_bake_worlds: None,
             playback_name: None,
+            world_edits: 0,
             game_version: None,
             boot_profile_pending: false,
             replay_scene_text: None,
@@ -2214,6 +2236,85 @@ impl Engine {
         self.driver.speed()
     }
 
+    /// The driver's run state and speed, to set back after a rebuild that replaces them.
+    pub(crate) fn host_pacing(&self) -> (RunState, Speed) {
+        (self.driver.run_state(), self.driver.speed())
+    }
+
+    pub(crate) fn set_host_pacing(&mut self, (run_state, speed): (RunState, Speed)) {
+        match run_state {
+            RunState::Running => self.driver.resume(),
+            RunState::Paused => self.driver.pause(),
+            RunState::Stepping { remaining } => self.driver.step(remaining),
+        }
+        self.driver.set_speed(speed);
+    }
+
+    /// Whether the sim is paused and no client asked for it, so the next `scene.load` runs.
+    pub(crate) fn unasked_pause(&self) -> bool {
+        self.session.unasked_pause
+    }
+
+    pub(crate) fn before_command(&self, command: &ludion_protocol::Command) -> BeforeCommand {
+        // A pause or step is the client asking to stop, so that pause is its own even if it panics.
+        let stops = matches!(
+            command,
+            ludion_protocol::Command::SimPause | ludion_protocol::Command::SimStep(_)
+        );
+        BeforeCommand {
+            run_state: if stops {
+                RunState::Paused
+            } else {
+                self.effective_run_state()
+            },
+            speed: self.driver.speed(),
+            unasked_pause: !stops && self.session.unasked_pause,
+            edits_world: crate::recording::edits_world(command),
+        }
+    }
+
+    /// The run state a client sees: under a playback the driver is paused between ticks, so the
+    /// playback's own pause is the answer.
+    fn effective_run_state(&self) -> RunState {
+        match self.playback.as_ref() {
+            Some(playback) if playback.paused => RunState::Paused,
+            Some(_) => RunState::Running,
+            None => self.driver.run_state(),
+        }
+    }
+
+    /// Forgets the outstanding panic: the client has resumed past it.
+    pub(crate) fn clear_outstanding_panic(&mut self) {
+        self.session.outstanding_panic = None;
+        self.session.unasked_pause = false;
+    }
+
+    /// The client paused or stepped: the pause is its own from here, whatever had stopped the sim.
+    /// An outstanding panic stays told.
+    pub(crate) fn adopt_panic_pause(&mut self) {
+        self.session.unasked_pause = false;
+    }
+
+    /// The `run` object of `engine.describe`.
+    fn run_document(&self) -> Value {
+        let state = match self.effective_run_state() {
+            RunState::Running => "running",
+            RunState::Paused => "paused",
+            RunState::Stepping { .. } => "stepping",
+        };
+        let playback = self
+            .playback_name
+            .as_ref()
+            .map(|name| serde_json::json!({ "name": name, "paused": self.playback_paused() }));
+        serde_json::json!({
+            "state": state,
+            "speed": self.driver.speed().factor(),
+            "playback": playback,
+            "panic": self.session.outstanding_panic,
+            "edits": self.world_edits,
+        })
+    }
+
     /// The simulation tick rate the live driver runs at.
     pub(crate) fn tick_rate(&self) -> TickRate {
         self.driver.tick_rate()
@@ -2408,6 +2509,7 @@ impl Engine {
     fn finish_live_tick(&mut self, frame: FrameIndex, was_running: bool) {
         self.ticked = true;
         if self.drain_frame_boundary(frame) {
+            self.session.unasked_pause |= was_running;
             // The panicking tick counts (the frame advanced), so a replay must run it: batch it, but
             // write no keyframe of the half-written world. The batch is flushed here with the
             // `system_panic` marker, so it ends at the panicking tick — the sim is paused.
@@ -2679,6 +2781,7 @@ impl Engine {
         let stderr = self.live_host && !self.is_playback();
         self.announce_fault(&key, diagnostic.clone(), true, stderr);
         self.drop_requests_of_panicked_tick(tick);
+        self.session.outstanding_panic = Some(diagnostic.clone());
         self.session.last_system_panic = Some(diagnostic);
         self.driver.pause();
         true
@@ -4252,7 +4355,7 @@ impl Engine {
         };
         self.set_known_run(None);
         // The host's pacing outlives the resume: a paused or stepping host stays so.
-        let host_state = (self.driver.run_state(), self.driver.speed());
+        let pacing = self.host_pacing();
         // Before the restore: `install_restored` mirrors this state into the fresh world.
         if let Some(state) = self.run_save.as_mut() {
             state.pending = None;
@@ -4302,13 +4405,7 @@ impl Engine {
             state.unchecked = false;
             state.earlier = false;
         }
-        let (run_state, speed) = host_state;
-        match run_state {
-            RunState::Running => self.driver.resume(),
-            RunState::Paused => self.driver.pause(),
-            RunState::Stepping { remaining } => self.driver.step(remaining),
-        }
-        self.driver.set_speed(speed);
+        self.set_host_pacing(pacing);
         self.set_current_scene_path(
             saved
                 .scene_path
@@ -5516,6 +5613,8 @@ impl Engine {
                 } else {
                     // The replayed world is still up: it must not be named after any scene.
                     self.set_current_scene_path(None);
+                    // The playback held it between ticks, and no client asked for that pause.
+                    self.session.unasked_pause = true;
                 }
             }
         }
@@ -8664,6 +8763,9 @@ impl Engine {
             .then(|| FrameIndex::new(self.frame().as_u64() - 1));
         if let Some(mutated) = &applied.mutated {
             self.note_base_edit(mutated);
+            if crate::recording::edits_world(mutated) {
+                self.world_edits += 1;
+            }
         }
         self.record(
             applied.mutated.as_ref(),
@@ -8761,10 +8863,20 @@ impl Engine {
     /// stops here (`L3042`): the free-run ticks before the command are flushed first, and no keyframe is
     /// written because the world is the panic's wreckage. The driver is paused because nothing should
     /// tick on that world; the world itself is left as the panic left it, as evidence.
-    pub(crate) fn command_panicked(&mut self, method: &str, message: &str) -> Diagnostic {
+    pub(crate) fn command_panicked(
+        &mut self,
+        method: &str,
+        message: &str,
+        before: BeforeCommand,
+    ) -> Diagnostic {
         self.pending_doc_reload = None;
         self.applied_before_error = None;
         self.driver.pause();
+        // A rebuild inside the handler replaced the driver, and its speed with it.
+        self.driver.set_speed(before.speed);
+        if before.edits_world {
+            self.world_edits += 1;
+        }
         let diagnostic = Diagnostic::new(
             code::COMMAND_PANICKED,
             format!(
@@ -8777,6 +8889,8 @@ impl Engine {
              the panic's location is on the host's stderr; `engine.restore` or `scene.load` \
              gets back to a known world (`ludion explain L4016`)",
         );
+        self.session.outstanding_panic = Some(diagnostic.clone());
+        self.session.unasked_pause = before.unasked_pause || before.run_state == RunState::Running;
         if let Some(mut recorder) = self.recorder.take() {
             // The flush is best effort: the recording is stopping anyway.
             let _ = crate::recording::flush_pending_ticks(&mut recorder, self.frame());
@@ -10119,6 +10233,7 @@ impl Engine {
             "components": Value::Object(components),
             "documents": Value::Object(documents),
             "systems": systems,
+            "run": self.run_document(),
             // This host's render quality: the label of the choice plus the toggles it resolved to,
             // read-only — a client sees what this machine renders, and cannot negotiate it.
             "quality": {
@@ -12027,6 +12142,8 @@ impl Engine {
         self.restore_end(RestorePhase::MeshSurfaces);
         self.restore_begin(RestorePhase::Session);
         self.session.world_unsound = false;
+        // The half-run or half-loaded world the panic was about is gone; the pause stays.
+        self.session.outstanding_panic = None;
         // Session, after the audio queue: its blanket loop stop is logged there, and a load or restore
         // clears the logs. A load starts a clean stream a replay regenerates from frame 0; a restore
         // adopts the snapshot's reload log and residue so a later switch or replay-seek reproduces

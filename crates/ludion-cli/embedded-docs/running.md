@@ -22,6 +22,10 @@ cargo run -- --scene scenes/main.yaml --check-scene       # validate it against 
 cargo run -- --scene scenes/main.yaml --render-out frame.png --frames 120  # render frame 120 of your game, exit
 ```
 
+A `scene.load` starts at frame 0 and keeps the pause and the speed, so a `--paused` host stays
+paused: send `sim.resume` to run. The one pause that ends with the load is one no client asked for: a
+panic's in a running game, or the one left by a replay whose return failed.
+
 The first stdout line is machine-parseable: `listening on ws://127.0.0.1:9411`. The process hosts the
 scene over the wire until Ctrl-C, until a `Shutdown` request from one of your systems (below), or,
 with `--window`, until the window closes. On macOS and Linux, SIGTERM and a closed terminal (SIGHUP)
