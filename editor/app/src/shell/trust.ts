@@ -24,7 +24,10 @@ export interface TrustReport {
 /** `build`: the game and the Generation verbs. `agent`: a terminal as well. */
 export type TrustLevel = 'build' | 'agent';
 
-export type TrustOutcome = { readonly ok: true } | { readonly ok: false; readonly why: string };
+export type TrustOutcome =
+  | { readonly ok: true }
+  /** `trusted`: the folder is trusted all the same, and only what asked has gone. */
+  | { readonly ok: false; readonly why: string; readonly trusted?: true };
 
 export const NOT_TRUSTED = "This project isn't trusted: nothing of it runs.";
 export const AGENT_DECLINED = 'The agent settings of this project were not accepted: no terminal was opened.';
@@ -162,6 +165,6 @@ export function createTrustGate(deps: TrustDeps): EnsureTrusted {
         return { ok: false, why };
       }
     }
-    return stillWanted() ? { ok: true } : { ok: false, why: MOVED_ON };
+    return stillWanted() ? { ok: true } : { ok: false, why: MOVED_ON, trusted: true };
   };
 }

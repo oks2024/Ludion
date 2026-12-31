@@ -67,6 +67,9 @@ ask again.
   alone: not the one above it, not a project inside it. A project that is moved or copied asks
   again. Another project put at the same path counts as trusted for building. Deleting the file
   takes all answers back.
+- A test run of the editor uses the same settings folder as the installed one. Build it under
+  another identifier (`TAURI_CONFIG={"identifier":"..."}`) and remove that folder afterwards.
+  Without it, the first start writes an empty list of trusted projects for the real user.
 - Projects you had already opened keep building. Where one has agent settings, its first terminal
   asks.
 - Before a terminal opens, the agent settings are compared with the ones you said yes to:

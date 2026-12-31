@@ -9,6 +9,10 @@
 > Moved here verbatim from the editor feature notebook's TODO section (which had grown past its 8 KB budget)
 > on 2026-09-18; no content was altered in the move.
 
+**Before any sitting:** a test run of the editor uses the same settings folder as the installed one.
+Build it under another identifier (`TAURI_CONFIG={"identifier":"..."}`) and remove that folder
+afterwards. Without it, the first start writes an empty list of trusted projects for the real user.
+
 ## Open-project live smoke
 
 (`Plan/editor-open-project.md` W1–W4; unexercised): `node scripts/editor.mjs <project>` opens the editor

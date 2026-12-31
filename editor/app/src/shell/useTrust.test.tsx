@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureTrusted, useTrust } from './useTrust';
+import { drawerView, updateDrawerView } from '../terminal/drawerState';
+import { AGENT_DECLINED, NOT_TRUSTED } from './trust';
 
 // The host's list, as `trust.rs` keeps it: recent projects are taken over only while there is none.
 const host = vi.hoisted(() => ({
@@ -22,6 +24,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       host.list = new Set(args.dirs);
       return true;
     }
+    if (command === 'trust_project') host.list?.add(args.dir);
     return {
       state: host.list?.has(args.dir) ? 'trusted' : 'unknown',
       path: args.dir,
@@ -37,11 +40,12 @@ vi.mock('@tauri-apps/api/core', () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const RECENT = 'C:/games/theirs';
-const choose = async () => 'no';
+const choose = async () => answer;
+let answer = 'no';
 const notify = () => {};
 
 /** One run of the editor's window, and what asking for the recent project gives in it. */
-async function start(): Promise<boolean> {
+async function start(stillWanted?: () => boolean): Promise<boolean> {
   function Window() {
     useTrust({ choose, notify, repoRoot: 'C:/engine', stored: STORED });
     return null;
@@ -50,7 +54,7 @@ async function start(): Promise<boolean> {
   act(() => root.render(<Window />));
   let ok = false;
   await act(async () => {
-    ok = (await ensureTrusted(RECENT, 'build')).ok;
+    ok = (await ensureTrusted(RECENT, 'build', stillWanted)).ok;
   });
   act(() => root.unmount());
   return ok;
@@ -62,6 +66,29 @@ describe('the hand-over of the recent projects', () => {
     localStorage.clear();
     Object.assign(host, { list: null, writable: true, handedOver: [], calls: [] });
     vi.restoreAllMocks();
+    answer = 'no';
+  });
+
+  it('takes the refusal of a folder off the terminal panel once it is trusted', async () => {
+    const refused = { text: NOT_TRUSTED, openDir: 'C:/mine', folder: RECENT };
+    updateDrawerView('refused', { error: refused });
+    updateDrawerView('settings', { error: { ...refused, text: AGENT_DECLINED } });
+    // The list exists and does not hold the folder, so it is asked about.
+    host.list = new Set();
+    expect(await start()).toBe(false);
+    expect(drawerView('refused').error).toEqual(refused);
+    answer = 'yes';
+    expect(await start()).toBe(true);
+    expect(drawerView('refused').error).toBeNull();
+    expect(drawerView('settings').error).not.toBeNull();
+  });
+
+  it('takes the refusal off when the answer comes after another project was opened', async () => {
+    updateDrawerView('moved', { error: { text: NOT_TRUSTED, openDir: 'C:/mine', folder: RECENT } });
+    host.list = new Set();
+    answer = 'yes';
+    expect(await start(() => false)).toBe(false);
+    expect(drawerView('moved').error).toBeNull();
   });
 
   it('is done once, before the first question', async () => {

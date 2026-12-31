@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalDrawer } from './TerminalDrawer';
+import { AGENT_DECLINED, NOT_TRUSTED } from '../shell/trust';
+import { dropRefusals, updateDrawerView } from './drawerState';
 
 const host = vi.hoisted(() => ({
   ensureTrusted: vi.fn(),
@@ -48,32 +50,46 @@ globalThis.ResizeObserver ??= class {
 
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
 
-async function restart(): Promise<HTMLElement> {
+/** The drawer with `C:/mine` open, and `open` to switch the project under it. */
+async function drawer() {
   const element = document.createElement('div');
   document.body.append(element);
   const root = createRoot(element);
-  act(() =>
-    root.render(
-      <TerminalDrawer
-        url="ws://x"
-        viewId="level-designer"
-        scenePath=""
-        projectDir="C:/mine"
-        projectName="mine"
-        onOpenProjectSwitcher={() => {}}
-      />,
-    ),
-  );
-  await settle();
+  const open = async (projectDir: string): Promise<void> => {
+    act(() =>
+      root.render(
+        <TerminalDrawer
+          url="ws://x"
+          viewId="level-designer"
+          scenePath=""
+          projectDir={projectDir}
+          projectName={projectDir}
+          onOpenProjectSwitcher={() => {}}
+        />,
+      ),
+    );
+    await settle();
+  };
+  await open('C:/mine');
+  return { element, open };
+}
+
+async function clickRestart(element: HTMLElement): Promise<void> {
   const button = element.querySelector<HTMLButtonElement>('.term-restart');
   act(() => button!.click());
   await settle();
+}
+
+async function restart(): Promise<HTMLElement> {
+  const { element } = await drawer();
+  await clickRestart(element);
   return element;
 }
 
 describe('a restart of a tab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    updateDrawerView('level-designer', { building: false, error: null });
     host.engineTools.mockResolvedValue({ mcpPath: 'm', binDir: 'b', ludionPresent: true });
     host.spawnSession.mockResolvedValue({});
   });
@@ -100,5 +116,44 @@ describe('a restart of a tab', () => {
     await restart();
     expect(host.ensureTrusted).toHaveBeenCalledTimes(2);
     expect(host.spawnSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a refusal to the project that was open', async () => {
+    host.ensureTrusted.mockResolvedValue({ ok: false, why: 'not accepted' });
+    const { element, open } = await drawer();
+    await clickRestart(element);
+    await open('C:/other');
+    expect(element.textContent).not.toContain('not accepted');
+    await open('C:/mine');
+    expect(element.textContent).toContain('not accepted');
+  });
+
+  it('does not show a build that fails after a switch in the other project', async () => {
+    host.ensureTrusted.mockResolvedValue({ ok: true });
+    let fail: (error: unknown) => void = () => {};
+    host.engineTools.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    const { element, open } = await drawer();
+    await clickRestart(element);
+    await open('C:/other');
+    await act(async () => fail(new Error('it does not compile')));
+    await settle();
+    expect(element.textContent).not.toContain('it does not compile');
+    await open('C:/mine');
+    expect(element.textContent).toContain('it does not compile');
+  });
+
+  it('drops a refusal once the folder is trusted elsewhere', async () => {
+    host.ensureTrusted.mockResolvedValue({ ok: false, why: NOT_TRUSTED });
+    const element = await restart();
+    expect(element.textContent).toContain(NOT_TRUSTED);
+    act(() => dropRefusals('C:/theirs'));
+    expect(element.textContent).not.toContain(NOT_TRUSTED);
+  });
+
+  it('keeps refused agent settings on screen after a yes to building', async () => {
+    host.ensureTrusted.mockResolvedValue({ ok: false, why: AGENT_DECLINED });
+    const element = await restart();
+    act(() => dropRefusals('C:/theirs'));
+    expect(element.textContent).toContain(AGENT_DECLINED);
   });
 });

@@ -24,7 +24,14 @@ import {
   type TermSession,
 } from './sessions';
 import { buildSpawnConfig, toolsNotices } from './spawnConfig';
-import { drawerView, spawnForView, subscribeDrawer, updateDrawerView, type DrawerView } from './drawerState';
+import {
+  drawerView,
+  shownError,
+  spawnForView,
+  subscribeDrawer,
+  updateDrawerView,
+  type DrawerView,
+} from './drawerState';
 import {
   buildOpencodeSpawnConfig,
   opencodePersonaText,
@@ -117,9 +124,8 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
   const [pathsError, setPathsError] = useState<string | null>(null);
   const state = useSyncExternalStore(subscribeDrawer, () => drawerView(viewId));
   const { activeId, pending, building } = state;
-  const error = pathsError ?? state.error;
+  const error = pathsError ?? shownError(state, projectDir);
   const setActiveId = useCallback((id: string | null) => updateDrawerView(viewId, { activeId: id }), [viewId]);
-  const setError = useCallback((text: string | null) => updateDrawerView(viewId, { error: text }), [viewId]);
   const setPending = (next: DrawerView['pending']) => updateDrawerView(viewId, { pending: next });
   // Forces a re-render to refresh status chips / context bars off the mutated registry sessions.
   const [, tick] = useReducer((n: number) => n + 1, 0);
@@ -200,8 +206,9 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
           // confinement refusal is not "no sink yet": show it.
           if (isConfinementRefusal(err)) {
             const message = String(err);
-            if (drawerView(viewId).error !== message) {
-              setError(message);
+            const openDir = projectDirRef.current;
+            if (shownError(drawerView(viewId), openDir) !== message) {
+              updateDrawerView(viewId, { error: { text: message, openDir, folder: session.projectDir } });
             }
           }
         }
@@ -210,7 +217,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
     };
     const timer = window.setInterval(() => void poll(), 1000);
     return () => window.clearInterval(timer);
-  }, [viewId, setError]);
+  }, [viewId]);
 
   const spawn = useCallback(
     async (
@@ -233,10 +240,12 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
         why: `spawn failed: ${String(e)}`,
       }));
       if (!trusted.ok) {
-        updateDrawerView(viewId, { error: trusted.why });
+        const openDir = projectDirRef.current;
+        updateDrawerView(viewId, { error: { text: trusted.why, openDir, folder: targetDir } });
         return;
       }
-      await spawnForView(viewId, async () => {
+      // `projectDir` is the project open at the click, whatever is open when the build ends.
+      await spawnForView(viewId, { openDir: projectDir, folder: targetDir }, async () => {
         // Built before anything is written, at every spawn, so the programs match the checkout.
         const tools = await engineTools();
         // The persona is read per spawn so edits to the versioned file take effect on the next one.

@@ -3,6 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef } from 'react';
+import { dropRefusals } from '../terminal/drawerState';
 import type { ChoiceBroker } from './choice';
 import { resolveProjectDir } from './projectDir';
 import { createTrustGate, NOT_TRUSTED, type EnsureTrusted } from './trust';
@@ -29,10 +30,18 @@ let gate: EnsureTrusted | null = null;
 /** The hand-over of the projects opened before there was a list; nothing is asked until it ends. */
 let adopted: Promise<unknown> = Promise.resolve();
 
-/** `createTrustGate`'s gate; with none installed, nothing is trusted. */
+/** `createTrustGate`'s gate; with none installed, nothing is trusted. A yes takes the folder's
+ *  refusal off the terminal panel, wherever it was asked from. */
 export const ensureTrusted: EnsureTrusted = async (dir, level, stillWanted) => {
   await adopted;
-  return gate === null ? { ok: false, why: NOT_TRUSTED } : gate(dir, level, stillWanted);
+  if (gate === null) {
+    return { ok: false, why: NOT_TRUSTED };
+  }
+  const outcome = await gate(dir, level, stillWanted);
+  if (outcome.ok || outcome.trusted) {
+    dropRefusals(dir);
+  }
+  return outcome;
 };
 
 export function useTrust({
