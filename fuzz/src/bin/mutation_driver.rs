@@ -52,7 +52,7 @@ fn main() {
         if only.as_ref().is_some_and(|only| only != target) {
             continue;
         }
-        let mut inputs = ludion_fuzz::Inputs::new(target, &[]);
+        let mut inputs = ludion_fuzz::Inputs::new(target);
         let mut input = Vec::new();
         let mut hits = 0usize;
         let mut taken = 0u64;

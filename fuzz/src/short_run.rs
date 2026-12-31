@@ -30,18 +30,13 @@ fn run(target: &str, inputs_run: usize, floor: usize, threads: usize) {
     // SAFETY: every test passes here before it runs its target, and only `std` reads the
     // environment, under the lock `set_var` takes.
     NO_GPU.call_once(|| unsafe { std::env::set_var("LUDION_FORBID_GPU", "1") });
-    // The restore of a damaged physics block can ask for terabytes and abort the process.
-    let without: &[&str] = match target {
-        "restore_snapshot" => &["physics.json"],
-        _ => &[],
-    };
     let harness = TARGETS
         .iter()
         .find(|(name, _)| *name == target)
         .expect("a target")
         .1;
 
-    let mut inputs = Inputs::new(target, without);
+    let mut inputs = Inputs::new(target);
     let mut shares = vec![Vec::new(); threads];
     for iteration in 0..inputs_run {
         let mut input = Vec::new();
@@ -130,7 +125,7 @@ short_runs! {
     kind_roundtrip: 2000, 1, 1,
     png_decode: 2000, 1, 1,
     wav_decode: 2000, 1, 1,
-    restore_snapshot: 400, 20, 1,
+    restore_snapshot: 400, 60, 1,
     gltf_import: 2000, 120, 1,
     font_bake: 400, 1, 1,
     ogg_stream: 2000, 16, 1,

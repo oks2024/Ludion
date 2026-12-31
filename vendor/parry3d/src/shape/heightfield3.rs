@@ -903,3 +903,39 @@ impl HeightFieldRadialTriangles<'_> {
         }
     }
 }
+
+#[cfg(feature = "alloc")]
+impl HeightField {
+    /// For a heightfield read from bytes: what reading a cell relies on.
+    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        self.heights.check_snapshot()?;
+        self.status.check_snapshot()?;
+        let (rows, cols) = (self.heights.nrows(), self.heights.ncols());
+        if rows < 2 || cols < 2 {
+            return Err(alloc::format!(
+                "it has {rows} by {cols} heights, and needs 2 by 2"
+            ));
+        }
+        let cells = (self.status.nrows(), self.status.ncols());
+        if cells != (rows - 1, cols - 1) {
+            return Err(alloc::format!(
+                "it has {} by {} cells under {rows} by {cols} heights",
+                cells.0,
+                cells.1
+            ));
+        }
+        // A face id counts both sides of every triangle in a `u32`.
+        let triangles = (cells.0 * cells.1)
+            .checked_mul(2)
+            .filter(|&n| n <= u32::MAX as usize / 2);
+        if triangles != Some(self.num_triangles) {
+            return Err(alloc::format!(
+                "it counts {} triangles over {} by {} cells",
+                self.num_triangles,
+                cells.0,
+                cells.1
+            ));
+        }
+        Ok(())
+    }
+}

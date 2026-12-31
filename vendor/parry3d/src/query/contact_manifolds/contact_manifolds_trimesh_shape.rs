@@ -225,3 +225,21 @@ impl WorkspaceData for TriMeshShapeContactManifoldsWorkspace {
         Box::new(self.clone())
     }
 }
+
+impl TriMeshShapeContactManifoldsWorkspace {
+    /// The next update reads the manifold at the position of each real triangle id here.
+    pub(crate) fn check_snapshot(
+        &self,
+        manifolds: usize,
+        triangles: usize,
+    ) -> Result<(), alloc::string::String> {
+        let places = self
+            .interferences
+            .iter()
+            .enumerate()
+            // Ids past the triangle count are SIMD padding the traversal returns, never read.
+            .filter(|&(_, &id)| (id as usize) < triangles)
+            .map(|(place, _)| place);
+        super::check_places(places, manifolds)
+    }
+}

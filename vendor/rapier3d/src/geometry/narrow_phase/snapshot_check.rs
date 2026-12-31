@@ -9,7 +9,7 @@ use crate::dynamics::{IslandManager, MultibodyJointSet, RigidBodySet};
 use crate::geometry::contact_pair::{
     NEW_CONTACT_BIT, SOLVER_COLOR_OVERFLOW, SOLVER_COLOR_UNCOLORED,
 };
-use crate::geometry::{ColliderHandle, ColliderSet};
+use crate::geometry::{ColliderChanges, ColliderHandle, ColliderSet};
 use alloc::format;
 use alloc::string::String;
 use parry::utils::hashset::HashSet;
@@ -95,6 +95,7 @@ impl NarrowPhase {
             let pair = &edge.weight;
             self.check_color(id, pair, bodies, colliders, &mut taken)?;
             check_manifold_bodies(id, pair, colliders)?;
+            check_cache(id, pair, colliders)?;
             // Both lists: each contact names a point of its own manifold.
             for manifold in pair.manifolds.iter().chain(&pair.solver_clusters) {
                 let points = manifold.points.len();
@@ -356,6 +357,35 @@ fn check_manifold_bodies(
         }
     }
     Ok(())
+}
+
+/// The pair's contact cache keeps places in `manifolds`, the list the next update rebuilds from:
+/// the clusters are built beside it.
+fn check_cache(id: usize, pair: &ContactPair, colliders: &ColliderSet) -> Result<(), String> {
+    let Some(cache) = &pair.workspace else {
+        return Ok(());
+    };
+    let shaped = [pair.collider1, pair.collider2].map(|handle| colliders.get(handle));
+    // The next update drops the cache of a changed shape before reading it.
+    if shaped
+        .into_iter()
+        .flatten()
+        .any(|co| co.changes.contains(ColliderChanges::SHAPE))
+    {
+        return Ok(());
+    }
+    // Only a pair with one mesh reads the mesh cache: two meshes use the composite one.
+    let mut meshes = shaped
+        .into_iter()
+        .flatten()
+        .filter_map(|co| co.shape().as_trimesh());
+    let mesh = match (meshes.next(), meshes.next()) {
+        (Some(mesh), None) => Some(mesh),
+        _ => None,
+    };
+    cache
+        .check_snapshot(pair.manifolds.len(), mesh.map(|m| m.indices().len()))
+        .map_err(|why| format!("the cache of contact pair {id} does not fit it: {why}"))
 }
 
 fn bad_pair(what: &str, id: usize, pair: [ColliderHandle; 2]) -> String {

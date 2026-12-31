@@ -381,6 +381,23 @@ impl ContactPair {
         }
     }
 
+    /// The kind of the narrow phase's cache of this pair, or `None` without one.
+    pub fn workspace_kind(&self) -> Option<&'static str> {
+        use parry::query::TypedWorkspaceData as Data;
+        let data = self.workspace.as_ref()?.0.as_typed_workspace_data();
+        Some(match data {
+            Data::TriMeshShapeContactManifoldsWorkspace(_) => "mesh-shape",
+            Data::HeightfieldShapeContactManifoldsWorkspace(_) => "heightfield-shape",
+            Data::HeightfieldCompositeShapeContactManifoldsWorkspace(_) => "heightfield-composite",
+            Data::CompositeShapeCompositeShapeContactManifoldsWorkspace(_) => "composite-composite",
+            Data::CompositeShapeShapeContactManifoldsWorkspace(_) => "composite-shape",
+            Data::VoxelsShapeContactManifoldsWorkspace(_)
+            | Data::VoxelsCompositeShapeContactManifoldsWorkspace(_)
+            | Data::VoxelsVoxelsContactManifoldsWorkspace(_) => "voxels",
+            Data::Custom => "custom",
+        })
+    }
+
     /// Is there any active contact in this contact pair?
     pub fn has_any_active_contact(&self) -> bool {
         self.solver_manifolds()

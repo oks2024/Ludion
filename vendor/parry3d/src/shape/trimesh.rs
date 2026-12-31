@@ -2215,3 +2215,102 @@ mod test {
         }
     }
 }
+
+#[cfg(feature = "dim3")]
+impl TriMesh {
+    /// For a mesh read from bytes: every index, list length and tree leaf a contact or a query
+    /// follows.
+    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        let (vertices, triangles) = (self.vertices.len(), self.indices.len());
+        if triangles == 0 {
+            return Err(alloc::string::String::from("it has no triangle"));
+        }
+        // The largest first: a scan without a branch per index, and the mesh may be large.
+        let largest = self
+            .indices
+            .iter()
+            .flatten()
+            .fold(0, |most, &id| most.max(id));
+        if largest as usize >= vertices {
+            let id = largest;
+            return Err(alloc::format!(
+                "a triangle names vertex {id}, and it has {vertices}"
+            ));
+        }
+        self.bvh.check_snapshot()?;
+        self.bvh.check_leaf_ids(triangles)?;
+        if let Some(normals) = &self.pseudo_normals {
+            let found = (
+                normals.vertices_pseudo_normal.len(),
+                normals.edges_pseudo_normal.len(),
+            );
+            if found != (vertices, triangles) {
+                return Err(alloc::format!(
+                    "it has {} vertex and {} triangle pseudo-normals for {vertices} vertices and \
+                     {triangles} triangles",
+                    found.0,
+                    found.1
+                ));
+            }
+        }
+        if let Some(topology) = &self.topology {
+            self.check_topology(topology)?;
+        }
+        if let Some(components) = &self.connected_components {
+            let ranges = &components.ranges;
+            let grouped = &components.grouped_faces;
+            let sound = components.face_colors.len() == triangles
+                && grouped.len() == triangles
+                && grouped.iter().all(|&face| (face as usize) < triangles)
+                && components
+                    .face_colors
+                    .iter()
+                    .all(|&color| (color as usize) < ranges.len())
+                && ranges.windows(2).all(|pair| pair[0] <= pair[1])
+                && ranges.last().is_some_and(|&end| end <= grouped.len());
+            if !sound {
+                return Err(alloc::string::String::from(
+                    "its connected components do not fit its triangles",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `assert_half_edge_topology_is_valid`, with a bounds test before each read.
+    fn check_topology(&self, topology: &TriMeshTopology) -> Result<(), alloc::string::String> {
+        let broken =
+            || alloc::string::String::from("its half-edge topology does not hang together");
+        if topology.vertices.len() != self.vertices.len()
+            || topology.faces.len() != self.indices.len()
+        {
+            return Err(broken());
+        }
+        let edges = &topology.half_edges;
+        for (id, (face, corners)) in topology.faces.iter().zip(&self.indices).enumerate() {
+            let mut at = face.half_edge;
+            for &corner in corners {
+                let edge = edges.get(at as usize).ok_or_else(broken)?;
+                if edge.face as usize != id || edge.vertex != corner {
+                    return Err(broken());
+                }
+                at = edge.next;
+            }
+            if at != face.half_edge {
+                return Err(broken());
+            }
+        }
+        for edge in edges {
+            let holds = self
+                .indices
+                .get(edge.face as usize)
+                .is_some_and(|corners| corners.contains(&edge.vertex));
+            let linked = (edge.next as usize) < edges.len()
+                && (edge.twin == u32::MAX || (edge.twin as usize) < edges.len());
+            if !holds || !linked {
+                return Err(broken());
+            }
+        }
+        Ok(())
+    }
+}

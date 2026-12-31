@@ -705,3 +705,23 @@ impl TypedCompositeShape for Compound {
         Some(f(Some(part_pos), &**part, None))
     }
 }
+
+#[cfg(feature = "alloc")]
+impl Compound {
+    /// For a compound read from bytes: its parts, boxes and tree agree. The parts themselves are
+    /// not checked here.
+    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        let parts = self.shapes.len();
+        if parts == 0 {
+            return Err(alloc::string::String::from("it has no part"));
+        }
+        if self.aabbs.len() != parts {
+            return Err(alloc::format!(
+                "it has {} boxes for {parts} parts",
+                self.aabbs.len()
+            ));
+        }
+        self.bvh.check_snapshot()?;
+        self.bvh.check_leaf_ids(parts)
+    }
+}

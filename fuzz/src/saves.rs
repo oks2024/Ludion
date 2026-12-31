@@ -70,7 +70,8 @@ fn walk(world: &mut World, _ctx: &SystemCtx) {
     }
 }
 
-/// The game, without physics: a damaged physics block can ask for terabytes and abort the process.
+/// The game, without physics: the checks here compare a loaded world with the saved one as JSON,
+/// and a `Collider` number the mutator changed comes back spelled as the `f32` it loads as.
 fn game(root: &Path) -> EngineBuilder {
     Engine::builder()
         .components(|registry| registry.register::<Tally>("Tally"))

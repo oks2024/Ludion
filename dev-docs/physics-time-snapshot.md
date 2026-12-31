@@ -49,11 +49,16 @@ Two optional tails follow the body, in this order, each written only when off it
 relies on without testing: the arenas and their free lists, the graphs and their handle tables, what the sets, islands and joints
 say of each other, the broad phase's tree (at most 1024 deep, refit recurses), the solver colours (two pairs of one colour sharing
 a body would race), the bodies a manifold names, the solver's contact graph, force-event list and contact ids, settings this crate
-never changes, and the handle tables. The checks are `rapier.check_snapshot()` (both vendored forks) and `src/blob_check.rs`.
+never changes, and the handle tables. Every collider's shape is checked too: a mesh's indices, tree and pseudo-normals, a
+heightfield's grid sizes, a hull's ids and ranges, a compound's boxes, tree and parts, and no kind this crate does not build (a
+part holds no other shape). So is a pair's contact cache over a mesh, heightfield or compound: each place it keeps is a manifold
+of the pair. The decoder itself refuses shapes nested more than 16 deep, as `Decode`. The checks are `rapier.check_snapshot()`
+(both vendored forks) and `src/blob_check.rs`.
 
 A blob a live world wrote is never refused (`tests/blob_live.rs`), so what is legally stale between steps passes: dead handles,
-change flags, tree bounds. A NaN or an infinity passes: rapier contains it. The insides of shapes and contact workspaces are not
-checked. A new check comes with a refusal test, and `tests/blob_damage.rs` changes the bytes of a blob in a child process.
+change flags, tree bounds. A NaN or an infinity passes, inside a shape too: rapier contains it. A wild but finite hull point,
+vertex or height can still panic parry's EPA or GJK; a live world can hold such a value. A new check comes with a refusal test,
+and `tests/blob_damage.rs` changes the bytes of a blob in a child process.
 
 ## Verify
 

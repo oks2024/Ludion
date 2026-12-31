@@ -532,10 +532,26 @@
  impl Bvh {
      /// Counts the number of leaves that can be reached from the node at index `id`.
      ///
-@@ -50,6 +58,125 @@
+@@ -50,6 +58,141 @@
              };
              left_count + right_count
          }
++    }
++
++    /// The leaves are exactly the ids below `count`, for a tree that indexes a shape's `count`
++    /// triangles or parts. After [`check_snapshot`](Self::check_snapshot).
++    pub(crate) fn check_leaf_ids(&self, count: usize) -> Result<(), String> {
++        // The leaf map holds `len` distinct ids, so when it has no slot at or past `count` they are
++        // the ids below it; a longer map (slots left by removals) is looked through.
++        let map = &self.leaf_node_indices;
++        if map.len() == count && (map.slots() <= count || (0..count).all(|id| map.contains_key(id)))
++        {
++            return Ok(());
++        }
++        Err(format!(
++            "its tree holds {} leaves that are not the {count} it indexes",
++            map.len()
++        ))
 +    }
 +
 +    /// Checks what stepping and querying a tree rely on without testing it, for a tree read from
@@ -660,7 +676,7 @@
      /// Panics if the tree isn’t well-formed.
 --- a/src/utils/vec_map.rs
 +++ b/src/utils/vec_map.rs
-@@ -464,6 +464,11 @@
+@@ -464,6 +464,16 @@
          self.n
      }
  
@@ -669,6 +685,502 @@
 +        self.n == self.v.iter().filter(|slot| slot.is_some()).count()
 +    }
 +
++    /// The number of keys the map has room for: every stored key is below it.
++    pub(crate) fn slots(&self) -> usize {
++        self.v.len()
++    }
++
      /// Returns true if the map contains no elements.
      ///
      /// # Examples
+--- a/src/utils/array2.rs
++++ b/src/utils/array2.rs
+@@ -125,3 +125,18 @@
+         &mut self.data[fid]
+     }
+ }
++
++impl<T> Array2<T> {
++    /// For an array read from bytes: the data is as long as the dimensions say.
++    pub(crate) fn check_snapshot(&self) -> Result<(), alloc::string::String> {
++        if self.nrows.checked_mul(self.ncols) == Some(self.data.len()) {
++            return Ok(());
++        }
++        Err(alloc::format!(
++            "a grid of {} by {} holds {} values",
++            self.nrows,
++            self.ncols,
++            self.data.len()
++        ))
++    }
++}
+--- a/src/shape/heightfield3.rs
++++ b/src/shape/heightfield3.rs
+@@ -903,3 +903,39 @@
+         }
+     }
+ }
++
++#[cfg(feature = "alloc")]
++impl HeightField {
++    /// For a heightfield read from bytes: what reading a cell relies on.
++    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
++        self.heights.check_snapshot()?;
++        self.status.check_snapshot()?;
++        let (rows, cols) = (self.heights.nrows(), self.heights.ncols());
++        if rows < 2 || cols < 2 {
++            return Err(alloc::format!(
++                "it has {rows} by {cols} heights, and needs 2 by 2"
++            ));
++        }
++        let cells = (self.status.nrows(), self.status.ncols());
++        if cells != (rows - 1, cols - 1) {
++            return Err(alloc::format!(
++                "it has {} by {} cells under {rows} by {cols} heights",
++                cells.0,
++                cells.1
++            ));
++        }
++        // A face id counts both sides of every triangle in a `u32`.
++        let triangles = (cells.0 * cells.1)
++            .checked_mul(2)
++            .filter(|&n| n <= u32::MAX as usize / 2);
++        if triangles != Some(self.num_triangles) {
++            return Err(alloc::format!(
++                "it counts {} triangles over {} by {} cells",
++                self.num_triangles,
++                cells.0,
++                cells.1
++            ));
++        }
++        Ok(())
++    }
++}
+--- a/src/shape/trimesh.rs
++++ b/src/shape/trimesh.rs
+@@ -2215,3 +2215,102 @@
+         }
+     }
+ }
++
++#[cfg(feature = "dim3")]
++impl TriMesh {
++    /// For a mesh read from bytes: every index, list length and tree leaf a contact or a query
++    /// follows.
++    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
++        let (vertices, triangles) = (self.vertices.len(), self.indices.len());
++        if triangles == 0 {
++            return Err(alloc::string::String::from("it has no triangle"));
++        }
++        // The largest first: a scan without a branch per index, and the mesh may be large.
++        let largest = self
++            .indices
++            .iter()
++            .flatten()
++            .fold(0, |most, &id| most.max(id));
++        if largest as usize >= vertices {
++            let id = largest;
++            return Err(alloc::format!(
++                "a triangle names vertex {id}, and it has {vertices}"
++            ));
++        }
++        self.bvh.check_snapshot()?;
++        self.bvh.check_leaf_ids(triangles)?;
++        if let Some(normals) = &self.pseudo_normals {
++            let found = (
++                normals.vertices_pseudo_normal.len(),
++                normals.edges_pseudo_normal.len(),
++            );
++            if found != (vertices, triangles) {
++                return Err(alloc::format!(
++                    "it has {} vertex and {} triangle pseudo-normals for {vertices} vertices and \
++                     {triangles} triangles",
++                    found.0,
++                    found.1
++                ));
++            }
++        }
++        if let Some(topology) = &self.topology {
++            self.check_topology(topology)?;
++        }
++        if let Some(components) = &self.connected_components {
++            let ranges = &components.ranges;
++            let grouped = &components.grouped_faces;
++            let sound = components.face_colors.len() == triangles
++                && grouped.len() == triangles
++                && grouped.iter().all(|&face| (face as usize) < triangles)
++                && components
++                    .face_colors
++                    .iter()
++                    .all(|&color| (color as usize) < ranges.len())
++                && ranges.windows(2).all(|pair| pair[0] <= pair[1])
++                && ranges.last().is_some_and(|&end| end <= grouped.len());
++            if !sound {
++                return Err(alloc::string::String::from(
++                    "its connected components do not fit its triangles",
++                ));
++            }
++        }
++        Ok(())
++    }
++
++    /// `assert_half_edge_topology_is_valid`, with a bounds test before each read.
++    fn check_topology(&self, topology: &TriMeshTopology) -> Result<(), alloc::string::String> {
++        let broken =
++            || alloc::string::String::from("its half-edge topology does not hang together");
++        if topology.vertices.len() != self.vertices.len()
++            || topology.faces.len() != self.indices.len()
++        {
++            return Err(broken());
++        }
++        let edges = &topology.half_edges;
++        for (id, (face, corners)) in topology.faces.iter().zip(&self.indices).enumerate() {
++            let mut at = face.half_edge;
++            for &corner in corners {
++                let edge = edges.get(at as usize).ok_or_else(broken)?;
++                if edge.face as usize != id || edge.vertex != corner {
++                    return Err(broken());
++                }
++                at = edge.next;
++            }
++            if at != face.half_edge {
++                return Err(broken());
++            }
++        }
++        for edge in edges {
++            let holds = self
++                .indices
++                .get(edge.face as usize)
++                .is_some_and(|corners| corners.contains(&edge.vertex));
++            let linked = (edge.next as usize) < edges.len()
++                && (edge.twin == u32::MAX || (edge.twin as usize) < edges.len());
++            if !holds || !linked {
++                return Err(broken());
++            }
++        }
++        Ok(())
++    }
++}
+--- a/src/shape/convex_polyhedron.rs
++++ b/src/shape/convex_polyhedron.rs
+@@ -1074,3 +1074,78 @@
+     }
+ }
+ */
++
++impl ConvexPolyhedron {
++    /// For a hull read from bytes: every range and id a contact or a query follows.
++    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
++        let (points, faces, edges) = (self.points.len(), self.faces.len(), self.edges.len());
++        // No face is legal: a smooth enough hull has every edge between its triangles dropped.
++        if points == 0 {
++            return Err(alloc::string::String::from("it has no point"));
++        }
++        if self.vertices.len() != points {
++            return Err(alloc::format!(
++                "it has {} vertices for {points} points",
++                self.vertices.len()
++            ));
++        }
++        let range = |what: &str, first: u32, num: u32, len: usize| {
++            if first
++                .checked_add(num)
++                .is_some_and(|end| end as usize <= len)
++            {
++                return Ok(());
++            }
++            Err(alloc::format!(
++                "a {what} holds {num} entries from {first}, and there are {len}"
++            ))
++        };
++        let lists = [
++            (&self.faces_adj_to_vertex, faces, "face"),
++            (&self.edges_adj_to_vertex, edges, "edge"),
++            (&self.edges_adj_to_face, edges, "edge"),
++            (&self.vertices_adj_to_face, points, "point"),
++        ];
++        for (list, bound, what) in lists {
++            if let Some(id) = list.iter().find(|&&id| id as usize >= bound) {
++                return Err(alloc::format!(
++                    "an adjacency list names {what} {id}, and there are {bound}"
++                ));
++            }
++        }
++        if self.faces_adj_to_vertex.len() != self.edges_adj_to_vertex.len()
++            || self.edges_adj_to_face.len() != self.vertices_adj_to_face.len()
++        {
++            return Err(alloc::string::String::from(
++                "two paired adjacency lists differ in length",
++            ));
++        }
++        for vertex in &self.vertices {
++            let (first, num) = (vertex.first_adj_face_or_edge, vertex.num_adj_faces_or_edge);
++            range("vertex", first, num, self.faces_adj_to_vertex.len())?;
++        }
++        for face in &self.faces {
++            let (first, num) = (face.first_vertex_or_edge, face.num_vertices_or_edges);
++            range("face", first, num, self.edges_adj_to_face.len())?;
++            if num < 3 {
++                return Err(alloc::format!("a face has {num} vertices"));
++            }
++        }
++        // An edge of a merged or degenerate face can still name a triangle of the input, so the
++        // bound is the triangle count of a closed hull, not the face count.
++        let most = faces.max(edges / 3 * 2);
++        for edge in &self.edges {
++            if let Some(id) = edge.vertices.iter().find(|&&id| id as usize >= points) {
++                return Err(alloc::format!(
++                    "an edge names point {id}, and there are {points}"
++                ));
++            }
++            if let Some(id) = edge.faces.iter().find(|&&id| id as usize > most) {
++                return Err(alloc::format!(
++                    "an edge names face {id}, and there are {faces}"
++                ));
++            }
++        }
++        Ok(())
++    }
++}
+--- a/src/shape/compound.rs
++++ b/src/shape/compound.rs
+@@ -705,3 +705,23 @@
+         Some(f(Some(part_pos), &**part, None))
+     }
+ }
++
++#[cfg(feature = "alloc")]
++impl Compound {
++    /// For a compound read from bytes: its parts, boxes and tree agree. The parts themselves are
++    /// not checked here.
++    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
++        let parts = self.shapes.len();
++        if parts == 0 {
++            return Err(alloc::string::String::from("it has no part"));
++        }
++        if self.aabbs.len() != parts {
++            return Err(alloc::format!(
++                "it has {} boxes for {parts} parts",
++                self.aabbs.len()
++            ));
++        }
++        self.bvh.check_snapshot()?;
++        self.bvh.check_leaf_ids(parts)
++    }
++}
+--- a/src/shape/shared_shape.rs
++++ b/src/shape/shared_shape.rs
+@@ -708,8 +708,55 @@
+         D: serde::Deserializer<'de>,
+     {
+         use crate::serde::de::Error;
++        let _level = NestingGuard::enter().ok_or_else(|| {
++            D::Error::custom(format_args!(
++                "shapes are nested more than {MAX_SHAPE_NESTING} deep"
++            ))
++        })?;
+         DeserializableTypedShape::deserialize(deserializer)?
+             .into_shared_shape()
+             .ok_or(D::Error::custom("Cannot deserialize custom shape."))
++    }
++}
++
++/// How deep a decoded shape may hold shapes: each level is a few stack frames, so bytes that nest
++/// without end would overflow the stack before any check of the decoded value.
++#[cfg(all(feature = "serde-serialize", feature = "std"))]
++const MAX_SHAPE_NESTING: usize = 16;
++
++/// One level of the shape being decoded on this thread, given back when dropped: after an error or a
++/// panic too.
++#[cfg(all(feature = "serde-serialize", feature = "std"))]
++struct NestingGuard;
++
++#[cfg(all(feature = "serde-serialize", feature = "std"))]
++std::thread_local!(static SHAPE_DEPTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) });
++
++#[cfg(all(feature = "serde-serialize", feature = "std"))]
++impl NestingGuard {
++    fn enter() -> Option<Self> {
++        let depth = SHAPE_DEPTH.get();
++        (depth < MAX_SHAPE_NESTING).then(|| {
++            SHAPE_DEPTH.set(depth + 1);
++            NestingGuard
++        })
++    }
++}
++
++#[cfg(all(feature = "serde-serialize", feature = "std"))]
++impl Drop for NestingGuard {
++    fn drop(&mut self) {
++        SHAPE_DEPTH.set(SHAPE_DEPTH.get() - 1);
++    }
++}
++
++/// Without `std` there is no per-thread count.
++#[cfg(all(feature = "serde-serialize", not(feature = "std")))]
++struct NestingGuard;
++
++#[cfg(all(feature = "serde-serialize", not(feature = "std")))]
++impl NestingGuard {
++    fn enter() -> Option<Self> {
++        Some(NestingGuard)
+     }
+ }
+--- a/src/query/contact_manifolds/contact_manifolds_workspace.rs
++++ b/src/query/contact_manifolds/contact_manifolds_workspace.rs
+@@ -140,3 +140,40 @@
+             .ok_or(D::Error::custom("Cannot deserialize custom shape."))
+     }
+ }
++
++impl ContactManifoldsWorkspace {
++    /// For a cache read from bytes: the places it keeps in a pair of `manifolds` manifolds.
++    /// `triangles` is the triangle count of the pair's one mesh, if it has one; without one the
++    /// mesh cache is never read, and the next update replaces it.
++    pub fn check_snapshot(
++        &self,
++        manifolds: usize,
++        triangles: Option<usize>,
++    ) -> Result<(), alloc::string::String> {
++        use TypedWorkspaceData as Data;
++        match self.0.as_typed_workspace_data() {
++            Data::TriMeshShapeContactManifoldsWorkspace(cache) => triangles
++                .map_or(Ok(()), |triangles| {
++                    cache.check_snapshot(manifolds, triangles)
++                }),
++            Data::HeightfieldShapeContactManifoldsWorkspace(cache) => {
++                cache.check_snapshot(manifolds)
++            }
++            Data::HeightfieldCompositeShapeContactManifoldsWorkspace(cache) => {
++                cache.check_snapshot(manifolds)
++            }
++            Data::CompositeShapeCompositeShapeContactManifoldsWorkspace(cache) => {
++                cache.check_snapshot(manifolds)
++            }
++            Data::CompositeShapeShapeContactManifoldsWorkspace(cache) => {
++                cache.check_snapshot(manifolds)
++            }
++            Data::VoxelsShapeContactManifoldsWorkspace(_)
++            | Data::VoxelsCompositeShapeContactManifoldsWorkspace(_)
++            | Data::VoxelsVoxelsContactManifoldsWorkspace(_)
++            | Data::Custom => Err(alloc::string::String::from(
++                "it is a voxel cache, and no shape is made of voxels",
++            )),
++        }
++    }
++}
+--- a/src/query/contact_manifolds/mod.rs
++++ b/src/query/contact_manifolds/mod.rs
+@@ -210,3 +210,16 @@
+ mod contact_manifolds_voxels_voxels;
+ mod contact_manifolds_workspace;
+ mod normals_constraint;
++
++/// Every place a contact cache keeps is one of the pair's manifolds.
++fn check_places(
++    mut places: impl Iterator<Item = usize>,
++    manifolds: usize,
++) -> Result<(), alloc::string::String> {
++    match places.find(|&place| place >= manifolds) {
++        Some(place) => Err(alloc::format!(
++            "it names manifold {place}, and there are {manifolds}"
++        )),
++        None => Ok(()),
++    }
++}
+--- a/src/query/contact_manifolds/contact_manifolds_trimesh_shape.rs
++++ b/src/query/contact_manifolds/contact_manifolds_trimesh_shape.rs
+@@ -225,3 +225,21 @@
+         Box::new(self.clone())
+     }
+ }
++
++impl TriMeshShapeContactManifoldsWorkspace {
++    /// The next update reads the manifold at the position of each real triangle id here.
++    pub(crate) fn check_snapshot(
++        &self,
++        manifolds: usize,
++        triangles: usize,
++    ) -> Result<(), alloc::string::String> {
++        let places = self
++            .interferences
++            .iter()
++            .enumerate()
++            // Ids past the triangle count are SIMD padding the traversal returns, never read.
++            .filter(|&(_, &id)| (id as usize) < triangles)
++            .map(|(place, _)| place);
++        super::check_places(places, manifolds)
++    }
++}
+--- a/src/query/contact_manifolds/contact_manifolds_heightfield_shape.rs
++++ b/src/query/contact_manifolds/contact_manifolds_heightfield_shape.rs
+@@ -196,3 +196,15 @@
+         Box::new(self.clone())
+     }
+ }
++
++impl HeightFieldShapeContactManifoldsWorkspace {
++    /// Every detector keeps a place in the pair's manifolds, which the next update takes from
++    /// without a bounds test.
++    pub(crate) fn check_snapshot(&self, manifolds: usize) -> Result<(), alloc::string::String> {
++        let places = self
++            .sub_detectors
++            .values()
++            .map(|detector| detector.manifold_id);
++        super::check_places(places, manifolds)
++    }
++}
+--- a/src/query/contact_manifolds/contact_manifolds_heightfield_composite_shape.rs
++++ b/src/query/contact_manifolds/contact_manifolds_heightfield_composite_shape.rs
+@@ -176,3 +176,15 @@
+         Box::new(self.clone())
+     }
+ }
++
++impl HeightFieldCompositeShapeContactManifoldsWorkspace {
++    /// Every detector keeps a place in the pair's manifolds, which the next update takes from
++    /// without a bounds test.
++    pub(crate) fn check_snapshot(&self, manifolds: usize) -> Result<(), alloc::string::String> {
++        let places = self
++            .sub_detectors
++            .values()
++            .map(|detector| detector.manifold_id);
++        super::check_places(places, manifolds)
++    }
++}
+--- a/src/query/contact_manifolds/contact_manifolds_composite_shape_shape.rs
++++ b/src/query/contact_manifolds/contact_manifolds_composite_shape_shape.rs
+@@ -161,3 +161,15 @@
+         Box::new(self.clone())
+     }
+ }
++
++impl CompositeShapeShapeContactManifoldsWorkspace {
++    /// Every detector keeps a place in the pair's manifolds, which the next update takes from
++    /// without a bounds test.
++    pub(crate) fn check_snapshot(&self, manifolds: usize) -> Result<(), alloc::string::String> {
++        let places = self
++            .sub_detectors
++            .values()
++            .map(|detector| detector.manifold_id);
++        super::check_places(places, manifolds)
++    }
++}
+--- a/src/query/contact_manifolds/contact_manifolds_composite_shape_composite_shape.rs
++++ b/src/query/contact_manifolds/contact_manifolds_composite_shape_composite_shape.rs
+@@ -198,3 +198,15 @@
+         Box::new(self.clone())
+     }
+ }
++
++impl CompositeShapeCompositeShapeContactManifoldsWorkspace {
++    /// Every detector keeps a place in the pair's manifolds, which the next update takes from
++    /// without a bounds test.
++    pub(crate) fn check_snapshot(&self, manifolds: usize) -> Result<(), alloc::string::String> {
++        let places = self
++            .sub_detectors
++            .values()
++            .map(|detector| detector.manifold_id);
++        super::check_places(places, manifolds)
++    }
++}

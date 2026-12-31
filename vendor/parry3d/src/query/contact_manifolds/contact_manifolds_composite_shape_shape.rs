@@ -161,3 +161,15 @@ impl WorkspaceData for CompositeShapeShapeContactManifoldsWorkspace {
         Box::new(self.clone())
     }
 }
+
+impl CompositeShapeShapeContactManifoldsWorkspace {
+    /// Every detector keeps a place in the pair's manifolds, which the next update takes from
+    /// without a bounds test.
+    pub(crate) fn check_snapshot(&self, manifolds: usize) -> Result<(), alloc::string::String> {
+        let places = self
+            .sub_detectors
+            .values()
+            .map(|detector| detector.manifold_id);
+        super::check_places(places, manifolds)
+    }
+}

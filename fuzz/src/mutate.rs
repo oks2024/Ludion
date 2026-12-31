@@ -86,8 +86,8 @@ pub struct Inputs {
 }
 
 impl Inputs {
-    /// The inputs of `target` from the seeds in `corpus/<target>/`, less those named in `without`.
-    pub fn new(target: &str, without: &[&str]) -> Inputs {
+    /// The inputs of `target` from the seeds in `corpus/<target>/`.
+    pub fn new(target: &str) -> Inputs {
         let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("corpus")
             .join(target);
@@ -95,7 +95,6 @@ impl Inputs {
         for entry in std::fs::read_dir(corpus).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if entry.path().is_file()
-                && !without.contains(&name.as_str())
                 && let Ok(bytes) = std::fs::read(entry.path())
             {
                 seeds.push((name, bytes));

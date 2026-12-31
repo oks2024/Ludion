@@ -125,3 +125,18 @@ impl<T> IndexMut<(usize, usize)> for Array2<T> {
         &mut self.data[fid]
     }
 }
+
+impl<T> Array2<T> {
+    /// For an array read from bytes: the data is as long as the dimensions say.
+    pub(crate) fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        if self.nrows.checked_mul(self.ncols) == Some(self.data.len()) {
+            return Ok(());
+        }
+        Err(alloc::format!(
+            "a grid of {} by {} holds {} values",
+            self.nrows,
+            self.ncols,
+            self.data.len()
+        ))
+    }
+}

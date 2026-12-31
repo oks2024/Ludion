@@ -210,3 +210,16 @@ mod contact_manifolds_voxels_shape;
 mod contact_manifolds_voxels_voxels;
 mod contact_manifolds_workspace;
 mod normals_constraint;
+
+/// Every place a contact cache keeps is one of the pair's manifolds.
+fn check_places(
+    mut places: impl Iterator<Item = usize>,
+    manifolds: usize,
+) -> Result<(), alloc::string::String> {
+    match places.find(|&place| place >= manifolds) {
+        Some(place) => Err(alloc::format!(
+            "it names manifold {place}, and there are {manifolds}"
+        )),
+        None => Ok(()),
+    }
+}

@@ -140,3 +140,40 @@ impl<'de> serde::Deserialize<'de> for ContactManifoldsWorkspace {
             .ok_or(D::Error::custom("Cannot deserialize custom shape."))
     }
 }
+
+impl ContactManifoldsWorkspace {
+    /// For a cache read from bytes: the places it keeps in a pair of `manifolds` manifolds.
+    /// `triangles` is the triangle count of the pair's one mesh, if it has one; without one the
+    /// mesh cache is never read, and the next update replaces it.
+    pub fn check_snapshot(
+        &self,
+        manifolds: usize,
+        triangles: Option<usize>,
+    ) -> Result<(), alloc::string::String> {
+        use TypedWorkspaceData as Data;
+        match self.0.as_typed_workspace_data() {
+            Data::TriMeshShapeContactManifoldsWorkspace(cache) => triangles
+                .map_or(Ok(()), |triangles| {
+                    cache.check_snapshot(manifolds, triangles)
+                }),
+            Data::HeightfieldShapeContactManifoldsWorkspace(cache) => {
+                cache.check_snapshot(manifolds)
+            }
+            Data::HeightfieldCompositeShapeContactManifoldsWorkspace(cache) => {
+                cache.check_snapshot(manifolds)
+            }
+            Data::CompositeShapeCompositeShapeContactManifoldsWorkspace(cache) => {
+                cache.check_snapshot(manifolds)
+            }
+            Data::CompositeShapeShapeContactManifoldsWorkspace(cache) => {
+                cache.check_snapshot(manifolds)
+            }
+            Data::VoxelsShapeContactManifoldsWorkspace(_)
+            | Data::VoxelsCompositeShapeContactManifoldsWorkspace(_)
+            | Data::VoxelsVoxelsContactManifoldsWorkspace(_)
+            | Data::Custom => Err(alloc::string::String::from(
+                "it is a voxel cache, and no shape is made of voxels",
+            )),
+        }
+    }
+}

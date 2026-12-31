@@ -21,9 +21,13 @@ use common::{TestPose, tick};
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Schedule, World};
-use ludion_physics::{PhysicsSettings, PhysicsSpace, PhysicsWorld, QueryFilter};
-use ludion_spatial::{Body, Collider, Joint, JointKind, RigidBody, Shape, Velocity};
+use ludion_physics::{
+    ColliderMeshes, PhysicsSettings, PhysicsSpace, PhysicsWorld, QueryFilter, TriangleMesh,
+};
+use ludion_spatial::{Body, Collider, CompoundPart, Joint, JointKind, RigidBody, Shape, Velocity};
 use ragdoll::{collider, floor, physics, schedule_with, spawn};
+use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::shape::SharedShape;
 
 const MEMORY_CAP: usize = 512 << 20;
 const CASE_LIMIT: Duration = Duration::from_secs(5);
@@ -62,6 +66,9 @@ const DEBUG_ASSERTIONS: [(&str, &str); 8] = [
     ("query/sat/sat_cuboid_cuboid.rs", "separation >= 0.0"),
 ];
 const CASES_ENV: &str = "LUDION_BLOB_CASES";
+const WORLD_ENV: &str = "LUDION_BLOB_WORLD";
+/// Levels of the nested compound, far past any thread's stack.
+const NESTING: usize = 100_000;
 const SWEEP_ENV: &str = "LUDION_BLOB_SWEEP";
 const CHAIN_ENV: &str = "LUDION_BLOB_CHAIN";
 /// The deepest tree a load accepts (`MAX_SNAPSHOT_DEPTH` in parry3d).
@@ -109,6 +116,135 @@ static GLOBAL: Capped = Capped;
 struct Source {
     world: World,
     blob: Vec<u8>,
+}
+
+/// The worlds the sweep damages: bodies and joints, then every shape and contact cache.
+const WORLDS: [fn() -> Source; 2] = [source, shapes];
+
+// Values that stand out in the shapes world's blob, so that NaN can be written over them.
+const VERTEX_Y: f32 = 0.046_875;
+const HEIGHT: f32 = 0.054_687_5;
+const FIELD_SCALE: f32 = 4.093_75;
+const HULL: f32 = 0.718_75;
+const RADIUS: f32 = 0.312_5;
+const PART_AT: f32 = 0.531_25;
+
+fn ground_mesh() -> TriangleMesh {
+    let mut vertices = Vec::new();
+    for z in [-2.0, 0.0, 2.0] {
+        for x in [-2.0, 0.0, 2.0] {
+            let y = if x == 0.0 && z == 0.0 { VERTEX_Y } else { 0.0 };
+            vertices.push([x, y, z]);
+        }
+    }
+    let mut triangles = Vec::new();
+    for row in 0..2u32 {
+        for col in 0..2u32 {
+            let a = row * 3 + col;
+            let (b, c, d) = (a + 1, a + 3, a + 4);
+            triangles.push([a, c, b]);
+            triangles.push([b, c, d]);
+        }
+    }
+    TriangleMesh {
+        vertices,
+        triangles,
+        hash: 1,
+        ..Default::default()
+    }
+}
+
+fn meshes(world: &mut World) {
+    world.insert_resource(ColliderMeshes::new(Box::new(|_| Ok(ground_mesh()))));
+}
+
+fn block(half: f32) -> Shape {
+    Shape::Box {
+        half_extents: [half; 3],
+    }
+}
+
+fn hull() -> Shape {
+    let points = (0..8)
+        .map(|i| std::array::from_fn(|k| if i >> k & 1 == 0 { -HULL } else { HULL }))
+        .collect();
+    Shape::Convex { points }
+}
+
+/// A hull with a box beside it.
+fn lump() -> Shape {
+    let part = |shape, x| CompoundPart {
+        shape,
+        translation: [x, 0.0, 0.0],
+        rotation: [0.0; 3],
+    };
+    let small = Shape::Convex {
+        points: (0..8)
+            .map(|i| std::array::from_fn(|k| if i >> k & 1 == 0 { -0.25 } else { 0.25 }))
+            .collect(),
+    };
+    Shape::Compound {
+        parts: vec![part(small, 0.0), part(block(0.2), PART_AT)],
+    }
+}
+
+/// A mesh, a heightfield, a hull and a compound that stand, each with a body on it, and a compound
+/// on the mesh and on the heightfield.
+fn shapes() -> Source {
+    let mut world = World::new();
+    meshes(&mut world);
+    let restless = Body::Rigid(RigidBody {
+        mass: 1.0,
+        sleep_threshold: Some(-1.0),
+        ..RigidBody::default()
+    });
+    let put = |world: &mut World, shape, body, at| spawn(world, shape, body, at, [0.0; 3]);
+    let ground = Shape::Mesh {
+        path: "ground.mesh.yaml".into(),
+    };
+    put(&mut world, ground, Body::new_static(), [0.0; 3]);
+    put(&mut world, block(0.25), restless, [-1.0, 0.3, -1.0]);
+    put(&mut world, lump(), restless, [0.6, 0.35, 0.8]);
+    let field = Shape::Heightfield {
+        rows: 3,
+        cols: 3,
+        heights: vec![0.0, 0.0, 0.0, 0.0, HEIGHT, 0.0, 0.0, 0.0, 0.0],
+        scale: [FIELD_SCALE, 1.0, 4.0],
+    };
+    put(&mut world, field, Body::new_static(), [8.0, 0.0, 0.0]);
+    let ball = Shape::Sphere { radius: RADIUS };
+    put(&mut world, ball.clone(), restless, [7.0, 0.35, -1.0]);
+    put(&mut world, lump(), restless, [8.6, 0.35, 0.8]);
+    put(&mut world, hull(), Body::new_static(), [14.0, 0.0, 0.0]);
+    put(&mut world, block(0.25), restless, [14.0, 1.0, 0.0]);
+    put(&mut world, lump(), Body::new_static(), [20.0, 0.0, 0.0]);
+    put(&mut world, ball, restless, [20.0, 0.6, 0.0]);
+
+    let mut schedule = schedule_with(PhysicsSettings::new(PhysicsSpace::Free));
+    for frame in 0..90 {
+        tick(&mut world, &mut schedule, frame);
+    }
+    let blob = physics(&mut world).to_bytes().unwrap();
+    let mut kinds: Vec<&str> = solver(&blob)
+        .narrow_phase
+        .contact_pairs()
+        .filter(|pair| pair.has_any_active_contact())
+        .filter_map(|pair| pair.workspace_kind())
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(
+        kinds,
+        [
+            "composite-composite",
+            "composite-shape",
+            "heightfield-composite",
+            "heightfield-shape",
+            "mesh-shape"
+        ],
+        "every contact cache is in the blob"
+    );
+    Source { world, blob }
 }
 
 const ANCHOR: f32 = 0.406_25;
@@ -249,16 +385,28 @@ fn copy<T: ludion_ecs::Component + Clone>(from: &World, to: &mut World, entity: 
     }
 }
 
-/// What a session does with a restored world: it ticks, queries and takes the next snapshot.
+/// What a session does with a restored world: it ticks, queries and takes the next snapshot. The
+/// bodies are thrown about first: a contact that stays put is recycled and its cache not read.
 fn use_world(world: &mut World, schedule: &mut Schedule) {
+    let ids: Vec<EntityId> = world.entities().collect();
+    for (i, id) in ids.into_iter().enumerate() {
+        if let Ok(Some(velocity)) = world.get_mut::<Velocity>(id) {
+            let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+            velocity.linear = [way * 1.5, 1.0, -way];
+            velocity.angular = [2.0 * way, 1.0, 3.0];
+        }
+    }
     for frame in 90..120 {
         tick(world, schedule, frame);
     }
     let solver = physics(world);
     let filter = QueryFilter::new();
-    let _ = solver.ray_cast([0.0, 5.0, 0.0], [0.0, -1.0, 0.0], 20.0, &filter);
     let ball = Shape::Sphere { radius: 1.0 };
-    let _ = solver.overlap(&ball, [0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0], &filter);
+    for x in [0.0, 8.0, 14.0, 20.0] {
+        let _ = solver.ray_cast([x + 0.1, 5.0, 0.2], [0.0, -1.0, 0.0], 20.0, &filter);
+        let _ = solver.ray_cast([x - 5.0, 0.1, 0.1], [1.0, 0.0, 0.0], 10.0, &filter);
+        let _ = solver.overlap(&ball, [x, 0.5, 0.0], [0.0, 0.0, 0.0, 1.0], &filter);
+    }
     let _ = solver.to_bytes();
 }
 
@@ -282,11 +430,23 @@ fn ecs_of(source: &World) -> World {
     world
 }
 
-/// One damaged blob: `bytes` written at `offset`.
+/// One damaged blob: `bytes` in place of the `replaces` bytes at `offset`.
 struct Case {
     what: &'static str,
     offset: usize,
+    replaces: usize,
     bytes: Vec<u8>,
+}
+
+impl Case {
+    fn write(what: &'static str, offset: usize, bytes: Vec<u8>) -> Case {
+        Case {
+            what,
+            offset,
+            replaces: bytes.len(),
+            bytes,
+        }
+    }
 }
 
 /// The first byte after the tag: magic, version, pin length, pin.
@@ -315,20 +475,12 @@ fn flips(blob: &[u8]) -> Vec<Case> {
     for offset in (start..blob.len()).step_by(stride) {
         let old = blob[offset];
         for (what, new) in [("^01", old ^ 0x01), ("^80", old ^ 0x80), ("=FF", 0xFF)] {
-            cases.push(Case {
-                what,
-                offset,
-                bytes: vec![new],
-            });
+            cases.push(Case::write(what, offset, vec![new]));
         }
     }
     for offset in (start..blob.len().saturating_sub(3)).step_by(4 * word_stride) {
         for (what, len) in [("word=FFFFFFFF", 4), ("word=xxFFFFFF", 3)] {
-            cases.push(Case {
-                what,
-                offset,
-                bytes: vec![0xFF; len],
-            });
+            cases.push(Case::write(what, offset, vec![0xFF; len]));
         }
     }
     cases
@@ -384,17 +536,111 @@ fn nans(blob: &[u8]) -> Vec<Case> {
             .flat_map(|v| places(blob, &v.to_le_bytes()).collect::<Vec<_>>())
             .collect();
         assert!(!at.is_empty(), "{what}: the value is not in the blob");
-        cases.extend(at.into_iter().take(8).map(|offset| Case {
-            what,
-            offset,
-            bytes: f32::NAN.to_le_bytes().to_vec(),
-        }));
+        cases.extend(
+            at.into_iter()
+                .take(8)
+                .map(|offset| Case::write(what, offset, f32::NAN.to_le_bytes().to_vec())),
+        );
     }
     cases
 }
 
-fn cases(blob: &[u8]) -> Vec<Case> {
-    let mut cases = nans(blob);
+/// Where the hull of the standing hull collider keeps the normal of its first face: the kind, then
+/// the points, the vertices and the faces, each list behind its length.
+fn face_normals(blob: &[u8]) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (_, collider) in solver(blob).colliders.iter() {
+        let Some(hull) = collider.shape().as_convex_polyhedron() else {
+            continue;
+        };
+        let bytes = bincode::serialize(collider.shared_shape()).unwrap();
+        let points = hull.points().len();
+        let normal = 4 + 8 + points * 12 + 8 + points * 8 + 8 + 8;
+        let first = bincode::serialize(&hull.faces()[0].normal).unwrap();
+        assert_eq!(bytes[normal..normal + 12], first[..], "the hull's layout");
+        found.extend(places(blob, &bytes).map(|at| at + normal));
+    }
+    assert!(!found.is_empty());
+    found
+}
+
+/// NaN and infinity written over the insides of each kind of shape.
+fn wild_shapes(blob: &[u8]) -> Vec<Case> {
+    let mut cases = Vec::new();
+    let targets = [
+        ("mesh vertex", VERTEX_Y),
+        ("height", HEIGHT),
+        ("heightfield scale", FIELD_SCALE),
+        ("hull point", HULL),
+        ("part pose", PART_AT),
+        ("ball radius", RADIUS),
+    ];
+    let normals = face_normals(blob);
+    for (value, wild) in [("NaN", f32::NAN), ("infinite", f32::INFINITY)] {
+        let bytes = wild.to_le_bytes();
+        for (what, target) in targets {
+            let at: Vec<usize> = places(blob, &target.to_le_bytes()).collect();
+            assert!(!at.is_empty(), "{what}: the value is not in the blob");
+            let what = format!("{value} {what}").leak();
+            cases.extend(
+                at.into_iter()
+                    .take(12)
+                    .map(|offset| Case::write(what, offset, bytes.to_vec())),
+            );
+        }
+        let what = format!("{value} hull normal").leak();
+        cases.extend(
+            normals
+                .iter()
+                .map(|&offset| Case::write(what, offset, bytes.to_vec())),
+        );
+    }
+    cases
+}
+
+/// A compound nested [`NESTING`] levels in place of the standing one, built by repeating the bytes
+/// of one level.
+fn nested(blob: &[u8]) -> Case {
+    let ball = SharedShape::ball(0.5);
+    let one = SharedShape::compound(vec![(Pose::from_translation(Vector::ZERO), ball.clone())]);
+    let (one, ball) = (
+        bincode::serialize(&one).unwrap(),
+        bincode::serialize(&ball).unwrap(),
+    );
+    let at = one
+        .windows(ball.len())
+        .position(|window| window == ball)
+        .unwrap();
+    let mut bytes = one[..at].repeat(NESTING);
+    bytes.extend(&ball);
+    bytes.extend(one[at + ball.len()..].repeat(NESTING));
+
+    let solver = solver(blob);
+    let compound = solver
+        .colliders
+        .iter()
+        .find(|(_, co)| co.parent().is_some() && co.shape().as_compound().is_some())
+        .map(|(_, co)| bincode::serialize(co.shared_shape()).unwrap())
+        .expect("a compound");
+    let offset = places(blob, &compound)
+        .next()
+        .expect("the compound is in the blob");
+    Case {
+        what: "nested compound",
+        offset,
+        replaces: compound.len(),
+        bytes,
+    }
+}
+
+fn cases(world: usize, blob: &[u8]) -> Vec<Case> {
+    let mut cases = if world == 0 {
+        nans(blob)
+    } else {
+        let mut cases = vec![nested(blob)];
+        cases.extend(wild_shapes(blob));
+        cases
+    };
     cases.extend(flips(blob));
     cases
 }
@@ -427,16 +673,21 @@ fn child() {
             }
         }
     });
-    let source = source();
-    let cases = cases(&source.blob);
+    let world_number: usize = std::env::var(WORLD_ENV).unwrap().parse().unwrap();
+    let source = WORLDS[world_number]();
+    let cases = cases(world_number, &source.blob);
     std::panic::set_hook(Box::new(|info| {
         say(&format!("@panic {}", info.to_string().replace('\n', " ")));
     }));
     for (number, case) in cases.iter().enumerate().take(end).skip(start) {
         say(&format!("@case {number}"));
         let mut blob = source.blob.clone();
-        blob[case.offset..case.offset + case.bytes.len()].copy_from_slice(&case.bytes);
+        blob.splice(
+            case.offset..case.offset + case.replaces,
+            case.bytes.iter().copied(),
+        );
         let mut world = ecs_of(&source.world);
+        meshes(&mut world);
         SINCE.store(1 + epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let Ok(restored) = PhysicsWorld::from_bytes(&blob, TickRate::DEFAULT) else {
@@ -485,6 +736,7 @@ struct Sweep {
 // Not sim code: the child's pipes are drained on threads, under a deadline.
 #[allow(clippy::disallowed_methods)]
 fn run_child(
+    world: usize,
     cases: &[Case],
     blob: &[u8],
     sizes: &[std::ops::Range<usize>],
@@ -495,6 +747,7 @@ fn run_child(
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "child", "--ignored", "--nocapture"])
         .env(CASES_ENV, format!("{start}..{}", cases.len()))
+        .env(WORLD_ENV, world.to_string())
         .env("LUDION_THREADS", "2")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -598,10 +851,11 @@ fn run_child(
 }
 
 fn culprit(number: usize, case: &Case, blob: &[u8], how: &str) -> String {
-    let old = &blob[case.offset..case.offset + case.bytes.len()];
+    let old = &blob[case.offset..case.offset + case.replaces.min(8)];
+    let new = &case.bytes[..case.bytes.len().min(8)];
     format!(
-        "case {number} offset {} {} {old:02x?} -> {:02x?}: {how}",
-        case.offset, case.what, case.bytes
+        "case {number} offset {} {} {old:02x?} -> {new:02x?}: {how}",
+        case.offset, case.what
     )
 }
 
@@ -609,29 +863,33 @@ fn culprit(number: usize, case: &Case, blob: &[u8], how: &str) -> String {
 // Not sim code: the overall deadline and the printed time.
 #[allow(clippy::disallowed_methods)]
 fn a_changed_byte_never_crashes_or_hangs() {
-    let blob = source().blob;
-    let cases = cases(&blob);
     let limit = Duration::from_secs(if exhaustive() { 4 * 3600 } else { 600 });
-    let sizes = shape_sizes(&blob);
-    let (mut sweep, mut next) = (Sweep::default(), 0);
-    let clock = Instant::now();
-    while next < cases.len() {
-        next = run_child(&cases, &blob, &sizes, next, &mut sweep, limit);
+    let mut culprits = Vec::new();
+    for (world, source) in WORLDS.into_iter().enumerate() {
+        let blob = source().blob;
+        let cases = cases(world, &blob);
+        let sizes = shape_sizes(&blob);
+        let (mut sweep, mut next) = (Sweep::default(), 0);
+        let clock = Instant::now();
+        while next < cases.len() {
+            next = run_child(world, &cases, &blob, &sizes, next, &mut sweep, limit);
+        }
+        let Sweep {
+            tally,
+            culprits: found,
+            mut odd,
+        } = sweep;
+        println!(
+            "world {world}: blob {} bytes, {} cases in {:?}: {tally:?}",
+            blob.len(),
+            cases.len(),
+            clock.elapsed()
+        );
+        odd.sort_unstable();
+        odd.dedup();
+        println!("shape sizes whose change panics in the narrow phase: {odd:?}");
+        culprits.extend(found.into_iter().map(|c| format!("world {world} {c}")));
     }
-    let Sweep {
-        tally,
-        culprits,
-        mut odd,
-    } = sweep;
-    println!(
-        "blob {} bytes, {} cases in {:?}: {tally:?}",
-        blob.len(),
-        cases.len(),
-        clock.elapsed()
-    );
-    odd.sort_unstable();
-    odd.dedup();
-    println!("shape sizes whose change panics in the narrow phase: {odd:?}");
     assert!(
         culprits.is_empty(),
         "{} damaged blobs crashed, hung or panicked:\n{}",
@@ -809,6 +1067,77 @@ fn load_time() {
     times.sort_unstable();
     println!(
         "blob {} bytes, load median {:?}, minimum {:?}",
+        blob.len(),
+        times[25],
+        times[0]
+    );
+}
+
+/// A mesh of about 50,000 triangles with bodies resting on it.
+#[test]
+#[ignore = "a measurement, run in release"]
+// A measurement: it reads the wall clock and nothing depends on it.
+#[allow(clippy::disallowed_methods)]
+fn load_time_of_a_large_mesh() {
+    const SIDE: u32 = 158;
+    let mut world = World::new();
+    world.insert_resource(ColliderMeshes::new(Box::new(|_| {
+        let mut vertices = Vec::new();
+        for z in 0..=SIDE {
+            for x in 0..=SIDE {
+                let y = ((x * 7 + z * 3) % 5) as f32 * 0.02;
+                vertices.push([x as f32 * 0.5 - 40.0, y, z as f32 * 0.5 - 40.0]);
+            }
+        }
+        let mut triangles = Vec::new();
+        for row in 0..SIDE {
+            for col in 0..SIDE {
+                let a = row * (SIDE + 1) + col;
+                let (b, c, d) = (a + 1, a + SIDE + 1, a + SIDE + 2);
+                triangles.push([a, c, b]);
+                triangles.push([b, c, d]);
+            }
+        }
+        Ok(TriangleMesh {
+            vertices,
+            triangles,
+            hash: 2,
+            ..Default::default()
+        })
+    })));
+    let ground = Shape::Mesh {
+        path: "large.mesh.yaml".into(),
+    };
+    spawn(&mut world, ground, Body::new_static(), [0.0; 3], [0.0; 3]);
+    for i in 0..100_u32 {
+        let at = [
+            (i % 10) as f32 * 3.0 - 15.0,
+            0.4,
+            (i / 10) as f32 * 3.0 - 15.0,
+        ];
+        let body = Body::Rigid(RigidBody {
+            mass: 1.0,
+            ..RigidBody::default()
+        });
+        spawn(&mut world, block(0.3), body, at, [0.0; 3]);
+    }
+    let mut schedule = schedule_with(PhysicsSettings::new(PhysicsSpace::Free));
+    for frame in 0..60 {
+        tick(&mut world, &mut schedule, frame);
+    }
+    let blob = physics(&mut world).to_bytes().unwrap();
+    let mut times: Vec<Duration> = (0..50)
+        .map(|_| {
+            let clock = Instant::now();
+            let restored = PhysicsWorld::from_bytes(&blob, TickRate::DEFAULT).unwrap();
+            let time = clock.elapsed();
+            drop(restored);
+            time
+        })
+        .collect();
+    times.sort_unstable();
+    println!(
+        "mesh: blob {} bytes, load median {:?}, minimum {:?}",
         blob.len(),
         times[25],
         times[0]

@@ -1074,3 +1074,78 @@ impl ConvexPolyhedron for ConvexPolyhedron {
     }
 }
 */
+
+impl ConvexPolyhedron {
+    /// For a hull read from bytes: every range and id a contact or a query follows.
+    pub fn check_snapshot(&self) -> Result<(), alloc::string::String> {
+        let (points, faces, edges) = (self.points.len(), self.faces.len(), self.edges.len());
+        // No face is legal: a smooth enough hull has every edge between its triangles dropped.
+        if points == 0 {
+            return Err(alloc::string::String::from("it has no point"));
+        }
+        if self.vertices.len() != points {
+            return Err(alloc::format!(
+                "it has {} vertices for {points} points",
+                self.vertices.len()
+            ));
+        }
+        let range = |what: &str, first: u32, num: u32, len: usize| {
+            if first
+                .checked_add(num)
+                .is_some_and(|end| end as usize <= len)
+            {
+                return Ok(());
+            }
+            Err(alloc::format!(
+                "a {what} holds {num} entries from {first}, and there are {len}"
+            ))
+        };
+        let lists = [
+            (&self.faces_adj_to_vertex, faces, "face"),
+            (&self.edges_adj_to_vertex, edges, "edge"),
+            (&self.edges_adj_to_face, edges, "edge"),
+            (&self.vertices_adj_to_face, points, "point"),
+        ];
+        for (list, bound, what) in lists {
+            if let Some(id) = list.iter().find(|&&id| id as usize >= bound) {
+                return Err(alloc::format!(
+                    "an adjacency list names {what} {id}, and there are {bound}"
+                ));
+            }
+        }
+        if self.faces_adj_to_vertex.len() != self.edges_adj_to_vertex.len()
+            || self.edges_adj_to_face.len() != self.vertices_adj_to_face.len()
+        {
+            return Err(alloc::string::String::from(
+                "two paired adjacency lists differ in length",
+            ));
+        }
+        for vertex in &self.vertices {
+            let (first, num) = (vertex.first_adj_face_or_edge, vertex.num_adj_faces_or_edge);
+            range("vertex", first, num, self.faces_adj_to_vertex.len())?;
+        }
+        for face in &self.faces {
+            let (first, num) = (face.first_vertex_or_edge, face.num_vertices_or_edges);
+            range("face", first, num, self.edges_adj_to_face.len())?;
+            if num < 3 {
+                return Err(alloc::format!("a face has {num} vertices"));
+            }
+        }
+        // An edge of a merged or degenerate face can still name a triangle of the input, so the
+        // bound is the triangle count of a closed hull, not the face count.
+        let most = faces.max(edges / 3 * 2);
+        for edge in &self.edges {
+            if let Some(id) = edge.vertices.iter().find(|&&id| id as usize >= points) {
+                return Err(alloc::format!(
+                    "an edge names point {id}, and there are {points}"
+                ));
+            }
+            if let Some(id) = edge.faces.iter().find(|&&id| id as usize > most) {
+                return Err(alloc::format!(
+                    "an edge names face {id}, and there are {faces}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}

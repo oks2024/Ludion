@@ -7,6 +7,7 @@
 use crate::joints::JointEntry;
 use crate::world::BodyEntry;
 use rapier3d::dynamics::{IntegrationParameters, MultibodyJointSet};
+use rapier3d::parry::shape::{Shape, TypedShape};
 use rapier3d::pipeline::PhysicsWorld as RapierWorld;
 
 /// `Err` says what is wrong: the list, the bad value and its bound.
@@ -19,6 +20,7 @@ pub(crate) fn check(
     rapier.check_snapshot()?;
     check_tunables(rapier)?;
     check_table(rapier, table, joints)?;
+    check_shapes(rapier, table)?;
     if !(last_step_dt.is_finite() && last_step_dt >= 0.0) {
         return Err(format!(
             "the last step's length is {last_step_dt} s, not zero or more"
@@ -129,17 +131,77 @@ fn check_table(
     Ok(())
 }
 
+/// The insides of every collider's shape. This crate builds balls, cuboids, capsules, cylinders,
+/// convex hulls, compounds of those, triangle meshes and heightfields, and accepts no other kind.
+fn check_shapes(rapier: &RapierWorld, table: &[BodyEntry]) -> Result<(), String> {
+    for (handle, collider) in rapier.colliders.iter() {
+        // Searched only for a refusal's message.
+        let owner = || match table.iter().find(|e| e.collider == handle) {
+            Some(entry) => format!("entity {}", entry.entity),
+            None => format!("collider {}", handle.into_raw_parts().0),
+        };
+        match collider.shape().as_typed_shape() {
+            TypedShape::Compound(compound) => {
+                compound
+                    .check_snapshot()
+                    .map_err(|why| format!("the compound of {}: {why}", owner()))?;
+                for (number, (_, part)) in compound.shapes().iter().enumerate() {
+                    check_convex(part.as_ref()).map_err(|why| {
+                        format!("part {number} of the compound of {}: {why}", owner())
+                    })?;
+                }
+            }
+            TypedShape::TriMesh(mesh) => mesh
+                .check_snapshot()
+                .map_err(|why| format!("the mesh of {}: {why}", owner()))?,
+            TypedShape::HeightField(field) => field
+                .check_snapshot()
+                .map_err(|why| format!("the heightfield of {}: {why}", owner()))?,
+            _ => {
+                check_convex(collider.shape())
+                    .map_err(|why| format!("the shape of {}: {why}", owner()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A shape that holds no other: what a collider or a compound part may be.
+fn check_convex(shape: &dyn Shape) -> Result<(), String> {
+    match shape.as_typed_shape() {
+        TypedShape::Ball(_)
+        | TypedShape::Cuboid(_)
+        | TypedShape::Capsule(_)
+        | TypedShape::Cylinder(_) => Ok(()),
+        TypedShape::ConvexPolyhedron(hull) => hull.check_snapshot(),
+        _ => Err(format!(
+            "it is a {:?}, which this engine does not build here",
+            shape.shape_type()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use ludion_core::ids::EntityId;
     use ludion_core::time::{FrameIndex, TickRate};
     use ludion_ecs::{Schedule, SystemCtx, World};
-    use ludion_spatial::{Body, Collider, Joint, JointKind, NoParent, RigidBody, Shape, Velocity};
+    use ludion_spatial::{
+        Body, Collider, CompoundPart, Joint, JointKind, NoParent, RigidBody, Shape, Velocity,
+    };
     use rapier3d::dynamics::{FixedJointBuilder, ImpulseJointHandle, JointAxesMask};
+    use rapier3d::geometry::ColliderHandle;
+    use rapier3d::math::Pose as Pose3;
+    use rapier3d::math::Vector;
+    use rapier3d::parry::bounding_volume::Aabb;
+    use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
+    use rapier3d::parry::shape::{SharedShape, TriMeshFlags};
     use schemars::JsonSchema;
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
 
+    use crate::meshes::{ColliderMeshes, TriangleMesh};
     use crate::pose::PhysicsPose;
     use crate::systems::{PhysicsSpace, install};
     use crate::world::{PhysicsError, PhysicsWorld};
@@ -851,5 +913,433 @@ mod tests {
         expect(why, "joint row 0 names joint 1000, and there are 1 joints");
         let why = refused(|w| w.last_step_dt = -1.0);
         expect(why, "the last step's length is -1 s");
+    }
+
+    fn grid_mesh() -> TriangleMesh {
+        let vertices = (0..9u32)
+            .map(|i| [(i % 3) as f32 * 2.0 - 2.0, 0.0, (i / 3) as f32 * 2.0 - 2.0])
+            .collect();
+        let triangles = [0, 1, 3, 4]
+            .into_iter()
+            .flat_map(|a: u32| [[a, a + 3, a + 1], [a + 1, a + 3, a + 4]])
+            .collect();
+        TriangleMesh {
+            vertices,
+            triangles,
+            hash: 1,
+            ..Default::default()
+        }
+    }
+
+    /// Where each entity of [`shaped`] is in its list.
+    const MESH: usize = 0;
+    const FIELD: usize = 2;
+    const HULL: usize = 4;
+    const COMPOUND: usize = 5;
+
+    /// A mesh, a heightfield and a compound that stand, each with a box on it, a hull, and a
+    /// moving compound on the heightfield and on the standing one.
+    fn shaped() -> (PhysicsWorld, Vec<EntityId>) {
+        shaped_with(true)
+    }
+
+    /// [`shaped`], or without its moving compounds: their contact caches have tuple keys, which
+    /// JSON cannot write, so a narrow phase that holds one cannot pass through [`edit`].
+    fn shaped_with(movers: bool) -> (PhysicsWorld, Vec<EntityId>) {
+        let mut world = World::new();
+        world.insert_resource(ColliderMeshes::new(Box::new(|_| Ok(grid_mesh()))));
+        let cube = |half| Shape::Box {
+            half_extents: [half; 3],
+        };
+        let corners = (0..8)
+            .map(|i| std::array::from_fn(|k| if i >> k & 1 == 0 { -0.5 } else { 0.5 }))
+            .collect();
+        let part = |x| CompoundPart {
+            shape: cube(0.5),
+            translation: [x, 0.0, 0.0],
+            rotation: [0.0; 3],
+        };
+        let pair = || {
+            let part = |x| CompoundPart {
+                shape: cube(0.25),
+                translation: [x, 0.0, 0.0],
+                rotation: [0.0; 3],
+            };
+            Shape::Compound {
+                parts: vec![part(-0.25), part(0.25)],
+            }
+        };
+        let ground = Shape::Mesh {
+            path: "ground.mesh.yaml".into(),
+        };
+        let field = Shape::Heightfield {
+            rows: 3,
+            cols: 3,
+            heights: vec![0.0; 9],
+            scale: [4.0, 1.0, 4.0],
+        };
+        let rigid = || Body::Rigid(RigidBody::default());
+        let mut put = |shape: Shape, body, at| {
+            let entity = spawn(&mut world, at, [0.5; 3], body);
+            world.get_mut::<Collider>(entity).unwrap().unwrap().shape = shape;
+            entity
+        };
+        let mut entities = vec![
+            put(ground, Body::new_static(), [0.0; 3]),
+            put(cube(0.3), rigid(), [0.5, 0.29, 0.5]),
+            put(field, Body::new_static(), [8.0, 0.0, 0.0]),
+            put(cube(0.3), rigid(), [8.5, 0.29, 0.5]),
+            put(
+                Shape::Convex { points: corners },
+                Body::new_static(),
+                [16.0, 0.0, 0.0],
+            ),
+            put(
+                Shape::Compound {
+                    parts: vec![part(-0.5), part(0.5)],
+                },
+                Body::new_static(),
+                [24.0, 0.0, 0.0],
+            ),
+            put(cube(0.3), rigid(), [24.0, 0.79, 0.0]),
+        ];
+        if movers {
+            entities.push(put(pair(), rigid(), [7.3, 0.24, -1.0]));
+            entities.push(put(pair(), rigid(), [23.3, 0.74, 0.0]));
+        }
+        let mut schedule = Schedule::new();
+        install::<Pose, NoParent>(&mut schedule, PhysicsSpace::Free);
+        for frame in 0..3 {
+            schedule.run(
+                &mut world,
+                &SystemCtx::new(FrameIndex::new(frame), TickRate::DEFAULT),
+            );
+        }
+        (world.remove_resource::<PhysicsWorld>().unwrap(), entities)
+    }
+
+    /// What loading `world`'s bytes says.
+    fn refusal(world: &PhysicsWorld) -> String {
+        match PhysicsWorld::from_bytes(&world.to_bytes().unwrap(), TickRate::DEFAULT) {
+            Err(PhysicsError::Damaged(why)) => why,
+            Err(other) => panic!("refused as {other}"),
+            Ok(_) => panic!("accepted"),
+        }
+    }
+
+    fn collider_of(world: &PhysicsWorld, entity: EntityId) -> ColliderHandle {
+        let entry = world.table.iter().find(|e| e.entity == entity);
+        entry.unwrap().collider
+    }
+
+    /// Damages the serialized shape of one entity of [`shaped`] and expects the refusal to name
+    /// it and hold `phrase`.
+    #[track_caller]
+    fn refused_shape(of: usize, damage: impl FnOnce(&mut Value), phrase: &str) {
+        refused_shape_in(shaped(), of, damage, phrase);
+    }
+
+    /// [`refused_shape`] on a world built from [`shaped`].
+    #[track_caller]
+    fn refused_shape_in(
+        (mut world, entities): (PhysicsWorld, Vec<EntityId>),
+        of: usize,
+        damage: impl FnOnce(&mut Value),
+        phrase: &str,
+    ) {
+        let handle = collider_of(&world, entities[of]);
+        let mut shape = world.rapier.colliders[handle].shared_shape().clone();
+        edit(&mut shape, damage);
+        world
+            .rapier
+            .colliders
+            .get_mut(handle)
+            .unwrap()
+            .set_shape(shape);
+        let why = refusal(&world);
+        expect(why.clone(), &format!("of entity {}", entities[of]));
+        expect(why, phrase);
+    }
+
+    #[test]
+    fn a_healthy_world_of_every_shape_loads() {
+        let (mut world, entities) = shaped();
+        for of in [MESH, FIELD, HULL, COMPOUND] {
+            let handle = collider_of(&world, entities[of]);
+            let mut shape = world.rapier.colliders[handle].shared_shape().clone();
+            edit(&mut shape, |_| {});
+            world
+                .rapier
+                .colliders
+                .get_mut(handle)
+                .unwrap()
+                .set_shape(shape);
+        }
+        let bytes = world.to_bytes().unwrap();
+        PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT).unwrap();
+    }
+
+    #[test]
+    fn a_mesh_that_does_not_hang_together_is_refused() {
+        refused_shape(
+            MESH,
+            |v| v["TriMesh"]["indices"][0][1] = json!(900),
+            "a triangle names vertex 900, and it has 9",
+        );
+        refused_shape(
+            MESH,
+            |v| {
+                v["TriMesh"]["indices"].as_array_mut().unwrap().pop();
+            },
+            "its tree holds 8 leaves that are not the 7 it indexes",
+        );
+        refused_shape(
+            MESH,
+            |v| v["TriMesh"]["bvh"]["nodes"][0]["left"]["children"] = json!(1000),
+            "names child 1000",
+        );
+        refused_shape(
+            MESH,
+            |v| {
+                let normals = &mut v["TriMesh"]["pseudo_normals"]["edges_pseudo_normal"];
+                normals.as_array_mut().unwrap().pop();
+            },
+            "9 vertex and 7 triangle pseudo-normals",
+        );
+    }
+
+    /// [`shaped`] with half-edges and connected components on its mesh, which this engine builds
+    /// for none.
+    fn with_topology() -> (PhysicsWorld, Vec<EntityId>) {
+        let (mut world, entities) = shaped();
+        let mesh = grid_mesh();
+        let vertices = mesh
+            .vertices
+            .iter()
+            .copied()
+            .map(Vector::from_array)
+            .collect();
+        let flags = TriMeshFlags::HALF_EDGE_TOPOLOGY | TriMeshFlags::CONNECTED_COMPONENTS;
+        let shape = SharedShape::trimesh_with_flags(vertices, mesh.triangles, flags).unwrap();
+        let handle = collider_of(&world, entities[MESH]);
+        let collider = world.rapier.colliders.get_mut(handle).unwrap();
+        collider.set_shape(shape);
+        (world, entities)
+    }
+
+    #[test]
+    fn a_mesh_with_broken_topology_or_components_is_refused() {
+        let bytes = with_topology().0.to_bytes().unwrap();
+        PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT).unwrap();
+        let topology = |damage: fn(&mut Value)| {
+            refused_shape_in(
+                with_topology(),
+                MESH,
+                |v| damage(&mut v["TriMesh"]["topology"]["half_edges"][0]),
+                "its half-edge topology does not hang together",
+            );
+        };
+        topology(|edge| edge["next"] = json!(1000));
+        topology(|edge| edge["twin"] = json!(1000));
+        topology(|edge| edge["face"] = json!(7));
+        let components = |damage: fn(&mut Value)| {
+            refused_shape_in(
+                with_topology(),
+                MESH,
+                |v| damage(&mut v["TriMesh"]["connected_components"]),
+                "its connected components do not fit its triangles",
+            );
+        };
+        components(|c| c["grouped_faces"][0] = json!(1000));
+        components(|c| {
+            let ranges = c["ranges"].as_array_mut().unwrap();
+            *ranges.last_mut().unwrap() = json!(1000);
+        });
+    }
+
+    #[test]
+    fn a_heightfield_of_the_wrong_size_is_refused() {
+        refused_shape(
+            FIELD,
+            |v| v["HeightField"]["heights"]["nrows"] = json!(1000),
+            "a grid of 1000 by 3 holds 9 values",
+        );
+        refused_shape(
+            FIELD,
+            |v| v["HeightField"]["num_triangles"] = json!(800),
+            "it counts 800 triangles over 2 by 2 cells",
+        );
+        refused_shape(
+            FIELD,
+            |v| v["HeightField"]["status"] = json!({"nrows": 1, "ncols": 1, "data": [0]}),
+            "1 by 1 cells under 3 by 3 heights",
+        );
+    }
+
+    #[test]
+    fn a_hull_that_names_what_it_has_not_is_refused() {
+        refused_shape(
+            HULL,
+            |v| v["ConvexPolyhedron"]["vertices_adj_to_face"][0] = json!(99),
+            "names point 99, and there are 8",
+        );
+        refused_shape(
+            HULL,
+            |v| v["ConvexPolyhedron"]["faces"][0]["num_vertices_or_edges"] = json!(1000),
+            "a face holds 1000 entries",
+        );
+        refused_shape(
+            HULL,
+            |v| v["ConvexPolyhedron"]["edges"][0]["faces"][1] = json!(1000),
+            "an edge names face 1000",
+        );
+    }
+
+    #[test]
+    fn a_compound_that_does_not_hang_together_is_refused() {
+        refused_shape(
+            COMPOUND,
+            |v| {
+                v["Compound"]["aabbs"].as_array_mut().unwrap().pop();
+            },
+            "it has 1 boxes for 2 parts",
+        );
+        // A sound tree, over one box more than there are parts.
+        let boxes = [0.0, 1.0, 2.0].map(|x| Aabb::new(Vector::splat(x), Vector::splat(x + 1.0)));
+        let tree = Bvh::from_leaves(BvhBuildStrategy::Binned, &boxes);
+        refused_shape(
+            COMPOUND,
+            |v| v["Compound"]["bvh"] = serde_json::to_value(tree).unwrap(),
+            "its tree holds 3 leaves that are not the 2 it indexes",
+        );
+        // Parts of a kind a load does not take, nested as parry's builder forbids.
+        let inner = json!({"Compound": {"shapes": [], "bvh": Bvh::new(), "aabbs": [],
+            "aabb": {"mins": [0.0, 0.0, 0.0], "maxs": [0.0, 0.0, 0.0]}}});
+        refused_shape(
+            COMPOUND,
+            |v| v["Compound"]["shapes"][1][1] = inner,
+            "it is a Compound, which this engine does not build here",
+        );
+        refused_shape(
+            COMPOUND,
+            |v| v["Compound"]["shapes"][1][1] = json!({"HalfSpace": {"normal": [0.0, 1.0, 0.0]}}),
+            "part 1 of the compound",
+        );
+    }
+
+    /// Every `manifold_id` under `value` becomes `id`.
+    fn renumber(value: &mut Value, id: u64) {
+        match value {
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    if key == "manifold_id" {
+                        *field = json!(id);
+                    } else {
+                        renumber(field, id);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| renumber(item, id)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_cache_that_names_no_manifold_of_its_pair_is_refused() {
+        // The cache of the first pair that has one of `kind`, damaged.
+        let damaged = |kind: &'static str, damage: fn(&mut Value)| {
+            let (mut world, _) = shaped_with(false);
+            edit(&mut world.rapier.narrow_phase, |v| {
+                let edges = v["contact_graph"]["graph"]["edges"].as_array_mut().unwrap();
+                let cache = edges
+                    .iter_mut()
+                    .find_map(|edge| edge["weight"]["workspace"].get_mut(kind))
+                    .unwrap_or_else(|| panic!("no pair with a {kind}"));
+                damage(cache);
+            });
+            refusal(&world)
+        };
+        for kind in [
+            "HeightfieldShapeContactManifoldsWorkspace",
+            "CompositeShapeShapeContactManifoldsWorkspace",
+        ] {
+            let why = damaged(kind, |cache| renumber(cache, 1000));
+            expect(why.clone(), "the cache of contact pair");
+            expect(why, "it names manifold 1000, and there are");
+        }
+        let why = damaged("TriMeshShapeContactManifoldsWorkspace", |cache| {
+            cache["interferences"] = json!(vec![0; 40]);
+        });
+        expect(why, "it names manifold");
+        // HeightfieldCompositeShape and CompositeShapeComposite, by their variant numbers.
+        for (kind, variant) in [("heightfield-composite", 2), ("composite-composite", 3)] {
+            let why = refused_pair_keyed_cache(kind, variant);
+            expect(why.clone(), "the cache of contact pair");
+            expect(why, "it names manifold 1000, and there are");
+        }
+    }
+
+    /// Damages, in the bytes, the first manifold number of a cache keyed by pairs of parts.
+    fn refused_pair_keyed_cache(kind: &str, variant: u32) -> String {
+        let (world, _) = shaped();
+        let mut blob = world.to_bytes().unwrap();
+        let pair = world
+            .rapier
+            .narrow_phase
+            .contact_pairs()
+            .find(|p| p.workspace_kind() == Some(kind) && !p.manifolds.is_empty())
+            .unwrap_or_else(|| panic!("no pair with a {kind} cache"));
+        let bytes = bincode::serialize(pair).unwrap();
+        let start = only(blob.windows(bytes.len()).map(|w| w == bytes));
+        // Some, the variant, the workspace's stamp, the entry count, then per entry two part
+        // numbers, the manifold number and a stamp.
+        let head = [&[1][..], &variant.to_le_bytes()].concat();
+        let number = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let cache = only(bytes.windows(31).enumerate().map(|(at, w)| {
+            w.starts_with(&head)
+                && number(at + 6) > 0
+                && number(at + 22) < pair.manifolds.len() as u64
+        }));
+        let id = start + cache + 22;
+        blob[id..id + 8].copy_from_slice(&1000_u64.to_le_bytes());
+        match PhysicsWorld::from_bytes(&blob, TickRate::DEFAULT) {
+            Err(PhysicsError::Damaged(why)) => why,
+            Err(other) => panic!("refused as {other}"),
+            Ok(_) => panic!("accepted"),
+        }
+    }
+
+    /// The position of the only `true`.
+    fn only(hits: impl Iterator<Item = bool>) -> usize {
+        let found: Vec<usize> = hits
+            .enumerate()
+            .filter_map(|(at, hit)| hit.then_some(at))
+            .collect();
+        assert_eq!(found.len(), 1, "found at {found:?}");
+        found[0]
+    }
+
+    /// A compound `levels` deep around a ball, as bytes: the decoder is the only way to build one.
+    fn nested(levels: usize) -> Vec<u8> {
+        let ball = SharedShape::ball(0.5);
+        let one = SharedShape::compound(vec![(Pose3::IDENTITY, ball.clone())]);
+        let one = bincode::serialize(&one).unwrap();
+        let ball = bincode::serialize(&ball).unwrap();
+        let at = one.windows(ball.len()).position(|w| w == ball).unwrap();
+        let mut bytes = one[..at].repeat(levels);
+        bytes.extend(&ball);
+        bytes.extend(one[at + ball.len()..].repeat(levels));
+        bytes
+    }
+
+    #[test]
+    fn shapes_nested_past_the_limit_are_refused_by_the_decoder() {
+        let decode = |levels| bincode::deserialize::<SharedShape>(&nested(levels));
+        // The ball is a level of its own.
+        assert!(decode(15).is_ok());
+        let why = decode(16).map(|_| ()).unwrap_err().to_string();
+        expect(why, "shapes are nested more than 16 deep");
+        // A refusal gives its levels back.
+        assert!(decode(15).is_ok());
     }
 }

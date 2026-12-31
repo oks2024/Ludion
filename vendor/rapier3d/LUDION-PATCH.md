@@ -1,6 +1,6 @@
 # rapier3d 0.35.3, modified by Ludion
 
-This is rapier3d 0.35.3 (Apache-2.0, Dimforge) with twenty-five files changed, one added and `Cargo.toml.orig` removed, as Apache-2.0 §4(b) requires
+This is rapier3d 0.35.3 (Apache-2.0, Dimforge) with twenty-six files changed, one added and `Cargo.toml.orig` removed, as Apache-2.0 §4(b) requires
 stating. Everything else is byte-identical to the crates.io release; the license is `LICENSE-APACHE`.
 
 **Changed:**
@@ -26,6 +26,7 @@ stating. Everything else is byte-identical to the crates.io release; the license
   `src/dynamics/island_manager/manager.rs` and `persistent.rs`, and the new `src/geometry/narrow_phase/snapshot_check.rs`
   (declared in `narrow_phase/mod.rs`). `src/geometry/narrow_phase/solver_graph.rs` and
   `src/dynamics/solver/solver_contact_graph.rs` let it read the solver's selection and buckets.
+- `src/geometry/contact_pair.rs` (`ContactPair::workspace_kind`, which the tests read).
 - `Cargo.toml` is the fork's manifest. The package is `ludion-rapier3d` (the lib keeps the name
   `rapier3d`), a member of Ludion's workspace, so `cargo package --workspace` verifies it with the crates
   that depend on it and it can be published beside them. The `parry3d` dependency is `ludion-parry3d`
@@ -90,8 +91,9 @@ back, and `ludion-physics` saves it beside the body; the set's own serialized fo
 it panicked, hung, ran out of memory or raced two solver threads on one body, at the next step or later. `check_snapshot`
 refuses it before anything is indexed, at a cost linear in its size, without recursion. It refuses nothing a live world
 writes, so it skips what is legally stale between steps (dead handles in lists and island links, change flags, tree bounds,
-NaN). A collider's modified flag is not held against the list: a quarantine at the end of a step leaves one behind. The
-insides of shapes and contact workspaces are not checked. It changes no state and no serialized form. Upstream: not reported.
+NaN). A collider's modified flag is not held against the list: a quarantine at the end of a step leaves one behind. A pair's
+contact cache is checked against its manifolds (`ludion-parry3d`'s `ContactManifoldsWorkspace::check_snapshot`); the shapes
+themselves are `ludion-physics`'s to check. It changes no state and no serialized form. Upstream: not reported.
 
 **Formulas** (`ω` the relative angular velocity in frame-1 coordinates, `(i, j, k)` cyclic):
 - limit angle `θ = 2·atan2(q_i, w)`: `θ̇ = ω_i + [(w·q_k + q_i·q_j)·ω_j + (q_i·q_k − w·q_j)·ω_k] / (w² + q_i²)`

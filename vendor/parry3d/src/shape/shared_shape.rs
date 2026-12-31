@@ -708,8 +708,55 @@ impl<'de> serde::Deserialize<'de> for SharedShape {
         D: serde::Deserializer<'de>,
     {
         use crate::serde::de::Error;
+        let _level = NestingGuard::enter().ok_or_else(|| {
+            D::Error::custom(format_args!(
+                "shapes are nested more than {MAX_SHAPE_NESTING} deep"
+            ))
+        })?;
         DeserializableTypedShape::deserialize(deserializer)?
             .into_shared_shape()
             .ok_or(D::Error::custom("Cannot deserialize custom shape."))
+    }
+}
+
+/// How deep a decoded shape may hold shapes: each level is a few stack frames, so bytes that nest
+/// without end would overflow the stack before any check of the decoded value.
+#[cfg(all(feature = "serde-serialize", feature = "std"))]
+const MAX_SHAPE_NESTING: usize = 16;
+
+/// One level of the shape being decoded on this thread, given back when dropped: after an error or a
+/// panic too.
+#[cfg(all(feature = "serde-serialize", feature = "std"))]
+struct NestingGuard;
+
+#[cfg(all(feature = "serde-serialize", feature = "std"))]
+std::thread_local!(static SHAPE_DEPTH: core::cell::Cell<usize> = const { core::cell::Cell::new(0) });
+
+#[cfg(all(feature = "serde-serialize", feature = "std"))]
+impl NestingGuard {
+    fn enter() -> Option<Self> {
+        let depth = SHAPE_DEPTH.get();
+        (depth < MAX_SHAPE_NESTING).then(|| {
+            SHAPE_DEPTH.set(depth + 1);
+            NestingGuard
+        })
+    }
+}
+
+#[cfg(all(feature = "serde-serialize", feature = "std"))]
+impl Drop for NestingGuard {
+    fn drop(&mut self) {
+        SHAPE_DEPTH.set(SHAPE_DEPTH.get() - 1);
+    }
+}
+
+/// Without `std` there is no per-thread count.
+#[cfg(all(feature = "serde-serialize", not(feature = "std")))]
+struct NestingGuard;
+
+#[cfg(all(feature = "serde-serialize", not(feature = "std")))]
+impl NestingGuard {
+    fn enter() -> Option<Self> {
+        Some(NestingGuard)
     }
 }

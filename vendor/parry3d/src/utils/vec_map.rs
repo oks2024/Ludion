@@ -469,6 +469,11 @@ impl<V> VecMap<V> {
         self.n == self.v.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// The number of keys the map has room for: every stored key is below it.
+    pub(crate) fn slots(&self) -> usize {
+        self.v.len()
+    }
+
     /// Returns true if the map contains no elements.
     ///
     /// # Examples

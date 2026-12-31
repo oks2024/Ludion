@@ -60,6 +60,22 @@ impl Bvh {
         }
     }
 
+    /// The leaves are exactly the ids below `count`, for a tree that indexes a shape's `count`
+    /// triangles or parts. After [`check_snapshot`](Self::check_snapshot).
+    pub(crate) fn check_leaf_ids(&self, count: usize) -> Result<(), String> {
+        // The leaf map holds `len` distinct ids, so when it has no slot at or past `count` they are
+        // the ids below it; a longer map (slots left by removals) is looked through.
+        let map = &self.leaf_node_indices;
+        if map.len() == count && (map.slots() <= count || (0..count).all(|id| map.contains_key(id)))
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "its tree holds {} leaves that are not the {count} it indexes",
+            map.len()
+        ))
+    }
+
     /// Checks what stepping and querying a tree rely on without testing it, for a tree read from
     /// bytes. `Err` names the bad value and its bound.
     ///

@@ -92,10 +92,9 @@ with the next component change and a damaged file would otherwise stop at its ch
 build's stamp goes in and the checksums are dropped. One of those in four names another build of the
 game instead, so that the load which migrates is run too. After such a change the seeds can be written again
 with `cargo test --manifest-path fuzz/Cargo.toml --lib --locked write_the_save_seeds -- --ignored`.
-They leave physics out of their game, for the reason below.
-
-The short run leaves `physics.json` out of `restore_snapshot`: a damaged physics block can
-ask for terabytes and abort the process.
+They leave physics out of their game: they compare a loaded world with the saved one as JSON, and a
+changed `Collider` number comes back spelled as the `f32` it loads as. The physics block is fuzzed
+by `restore_snapshot`, whose `physics.json` seed holds one.
 
 ## When a finding appears
 

@@ -7,12 +7,13 @@ use crate::ragdoll::{self, collider, floor, physics, rigid, schedule_with, spawn
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
+use ludion_core::math;
 use ludion_core::par;
 use ludion_core::time::{FrameIndex, TickRate};
 use ludion_ecs::{Schedule, SystemCtx, SystemPanic, World};
 use ludion_physics::{
     Blast, ColliderMeshes, Falloff, PhysicsSettings, PhysicsSpace, PhysicsWorld, QueryFilter,
-    TriangleMesh,
+    Terrain, TerrainGrid, TerrainGrids, TriangleMesh,
 };
 use ludion_spatial::{
     Body, Collider, CompoundPart, Joint, JointKind, JointMotor, RigidBody, Shape, Velocity,
@@ -44,6 +45,7 @@ fn ecs_of(source: &World) -> World {
         copy::<Velocity>(source, &mut world, entity);
         copy::<Joint>(source, &mut world, entity);
         copy::<JointMotor>(source, &mut world, entity);
+        copy::<Terrain>(source, &mut world, entity);
     }
     if let Some(order) = source.spawn_order() {
         world.restore_spawn_order(&order).unwrap();
@@ -797,6 +799,297 @@ fn an_empty_world() {
             |world| {
                 world.insert_resource(PhysicsWorld::new(TickRate::DEFAULT));
             },
+        );
+    });
+}
+
+thread_local! {
+    /// The contact caches `sliding_over_shapes` has seen a blob hold.
+    static CACHES: std::cell::RefCell<std::collections::BTreeSet<&'static str>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+fn solver_of(blob: &[u8]) -> rapier3d::pipeline::PhysicsWorld {
+    use bincode::Options;
+    // The body, after magic, version and pin, starts with the solver world.
+    let start = 10 + usize::from(u16::from_le_bytes([blob[8], blob[9]]));
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .allow_trailing_bytes()
+        .deserialize(&blob[start..])
+        .unwrap()
+}
+
+/// Notes which contact caches the world's blob holds.
+fn note_caches(world: &mut World) {
+    let Some(blob) = blob_of(world) else { return };
+    let solver = solver_of(&blob);
+    CACHES.with_borrow_mut(|seen| {
+        seen.extend(
+            solver
+                .narrow_phase
+                .contact_pairs()
+                .filter_map(|pair| pair.workspace_kind()),
+        );
+    });
+}
+
+/// A mesh of 4 by 4 squares, 8 m to a side, with low bumps.
+fn bumps(raise: f32) -> TriangleMesh {
+    let mut vertices = Vec::new();
+    for z in 0..5u32 {
+        for x in 0..5u32 {
+            let y = 0.2 + raise * ((x + 2 * z) % 3) as f32 * 0.08;
+            vertices.push([x as f32 * 2.0 - 4.0, y, z as f32 * 2.0 - 4.0]);
+        }
+    }
+    let mut triangles = Vec::new();
+    for row in 0..4u32 {
+        for col in 0..4u32 {
+            let a = row * 5 + col;
+            let (b, c, d) = (a + 1, a + 5, a + 6);
+            triangles.push([a, c, b]);
+            triangles.push([b, c, d]);
+        }
+    }
+    TriangleMesh {
+        vertices,
+        triangles,
+        hash: u64::from(raise.to_bits()),
+        ..Default::default()
+    }
+}
+
+fn ground_shapes(world: &mut World) {
+    world.insert_resource(ColliderMeshes::new(Box::new(|path| match path {
+        "bumps.mesh.yaml" => Ok(bumps(1.0)),
+        "raised.mesh.yaml" => Ok(bumps(2.0)),
+        other => Err(Diagnostic::new(
+            code::ASSET_FILE_IO,
+            format!("no mesh at `{other}`"),
+        )),
+    })));
+    world.insert_resource(TerrainGrids::new(Box::new(|_| {
+        Ok(TerrainGrid {
+            size: [6, 5],
+            spacing: 1.6,
+            heights: (0..30).map(|i| (i % 4) as f32 * 0.1).collect(),
+            hash: 3,
+            cells: None,
+            water: None,
+        })
+    })));
+}
+
+fn field(peak: f32) -> Shape {
+    let mut heights = vec![0.0; 25];
+    for (i, height) in heights.iter_mut().enumerate() {
+        *height = if i % 3 == 0 { peak } else { 0.05 };
+    }
+    Shape::Heightfield {
+        rows: 5,
+        cols: 5,
+        heights,
+        scale: [8.0, 1.0, 8.0],
+    }
+}
+
+fn lumps(spread: f32) -> Shape {
+    let part = |shape, translation| CompoundPart {
+        shape,
+        translation,
+        rotation: [0.0; 3],
+    };
+    let points = vec![
+        [-0.3, -0.25, -0.3],
+        [0.3, -0.25, -0.3],
+        [0.0, -0.25, 0.35],
+        [0.0, 0.3, 0.0],
+    ];
+    Shape::Compound {
+        parts: vec![
+            part(Shape::Convex { points }, [-spread, 0.0, 0.0]),
+            part(cube(0.25), [spread, 0.0, 0.0]),
+            part(Shape::Sphere { radius: 0.2 }, [0.0, 0.0, spread]),
+        ],
+    }
+}
+
+/// Bodies sliding over a mesh, a heightfield, a terrain and compounds, asleep and woken, while the
+/// shapes under and among them are edited.
+#[test]
+fn sliding_over_shapes() {
+    at_each_thread_count(|| {
+        CACHES.with_borrow_mut(|seen| seen.clear());
+        let mut world = World::new();
+        ground_shapes(&mut world);
+        let still = [0.0; 3];
+        let mesh_of = |path: &str| Shape::Mesh { path: path.into() };
+        let mesh = spawn(
+            &mut world,
+            mesh_of("bumps.mesh.yaml"),
+            Body::new_static(),
+            [0.0; 3],
+            still,
+        );
+        let hills = spawn(
+            &mut world,
+            field(0.3),
+            Body::new_static(),
+            [9.0, 0.0, 0.0],
+            still,
+        );
+        let land = world.spawn();
+        world.insert(land, TestPose::at([-9.0, 0.0, 0.0])).unwrap();
+        let terrain = Terrain {
+            source: "land.terrain.yaml".into(),
+            edge_walls: true,
+        };
+        world.insert(land, terrain).unwrap();
+        let post = spawn(
+            &mut world,
+            lumps(0.6),
+            Body::new_static(),
+            [3.0, 0.5, 2.0],
+            still,
+        );
+        let mut movers = Vec::new();
+        for (i, x) in [-9.0, -1.0, 0.0, 1.0, 8.0, 9.0, 10.0]
+            .into_iter()
+            .enumerate()
+        {
+            let z = (i % 3) as f32 - 1.0;
+            let at = [x as f32, 1.2, z];
+            let shape = match i % 3 {
+                0 => lumps(0.3),
+                1 => cube(0.3),
+                _ => Shape::Sphere { radius: 0.3 },
+            };
+            let body = if i % 2 == 0 { sleepy() } else { rigid(1.0) };
+            movers.push(spawn(&mut world, shape, body, at, [1.5, 0.0, 0.5]));
+        }
+        // One compound and one ball fall on the standing compound.
+        movers.push(spawn(
+            &mut world,
+            lumps(0.3),
+            rigid(1.0),
+            [3.0, 2.0, 2.0],
+            still,
+        ));
+        movers.push(spawn(
+            &mut world,
+            Shape::Sphere { radius: 0.3 },
+            rigid(1.0),
+            [3.6, 1.4, 2.0],
+            still,
+        ));
+        never_refused(
+            world,
+            (movers, [mesh, hills, post]),
+            |(movers, [mesh, hills, post]), world, frame| {
+                let mut edit = |entity, shape: Shape| {
+                    world.get_mut::<Collider>(entity).unwrap().unwrap().shape = shape;
+                };
+                match frame {
+                    40 => edit(*post, lumps(0.9)),
+                    55 => edit(movers[0], cube(0.3)),
+                    70 => edit(
+                        *mesh,
+                        Shape::Mesh {
+                            path: "raised.mesh.yaml".into(),
+                        },
+                    ),
+                    85 => edit(*hills, field(0.6)),
+                    100 => edit(movers[0], lumps(0.4)),
+                    120 => edit(movers[2], lumps(0.3)),
+                    // Frozen, with a shape changed: the old pairs are still in the graph.
+                    130 => {
+                        edit(*post, lumps(0.5));
+                        physics(world).freeze();
+                    }
+                    145 => edit(movers[4], Shape::Sphere { radius: 0.4 }),
+                    _ => {}
+                }
+                if frame % 45 == 44 {
+                    for (i, &mover) in movers.iter().enumerate() {
+                        let way = if (i as u64 + frame / 45).is_multiple_of(2) {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        world.get_mut::<Velocity>(mover).unwrap().unwrap().linear =
+                            [1.2 * way, 1.0, -0.6 * way];
+                    }
+                }
+                if frame % 9 == 3 {
+                    note_caches(world);
+                }
+            },
+            200,
+            ground_shapes,
+        );
+        let seen = CACHES.with_borrow(|seen| seen.iter().copied().collect::<Vec<_>>());
+        assert_eq!(
+            seen,
+            [
+                "composite-composite",
+                "composite-shape",
+                "heightfield-composite",
+                "heightfield-shape",
+                "mesh-shape"
+            ]
+        );
+    });
+}
+
+/// `count` points spread evenly over a sphere of radius 1.
+fn even_sphere(count: u16) -> Vec<[f32; 3]> {
+    let golden = std::f32::consts::PI * (3.0 - math::sqrt(5.0));
+    (0..count)
+        .map(|i| {
+            let y = 1.0 - 2.0 * (f32::from(i) + 0.5) / f32::from(count);
+            let ring = math::sqrt(1.0 - y * y);
+            let angle = golden * f32::from(i);
+            [ring * math::cos(angle), y, ring * math::sin(angle)]
+        })
+        .collect()
+}
+
+/// Neighbouring triangles of so dense a hull are close enough to coplanar that parry drops every
+/// edge between them and keeps no face. Balls and rays work on it.
+#[test]
+fn a_smooth_hull_with_no_face() {
+    at_each_thread_count(|| {
+        let mut world = World::new();
+        let hull = Shape::Convex {
+            points: even_sphere(18_500),
+        };
+        spawn(&mut world, hull, Body::new_static(), [0.0; 3], [0.0; 3]);
+        let ball = Shape::Sphere { radius: 0.3 };
+        spawn(&mut world, ball, rigid(1.0), [0.0, 1.3, 0.0], [0.0; 3]);
+        never_refused(
+            world,
+            (),
+            |_, world, frame| {
+                if frame != 5 {
+                    return;
+                }
+                let solver = solver_of(&blob_of(world).unwrap());
+                let faces: Vec<usize> = solver
+                    .colliders
+                    .iter()
+                    .filter_map(|(_, c)| c.shape().as_convex_polyhedron())
+                    .map(|hull| hull.faces().len())
+                    .collect();
+                assert_eq!(faces, [0]);
+                let touching = solver
+                    .narrow_phase
+                    .contact_pairs()
+                    .any(|pair| pair.has_any_active_contact());
+                assert!(touching, "the ball does not rest on the hull");
+            },
+            30,
+            nothing,
         );
     });
 }
