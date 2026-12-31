@@ -701,30 +701,38 @@ format: 1\n\
 kind: palette\n\
 name: ramps\n\
 palette:\n\
+\x20 \"#\":\n\
+\x20   color: \"#a0aabc\"\n\
+\x20 \"*\":\n\
+\x20   color: \"#ffb359\"\n\
+\x20   emissive: 3.0\n\
+\x20 \"=\":\n\
+\x20   color: \"#4d576a\"\n\
 \x20 B:\n\
 \x20   color: \"#1f5f78\"\n\
-\x20 K:\n\
-\x20   color: \"#1b1d2b\"\n\
+\x20 Q:\n\
+\x20   color: \"#5a2430\"\n\
 \x20 R:\n\
-\x20   color: \"#7a2e2e\"\n\
-\x20 S:\n\
-\x20   color: \"#4d576a\"\n\
+\x20   color: \"#8e3236\"\n\
 \x20 b:\n\
 \x20   color: \"#3fa3c4\"\n\
 \x20 c:\n\
 \x20   color: \"#9ee6f5\"\n\
+\x20 d:\n\
+\x20   color: \"#39435a\"\n\
+\x20 h:\n\
+\x20   color: \"#d5dce8\"\n\
+\x20 o:\n\
+\x20   color: \"#95edff\"\n\
+\x20   emissive: 2.5\n\
 \x20 p:\n\
 \x20   color: \"#f08a6a\"\n\
 \x20 r:\n\
 \x20   color: \"#c04a3a\"\n\
-\x20 s:\n\
-\x20   color: \"#7a869c\"\n\
-\x20 t:\n\
-\x20   color: \"#a8b4c8\"\n\
 ramps:\n\
-\x20 - KSst\n\
-\x20 - KRrp\n\
-\x20 - KBbc\n\
+\x20 - \"d=#h\"\n\
+\x20 - QRrp\n\
+\x20 - Bbc\n\
 ",
             ),
             (
