@@ -5,21 +5,57 @@ pixels_per_unit: 16.0
 maps:
   color: ramps.png
 regions:
-  hull-color/idle:
+  gunship-color/idle:
     rect:
       - 1
       - 1
+      - 64
+      - 64
+    pivot:
+      - 32.0
+      - 32.0
+  gunship-ramp/idle:
+    rect:
+      - 1
+      - 67
+      - 64
+      - 64
+    pivot:
+      - 32.0
+      - 32.0
+  ship-ramp/idle:
+    rect:
+      - 67
+      - 67
       - 16
-      - 16
+      - 12
     pivot:
       - 8.0
-      - 8.0
-  hull-ramp/idle:
+      - 6.0
+  ship/bank-left:
     rect:
       - 1
+      - 133
+      - 16
+      - 12
+    pivot:
+      - 8.0
+      - 6.0
+  ship/bank-right:
+    rect:
       - 19
+      - 133
       - 16
-      - 16
+      - 12
     pivot:
       - 8.0
+      - 6.0
+  ship/idle:
+    rect:
+      - 37
+      - 133
+      - 16
+      - 12
+    pivot:
       - 8.0
+      - 6.0

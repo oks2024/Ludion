@@ -31,7 +31,17 @@
 - Ramp-mode light takes `steps >= 0` and refuses `strength`/`color` (`L1154`); `emissive` only selects
   sources.
 
-**Line counts** (`examples/gallery/sprites/`, `wc -l`)
+**Look verdicts** (2026-11-02): `sprite-self-light` accepted. The ramp tool is accepted but its 16x16 hull
+demo was rejected for Bayer speckle, a shadow merging with the rim and a weak subject; `sprite-ramps` now
+shows the gallery ship in whole steps, and `sprite-ramps-large` and `sprite-self-light-large` add a 64x64
+gunship.
+
+**Decision** (2026-12-31): the owner accepted the redone `sprite-ramps`, `sprite-ramps-large` and
+`sprite-self-light-large`. The plan closes only after the 3090 sitting.
+
+**Tool gaps ruled** (2026-11-02): both open items below wait for a real game's authoring session to ask.
+
+**Line counts** (`examples/gallery/sprites/`, `wc -l`; measured at the Exit, before the demo redo)
 
 | Document | Before | After | Tools used |
 |---|---|---|---|

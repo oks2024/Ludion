@@ -189,7 +189,7 @@ ramps:
   (`L1153` in a sprite, `L1147` in a palette document). Quote it so a digit glyph stays a string.
 - A sprite's own `ramps:` **replace** an included palette's; with none authored it inherits them. A
   glyph in several ramps steps along the **first** ramp that lists it.
-- `examples/gallery/sprites/ramps.palette.yaml` with `hull-ramp`/`hull-color` is the worked pair.
+- `examples/gallery/sprites/ramps.palette.yaml` with `ship-ramp` and `gunship-ramp`/`gunship-color` is the worked pair.
 
 ## Rules
 

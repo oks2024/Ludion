@@ -1,0 +1,47 @@
+# Feature: sprite ramps at scale — a 64x64 gunship in `mode: ramp` beside its colour-mode twin (`sprites/ramps.atlas.yaml`).
+# - left: `gunship-ramp`, plates bevelled and lit along palette ramps in whole steps, always on the palette.
+# - right: `gunship-color`, the same rows with colour shade and additive light, which leave the palette.
+# 16 px/unit, `Transform.scale` 1 and a height of 5.625 give a whole 6 screen pixels per texel.
+# Orthographic, unlit, no post-process and no Environment: what lands on screen is the baked atlas.
+format: 1
+name: "sprite-ramps-large - Sprite: ramp mode vs colour mode on a large sprite"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 10.0
+      Camera:
+        projection:
+          type: orthographic
+          height: 5.625
+  - name: gunship-ramp
+    components:
+      Transform:
+        translation:
+          - -2.1
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      Sprite:
+        atlas: sprites/ramps.atlas.yaml
+        frame: gunship-ramp/idle
+  - name: gunship-color
+    components:
+      Transform:
+        translation:
+          - 2.1
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      Sprite:
+        atlas: sprites/ramps.atlas.yaml
+        frame: gunship-color/idle

@@ -1,0 +1,25 @@
+format: 1
+kind: atlas
+generated_from: self-light-large.atlas-source.yaml
+pixels_per_unit: 16.0
+maps:
+  color: self-light-large.png
+regions:
+  gunship-lit/idle:
+    rect:
+      - 1
+      - 1
+      - 64
+      - 64
+    pivot:
+      - 32.0
+      - 32.0
+  gunship/idle:
+    rect:
+      - 1
+      - 67
+      - 64
+      - 64
+    pivot:
+      - 32.0
+      - 32.0

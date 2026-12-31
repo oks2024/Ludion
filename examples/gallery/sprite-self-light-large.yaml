@@ -1,0 +1,47 @@
+# Feature: sprite self-light at scale — a 64x64 gunship beside its `op: light` twin (`sprites/self-light-large.atlas.yaml`).
+# - left: `gunship`, the plain hull: emissive glyphs only recolour their own texels.
+# - right: `gunship-lit`, the same rows, palette and colour ops plus a baked light in three rings.
+# 16 px/unit, `Transform.scale` 1 and a height of 5.625 give a whole 6 screen pixels per texel.
+# Orthographic, unlit, no post-process and no Environment: what lands on screen is the baked atlas.
+format: 1
+name: "sprite-self-light-large - Sprite: baked self-light vs plain on a large sprite"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 10.0
+      Camera:
+        projection:
+          type: orthographic
+          height: 5.625
+  - name: gunship
+    components:
+      Transform:
+        translation:
+          - -2.1
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      Sprite:
+        atlas: sprites/self-light-large.atlas.yaml
+        frame: gunship/idle
+  - name: gunship-lit
+    components:
+      Transform:
+        translation:
+          - 2.1
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      Sprite:
+        atlas: sprites/self-light-large.atlas.yaml
+        frame: gunship-lit/idle

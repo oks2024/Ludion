@@ -1,0 +1,45 @@
+# The gallery ship in ramp mode, beside `ship.sprite.yaml`: the same rows, every shaded texel a palette
+# colour. Whole steps only: `bands` equal to `steps` keeps the light's rings crisp, because a fractional
+# step would resolve through the Bayer matrix as a speckle. Ramp ops come first; the rim follows them.
+format: 1
+kind: sprite
+name: ship-ramp
+size:
+  - 16
+  - 12
+palette:
+  from: ramps.palette.yaml
+frames:
+  idle:
+    mirror: x
+    rows:
+      - "........"
+      - ".......#"
+      - "......##"
+      - "......#o"
+      - ".....##o"
+      - "....=###"
+      - "...==###"
+      - "..===###"
+      - ".====###"
+      - ".====#*#"
+      - ".===..*."
+      - "........"
+effects:
+  - op: shade
+    mode: ramp
+    steps: 1
+    glyphs:
+      - "#"
+      - "="
+  - op: light
+    mode: ramp
+    radius_px: 1.5
+    steps: 1
+    bands: 1
+    glyphs:
+      - "#"
+      - "="
+  - op: outline
+    color: "#12131f"
+    side: outside

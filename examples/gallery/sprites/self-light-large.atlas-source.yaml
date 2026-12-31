@@ -1,0 +1,11 @@
+# The large gunship beside its `op: light` twin. `ludion generate-atlas` writes the committed
+# `self-light-large.png` + `self-light-large.atlas.yaml` beside it — never edit those by hand. The
+# `sprite-self-light-large` gallery scene shows the pair side by side.
+format: 1
+kind: atlas-source
+name: self-light-large
+pixels_per_unit: 16.0
+filter: nearest
+inputs:
+  - gunship.sprite.yaml
+  - gunship-lit.sprite.yaml

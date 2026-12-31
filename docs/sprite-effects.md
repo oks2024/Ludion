@@ -65,8 +65,13 @@ effects:
     color: "#1b1d2b"
 ```
 
-`hull-ramp.sprite.yaml` and its colour-mode twin `hull-color.sprite.yaml` are the pair
-(`sprite-ramps` gallery scene). `--set`/`--sweep` address `/effects/<i>/steps`.
+**Keeping it crisp:** a fractional step is what the Bayer matrix resolves, and on a flat plate it reads as
+speckle. `shade` always takes whole steps; a ramp `light` does when `bands` equals `steps`. And keep a ramp's
+darkest shade above the outline colour, or a stepped-down shadow merges with the rim.
+
+`ship-ramp.sprite.yaml` beside `ship.sprite.yaml` (`sprite-ramps` gallery scene) and
+`gunship-ramp.sprite.yaml` beside `gunship-color.sprite.yaml` (`sprite-ramps-large`) are the pairs.
+`--set`/`--sweep` address `/effects/<i>/steps`.
 
 ## Self-light
 
@@ -92,8 +97,8 @@ effects:
     bands: 3
 ```
 
-`ship-lit.sprite.yaml` is the worked example, beside `ship.sprite.yaml` (`sprite-self-light` gallery
-scene). `--set`/`--sweep` address `radius_px`, `strength`, `color`, `bands`, `steps`.
+`ship-lit.sprite.yaml` beside `ship.sprite.yaml` (`sprite-self-light` gallery scene) and
+`gunship-lit.sprite.yaml` beside `gunship.sprite.yaml` (`sprite-self-light-large`) are the worked examples. `--set`/`--sweep` address `radius_px`, `strength`, `color`, `bands`, `steps`.
 
 ## The two filters
 

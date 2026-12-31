@@ -1,22 +1,23 @@
-# A shared palette whose materials are dark-to-light *ramps*: `steel`, `trim` and `glass` each run
-# three shades behind one shared darkest glyph `K`. The sprites that include this document inherit the
-# `ramps:` list, so a `mode: ramp` shade or gradient steps a texel along its ramp and repaints it from
-# the palette (every output texel stays a palette colour). Uppercase is the dark shade, lowercase the
-# light one. See `hull-ramp.sprite.yaml` and its colour-mode twin `hull-color.sprite.yaml`.
+# A shared palette whose materials are dark-to-light *ramps*: `steel`, `trim` and `glass`. The sprites
+# that include it inherit the `ramps:` list, so a `mode: ramp` op steps a texel along its ramp and
+# repaints it from the palette. Each ramp's darkest shade stays well above the outline colour, so a
+# stepped-down shadow never merges with the rim. `o` and `*` emit light and sit in no ramp.
 format: 1
 kind: palette
 name: ramps
 palette:
-  K:
-    color: "#1b1d2b"
-  S:
+  d:
+    color: "#39435a"
+  "=":
     color: "#4d576a"
-  s:
-    color: "#7a869c"
-  t:
-    color: "#a8b4c8"
+  "#":
+    color: "#a0aabc"
+  h:
+    color: "#d5dce8"
+  Q:
+    color: "#5a2430"
   R:
-    color: "#7a2e2e"
+    color: "#8e3236"
   r:
     color: "#c04a3a"
   p:
@@ -27,7 +28,13 @@ palette:
     color: "#3fa3c4"
   c:
     color: "#9ee6f5"
+  o:
+    color: "#95edff"
+    emissive: 2.5
+  "*":
+    color: "#ffb359"
+    emissive: 3.0
 ramps:
-  - "KSst"
-  - "KRrp"
-  - "KBbc"
+  - "d=#h"
+  - "QRrp"
+  - "Bbc"
