@@ -502,3 +502,31 @@ fn a_forged_prefab_source_is_refused_before_any_read() {
         assert_eq!(engine.world_hash().unwrap(), hash, "{source}");
     }
 }
+
+#[test]
+fn prefab_writes_refuse_every_path_that_leaves_the_project() {
+    let base = ScratchDir::new("prefab-edit-wire-leaving");
+    let content = base.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    let outside = base.join("outside.prefab.yaml");
+    std::fs::write(&outside, V1).unwrap();
+    let mut engine = game(&content).build().unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+    let entity = plain(&mut engine, "x", &[]);
+    let absolute = outside.to_string_lossy().into_owned();
+    for path in [
+        absolute.as_str(),
+        "../outside.prefab.yaml",
+        "sub\\..\\..\\outside.prefab.yaml",
+        "C:/outside.prefab.yaml",
+        "//host/share/outside.prefab.yaml",
+    ] {
+        let error = create(&mut engine, &[entity], path).unwrap_err();
+        assert_eq!(code(&error), "L3040", "create {path}");
+        let instance = forged(&mut engine, path);
+        let error = apply(&mut engine, instance).unwrap_err();
+        assert_eq!(code(&error), "L3040", "apply {path}");
+    }
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), V1);
+    assert_eq!(std::fs::read_dir(&content).unwrap().count(), 0);
+}

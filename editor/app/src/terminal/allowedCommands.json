@@ -22,6 +22,8 @@
       "prefab_overrides",
       "map_spawn",
       "prefab_despawn",
+      "prefab_create",
+      "prefab_apply",
       "component_set",
       "component_get",
       "component_remove",
@@ -55,9 +57,7 @@
       "ludion_status"
     ],
     "asked": [
-      "scene_save",
-      "prefab_create",
-      "prefab_apply"
+      "scene_save"
     ],
     "alwaysAsked": [
       "scene_load",

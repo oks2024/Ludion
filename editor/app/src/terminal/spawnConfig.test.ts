@@ -100,12 +100,18 @@ describe('settingsJson', () => {
     expect(permissions.defaultMode).toBeUndefined();
   });
 
-  it('leaves the tools that write files to the ordinary prompt, which can be told not to ask again', () => {
+  it('leaves scene.save to the ordinary prompt, which can be told not to ask again', () => {
     const { allow, ask } = JSON.parse(settingsJson('r.mjs')).permissions;
-    expect(permitted.tools.asked).toEqual(['scene_save', 'prefab_create', 'prefab_apply']);
+    expect(permitted.tools.asked).toEqual(['scene_save']);
     for (const tool of permitted.tools.asked) {
       expect([...allow, ...ask]).not.toContain(`mcp__ludion__${tool}`);
     }
+  });
+
+  it('runs the two prefab writes unasked', () => {
+    const { allow } = JSON.parse(settingsJson('r.mjs')).permissions;
+    expect(allow).toContain('mcp__ludion__prefab_create');
+    expect(allow).toContain('mcp__ludion__prefab_apply');
   });
 });
 

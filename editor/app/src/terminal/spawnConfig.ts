@@ -56,11 +56,13 @@ export function mcpConfigJson(url: string, mcpPath: string): string {
  *
  *  Permissions come from `allowedCommands.json`, shared with the opencode spawn. Without asking run
  *  the `ludion` commands that only read, `render --scratch`, which writes one picture below
- *  `.ludion/scratch/render/` and temporary files it removes, and the protocol tools that write no project file. The
+ *  `.ludion/scratch/render/` and temporary files it removes, the protocol tools that write no project file, and
+ *  `prefab.create` and `prefab.apply`, which write a prefab file that the engine keeps inside the project. The
  *  `alwaysAsked` tools stay on `ask`: `scene.load` can wipe unsaved human *and* agent edits,
  *  `engine.restore` replaces the world under the human's edits, and `engine.shutdown` kills the
- *  shared live session their viewport is attached to. The `asked` tools write files and are in
- *  neither list: an `ask` rule would outrank the "don't ask again" the human gives in the prompt.
+ *  shared live session their viewport is attached to. The `asked` tool, `scene.save`, is in
+ *  neither list: it can be told (`force`) to replace a good scene with one that does not open, and an
+ *  `ask` rule would outrank the "don't ask again" the human gives in the prompt.
  *  `defaultMode` is deliberately unset: everything else prompts. */
 export function settingsJson(relayScript: string): string {
   return JSON.stringify({

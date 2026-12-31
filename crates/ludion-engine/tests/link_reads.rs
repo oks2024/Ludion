@@ -11,7 +11,8 @@ use ludion_engine::{
     content_root_yaml, font_table_faults, render_model_sheet, render_paired_sheet,
 };
 use ludion_protocol::command::{
-    MapSpawnParams, SceneCheckParams, SceneLoadParams, SceneSaveParams, SimStepParams,
+    ComponentSetParams, MapSpawnParams, PrefabApplyParams, PrefabCreateParams, SceneCheckParams,
+    SceneLoadParams, SceneSaveParams, SimStepParams,
 };
 use ludion_protocol::{Command, ResponseBody};
 use ludion_testkit::ScratchDir;
@@ -344,6 +345,121 @@ fn prefab_writes_refuse_a_link() {
     refused_for(&found[0], "lamp.prefab.yaml");
     assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     assert_eq!(read(&project, "held.prefab.yaml"), PREFAB);
+}
+
+#[test]
+fn a_prefab_write_over_the_wire_follows_no_link_out() {
+    let (_dir, project, elsewhere) = tree("prefab-wire-out");
+    let shared = project.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    write(&shared, "lamp.prefab.yaml", PREFAB);
+    write(&elsewhere, "lamp.prefab.yaml", PREFAB);
+    let mut engine = engine(&project);
+    let plain = engine
+        .world_mut()
+        .query_ids::<(&Name,)>()
+        .map(|(id, _)| id)
+        .next()
+        .unwrap();
+    let ids = ludion_engine::spawn_prefab(
+        engine.world_mut(),
+        "shared/lamp.prefab.yaml",
+        None,
+        Some("lamp-1"),
+        false,
+    )
+    .unwrap();
+    let moved = ludion_components::Transform {
+        translation: [0.0, 5.0, 0.0],
+        rotation: [0.0; 3],
+        scale: [1.0; 3],
+    };
+    engine.world_mut().insert(ids[1], moved).unwrap();
+    // The folder the instance came from is replaced by a link out under the session.
+    std::fs::remove_dir_all(&shared).unwrap();
+    let mut links = Links::default();
+    links.dir(&shared, &elsewhere);
+
+    let applied = engine
+        .execute(Command::PrefabApply(PrefabApplyParams {
+            instance: ids[0],
+            parts: None,
+        }))
+        .unwrap_err();
+    refused_for(&applied, "shared");
+    for path in ["shared/lamp.prefab.yaml", "shared/new.prefab.yaml"] {
+        let created = engine
+            .execute(Command::PrefabCreate(PrefabCreateParams {
+                entities: vec![plain],
+                path: path.to_owned(),
+            }))
+            .unwrap_err();
+        refused_for(&created, "shared");
+    }
+    assert_eq!(read(&elsewhere, "lamp.prefab.yaml"), PREFAB);
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+}
+
+/// The limit is the project, wherever in it the engine's root is and however it is spelled.
+#[test]
+fn a_prefab_write_stays_in_the_project_from_another_root() {
+    let (dir, project, elsewhere) = tree("prefab-other-root");
+    write(&elsewhere, "lamp.prefab.yaml", PREFAB);
+    let scenes = project.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let mut links = Links::default();
+    links.dir(&scenes.join("out"), &elsewhere);
+    let alias = dir.join("alias");
+    links.dir(&alias, &project);
+
+    for root in [scenes.clone(), alias.join("scenes"), alias.clone()] {
+        let mut engine = engine(&root);
+        let entity = engine
+            .world_mut()
+            .query_ids::<(&Name,)>()
+            .map(|(id, _)| id)
+            .next()
+            .unwrap();
+        let link_out = if root == alias { "scenes/out" } else { "out" };
+        let absolute = elsewhere.join("new.prefab.yaml");
+        let absolute = absolute.to_string_lossy();
+        let linked = format!("{link_out}/new.prefab.yaml");
+        for (path, refusal) in [
+            (absolute.as_ref(), code::WIRE_PATH_OUTSIDE_ROOT),
+            ("../new.prefab.yaml", code::WIRE_PATH_OUTSIDE_ROOT),
+            (linked.as_str(), code::PREFAB_CREATE),
+        ] {
+            let found = engine
+                .execute(Command::PrefabCreate(PrefabCreateParams {
+                    entities: vec![entity],
+                    path: path.to_owned(),
+                }))
+                .unwrap_err();
+            assert_eq!(found.code, refusal, "{root:?} {path}: {found}");
+        }
+        // `component.set` can give an entity any source, so `prefab.apply` trusts none.
+        for source in [
+            absolute.as_ref(),
+            "../lamp.prefab.yaml",
+            &format!("{link_out}/lamp.prefab.yaml"),
+        ] {
+            engine
+                .execute(Command::ComponentSet(ComponentSetParams {
+                    entity,
+                    component: "PrefabInstance".to_owned(),
+                    value: serde_json::json!({"source": source, "part": "base", "root": entity}),
+                }))
+                .unwrap();
+            engine
+                .execute(Command::PrefabApply(PrefabApplyParams {
+                    instance: entity,
+                    parts: None,
+                }))
+                .expect_err(source);
+        }
+    }
+    assert_eq!(read(&elsewhere, "lamp.prefab.yaml"), PREFAB);
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
 }
 
 fn suspend(world: &mut World, _ctx: &SystemCtx) {

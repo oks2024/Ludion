@@ -82,14 +82,12 @@ describe('opencodeConfigJson', () => {
     expect(permission.bash).toEqual({ '*': 'ask' });
   });
 
-  it('asks for the same six tools as the claude spawn, after the wildcard that allows the rest', () => {
+  it('asks for the same four tools as the claude spawn, after the wildcard that allows the rest', () => {
     const { permission } = JSON.parse(opencodeConfigJson(base));
     const keys = Object.keys(permission);
     const asked = keys.filter((key) => key.startsWith('ludion_') && permission[key] === 'ask');
     expect(asked).toEqual(
-      ['scene_load', 'engine_restore', 'engine_shutdown', 'scene_save', 'prefab_create', 'prefab_apply'].map(
-        (tool) => `ludion_${tool}`,
-      ),
+      ['scene_load', 'engine_restore', 'engine_shutdown', 'scene_save'].map((tool) => `ludion_${tool}`),
     );
     expect(permission['ludion_*']).toBe('allow');
     for (const key of asked) {

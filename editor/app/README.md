@@ -50,9 +50,12 @@ A terminal runs `claude` or `opencode` in the project's folder, with the engine'
 `ludion-mcp` first on its `PATH`. Programs are looked up in `PATH` alone: relative `PATH` entries are
 dropped, and nothing is started from the project folder by name.
 
-What the agent does without asking: the protocol tools that write no project file and, with
-`claude` only, the `ludion` commands that only read (both in `src/terminal/allowedCommands.json`).
-Everything else asks. In opencode every `ludion` command asks. Its "always" answer for one `ludion`
+What the agent does without asking: the protocol tools that write no project file, `prefab.create`
+and `prefab.apply`, which write a prefab file inside the project (`create` replaces a prefab already at
+its path, `apply` can remove parts), and, with
+`claude` only, the `ludion` commands that only read (all in `src/terminal/allowedCommands.json`).
+Everything else asks, `scene.save` too: it can be told to replace a good scene with one that does not
+open. In opencode every `ludion` command asks. Its "always" answer for one `ludion`
 command allows all of them until opencode is closed. A project's own opencode settings and plugins
 still apply: open an opencode terminal only in a project you trust.
 
