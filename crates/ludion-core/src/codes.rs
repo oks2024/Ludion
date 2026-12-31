@@ -2099,6 +2099,8 @@ pub mod code {
     pub const SKY_BODY_FOLLOWS_LIGHT_DUPLICATE: DiagnosticCode = DiagnosticCode::new("L1349");
     /// `L1350` — a `follows_light` `SkyBody` together with `Environment.sun_disc_size`.
     pub const SKY_BODY_REPLACES_SUN_DISC: DiagnosticCode = DiagnosticCode::new("L1350");
+    /// `L1351` — the `rows` of a `Tilemap` or `MeshGrid` hold more cells than one grid may.
+    pub const GRID_TOO_LARGE: DiagnosticCode = DiagnosticCode::new("L1351");
     /// `L1340` — a `NavAgent` has a non-finite or negative field, or too many separation neighbours.
     pub const NAV_AGENT_INVALID: DiagnosticCode = DiagnosticCode::new("L1340");
 
@@ -10676,6 +10678,20 @@ A `SkyBody` with `follows_light` and `Environment.sun_disc_size` above 0 both dr
 Fix: drop `sun_disc_size`.",
     },
     CodeEntry {
+        code: code::GRID_TOO_LARGE,
+        severity: Severity::Error,
+        title: "grid holds too many cells",
+        explanation: "\
+The `rows` of one `Tilemap` or `MeshGrid` hold more than 1048576 cells, the most one grid may hold.
+Every cell is drawn and measured on its own, so a larger grid costs time and memory out of all
+proportion to the text that wrote it.
+
+A cell is one glyph of one row, spaces included, and an empty row counts as one cell. The diagnostic
+points at `/rows` and is the only one the grid gets: the other checks of its rows do not run.
+
+Fix: split the grid over several entities, each with a `Transform` of its own.",
+    },
+    CodeEntry {
         code: code::CAMERA_OFFSET_INVALID,
         severity: Severity::Error,
         title: "camera offset field is not finite",
@@ -17153,6 +17169,7 @@ mod tests {
         code::SKY_BODY_CAP,
         code::SKY_BODY_FOLLOWS_LIGHT_DUPLICATE,
         code::SKY_BODY_REPLACES_SUN_DISC,
+        code::GRID_TOO_LARGE,
         code::NAV_AGENT_INVALID,
         code::NAV_ROUTE_INVALID,
         code::NAV_GOAL_INVALID,

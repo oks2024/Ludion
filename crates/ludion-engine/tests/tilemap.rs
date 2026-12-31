@@ -8,9 +8,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ludion_components::GRID_MAX_CELLS;
 use ludion_engine::{Engine, TileAppearance, Tilemap, builtin_registry, dispatch};
 use ludion_protocol::Command;
-use ludion_protocol::command::ComponentSetParams;
+use ludion_protocol::command::{ComponentSetParams, EntitySpawnParams};
 use serde_json::json;
 
 /// The one diagnostic from checking `source` against the built-in registry, or a panic if there is
@@ -265,5 +266,95 @@ entities:
                 .any(|d| d.path.as_deref() == Some("/entities/0/components/Tilemap/cell_size")),
             "cell_size {size}: {diagnostics:?}"
         );
+    }
+}
+
+/// A scene with one tilemap of `rows`, every row of `#` glyphs.
+fn tilemap_scene(rows: &[String]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|row| format!("          - \"{row}\"\n"))
+        .collect();
+    format!(
+        "format: 1\nentities:\n  - components:\n      Tilemap:\n        legend:\n          \
+         \"#\": {{}}\n        rows:\n{rows}"
+    )
+}
+
+fn judged(rows: &[String]) -> Vec<ludion_core::diagnostics::Diagnostic> {
+    builtin_registry()
+        .get("Tilemap")
+        .unwrap()
+        .validate_semantics(&json!({ "legend": { "#": {} }, "rows": rows }))
+}
+
+#[test]
+fn a_tilemap_at_the_cell_limit_passes_and_one_cell_more_is_l1351() {
+    let mut rows = vec!["#".repeat(1024); GRID_MAX_CELLS / 1024];
+    ludion_scene::check(&tilemap_scene(&rows), &builtin_registry())
+        .expect("a grid at the limit checks clean");
+
+    rows.push("#".to_string());
+    let diagnostic = one_diagnostic(&tilemap_scene(&rows));
+    assert_eq!(diagnostic.code.as_str(), "L1351");
+    assert_eq!(
+        diagnostic.path.as_deref(),
+        Some("/entities/0/components/Tilemap/rows")
+    );
+    assert!(
+        diagnostic.message.contains("more than 1048576 cells"),
+        "{}",
+        diagnostic.message
+    );
+}
+
+#[test]
+fn empty_rows_count_as_cells() {
+    let mut rows = vec![String::new(); GRID_MAX_CELLS];
+    assert!(judged(&rows).is_empty());
+
+    rows.push(String::new());
+    let found = judged(&rows);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].code.as_str(), "L1351");
+}
+
+#[test]
+fn a_ragged_grid_over_the_limit_gets_one_diagnostic() {
+    let rows = vec![
+        "#".repeat(GRID_MAX_CELLS),
+        "?".to_string(),
+        "??".to_string(),
+    ];
+    let found = judged(&rows);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].code.as_str(), "L1351");
+}
+
+#[test]
+fn the_wire_refuses_a_tilemap_over_the_limit_and_leaves_the_world_alone() {
+    let mut engine = Engine::new();
+    engine
+        .load_inline_scene("format: 1\nentities: []\n")
+        .unwrap();
+    let entity = engine.world_mut().spawn();
+    let before = engine.world_hash().unwrap();
+    let value = json!({ "legend": { "#": {} }, "rows": ["#".repeat(GRID_MAX_CELLS + 1)] });
+
+    let set = Command::ComponentSet(ComponentSetParams {
+        entity,
+        component: "Tilemap".to_string(),
+        value: value.clone(),
+    });
+    let spawn = Command::EntitySpawn(EntitySpawnParams {
+        name: None,
+        components: BTreeMap::from([("Tilemap".to_string(), value)]),
+        presentation: false,
+    });
+    for command in [set, spawn] {
+        let error = dispatch(&mut engine, command).expect_err("an oversize grid is refused");
+        assert_eq!(error.code.as_str(), "L1351");
+        assert_eq!(error.path.as_deref(), Some("/rows"));
+        assert_eq!(engine.world_hash().unwrap(), before);
     }
 }

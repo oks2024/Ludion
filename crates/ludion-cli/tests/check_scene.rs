@@ -86,6 +86,40 @@ fn a_name_with_an_escape_sequence_prints_no_raw_escape() {
     assert!(stderr.contains("Red\\u{1b}[31m"), "stderr was: {stderr}");
 }
 
+/// A grid one cell over the limit is refused at its `rows`.
+#[test]
+fn a_grid_over_the_cell_limit_is_l1351() {
+    let dir = std::env::temp_dir().join(format!("ludion-check-grid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = dir.join("grid.yaml");
+    let row = format!("          - \"{}\"\n", "#".repeat(1024));
+    std::fs::write(
+        &scene,
+        format!(
+            "format: 1\nname: grid\nentities:\n  - components:\n      Tilemap:\n        legend:\n          \
+             \"#\": {{}}\n        rows:\n{}          - \"#\"\n",
+            row.repeat(1024)
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
+        .arg("check-scene")
+        .arg(&scene)
+        .output()
+        .expect("failed to run the ludion binary");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(!output.status.success(), "expected a non-zero exit");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[L1351]"), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("/entities/0/components/Tilemap/rows"),
+        "stderr was: {stderr}"
+    );
+    assert!(stderr.contains("1 error found"), "stderr was: {stderr}");
+}
+
 /// A missing file is an L1015 diagnostic, not a panic.
 #[test]
 fn missing_file_is_l1015() {

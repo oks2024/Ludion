@@ -119,6 +119,8 @@ problem:
 - **`L1020`** — invalid glyph: a row uses a glyph with no `legend` entry, or a `legend` key is not a
   single glyph. Pointer: `/…/rows/<n>` or `/…/legend/<key>`. Run `ludion explain L1020` for the full
   rule.
+- **`L1351`** — more than 1048576 cells in `rows`, an empty row counting as one. Pointer: `/…/rows`,
+  reported alone. Split the grid over several entities.
 
 ## Reading a tilemap from a system
 

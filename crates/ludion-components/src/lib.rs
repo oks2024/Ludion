@@ -5509,14 +5509,49 @@ impl Tilemap {
     }
 }
 
+/// The most cells the `rows` of one [`Tilemap`] or [`MeshGrid`] hold, an empty row counting as
+/// one; more is `L1351`.
+pub const GRID_MAX_CELLS: usize = 1_048_576;
+
+/// `L1351` — `rows` holds more than [`GRID_MAX_CELLS`] cells. A validator returns it alone, ahead
+/// of its per-row checks, which would name every row of such a grid.
+fn grid_too_large(component: &str, value: &Value) -> Option<Diagnostic> {
+    let mut cells = 0usize;
+    let over = value
+        .get("rows")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|row| {
+            // Count no further than the limit needs: one row can hold all of it.
+            cells += row.chars().take(GRID_MAX_CELLS + 1).count().max(1);
+            cells > GRID_MAX_CELLS
+        });
+    over.then(|| {
+        Diagnostic::new(
+            code::GRID_TOO_LARGE,
+            format!(
+                "`{component}.rows` holds more than {GRID_MAX_CELLS} cells, the most one grid may \
+                 hold (an empty row counts as one)"
+            ),
+        )
+        .with_path("/rows")
+        .with_help("split the grid over several entities")
+    })
+}
+
 impl SemanticValidate for Tilemap {
     /// Cross-field checks JSON Schema cannot express, with JSON Pointers relative to the component
     /// root: legend keys are single glyphs (`L1020`, `/legend/<key>`), each legend entry's atlas
     /// reference holds together (`L1151`, `/legend/<key>/<field>`), its `color` is an HDR colour
     /// (`L1263`, `/legend/<key>/color/<n>`), rows are equal length
-    /// (`L1019`, `/rows/<n>`), and every row glyph has a legend entry (`L1020`, `/rows/<n>`). Runs on
-    /// a schema-valid value; guards defensively so a schema-invalid one adds nothing.
+    /// (`L1019`, `/rows/<n>`), and every row glyph has a legend entry (`L1020`, `/rows/<n>`). More
+    /// than [`GRID_MAX_CELLS`] cells in `rows` is `L1351` (`/rows`), returned alone. Runs on a
+    /// schema-valid value; guards defensively so a schema-invalid one adds nothing.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        if let Some(too_large) = grid_too_large("Tilemap", value) {
+            return vec![too_large];
+        }
         let mut out = Vec::new();
         let Some(object) = value.as_object() else {
             return out;
@@ -5739,8 +5774,13 @@ impl SemanticValidate for MeshGrid {
     /// passes the `Mesh` checks (HDR colours, `L1263`, `/legend/<key>/color/<n>`), rows are equal
     /// length (`L1019`, `/rows/<n>`), every non-space row glyph has a legend entry (`L1020`,
     /// `/rows/<n>`), and `orient` matches `rows` in shape and holds only `0`-`7` or spaces
-    /// (`L1243`, `/orient` or `/orient/<n>`). Runs on a schema-valid value; guards defensively.
+    /// (`L1243`, `/orient` or `/orient/<n>`). More than [`GRID_MAX_CELLS`] cells
+    /// in `rows` is `L1351` (`/rows`), returned alone. Runs on a schema-valid value; guards
+    /// defensively.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        if let Some(too_large) = grid_too_large("MeshGrid", value) {
+            return vec![too_large];
+        }
         let mut out = Vec::new();
         let Some(object) = value.as_object() else {
             return out;

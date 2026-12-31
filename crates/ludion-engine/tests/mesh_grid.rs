@@ -2,6 +2,7 @@
 //! round-trip, extract equivalence with hand-placed parented meshes, legend asset errors, presentation
 //! hash-invisibility and the wire `component.set` rejection path.
 
+use ludion_components::GRID_MAX_CELLS;
 use ludion_testkit::ScratchDir;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -398,4 +399,20 @@ fn component_set_rejects_an_invalid_mesh_grid() {
     );
     set(&mut engine, json!({ "legend": legend, "rows": ["a "] }))
         .expect("a valid grid sets cleanly");
+}
+
+#[test]
+fn a_mesh_grid_at_the_cell_limit_passes_and_one_cell_more_is_l1351() {
+    let row = " ".repeat(1024);
+    let mut rows = vec![row.as_str(); GRID_MAX_CELLS / 1024];
+    ludion_scene::check(&grid_scene("a", &rows, ""), &builtin_registry())
+        .expect("a grid at the limit checks clean");
+
+    rows.push(" ");
+    let diagnostic = one_diagnostic(&grid_scene("a", &rows, ""));
+    assert_eq!(diagnostic.code.as_str(), "L1351");
+    assert_eq!(
+        diagnostic.path.as_deref(),
+        Some("/entities/0/components/MeshGrid/rows")
+    );
 }
