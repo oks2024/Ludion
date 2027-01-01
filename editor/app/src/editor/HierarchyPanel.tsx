@@ -1,8 +1,8 @@
 // The hierarchy panel (Meridian): the top half of the left column — a tree of every live entity,
 // indented by parenting, under a scene root. Thin wiring only — the tree/forest shape, dangling/cyclic
 // classification, reparent-target list, and reparent-command decision all live in the pure
-// `hierarchy.ts` (see hierarchy.test.ts); this component owns the poll, click-to-select, the reparent
-// `<select>`'s edit-mode gating, the pointer-driven drag-to-reparent, and reporting the entity count
+// `hierarchy.ts` (see hierarchy.test.ts); this component owns the poll, click-to-select, the parent
+// picker's edit-mode gating, the pointer-driven drag-to-reparent, and reporting the entity count
 // up to the status bar.
 //
 // In a based scene (`scene-base.ts`) inherited rows carry a `base` tag and cannot be dragged, reparented
@@ -43,7 +43,6 @@ import {
   buildTree,
   displayName,
   dropCommand,
-  parentOptions,
   parseHierarchy,
   reparentCommand,
   sameRows,
@@ -51,6 +50,7 @@ import {
   type OutlineRow,
 } from './hierarchy';
 import { reparentEntries } from './mutations';
+import { ParentPicker } from './ParentPicker';
 import { runInstanceAction, revertPartPointer, type InstanceOp } from './prefab-actions';
 import { canRevertPointer, parseOverrides, shouldRefresh } from './prefab-overrides';
 import type { UndoEntry } from './undo';
@@ -77,9 +77,6 @@ interface HierarchyPanelProps {
 }
 
 const POLL_INTERVAL_MS = 300;
-
-/** The value the reparent `<select>` uses for the "none" option — never a valid `entityKey`. */
-const NONE_VALUE = '';
 
 /** The drop-target key of the scene-root row (un-parent); entity rows use their `entityKey`. */
 const ROOT_KEY = 'root';
@@ -184,10 +181,6 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
   const selectedRow = useMemo(() => rows.find((r) => entityKey(r.entity) === selectedKey) ?? null, [rows, selectedKey]);
   const locked = useCallback((e: EntityId): boolean => inheritedFrom(sceneBase, e) !== null, [sceneBase]);
   const selectedLocked = selectedRow !== null && locked(selectedRow.entity);
-  const options = useMemo(
-    () => (selectedRow === null ? [] : parentOptions(rows, selectedRow.entity, locked)),
-    [rows, selectedRow, locked],
-  );
 
   // --- the window of mounted rows -----------------------------------------------------------------
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -246,7 +239,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
     }
   }
 
-  // One reparent path for the `<select>` and the drop: send `entity.reparent`, read back the local
+  // One reparent path for the picker and the drop: send `entity.reparent`, read back the local
   // `Transform` the engine recomputed (a Transform-less entity has none), and record one undo group.
   const commitReparent = useCallback(
     async (command: Command): Promise<void> => {
@@ -271,17 +264,16 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
   );
 
   const handleReparent = useCallback(
-    (value: string): void => {
+    (chosen: EntityId | null): void => {
       if (selectedRow === null) {
         return;
       }
-      const chosen = value === NONE_VALUE ? null : (options.find((o) => o.entity !== null && entityKey(o.entity) === value)?.entity ?? null);
       const command = reparentCommand(selectedRow.entity, selectedRow.parent, chosen);
       if (command !== null) {
         void commitReparent(command);
       }
     },
-    [selectedRow, options, commitReparent],
+    [selectedRow, commitReparent],
   );
 
   // --- prefab instance actions --------------------------------------------------------------------
@@ -592,16 +584,14 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
       {mode === 'edit' && selectedRow !== null && !selectedLocked && (
         <div className="reparent">
           <span>parent</span>
-          <select
-            value={selectedRow.parent === null ? NONE_VALUE : entityKey(selectedRow.parent)}
-            onChange={(e) => handleReparent(e.target.value)}
-          >
-            {options.map((o) => (
-              <option key={o.entity === null ? NONE_VALUE : entityKey(o.entity)} value={o.entity === null ? NONE_VALUE : entityKey(o.entity)}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+          <ParentPicker
+            key={selectedKey}
+            rows={rows}
+            subject={selectedRow.entity}
+            current={selectedRow.parent}
+            locked={locked}
+            onPick={handleReparent}
+          />
         </div>
       )}
     </section>

@@ -4,6 +4,7 @@ import {
   buildTree,
   displayName,
   dropCommand,
+  filterParentOptions,
   parentOptions,
   parseHierarchy,
   reparentCommand,
@@ -374,5 +375,24 @@ describe('sameRows', () => {
     ['prefab link', [{ ...rows[0]!, prefab: { ...link, part: 'b' } }, rows[1]!]],
   ])('is false for another %s', (_, other) => {
     expect(sameRows(rows, other)).toBe(false);
+  });
+});
+
+describe('filterParentOptions', () => {
+  const options = parentOptions(
+    Array.from({ length: 80 }, (_, i) => row(i, i === 70 ? 'Lamp Post' : `box ${i}`, null)),
+    E(0),
+  );
+
+  it('lists (none) and the first 50, and counts the rest', () => {
+    const { shown, more } = filterParentOptions(options, '');
+    expect(shown.map((o) => o.entity?.index ?? null)).toEqual([null, ...Array.from({ length: 50 }, (_, i) => i + 1)]);
+    expect(more).toBe(29);
+  });
+
+  it('holds the text in the name, whatever its case, or in the id', () => {
+    expect(filterParentOptions(options, ' lamp p ').shown.map((o) => o.entity?.index ?? null)).toEqual([null, 70]);
+    expect(filterParentOptions(options, '71:0').shown.map((o) => o.entity?.index ?? null)).toEqual([null, 71]);
+    expect(filterParentOptions(options, 'nothing like it')).toEqual({ shown: [options[0]], more: 0 });
   });
 });

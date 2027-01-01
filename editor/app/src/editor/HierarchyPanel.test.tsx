@@ -82,9 +82,9 @@ describe('HierarchyPanel', () => {
   });
 });
 
-/** A panel over 400 roots named `e0`, `e1`, …, in edit mode. */
-async function large() {
-  const names = Array.from({ length: 400 }, (_, i) => `e${i}`);
+/** A panel over `count` roots named `e0`, `e1`, …, in edit mode. */
+async function large(count = 400) {
+  const names = Array.from({ length: count }, (_, i) => `e${i}`);
   const sent: Command[] = [];
   const callFull = async (command: Command) => {
     sent.push(command);
@@ -108,7 +108,7 @@ async function large() {
       scroller.scrollTop = top;
       scroller.dispatchEvent(new Event('scroll'));
     });
-  return { names, sent, show, scroller, mounted, row, scroll };
+  return { host, names, sent, show, scroller, mounted, row, scroll };
 }
 
 describe('HierarchyPanel with many entities', () => {
@@ -167,5 +167,90 @@ describe('HierarchyPanel with many entities', () => {
     await nextPoll();
     expect(view.sent.length).toBeGreaterThan(polls + 1);
     expect(buildTree).not.toHaveBeenCalled();
+  });
+});
+
+/** `large` with `e5` selected, and the parent picker's parts. */
+async function picking(count = 400) {
+  const view = await large(count);
+  await view.show({ index: 5, generation: 0 });
+  const button = () => view.host.querySelector<HTMLButtonElement>('.parent-picker > button')!;
+  const search = () => view.host.querySelector<HTMLInputElement>('input[role="combobox"]');
+  const options = () => [...view.host.querySelectorAll<HTMLElement>('[role="option"]')];
+  const open = () => act(async () => button().click());
+  const type = (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), text);
+      search()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const key = (name: string) =>
+    act(async () => void search()!.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })));
+  const reparents = () => view.sent.filter((c) => c.method === 'entity.reparent');
+  return { ...view, button, search, options, open, type, key, reparents };
+}
+
+describe('the parent picker', () => {
+  it('names the present parent, and mounts at most 51 of 5,000 entities, only while open', async () => {
+    const view = await picking(5000);
+    expect(view.button().textContent).toBe('(none)');
+    expect(view.options()).toHaveLength(0);
+    await view.open();
+    expect(view.options()).toHaveLength(51);
+    expect(view.options()[0]!.textContent).toBe('(none)');
+    expect(view.host.querySelector('.parent-more')!.textContent).toContain('4949');
+    expect(view.host.querySelector('[role="listbox"]')).not.toBeNull();
+  });
+
+  it('finds an entity by name and by id, and Enter sends one reparent', async () => {
+    const view = await picking(5000);
+    await view.open();
+    await view.type('E4999');
+    expect(view.options().map((o) => o.textContent)).toEqual(['(none)', 'e49994999:0']);
+    await view.type('4998:0');
+    expect(view.options().map((o) => o.textContent)).toEqual(['(none)', 'e49984998:0']);
+    await view.key('Enter');
+    expect(view.reparents()).toHaveLength(1);
+    expect(view.reparents()[0]!.params).toMatchObject({ entity: { index: 5 }, parent: { index: 4998 } });
+    expect(view.search()).toBeNull();
+    expect(document.activeElement).toBe(view.button());
+  });
+
+  it('moves with the arrows, takes a click, and sends nothing on Escape', async () => {
+    const view = await picking();
+    await view.open();
+    expect(document.activeElement).toBe(view.search());
+    await view.key('ArrowDown');
+    await view.key('ArrowDown');
+    await view.key('Escape');
+    expect(view.search()).toBeNull();
+    expect(document.activeElement).toBe(view.button());
+    expect(view.reparents()).toHaveLength(0);
+
+    await view.open();
+    await view.key('ArrowDown');
+    await view.key('ArrowDown');
+    await view.key('ArrowDown');
+    await view.key('ArrowUp');
+    const marked = view.options().find((o) => o.getAttribute('aria-selected') === 'true')!;
+    expect(view.search()!.getAttribute('aria-activedescendant')).toBe(marked.id);
+    expect(marked.textContent).toBe('e11:0');
+    await view.key('Enter');
+    expect(view.reparents()[0]!.params).toMatchObject({ parent: { index: 1 } });
+
+    await view.open();
+    await act(async () => view.options()[3]!.click());
+    expect(view.reparents()).toHaveLength(2);
+    expect(view.reparents()[1]!.params).toMatchObject({ parent: { index: 2 } });
+  });
+
+  it('sends nothing on Enter before anything is typed or picked, and closes when the focus leaves', async () => {
+    const view = await picking();
+    await view.open();
+    await view.key('Enter');
+    expect(view.reparents()).toHaveLength(0);
+    await view.open();
+    await act(async () => view.row('e6')!.focus());
+    expect(view.search()).toBeNull();
+    expect(document.activeElement).toBe(view.row('e6'));
   });
 });

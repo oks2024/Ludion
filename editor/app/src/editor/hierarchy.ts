@@ -406,6 +406,25 @@ export function parentOptions(
   return options;
 }
 
+/** How many of the matching parents the picker lists, beside "(none)". */
+const PARENTS_SHOWN = 50;
+
+/** "(none)" and the first options whose name or `index:generation` holds `text`, with the count of
+ *  the matches that are left out. */
+export function filterParentOptions(
+  options: readonly ParentOption[],
+  text: string,
+): { readonly shown: readonly ParentOption[]; readonly more: number } {
+  const wanted = text.trim().toLowerCase();
+  const none: ParentOption[] = [];
+  const matches: ParentOption[] = [];
+  for (const option of options) {
+    if (option.entity === null) none.push(option);
+    else if (option.label.toLowerCase().includes(wanted) || entityKey(option.entity).includes(wanted)) matches.push(option);
+  }
+  return { shown: [...none, ...matches.slice(0, PARENTS_SHOWN)], more: Math.max(matches.length - PARENTS_SHOWN, 0) };
+}
+
 /**
  * The command to send for a reparent choice, or `null` for a no-op (`chosen` names the same parent
  * `subject` already has — including both being "none"). It is `entity.reparent` with `keep: 'world'`
