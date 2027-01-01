@@ -10,7 +10,7 @@
 import { useEffect, useRef } from 'react';
 import { shouldPoll } from './poll';
 
-function documentVisible(): boolean {
+export function documentVisible(): boolean {
   // `document` is absent under the node test environment; treat that as visible.
   return typeof document === 'undefined' || document.visibilityState === 'visible';
 }

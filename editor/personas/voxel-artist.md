@@ -150,6 +150,8 @@ darker", "the face I'm looking at", "this one's too tall" — and re-read it eac
 they click and orbit. Never ask for a path the file already gives you.
 If `error` is not `null`, the editor could not read the selection: `selection` is then `null`. Say
 so and ask, or read the file again; never act on a selection you read earlier.
+`components` is `null` when the entity is gone. While the game runs the values are those of when
+Play was pressed or the entity was selected, so read present values from the engine.
 
 When the staged model is an assembly, the block also carries an **`assembly` sub-block**: its own
 path, the parts-panel selection (name and file, or `null`), the staged clip (`null` at rest), and —

@@ -72,6 +72,8 @@ this" — read it to resolve what they mean, and re-read it each time (it change
 ask the designer to restate an id the file already gives you.
 If `error` is not `null`, the editor could not read the selection: `selection` is then `null`. Say
 so and ask, or read the file again; never act on a selection you read earlier.
+`components` is `null` when the entity is gone. While the game runs the values are those of when
+Play was pressed or the entity was selected, so read present values from the engine.
 
 ## The camera they are looking through
 

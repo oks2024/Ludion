@@ -1,5 +1,5 @@
 // The editor→agent context bridge (pure shaping). App writes this small JSON to
-// `<projectDir>/.ludion/editor-context.json` on selection / view / scene / pointer change; the
+// `<projectDir>/.ludion/editor-context.json` (`contextWriter.ts` says when); the
 // persona reads it to resolve deictic instructions: selection resolves "this/that" ("move this
 // house"), pointer resolves "here" ("put a well here").
 

@@ -45,7 +45,9 @@ import { createPlaySession, type PlaySession, type SaveTarget } from './shell/pl
 import { INITIAL_SESSION, isDirty, noticeText, reduceSession, type SessionEvent } from './shell/session';
 import { unsavedList } from './shell/unsaved';
 import { settleWrites, type Settled } from './shell/settleWrites';
+import { createContextWriter } from './terminal/contextWriter';
 import { leaveField, notValid, rejectedField } from './viewer/rejectedFields';
+import { documentVisible } from './viewer/usePolling';
 import { DocumentGate } from './shell/documentGate';
 import { openFiles, type KeptText } from './editor/systems/openFiles';
 import { listSessions } from './terminal/sessions';
@@ -59,7 +61,6 @@ import { StageSlotCard } from './editor/voxel/StageSlotCard';
 import { join } from './editor/voxel/stage';
 import { editorPaths, projectInfo, writeEditorContext, type ProjectInfo } from './terminal/pty';
 import {
-  contextText,
   type ContextArtDirector,
   type ContextCamera,
   type ContextLighter,
@@ -715,78 +716,69 @@ export default function App() {
     historyRef.current.setEntityRefs(null);
   }, [client, compareHolds]);
 
-  /** The project whose failed context write was already said. */
-  const contextWriteToldRef = useRef<string | null>(null);
-
   // Context bridge (Plan/editor-views.md Slice #1, step 4): keep `<projectDir>/.ludion/editor-
-  // context.json` current so a persona resolves "here/this" against the human's live selection. It
-  // writes on selection identity / scene-path / voxel-block change (debounced, atomic host write),
-  // enriching the selection with a one-shot component snapshot rather than a new poll. Inside the
-  // Tauri host with a project dir set; the plain-browser dev page skips it silently.
+  // context.json` current so a persona resolves "here/this" against the human's live selection. When
+  // it is written is `terminal/contextWriter.ts`'s to say. Inside the Tauri host with a project dir
+  // set; the plain-browser dev page skips it silently.
   //
   // Deliberately NOT gated on a game session: the Voxel Artist view owns its own engine and may be
   // the only one running, and its persona's file promises the `voxel` block is there. Without a
   // client there is simply no selection to enrich.
+  const [contextWriter] = useState(() =>
+    createContextWriter({
+      read: async (selected): Promise<ContextSelection | null> => {
+        const active = clientRef.current;
+        if (active === null || selected === null) {
+          return null;
+        }
+        if (contextComponentNamesRef.current === null) {
+          const desc = await active.call({ method: 'engine.describe' });
+          contextComponentNamesRef.current =
+            desc.kind === 'engine_description' && typeof desc.description === 'object'
+              ? Object.keys((desc.description as { components?: Record<string, unknown> }).components ?? {})
+              : [];
+        }
+        const body = await active.call({
+          method: 'query.entities',
+          params: { filter: [], include: contextComponentNamesRef.current, entities: [{ ...selected }] },
+        });
+        const match =
+          body.kind === 'query_result'
+            ? body.entities.find(
+                (e) => e.entity.index === selected.index && e.entity.generation === selected.generation,
+              )
+            : undefined;
+        return { id: selected, components: match?.components ?? null };
+      },
+      write: writeEditorContext,
+      tell: (message) => setStatusNote(message),
+      visible: documentVisible,
+    }),
+  );
+  useEffect(() => () => contextWriter.dispose(), [contextWriter]);
   useEffect(() => {
-    if (!isTauri() || projectDir === '') {
+    if (!isTauri()) {
       return;
     }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        const input = {
-          view: activeView,
-          scenePath: savePath,
-          selection: null,
-          pointer: pointer === null ? null : { position: pointer },
-          voxel: voxelContext,
-          artDirector: artContext,
-          lighter: lighterContext,
-          camera: cameraContext,
-        };
-        const text = await contextText(input, async (): Promise<ContextSelection | null> => {
-          if (client === null || selection === null) {
-            return null;
-          }
-          if (contextComponentNamesRef.current === null) {
-            const desc = await client.call({ method: 'engine.describe' });
-            contextComponentNamesRef.current =
-              desc.kind === 'engine_description' && typeof desc.description === 'object'
-                ? Object.keys((desc.description as { components?: Record<string, unknown> }).components ?? {})
-                : [];
-          }
-          const body = await client.call({
-            method: 'query.entities',
-            params: { filter: [], include: contextComponentNamesRef.current, entities: [{ ...selection }] },
-          });
-          const match =
-            body.kind === 'query_result'
-              ? body.entities.find(
-                  (e) => e.entity.index === selection.index && e.entity.generation === selection.generation,
-                )
-              : undefined;
-          return { id: selection, components: match?.components ?? null };
-        });
-        if (cancelled) {
-          return;
-        }
-        try {
-          await writeEditorContext(projectDir, text);
-        } catch (err) {
-          // The file on disk is now stale, which no reader of it can tell.
-          if (contextWriteToldRef.current !== projectDir) {
-            contextWriteToldRef.current = projectDir;
-            setStatusNote(`The terminals' context file could not be written: ${err instanceof Error ? err.message : String(err)}`);
-          }
-        }
-      })();
-    }, 200);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    contextWriter.update({
+      projectDir,
+      mode,
+      source: client,
+      selection,
+      fields: {
+        view: activeView,
+        scenePath: savePath,
+        pointer: pointer === null ? null : { position: pointer },
+        voxel: voxelContext,
+        artDirector: artContext,
+        lighter: lighterContext,
+        camera: cameraContext,
+      },
+    });
   }, [
+    contextWriter,
     client,
+    mode,
     selection,
     savePath,
     projectDir,

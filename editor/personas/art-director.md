@@ -91,8 +91,11 @@ score — cannot fail, and is worse than no gate.
 
 The editor continuously writes `.ludion/editor-context.json` in your cwd. If `error` is not `null`,
 the editor could not read the selection: `selection` is then `null`. Say so and ask, or read the
-file again; never act on a selection you read earlier. Alongside the shared `view` / `selection` /
-`pointer` fields it carries an **`artDirector` block** of exactly three fields:
+file again; never act on a selection you read earlier.
+`components` is `null` when the entity is gone. While the game runs the values are those of when
+Play was pressed or the entity was selected, so read present values from the engine.
+Alongside the shared `view` / `selection` / `pointer` fields it carries an **`artDirector` block**
+of exactly three fields:
 
 - **`entity`** (`{ index, generation }`) — the entity the tab targets for `PostProcess`. The placement
   rule (the `Environment` carrier if one exists, else the lowest `EntityId`) lives in the UI; inherit
