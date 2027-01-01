@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parseRecipeDoc } from './doc';
 import { setNumber, setText as setText_ } from './edit';
 import { RecipeInspector } from './RecipeInspector';
@@ -9,6 +9,13 @@ import { RecipeInspector } from './RecipeInspector';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SOURCE = 'seed: 300\ncount: 8\ninputs:\n  Latent:\n    height: 720\n    text: "a cat"\n';
+
+const mounted: (() => void)[] = [];
+
+// Here, so that a test that fails leaves no form behind to draw after the environment is gone.
+afterEach(() => {
+  for (const unmount of mounted.splice(0)) unmount();
+});
 
 function mount() {
   const writes: string[] = [];
@@ -34,7 +41,12 @@ function mount() {
     );
   }
   const host = document.body.appendChild(document.createElement('div'));
-  act(() => createRoot(host).render(<Form />));
+  const root = createRoot(host);
+  mounted.push(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  act(() => root.render(<Form />));
   const box = (label: string) => host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
   const prompt = () => host.querySelector('textarea')!;
   // What the session does when it adopts the disk: a poll on a clean file, or Reload.

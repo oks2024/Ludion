@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalDrawer } from './TerminalDrawer';
 import { AGENT_DECLINED, NOT_TRUSTED } from '../shell/trust';
 import { dropRefusals, updateDrawerView } from './drawerState';
@@ -57,11 +57,22 @@ globalThis.ResizeObserver ??= class {
 
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
 
+const mounted: (() => void)[] = [];
+
+// Here, so that a test that fails leaves no drawer behind to draw after the environment is gone.
+afterEach(() => {
+  for (const unmount of mounted.splice(0)) unmount();
+});
+
 /** The drawer with `C:/mine` open, and `open` to switch the project under it. */
 async function drawer() {
   const element = document.createElement('div');
   document.body.append(element);
   const root = createRoot(element);
+  mounted.push(() => {
+    act(() => root.unmount());
+    element.remove();
+  });
   const open = async (projectDir: string): Promise<void> => {
     act(() =>
       root.render(
