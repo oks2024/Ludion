@@ -55,10 +55,9 @@
 //    `WorldHash`. Play mode forces `Game` (mouse coordinates are the game camera's pixels) and the
 //    hook keeps the pose for the return to Edit.
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent } from 'react';
 import type { InputInjectParams } from '@ludion/protocol';
 import type { ProtocolClient } from '../protocol/client';
-import { componentSet } from '../protocol/commands';
 import type { EditorMode, EntityId } from '../App';
 import type { UndoEntry } from '../editor/undo';
 import { toDiagnostic, type DiagnosticView } from './diagnostic';
@@ -100,6 +99,8 @@ import type { ContextCamera } from '../terminal/context';
 import type { GizmoFrame, SnapSettings } from '../editor/gizmo/drag';
 import { resolvePlacement } from '../editor/pointer/placement';
 import { buildMarkerGizmo, MarkerDragController } from '../editor/pointer/markerDrag';
+import { type DragWrites, endHeldDrag, startDragWrites, writeDragEnd, writePreview } from './dragEnd';
+import { HistoryClearings } from './historyClearings';
 import {
   cameraTranslation,
   canvasClientRect,
@@ -241,6 +242,8 @@ export function Viewport({
   const [overlayRect, setOverlayRect] = useState<Rect | null>(null);
   // A failed `render.bounds` from a user-initiated pick; cleared by the next successful pick or poll.
   const [pickError, setPickError] = useState<DiagnosticView | null>(null);
+  // A drag's final write that failed; cleared when the next one is sent.
+  const [dragError, setDragError] = useState<DiagnosticView | null>(null);
   // The latest parsed bounds and the current selection, held in refs so the resize handler and the
   // poll callback recompute the box without restarting on every render.
   const boundsRef = useRef<readonly EntityScreenBounds[] | null>(null);
@@ -406,6 +409,8 @@ export function Viewport({
   const draggingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
   const dragEntityRef = useRef<EntityId | null>(null);
+  const historyClearings = useContext(HistoryClearings);
+  const dragWritesRef = useRef<DragWrites | null>(null);
   const suppressClickRef = useRef(false);
 
   // --- 3D pointer (the "here" marker) — a virtual, non-entity gizmo the human places ------------
@@ -680,6 +685,10 @@ export function Viewport({
 
   const handleStageClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
+      // Nor is a second pointer's click while a drag is held.
+      if (draggingRef.current || draggingMarkerRef.current) {
+        return;
+      }
       // A click that closed a gizmo drag isn't a pick — swallow it once (the flag is set at pointerdown).
       if (suppressClickRef.current) {
         suppressClickRef.current = false;
@@ -945,20 +954,25 @@ export function Viewport({
   // Hide the box and entity gizmo the instant the selection clears (the poll also stops if no marker
   // remains), abandoning any in-flight entity drag. The camera kit and marker deliberately survive a
   // deselect — the marker is independent. Leaving edit mode is the harder cut: overlays are edit-gated,
-  // so it also cancels the armed state, abandons any marker drag, hides the marker gizmo (its POSITION
+  // so it also ends a held drag, cancels the armed state, hides the marker gizmo (its POSITION
   // survives in App state, unrelated to sim state, and returns when edit resumes), and drops the kit.
+  const endDragsRef = useRef<() => void>(() => {});
+  const abandonDragRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (selection === null) {
+      // Abandoned, not ended: the entity may be of a replaced world.
       setOverlayRect(null);
       clearEntityGizmo();
       draggingRef.current = false;
       controllerRef.current.reset();
     }
     if (mode !== 'edit') {
+      // First: what follows drops the kit the drags are solved in.
+      endDragsRef.current();
+      // The camera is forced to `Game`, and its gesture with it.
+      cameraDragRef.current = false;
       setPickError(null);
       setArmed(false);
-      draggingMarkerRef.current = false;
-      markerControllerRef.current.reset();
       clearMarkerLayout();
       kitRef.current = null;
     }
@@ -981,8 +995,17 @@ export function Viewport({
 
   // --- Gizmo pointer interaction ---------------------------------------------------------------
 
+  // A held drag belongs to the pointer that began it.
+  const isOtherPointer = useCallback(
+    (id: number): boolean => (draggingRef.current || draggingMarkerRef.current) && id !== pointerIdRef.current,
+    [],
+  );
+
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
+      if (draggingRef.current || draggingMarkerRef.current) {
+        return;
+      }
       // The camera is offered the gesture first and answers whether it took it. It declines every
       // press that is not one of its own bindings — and all of them in `Game` and in play — so a
       // `false` leaves the rest of this handler exactly as it was before the camera existed.
@@ -1058,29 +1081,34 @@ export function Viewport({
       event.preventDefault();
       draggingRef.current = true;
       dragEntityRef.current = selection;
+      dragWritesRef.current = startDragWrites(historyClearings, () => clientRef.current);
       pointerIdRef.current = event.pointerId;
       event.currentTarget.setPointerCapture(event.pointerId);
       if (instr.suppressClick) {
         suppressClickRef.current = true;
       }
     },
-    [mode, selection, selectionLocked, injectMouse, coalescer],
+    [mode, selection, selectionLocked, injectMouse, coalescer, historyClearings],
   );
 
   // Fire-and-forget a preview set (throttled, latest-wins); transient failures are ignored like input.
   const sendPreview = useCallback(
     (value: Transform): void => {
       const entity = dragEntityRef.current;
-      if (entity === null) {
+      const drag = dragWritesRef.current;
+      if (entity === null || drag === null) {
         return;
       }
-      void client.call(componentSet(entity, 'Transform', value)).catch(() => {});
+      writePreview((command) => client.call(command), entity, drag, value);
     },
     [client],
   );
 
   const handlePointerMove = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
+      if (isOtherPointer(event.pointerId)) {
+        return;
+      }
       // A camera gesture in flight owns the pointer: the hook ignores a move with no drag of its own,
       // and while it has one nothing below may also claim the motion.
       cameraHandlersRef.current.onPointerMove(event);
@@ -1124,6 +1152,10 @@ export function Viewport({
       if (!draggingRef.current) {
         return;
       }
+      if (dragWritesRef.current?.over()) {
+        abandonDragRef.current();
+        return;
+      }
       const point = clientToEnginePoint({ x: event.clientX, y: event.clientY }, canvasClientRect(canvas));
       if (point === null) {
         return;
@@ -1140,11 +1172,14 @@ export function Viewport({
         sendPreview(instr.send);
       }
     },
-    [onDirty, sendPreview, mode, coalescer],
+    [onDirty, sendPreview, mode, coalescer, isOtherPointer],
   );
 
   const finishDrag = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
+      if (isOtherPointer(event.pointerId)) {
+        return;
+      }
       // A camera gesture keeps the pointer across button changes (releasing LMB out of an LMB+RMB pan
       // drops into the look), so it is only over once nothing is held.
       if (cameraDragRef.current) {
@@ -1168,40 +1203,48 @@ export function Viewport({
         }
         return;
       }
-      // Marker drag: commit the final position to App (the one write per gesture). The layout is
-      // already current from the last move.
-      if (draggingMarkerRef.current) {
-        draggingMarkerRef.current = false;
-        releaseCapture(event.currentTarget);
-        const final = markerControllerRef.current.pointerUp();
-        if (final !== null) {
-          markerPosRef.current = final;
-          onPointerChange(final);
-        }
-        return;
-      }
-      if (!draggingRef.current) {
-        return;
-      }
-      draggingRef.current = false;
-      releaseCapture(event.currentTarget);
-      const instr = controllerRef.current.pointerUp();
-      if (instr.send !== undefined) {
-        // The exact final value, always sent (regardless of throttle) so the last position isn't lost.
-        sendPreview(instr.send);
-        // The final value is also the next drag's base — an immediate re-grab must not wait for the
-        // ~3 Hz poll to catch up, or it would solve against the pre-drag origin.
-        transformRef.current = instr.send;
-        if (frameRef.current !== null && instr.world !== undefined) {
-          frameRef.current = { ...frameRef.current, world: instr.world };
-        }
-      }
-      if (instr.entry !== undefined) {
-        onEditEntry(instr.entry);
-      }
+      endDragsRef.current();
     },
-    [onEditEntry, sendPreview, onPointerChange, mode, injectMouse, coalescer],
+    [mode, injectMouse, coalescer, isOtherPointer],
   );
+
+  // Ends the held drag as a release does: the exact final value goes out (past the throttle) and the
+  // marker commits its position. Does nothing when no drag is held.
+  endDragsRef.current = (): void => {
+    if (draggingRef.current && dragWritesRef.current?.over()) {
+      abandonDragRef.current();
+      return;
+    }
+    const end = endHeldDrag(controllerRef.current, markerControllerRef.current);
+    if (end === null) {
+      return;
+    }
+    if (stageRef.current !== null) {
+      releaseCapture(stageRef.current);
+    }
+    if (end.kind === 'marker') {
+      draggingMarkerRef.current = false;
+      if (end.commit !== null) {
+        markerPosRef.current = end.commit;
+        onPointerChange(end.commit);
+      }
+      return;
+    }
+    draggingRef.current = false;
+    const entity = dragEntityRef.current;
+    const drag = dragWritesRef.current;
+    if (end.send === undefined || entity === null || drag === null) {
+      return;
+    }
+    // The final value is also the next drag's base — an immediate re-grab must not wait for the ~3 Hz
+    // poll to catch up, or it would solve against the pre-drag origin.
+    transformRef.current = end.send;
+    if (frameRef.current !== null && end.world !== undefined) {
+      frameRef.current = { ...frameRef.current, world: end.world };
+    }
+    setDragError(null);
+    writeDragEnd((command) => client.call(command), entity, drag, { send: end.send, entry: end.entry }, onEditEntry, setDragError);
+  };
 
   const releaseCapture = (el: HTMLElement): void => {
     const id = pointerIdRef.current;
@@ -1210,6 +1253,21 @@ export function Viewport({
       el.releasePointerCapture(id);
     }
   };
+
+  // Drops a held entity drag whose world is out of reach: nothing is sent or recorded.
+  abandonDragRef.current = (): void => {
+    draggingRef.current = false;
+    controllerRef.current.reset();
+    if (stageRef.current !== null) {
+      releaseCapture(stageRef.current);
+    }
+  };
+
+  useEffect(() => {
+    if (draggingRef.current) {
+      abandonDragRef.current();
+    }
+  }, [client]);
 
   // Play mode: the pointer left the viewport — release anything held so a button carried off the
   // surface can't stick down (its up edge would otherwise never arrive). Inert in edit mode.
@@ -1278,8 +1336,12 @@ export function Viewport({
           releaseCapture(stage);
         }
         const instr = controllerRef.current.escape();
-        if (instr.send !== undefined) {
-          sendPreview(instr.send);
+        const entity = dragEntityRef.current;
+        const drag = dragWritesRef.current;
+        if (instr.send !== undefined && entity !== null && drag !== null) {
+          // No entry of its own: one is recorded only if this write fails after a preview landed.
+          setDragError(null);
+          writeDragEnd((command) => client.call(command), entity, drag, { send: instr.send }, onEditEntry, setDragError);
         }
         // Snap the overlay back to the base pose (unchanged in the refs — the poll was frozen mid-drag).
         const canvas = canvasRef.current;
@@ -1298,7 +1360,7 @@ export function Viewport({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sendPreview]);
+  }, [client, onEditEntry]);
 
   // Edit-mode gizmo/pointer keys. Window-level, never while a text field is focused, and always
   // rejecting ctrl/meta/alt — play mode keeps these keys for `input.inject`, so this is edit-only.
@@ -1439,8 +1501,9 @@ export function Viewport({
 
         {focused && mode === 'play' && <div className="vp-capture">input capture</div>}
 
-        {(pickError !== null || camera.error !== null) && (
+        {(pickError !== null || dragError !== null || camera.error !== null) && (
           <div className="vp-pickerror">
+            {dragError !== null && <DiagnosticBanner diagnostic={dragError} onDismiss={() => setDragError(null)} />}
             {pickError !== null && <DiagnosticBanner diagnostic={pickError} onDismiss={() => setPickError(null)} />}
             {camera.error !== null && <DiagnosticBanner diagnostic={camera.error} onDismiss={camera.dismissError} />}
           </div>

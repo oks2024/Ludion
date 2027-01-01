@@ -59,9 +59,12 @@ export function entityKey(entity: { index: number; generation: number }): string
 }
 
 export function Inspector({ client, selection, onMutation, mode, sceneBase = null, onOpenBase }: InspectorProps) {
-  // The registry's component schemas (name → JSON Schema), fetched once. Their keys are the component
-  // names the poll asks `query.entities` to include.
-  const [componentSchemas, setComponentSchemas] = useState<Record<string, unknown> | null>(null);
+  // The registry's component schemas (name → JSON Schema), fetched once per client. Their keys are
+  // the component names the poll asks `query.entities` to include.
+  const [loaded, setLoaded] = useState<{ client: ProtocolClient; schemas: Record<string, unknown> } | null>(null);
+  const componentSchemas = loaded?.client === client ? loaded.schemas : null;
+  const clientRef = useRef(client);
+  clientRef.current = client;
   const [entities, setEntities] = useState<readonly EntityMatch[]>([]);
   const [error, setError] = useState<DiagnosticView | null>(null);
   const selectedKey = selection === null ? null : entityKey(selection);
@@ -72,8 +75,8 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
   onMutationRef.current = onMutation;
   const report = useCallback((r: MutationReport) => onMutationRef.current(r), []);
 
-  // Discover the registry's component schemas once; retried by remount if the client changes.
-  const ensureSchemas = useCallback(async (): Promise<Record<string, unknown>> => {
+  // Null when another client took over while this one was answering.
+  const ensureSchemas = useCallback(async (): Promise<Record<string, unknown> | null> => {
     if (componentSchemas !== null) {
       return componentSchemas;
     }
@@ -82,13 +85,15 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
       body.kind === 'engine_description' && typeof body.description === 'object'
         ? ((body.description as { components?: Record<string, unknown> }).components ?? {})
         : {};
-    setComponentSchemas(schemas);
+    if (clientRef.current !== client) return null;
+    setLoaded({ client, schemas });
     return schemas;
   }, [client, componentSchemas]);
 
   const poll = useCallback(async (): Promise<void> => {
     try {
       const schemas = await ensureSchemas();
+      if (schemas === null) return;
       const body = await client.call({
         method: 'query.entities',
         params: { filter: [], include: Object.keys(schemas) },

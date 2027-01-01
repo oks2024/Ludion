@@ -356,6 +356,9 @@ export function useViewCamera(options: ViewCameraOptions): ViewCamera {
 
   const effectiveMode: ViewCameraMode = forceGame ? 'game' : mode;
   modeRef.current = effectiveMode;
+  // What the store keeps: forcing the game camera is not the human's choice of it.
+  const storedModeRef = useRef(mode);
+  storedModeRef.current = mode;
   enabledRef.current = enabled;
   clientRef.current = client;
   viewportRef.current = viewport;
@@ -592,8 +595,13 @@ export function useViewCamera(options: ViewCameraOptions): ViewCamera {
     if (session.element.hasPointerCapture(session.pointerId)) {
       session.element.releasePointerCapture(session.pointerId);
     }
-    persist(modeRef.current);
+    persist(storedModeRef.current);
   }, [endFly, persist]);
+
+  // A gesture does not outlive the view camera: under the game camera its release is input, not ours.
+  useEffect(() => {
+    if (forceGame) endDrag();
+  }, [forceGame, endDrag]);
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>): boolean => {

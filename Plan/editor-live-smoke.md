@@ -323,3 +323,18 @@ A project with a plain scene `main.yaml` in the editor, Level Designer view, and
 3. [ ] A left click shows the shared-palette message and changes nothing. A right click erases.
 4. [ ] Open `plain.voxel.yaml`, then the anvil again: plain opens on its own first glyph, the anvil on H.
 5. [ ] In a model with a hex palette entry, change that colour with the colour picker: the file keeps hex and one line changes. Do the same on a float entry: it keeps floats.
+
+## The Play/Edit label and undo beside another client
+A project with a scene that has a moving object, `ludion dev`, the editor attached in Level Designer view, and a second client on the same game (`ludion-mcp` or any wire client).
+
+1. [ ] Press Edit. The second client sends `sim.resume`: within a few seconds the strip shows Play. It sends `sim.pause`: the strip shows Edit again.
+2. [ ] Press Play, then the second client sends `sim.set_speed` with `speed: 0.015625`: the strip stays on Play for a minute. Put the speed back to 1.
+3. [ ] Press Edit. The second client sends one `sim.step`: the strip stays on Edit.
+4. [ ] Press Edit and move an object. The second client rotates the same object with `component.set`. Undo: the object moves back and keeps the new rotation. Redo: it moves again, the rotation stays.
+5. [ ] Move an object, then the second client moves it elsewhere. Undo: the object stays, and the banner says that `translation` of `Transform` was changed since.
+6. [ ] Move an object and do not save. The second client sends `scene.load`: the banner says that the scene was loaded again and that the unsaved edits are gone.
+7. [ ] With unsaved edits, load another scene from the scene picker and confirm: no such banner.
+8. [ ] Press Edit, start dragging a gizmo handle and keep the button down while the second client sends `sim.resume`: the strip shows Play, the object stays where the drag had brought it, and keys and clicks reach the game once the button is up. Press Edit: one undo moves the object back.
+9. [ ] Move an object twice. Start a third drag and, with the button still down, press undo twice fast, then release. The object stays where the drag left it, and the banner says that `translation` of `Transform` was changed since. One more undo puts it back where the drag began.
+10. [ ] The second client sends `engine.snapshot`. Move an object and do not save. The second client sends `engine.restore` with that snapshot: the banner says that another client put the world back, that the unsaved edits may be gone and that Save is off because the world no longer comes from a scene file; Save is off. Close the window: the editor asks.
+11. [ ] Press Edit, start dragging a gizmo handle and keep the button down, then stop the game and start it again. Once the editor is attached, keep dragging and release: the object in the new game does not follow the pointer, and nothing is marked unsaved by the drag.

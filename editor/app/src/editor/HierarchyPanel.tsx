@@ -58,6 +58,8 @@ interface HierarchyPanelProps {
   readonly onEditGroup: (entries: UndoEntry[]) => void;
   /** Reports the live entity count up to the status bar. */
   readonly onEntityCount: (count: number) => void;
+  /** Reports the sim frame each poll was answered at. */
+  readonly onPollFrame?: (frame: number | null) => void;
   /** The scene root label (scene file basename), or null before a scene path is known. */
   readonly sceneName: string | null;
   /** The served scene's `base:` provenance, or null for a plain scene. */
@@ -83,7 +85,7 @@ interface DragSession {
   active: boolean;
 }
 
-export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup, onEntityCount, sceneName, sceneBase = null, onOpenBase }: HierarchyPanelProps) {
+export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup, onEntityCount, onPollFrame, sceneName, sceneBase = null, onOpenBase }: HierarchyPanelProps) {
   const [rows, setRows] = useState<readonly HierarchyRow[]>([]);
   const [error, setError] = useState<DiagnosticView | null>(null);
 
@@ -128,7 +130,8 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
 
   const poll = useCallback(async (): Promise<void> => {
     try {
-      const body = await client.call({ method: 'query.entities', params: { filter: [], include: ['Name', 'Parent', 'PrefabInstance'] } });
+      const { body, frame } = await client.callFull({ method: 'query.entities', params: { filter: [], include: ['Name', 'Parent', 'PrefabInstance'] } });
+      onPollFrame?.(frame);
       const read = parseHierarchy(body);
       hasPrefabRef.current = read.some((r) => r.prefab !== null);
       setRows(read);
@@ -137,7 +140,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
     } catch (err) {
       setError(toDiagnostic(err));
     }
-  }, [client, refreshOverrides]);
+  }, [client, refreshOverrides, onPollFrame]);
 
   usePolling(true, POLL_INTERVAL_MS, poll);
 
@@ -259,6 +262,11 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
   const [drag, setDrag] = useState<{ subject: EntityId; key: string | null } | null>(null);
+  // Ends the press under way. Nothing is sent before the release, so leaving Edit just cancels it.
+  const cancelDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (mode !== 'edit') cancelDragRef.current?.();
+  }, [mode]);
 
   const setHover = useCallback((key: string | null): void => {
     hoverRef.current = key;
@@ -293,7 +301,9 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
       window.removeEventListener('keydown', onKey);
       hoverRef.current = null;
       setDrag(null);
+      cancelDragRef.current = null;
     };
+    cancelDragRef.current = cleanup;
     const onUp = (): void => {
       const target = targetOf(hoverRef.current);
       cleanup();

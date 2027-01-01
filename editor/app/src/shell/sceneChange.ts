@@ -13,6 +13,11 @@ export interface SceneChangeOutcome {
   readonly savePath: string | null;
   /** The matched id in `ownSaves`, to delete from it. */
   readonly ownSaveId: number | null;
+  /** The matched id in `ownLoads`, to delete from it. */
+  readonly ownLoadId?: number;
+  /** The world was replaced by something this session did not ask for: its unsaved edits are `gone`,
+   *  or the world it went back to may hold them (`maybe`). A level switch by the game is neither. */
+  readonly replaced?: 'gone' | 'maybe';
 }
 
 /** A save the world survives: only a `save` event leaves entity ids valid. Our own save (its
@@ -23,6 +28,7 @@ export function sceneChangeOutcome(
   data: SceneChangedData,
   ownSaves: ReadonlyMap<number, string>,
   currentSavePath: string,
+  ownLoads: ReadonlyMap<number, string> = new Map(),
 ): SceneChangeOutcome {
   const path = data.path ?? null;
   if (data.kind === 'save') {
@@ -41,5 +47,15 @@ export function sceneChangeOutcome(
   // The save path follows the world; a switch, restore or checkpoint restore with no path clears it so Ctrl+S cannot
   // write the old file over a world that no longer comes from it. Only a pathless load keeps it.
   const savePath = path ?? (data.kind === 'load' ? null : '');
-  return { resetEditState: true, clearDirty: true, savePath, ownSaveId: null };
+  const outcome = { resetEditState: true, clearDirty: true, savePath, ownSaveId: null };
+  const id = data.request_id ?? null;
+  if (data.kind === 'load') {
+    // An own load is matched by id and path, as an own save is. One without an id is a replay or a run
+    // recording that starts or ends.
+    return id !== null && path !== null && ownLoads.get(id) === path
+      ? { ...outcome, ownLoadId: id }
+      : { ...outcome, replaced: 'gone' };
+  }
+  // A `sequence.seek` sends a plain restore: nothing on the wire tells it from `engine.restore`.
+  return data.kind === 'switch' || id === null ? outcome : { ...outcome, clearDirty: false, replaced: 'maybe' };
 }

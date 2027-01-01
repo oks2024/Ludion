@@ -32,6 +32,8 @@ interface SessionStripProps {
   readonly onLeaveScene: () => Promise<boolean>;
   readonly mode: EditorMode;
   readonly onModeChange: (mode: EditorMode) => void;
+  /** A mode button was pressed, ahead of the engine's answer. */
+  readonly onModePress: () => void;
   readonly dirty: boolean;
   readonly savePath: string;
   /** `saveGate`'s answer for the served scene. */
@@ -60,6 +62,7 @@ export function SessionStrip({
   onLeaveScene,
   mode,
   onModeChange,
+  onModePress,
   dirty,
   savePath,
   canSave,
@@ -75,9 +78,7 @@ export function SessionStrip({
 }: SessionStripProps) {
   const handleModeChange = useCallback(
     async (next: EditorMode): Promise<void> => {
-      if (next === mode) {
-        return;
-      }
+      onModePress();
       try {
         await client.call({ method: next === 'edit' ? 'sim.pause' : 'sim.resume' });
         onError(null);
@@ -86,7 +87,7 @@ export function SessionStrip({
         onError(toDiagnostic(err));
       }
     },
-    [client, mode, onModeChange, onError],
+    [client, onModePress, onModeChange, onError],
   );
 
   // Ctrl+S saves (any mode, whenever a path is known) — never while a text field is focused, so the

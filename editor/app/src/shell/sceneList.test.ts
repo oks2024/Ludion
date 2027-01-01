@@ -21,7 +21,10 @@ describe('generatorOf / saveGate', () => {
 
   it('keeps Save enabled for a hand-authored scene, disabled without a path', () => {
     expect(saveGate('scenes/main.yaml', { kind: 'none' })).toEqual({ canSave: true, title: undefined });
-    expect(saveGate('  ', { kind: 'none' }).canSave).toBe(false);
+    expect(saveGate('  ', { kind: 'none' })).toEqual({
+      canSave: false,
+      title: 'no scene file belongs to this world; another client can write it with scene.save',
+    });
   });
 
   it('disables Save while the generator read is pending', () => {

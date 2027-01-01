@@ -60,7 +60,7 @@ export type GeneratorState =
  *  until the scene is known not to be generated, so a click while the read is pending cannot write. */
 export function saveGate(savePath: string, generator: GeneratorState): { canSave: boolean; title: string | undefined } {
   if (savePath.trim() === '') {
-    return { canSave: false, title: 'no scene path yet — connect to a served scene' };
+    return { canSave: false, title: 'no scene file belongs to this world; another client can write it with scene.save' };
   }
   switch (generator.kind) {
     case 'unknown':

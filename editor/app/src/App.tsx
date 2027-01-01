@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import type { Command, ServerHello } from '@ludion/protocol';
+import type { Command, ResponseBody, ServerHello } from '@ludion/protocol';
 import { ProtocolClient } from './protocol/client';
 import { schemaMismatch } from './protocol/schemaCheck';
 import { SCHEMA_HASH } from './protocol/schemaHash';
@@ -13,7 +13,8 @@ import { DiagnosticBanner } from './viewer/DiagnosticBanner';
 import { logEventToDiagnostic, toDiagnostic, type DiagnosticView } from './viewer/diagnostic';
 import { gateClient, gateFor } from './editor/editGate';
 import { UndoHistory, executeRedo, executeUndo, type UndoEntry } from './editor/undo';
-import { runUndoStep } from './editor/undoStep';
+import { createStepBanner, runUndoStep } from './editor/undoStep';
+import { HistoryClearings } from './viewer/historyClearings';
 import { mutationToEntries, mutationToEntry } from './editor/mutations';
 import { PalettePanel } from './editor/PalettePanel';
 import { HierarchyPanel } from './editor/HierarchyPanel';
@@ -50,6 +51,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { GAME_SLOT, listEditorDir, onStageStatus, stageStart, stageStatus, stageStop, type StagePhase, type StageStatus } from './shell/host';
 import { autoAttachUrl, dropsSession, gameCard, gameOpts, type ConnectionState, type GameAction } from './shell/gameSession';
 import { sceneChangeOutcome } from './shell/sceneChange';
+import { FRESH_WATCH, noteAnswer, parseRun, pressedWatch, runLabel, watchPoll } from './shell/runLabel';
 import { StageSlotCard } from './editor/voxel/StageSlotCard';
 import { join } from './editor/voxel/stage';
 import { editorPaths, projectInfo, writeEditorContext, type ProjectInfo } from './terminal/pty';
@@ -258,6 +260,13 @@ export default function App() {
     modeRef.current = next;
     setMode(next);
   }, []);
+  // What the engine does, as `shell/runLabel.ts` follows it.
+  const labelWatchRef = useRef(FRESH_WATCH);
+  const modePressesRef = useRef(0);
+  const handleModePress = useCallback((): void => {
+    modePressesRef.current += 1;
+    labelWatchRef.current = pressedWatch(labelWatchRef.current);
+  }, []);
   const [selection, setSelection] = useState<EntityId | null>(null);
   // The human's placed 3D pointer (a virtual "here" marker, world coords) — an editor concept, not a
   // scene entity. The viewport places/refines it; App persists it for the status bar + context bridge.
@@ -463,6 +472,7 @@ export default function App() {
   // `bumpHistory` forces the re-render that keeps the toolbar's canUndo/canRedo in sync after a
   // push/undo/redo/clear (the only mutations of the stack all go through this component).
   const historyRef = useRef(new UndoHistory());
+  const historyClearings = useCallback(() => historyRef.current.clearings, []);
   const [, bumpHistory] = useReducer((n: number) => n + 1, 0);
   const [undoError, setUndoError] = useState<DiagnosticView | null>(null);
   // The most recent warn/error the engine pushed on the `log` channel — chiefly a render failure
@@ -807,24 +817,61 @@ export default function App() {
 
   // `engine.describe` is heavy, so the provenance is read on connect and on each `scene.changed`,
   // never polled. A failure reads as "no base" without a banner.
-  const refreshSceneBase = useCallback(async (active: ProtocolClient): Promise<void> => {
+  const refreshSceneBase = useCallback(async (active: ProtocolClient): Promise<ResponseBody | null> => {
     try {
-      const next = parseSceneBase(await active.call({ method: 'engine.describe' }));
+      const body = await active.call({ method: 'engine.describe' });
       if (clientRef.current === active) {
-        setSceneBase(next);
+        setSceneBase(parseSceneBase(body));
       }
+      return body;
     } catch {
       if (clientRef.current === active) {
         setSceneBase(null);
       }
+      return null;
     }
   }, []);
 
+  // Takes the label from a describe just sent, unless the client or the mode changed or a button was
+  // pressed before the answer.
+  const takeRunLabel = useCallback(
+    (active: ProtocolClient, reply: Promise<ResponseBody | null>): void => {
+      const mode = modeRef.current;
+      const presses = modePressesRef.current;
+      void reply.then(
+        (body) => {
+          if (body !== null && clientRef.current === active) {
+            labelWatchRef.current = noteAnswer(labelWatchRef.current, body);
+          }
+          const run = body === null ? null : parseRun(body);
+          const stale = clientRef.current !== active || modeRef.current !== mode || modePressesRef.current !== presses;
+          if (run !== null && !stale) changeMode(runLabel(run));
+        },
+        // No answer: the label stands.
+        () => {},
+      );
+    },
+    [changeMode],
+  );
+
+  const handlePollFrame = useCallback(
+    (frame: number | null): void => {
+      const { watch, ask } = watchPoll(labelWatchRef.current, modeRef.current, frame);
+      labelWatchRef.current = watch;
+      const active = clientRef.current;
+      if (ask && active !== null) {
+        takeRunLabel(active, active.call({ method: 'engine.describe' }));
+      }
+    },
+    [takeRunLabel],
+  );
+
   useEffect(() => {
     if (client !== null) {
-      void refreshSceneBase(client);
+      labelWatchRef.current = FRESH_WATCH;
+      takeRunLabel(client, refreshSceneBase(client));
     }
-  }, [client, refreshSceneBase]);
+  }, [client, refreshSceneBase, takeRunLabel]);
 
   // Tracks the served scene's dirty state via the `scene.changed` event channel (Plan/phase-6-editing):
   // any mutation clears once the engine confirms it landed, and a non-null `path` in the
@@ -845,7 +892,7 @@ export default function App() {
       // Another client may reuse one of our request ids, so an own save matches by id and the path
       // it sent. See `sceneChangeOutcome`.
       const ownSaves = new Map([...workRef.current.sent].map(([id, save]) => [id, save.path]));
-      const outcome = sceneChangeOutcome(event.data, ownSaves, workRef.current.savePath);
+      const outcome = sceneChangeOutcome(event.data, ownSaves, workRef.current.savePath, workRef.current.loads);
       startFrameRef.current = nextStart(startFrameRef.current, {
         type: 'changed',
         kind: event.data.kind,
@@ -884,7 +931,17 @@ export default function App() {
       }
       await loadScene({
         load: async () => {
-          await active.call({ method: 'scene.load', params: { path } });
+          let sentId: number | null = null;
+          try {
+            // Registered ahead of the send, so that its `scene.changed` is known for our own.
+            await active.callFull({ method: 'scene.load', params: { path } }, (id) => {
+              sentId = id;
+              dispatchWork({ type: 'loadSent', id, path });
+            });
+          } catch (error) {
+            if (sentId !== null) dispatchWork({ type: 'rejected', id: sentId });
+            throw error;
+          }
           setSessionError(null);
         },
         mode: () => modeRef.current,
@@ -896,7 +953,7 @@ export default function App() {
         },
       });
     },
-    [changeMode],
+    [changeMode, dispatchWork],
   );
 
   // Opens a base layer through the scene picker's own path.
@@ -1064,30 +1121,44 @@ export default function App() {
   // Undo/redo run the executor inside the client's edit gate. These deliberately do NOT flow through
   // `handleMutation` -- the executor's own inverse/redo commands must not be re-pushed as new edits.
   // The report is applied before the gate lets held writes go, so a held save counts after it.
+  const [stepBanner] = useState(createStepBanner);
   const runStep = useCallback(
     async (step: typeof executeUndo): Promise<void> => {
       const active = clientRef.current;
       if (active === null) {
         return;
       }
-      await gateFor(active).step(async (raw) => {
-        const report = await runUndoStep(historyRef.current, step, raw);
-        bumpHistory();
-        if (report.stepped) {
-          setUndoError(report.diagnostic);
-          if (report.edited) {
-            dispatchWork({ type: 'edit' });
+      stepBanner.asked();
+      let reported = false;
+      try {
+        await gateFor(active).step(async (raw) => {
+          const report = await runUndoStep(historyRef.current, step, raw);
+          bumpHistory();
+          reported = true;
+          const banner = stepBanner.finished(report.stepped ? report.diagnostic : undefined);
+          if (banner !== undefined) {
+            setUndoError(banner);
           }
-          compareHolds.remap(report.remaps, report.refs);
-          // A group step can respawn several entities; follow the selection through each substitution.
-          for (const { from, to } of report.remaps) {
-            setSelection((current) => (current !== null && sameEntity(current, from) ? to : current));
+          if (report.stepped) {
+            if (report.edited) {
+              dispatchWork({ type: 'edit' });
+            }
+            compareHolds.remap(report.remaps, report.refs);
+            // A group step can respawn several entities; follow the selection through each substitution.
+            for (const { from, to } of report.remaps) {
+              setSelection((current) => (current !== null && sameEntity(current, from) ? to : current));
+            }
           }
+          return report;
+        });
+      } finally {
+        // A step the gate dropped, or one that threw, is finished too.
+        if (!reported) {
+          stepBanner.finished(undefined);
         }
-        return report;
-      });
+      }
     },
-    [dispatchWork, compareHolds],
+    [dispatchWork, compareHolds, stepBanner],
   );
 
   const handleUndo = useCallback(() => runStep(executeUndo), [runStep]);
@@ -1514,6 +1585,7 @@ export default function App() {
 
   return (
     <DocumentGate.Provider value={confirmDocument}>
+    <HistoryClearings.Provider value={historyClearings}>
       <div className="app">
         <Titlebar
           scenePath={savePath}
@@ -1539,6 +1611,7 @@ export default function App() {
             onLeaveScene={() => confirmLeave('scene')}
             mode={mode}
             onModeChange={changeMode}
+            onModePress={handleModePress}
             dirty={dirty}
             savePath={savePath}
             canSave={canSave}
@@ -1672,6 +1745,7 @@ export default function App() {
             onSelect={setSelection}
             onMutation={handleMutation}
             onEntityCount={setEntityCount}
+            onPollFrame={handlePollFrame}
             sceneName={sceneName}
             selectionComponents={selectionComponents}
             onEditEntry={handleEditEntry}
@@ -1760,6 +1834,7 @@ export default function App() {
                 onSelect={setSelection}
                 onEditGroup={handleEditGroup}
                 onEntityCount={setEntityCount}
+                onPollFrame={handlePollFrame}
                 sceneName={sceneName}
                 sceneBase={sceneBase}
                 onOpenBase={(path) => void handleOpenBase(path)}
@@ -1826,6 +1901,7 @@ export default function App() {
         />
         {question !== null && <ChoiceDialog request={question} onAnswer={choices.answer} />}
       </div>
+    </HistoryClearings.Provider>
     </DocumentGate.Provider>
   );
 }

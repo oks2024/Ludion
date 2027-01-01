@@ -58,7 +58,8 @@ describe.skipIf(unavailable !== null)(
           const named = (name: string) => listed.entities.find((e) => e.components.Name === name)!;
           const camera = named('camera');
           const history = new UndoHistory();
-          history.setEntityRefs(await loadEntityRefs(call));
+          const facts = await loadEntityRefs(call);
+          history.setEntityRefs(facts.refs, facts.fields);
           const edit = componentSet(camera.entity, 'CameraRig', { ...camera.components.CameraRig, rig: { mode: { track: { path: 'paths/camera-track.path.yaml', offset: [0, 3, 6] } } } });
           const edited = async (command: Command) => history.pushGroup(mutationToEntries({ command, body: await call(command) }));
           await edited(edit);
@@ -75,7 +76,10 @@ describe.skipIf(unavailable !== null)(
           const first = undo();
           second ??= when === 'at once' ? undo() : null;
           const reports = [await first, await second!];
-          for (const report of reports) expect(report).toMatchObject({ edited: true, diagnostic: null });
+          // The first brings the hero back; the second undoes the partial `rig`, which the engine filled.
+          expect(reports[0]).toMatchObject({ edited: true, diagnostic: null });
+          const note = '`rig` of `CameraRig` may have been changed since; it was overwritten.';
+          expect(reports[1]).toMatchObject({ edited: true, diagnostic: { message: note } });
           expect(await save()).toBe(unedited);
         } finally {
           client.close();

@@ -1,6 +1,6 @@
 // What one Ctrl+Z or Ctrl+Y does and what the app must then do about it. The caller only applies it.
 
-import { toDiagnostic, type DiagnosticView } from '../viewer/diagnostic';
+import { type DiagnosticView, diagnosticText, toDiagnostic } from '../viewer/diagnostic';
 import { loadEntityRefs, type EntityRefIndex } from './entityRefs';
 import { type CallFn, type Remap, type UndoHistory, type executeUndo, stepDiagnostic } from './undo';
 
@@ -19,7 +19,8 @@ export async function runUndoStep(history: UndoHistory, step: typeof executeUndo
   const nothing: UndoStepReport = { stepped: false, diagnostic: null, edited: false, remaps: [], refs: new Map() };
   if (history.entityRefs === null) {
     try {
-      history.setEntityRefs(await loadEntityRefs(call));
+      const facts = await loadEntityRefs(call);
+      history.setEntityRefs(facts.refs, facts.fields);
     } catch (err) {
       return { ...nothing, stepped: true, diagnostic: toDiagnostic(err) };
     }
@@ -30,8 +31,31 @@ export async function runUndoStep(history: UndoHistory, step: typeof executeUndo
   return {
     stepped: true,
     diagnostic: stepDiagnostic(result),
-    edited: result.ok || result.landed === true,
+    edited: result.ok ? result.idle !== true : result.landed === true,
     remaps: result.remaps ?? [],
     refs,
+  };
+}
+
+/**
+ * The banner of undo steps asked for while others are still running. Each step would otherwise replace
+ * what the one before it said, so theirs are shown together, each text once.
+ */
+export function createStepBanner() {
+  let pending = 0;
+  const said = new Map<string, DiagnosticView>();
+  return {
+    asked(): void {
+      if (pending === 0) said.clear();
+      pending += 1;
+    },
+    /** What to show now; `undefined` (a step that was dropped, or had nothing to do) leaves the banner. */
+    finished(diagnostic: DiagnosticView | null | undefined): DiagnosticView | null | undefined {
+      pending -= 1;
+      if (diagnostic === undefined) return undefined;
+      if (diagnostic !== null) said.set(diagnosticText(diagnostic), diagnostic);
+      if (said.size <= 1) return said.values().next().value ?? null;
+      return { code: null, message: [...said.keys()].join(' '), help: null };
+    },
   };
 }

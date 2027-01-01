@@ -30,6 +30,7 @@ interface GameDesignerViewProps {
   readonly onSelect: (entity: EntityId | null) => void;
   readonly onMutation: (report: MutationReport) => void;
   readonly onEntityCount: (count: number) => void;
+  readonly onPollFrame: (frame: number | null) => void;
   readonly sceneName: string | null;
   /** The selected entity's component names (App-owned snapshot), for the systems match rule. */
   readonly selectionComponents: readonly string[] | null;
@@ -160,6 +161,7 @@ export function GameDesignerView(props: GameDesignerViewProps) {
           onSelect={onSelect}
           onEditGroup={props.onEditGroup}
           onEntityCount={onEntityCount}
+          onPollFrame={props.onPollFrame}
           sceneName={sceneName}
         />
         <SystemsDataTabs

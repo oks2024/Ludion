@@ -7,6 +7,7 @@
 
 import type { Command } from '@ludion/protocol';
 import { componentSet } from '../protocol/commands';
+import { type FieldFacts, fieldFacts } from './fieldDiff';
 import type { CallFn, EntityId, Remap } from './undo';
 
 /** Component name → JSON Pointer suffixes of its entity-ref fields (`""` is the value itself). */
@@ -169,12 +170,12 @@ export async function repairLiveRefs(
   return unrestored;
 }
 
-/** Fetches the entity-ref index from the connected engine (`engine.describe`). */
-export async function loadEntityRefs(call: CallFn): Promise<EntityRefIndex> {
+/** Fetches the connected engine's entity-ref index and field defaults (`engine.describe`). */
+export async function loadEntityRefs(call: CallFn): Promise<{ refs: EntityRefIndex; fields: FieldFacts }> {
   const body = await call({ method: 'engine.describe' });
   const b = body as { kind?: unknown; description?: unknown };
   if (b.kind !== 'engine_description') {
     throw new Error(`engine.describe answered ${String(b.kind)}, not engine_description`);
   }
-  return entityRefIndex(b.description);
+  return { refs: entityRefIndex(b.description), fields: fieldFacts(b.description) };
 }

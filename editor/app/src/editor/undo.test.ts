@@ -14,6 +14,8 @@ import {
   respawnCommand,
   stepDiagnostic,
 } from './undo';
+import { ProtocolError } from '../protocol/client';
+import { runUndoStep } from './undoStep';
 import { mutationToEntries } from './mutations';
 import { spawnEntries } from './prefab-place';
 
@@ -25,15 +27,23 @@ const CORE_REFS = new Map([
 // --- test helpers ------------------------------------------------------------------------------
 
 /**
- * A recording `CallFn`: remembers every edit sent and returns whatever `respond` yields. The repair's
- * read is not an edit: it is not recorded, and finds no entity unless `respond` answers it.
+ * A recording `CallFn`: remembers every edit sent and returns whatever `respond` yields. A read is not
+ * an edit: the repair's is not recorded, and finds no entity unless `respond` answers it, and the one
+ * before a `set` is answered here, with a component that shows no other client's change. With
+ * `reads`, that one goes to `respond` as an edit does.
  */
-function recordingCaller(respond: (cmd: Command) => ResponseBody | Promise<ResponseBody>): {
+function recordingCaller(
+  respond: (cmd: Command) => ResponseBody | Promise<ResponseBody>,
+  { reads = false }: { reads?: boolean } = {},
+): {
   call: CallFn;
   calls: Command[];
 } {
   const calls: Command[] = [];
   const call: CallFn = async (cmd) => {
+    if (!reads && methodOf(cmd) === 'component.get') {
+      return { kind: 'component_value', value: {} } as unknown as ResponseBody;
+    }
     const read = methodOf(cmd) === 'query.entities';
     if (!read) calls.push(cmd);
     const body = await respond(cmd);
@@ -508,7 +518,7 @@ describe('remap rewrites Parent refs inside component values on both stacks', ()
   it('rewrites set after and spawn components for entries on the REDO stack', async () => {
     const h = new UndoHistory();
     h.setEntityRefs(CORE_REFS);
-    h.push({ kind: 'set', entity: E(7, 0), component: 'Parent', before: ref(old), after: ref(old) });
+    h.push({ kind: 'set', entity: E(7, 0), component: 'Parent', before: ref(E(6, 0)), after: ref(old) });
     h.push({ kind: 'spawn', entity: E(9, 0), components: { Parent: ref(old) } });
 
     const ack = recordingCaller(() => ACK);
@@ -1029,5 +1039,226 @@ describe('references held by live entities', () => {
     expect(result).toMatchObject({ ok: true, unrestored: [{ entity: CAMERA, name: 'camera', component: 'CameraRig' }] });
     expect(h.canRedo).toBe(true);
     expect(stepDiagnostic(result!)?.message).toContain('CameraRig of camera: refused');
+  });
+});
+
+describe('an edit recorded while a step runs', () => {
+  const set = (component: string): UndoEntry => ({
+    kind: 'set',
+    entity: E(1, 0),
+    component,
+    before: { a: 0 },
+    after: { a: 1 },
+  });
+
+  /** A caller during whose first command the editor records `entry`, as a gizmo does at pointer-up. */
+  function recording(h: UndoHistory, entry: UndoEntry): CallFn {
+    let recorded = false;
+    return recordingCaller(() => {
+      if (!recorded) h.push(entry);
+      recorded = true;
+      return ACK;
+    }).call;
+  }
+
+  it('leaves an undo with nothing to redo', async () => {
+    const h = new UndoHistory();
+    h.push(set('A'));
+    await executeUndo(h, recording(h, set('B')));
+    expect(h.canRedo).toBe(false);
+    expect(h.popUndo()).toEqual([set('B')]);
+  });
+
+  it('stays on top of the group a redo puts back', async () => {
+    const h = new UndoHistory();
+    h.push(set('A'));
+    await executeUndo(h, recordingCaller(() => ACK).call);
+    await executeRedo(h, recording(h, set('B')));
+    expect(h.popUndo()).toEqual([set('B')]);
+    expect(h.popUndo()).toEqual([set('A')]);
+  });
+});
+
+describe('undo and redo of a set touch only the fields that step changed', () => {
+  const entity = E(1, 0);
+  const set = (component: string, before: unknown, after: unknown): UndoEntry => ({
+    kind: 'set',
+    entity,
+    component,
+    before,
+    after,
+  });
+
+  /** An engine where `entity` holds `held` now. */
+  function holding(held: unknown) {
+    return recordingCaller((cmd) =>
+      methodOf(cmd) === 'component.get' ? ({ kind: 'component_value', value: held } as ResponseBody) : ACK,
+      { reads: true },
+    );
+  }
+
+  /** What went out, the reads aside. */
+  const written = (calls: Command[]): unknown[] =>
+    calls.filter((c) => methodOf(c) !== 'component.get').map((c) => paramsOf(c).value);
+
+  const still = [0, 0, 0];
+  const turned = [0, 90, 0];
+  const moved = set('Transform', { translation: still, rotation: still }, { translation: [0.1, 0, 0], rotation: still });
+  const wide = [0.10000000149011612, 0, 0];
+
+  it('leaves a rotation another client made since the move', async () => {
+    const h = new UndoHistory();
+    h.push(moved);
+    const { call, calls } = holding({ translation: wide, rotation: turned });
+    await executeUndo(h, call);
+    expect(written(calls)).toEqual([{ translation: still, rotation: turned }]);
+  });
+
+  it('redoes over what undo left, beside the other client’s field', async () => {
+    const h = new UndoHistory();
+    h.push(moved);
+    const { call, calls } = holding({ translation: still, rotation: turned });
+    await executeUndo(h, holding({ translation: wide, rotation: turned }).call);
+    await executeRedo(h, call);
+    expect(written(calls)).toEqual([{ translation: [0.1, 0, 0], rotation: turned }]);
+  });
+
+  it('skips a field another client changed, says so and sends nothing', async () => {
+    const h = new UndoHistory();
+    h.setEntityRefs(new Map());
+    h.push(moved);
+    const { call, calls } = holding({ translation: [7, 0, 0], rotation: still });
+    const report = await runUndoStep(h, executeUndo, call);
+    expect(written(calls)).toEqual([]);
+    expect(report.edited).toBe(false);
+    expect(report.diagnostic?.message).toBe(
+      '`translation` of `Transform` was changed since; left as it is.',
+    );
+  });
+
+  it('skips a whole value another client changed', async () => {
+    const h = new UndoHistory();
+    h.push(set('Name', 'crate', 'box'));
+    const { call, calls } = holding('barrel');
+    const result = await executeUndo(h, call);
+    expect(written(calls)).toEqual([]);
+    expect(stepDiagnostic(result!)?.message).toBe('`Name` was changed since; left as it is.');
+  });
+
+  it('overwrites a field with no default that the step left out, and says so', async () => {
+    const h = new UndoHistory();
+    h.push(set('AudioEmitter', { sound: 'a', rate: 2 }, { sound: 'a' }));
+    const { call, calls } = holding({ sound: 'a', rate: 3 });
+    const result = await executeUndo(h, call);
+    expect(written(calls)).toEqual([{ sound: 'a', rate: 2 }]);
+    expect(stepDiagnostic(result!)?.message).toBe(
+      '`rate` of `AudioEmitter` may have been changed since; it was overwritten.',
+    );
+  });
+
+  it.each([
+    [
+      'a field both sides hold, with a nested key only the engine has',
+      set('X', { blend: { mode: 'a' } }, { blend: { mode: 'b' } }),
+      { blend: { mode: 'b', time: 0.5 } },
+      '`blend` of `X`',
+    ],
+    ['a whole value with such a key', set('Tags', [{ a: 1 }], [{ a: 2 }]), [{ a: 2, b: 1 }], '`Tags`'],
+  ])('says so for %s', async (_, entry, held, name) => {
+    const h = new UndoHistory();
+    h.push(entry);
+    const { call, calls } = holding(held);
+    const result = await executeUndo(h, call);
+    expect(written(calls)).toHaveLength(1);
+    expect(stepDiagnostic(result!)?.message).toBe(`${name} may have been changed since; it was overwritten.`);
+  });
+
+  it('reads a field the engine leaves out as its default', async () => {
+    const h = new UndoHistory();
+    h.setEntityRefs(new Map(), new Map([['Emitter', new Map([['gain', { default: 1, f32: true }]])]]));
+    h.push(set('Emitter', { gain: 2 }, { gain: 1 }));
+    const { call, calls } = holding({});
+    await executeUndo(h, call);
+    expect(written(calls)).toEqual([{ gain: 2 }]);
+  });
+
+  it('knows a respawned reference the world still holds by its old id', async () => {
+    const [child, parent, other, fresh] = [E(2, 0), E(3, 0), E(4, 0), E(3, 1)];
+    const h = new UndoHistory();
+    h.setEntityRefs(new Map([['PatternPlayer', ['/target']]]));
+    h.pushGroup([
+      { kind: 'set', entity: child, component: 'PatternPlayer', before: { target: other }, after: { target: parent } },
+      { kind: 'destroy', entity: parent, components: {} },
+    ]);
+    const { call, calls } = recordingCaller((cmd) => {
+      if (methodOf(cmd) === 'entity.spawn') return spawned(fresh);
+      if (methodOf(cmd) !== 'component.get') return ACK;
+      return { kind: 'component_value', value: { target: parent } } as unknown as ResponseBody;
+    }, { reads: true });
+    await executeUndo(h, call);
+    const sets = calls.filter((c) => methodOf(c) === 'component.set');
+    expect(sets.map((c) => paramsOf(c).value)).toEqual([{ target: other }]);
+  });
+
+  it('puts a component that is one entity reference back whole', async () => {
+    const h = new UndoHistory();
+    h.setEntityRefs(new Map([['Parent', ['']]]));
+    h.push(set('Parent', E(5, 0), E(7, 0)));
+    const { call, calls } = holding(E(7, 1));
+    await executeUndo(h, call);
+    expect(written(calls)).toEqual([]);
+  });
+
+  const refusing = (error: unknown): CallFn => async () => {
+    throw error;
+  };
+  const gone = new ProtocolError({ code: 'L2002', message: 'no such entity' } as never);
+
+  it.each([
+    ['a lost connection keeps the group', new Error('closed'), true],
+    ['a refusal by the engine drops it', gone, false],
+  ])('%s when the read fails', async (_, error, kept) => {
+    const h = new UndoHistory();
+    h.push(moved);
+    const undone = await executeUndo(h, refusing(error));
+    expect(undone).toMatchObject({ ok: false, error });
+    expect([h.canUndo, h.canRedo]).toEqual([kept, false]);
+
+    const again = new UndoHistory();
+    again.push(moved);
+    await executeUndo(again, holding({ translation: wide, rotation: still }).call);
+    await executeRedo(again, refusing(error));
+    expect([again.canUndo, again.canRedo]).toEqual([false, kept]);
+  });
+
+  it.each([
+    ['an undo that succeeds', executeUndo, null],
+    ['an undo that loses the connection', executeUndo, new Error('closed')],
+    ['a redo that succeeds', executeRedo, null],
+    ['a redo that loses the connection', executeRedo, new Error('closed')],
+  ])('puts the group of %s on neither stack once cleared', async (_, step, error) => {
+    const h = new UndoHistory();
+    h.push(moved);
+    if (step === executeRedo) await executeUndo(h, holding({ translation: wide, rotation: still }).call);
+    await step(h, async (cmd) => {
+      h.clear();
+      if (error !== null) throw error;
+      const held = step === executeRedo ? still : wide;
+      return methodOf(cmd) === 'component.get'
+        ? ({ kind: 'component_value', value: { translation: held, rotation: still } } as unknown as ResponseBody)
+        : ACK;
+    });
+    expect([h.canUndo, h.canRedo]).toEqual([false, false]);
+  });
+
+  it('drops a group whose connection was lost after part of it landed', async () => {
+    const h = new UndoHistory();
+    h.pushGroup([moved, { kind: 'remove', entity, component: 'Light', before: { lux: 5 } }]);
+    const { call } = recordingCaller((cmd) => {
+      if (methodOf(cmd) === 'component.get') throw new Error('closed');
+      return ACK;
+    }, { reads: true });
+    await executeUndo(h, call);
+    expect([h.canUndo, h.canRedo]).toEqual([false, false]);
   });
 });

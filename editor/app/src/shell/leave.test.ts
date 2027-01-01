@@ -3,6 +3,7 @@ import { DraftStore } from '../editor/systems/drafts';
 import type { ChoiceRequest } from './choice';
 import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './leave';
 import { INITIAL_SESSION, reduceSession, type SessionEvent } from './session';
+import { sceneChangeOutcome } from './sceneChange';
 import { pickScene } from './sceneList';
 import { createSceneSaver, type SaveResult } from './sceneSave';
 import { SCENE_SAVE_UNLOADABLE_CODE } from './saveResult';
@@ -78,6 +79,15 @@ describe('confirmLeave', () => {
     expect(await pickScene('other.yaml', { confirm: () => leave('scene'), load })).toBe('loaded');
     expect(asked[0].message).not.toContain('lib.rs');
     expect(drafts.list()).toHaveLength(1);
+  });
+
+  it('asks after another client restored a snapshot over unsaved edits', async () => {
+    const { deps, asked, dispatch } = rig(['cancel']);
+    dispatch({ type: 'edit' });
+    const restore = { kind: 'restore', request_id: 8 } as const;
+    dispatch({ type: 'changed', outcome: sceneChangeOutcome(restore, new Map(), 'level.yaml') });
+    expect(await createLeave(deps)('close')).toBe(false);
+    expect(asked[0].message).toContain('Not saved to disk');
   });
 
   it('a played world: one dialog that says so, and Cancel saves nothing', async () => {

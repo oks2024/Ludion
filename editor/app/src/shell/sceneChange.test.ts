@@ -57,6 +57,7 @@ describe('sceneChangeOutcome', () => {
       clearDirty: true,
       savePath: 'main.yaml',
       ownSaveId: null,
+      replaced: 'gone',
     });
   });
 
@@ -129,5 +130,41 @@ describe('sceneChangeOutcome', () => {
       load: () => Promise.resolve(undefined),
     });
     expect(sceneChangeOutcome({ kind: 'load', path: 'main.yaml' }, none, '')).toMatchObject({ resetEditState: true });
+  });
+
+  it('a load this session sent is its own', () => {
+    const loads = new Map([[4, 'b.yaml']]);
+    const own = sceneChangeOutcome({ kind: 'load', path: 'b.yaml', request_id: 4 }, none, 'a.yaml', loads);
+    expect(own).toMatchObject({ ownLoadId: 4 });
+    expect(own.replaced).toBeUndefined();
+  });
+
+  it.each([
+    ['a load with our id and another path', { kind: 'load', path: 'c.yaml', request_id: 4 }],
+    ['a load with another id', { kind: 'load', path: 'b.yaml', request_id: 9 }],
+    ['a load no request asked for (a replay)', { kind: 'load' }],
+  ] as const)('%s loses the edits', (_, data) => {
+    const loads = new Map([[4, 'b.yaml']]);
+    expect(sceneChangeOutcome(data, none, 'a.yaml', loads)).toMatchObject({ replaced: 'gone', clearDirty: true });
+  });
+
+  it.each([
+    ['a restore', { kind: 'restore', request_id: 4 }],
+    ['a checkpoint restore', { kind: 'checkpoint_restore', path: 'b.yaml', request_id: 9 }],
+  ] as const)('%s may have kept the edits: the mark stays', (_, data) => {
+    const loads = new Map([[4, 'b.yaml']]);
+    expect(sceneChangeOutcome(data, none, 'a.yaml', loads)).toMatchObject({
+      replaced: 'maybe',
+      clearDirty: false,
+      resetEditState: true,
+    });
+  });
+
+  it.each([
+    ['a switch by the game', { kind: 'switch', path: 'b.yaml' }],
+    ['a change no request asked for', { kind: 'checkpoint_restore' }],
+    ['a save', { kind: 'save', path: 'a.yaml', request_id: 9 }],
+  ] as const)('%s is not a replacement', (_, data) => {
+    expect(sceneChangeOutcome(data, none, 'a.yaml').replaced).toBeUndefined();
   });
 });

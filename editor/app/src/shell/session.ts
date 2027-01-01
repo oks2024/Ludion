@@ -12,12 +12,15 @@ export interface KeptMark {
   readonly frame: number | null;
 }
 
-/** Something to tell the human until dismissed: the edits are `lost`, or the game may still hold
- *  them (`held`). */
+/** Something to tell the human until dismissed: the edits are `lost`, the game may still hold them
+ *  (`held`), the scene was loaded again over them (`replaced`), or another client put the world back
+ *  to another state (`rewound`). */
 export interface SessionNotice {
-  readonly kind: 'lost' | 'held';
+  readonly kind: 'lost' | 'held' | 'replaced' | 'rewound';
   readonly scene: string;
   readonly url: string;
+  /** `rewound` only: the restore cleared the Save path. */
+  readonly saveOff?: boolean;
 }
 
 export interface SessionState {
@@ -29,6 +32,8 @@ export interface SessionState {
   readonly frame: number | null;
   /** Saves in flight: request id to the path and the edit count when it was sent. */
   readonly sent: ReadonlyMap<number, { readonly path: string; readonly upTo: number }>;
+  /** Loads in flight: request id to the path sent. */
+  readonly loads: ReadonlyMap<number, string>;
   readonly kept: readonly KeptMark[];
   readonly notices: readonly SessionNotice[];
 }
@@ -36,6 +41,7 @@ export interface SessionState {
 export type SessionEvent =
   | { readonly type: 'edit' }
   | { readonly type: 'sent'; readonly id: number; readonly path: string }
+  | { readonly type: 'loadSent'; readonly id: number; readonly path: string }
   | { readonly type: 'rejected'; readonly id: number }
   | { readonly type: 'saved'; readonly id: number }
   | { readonly type: 'changed'; readonly outcome: SceneChangeOutcome }
@@ -56,6 +62,7 @@ export const INITIAL_SESSION: SessionState = {
   cleared: 0,
   frame: null,
   sent: new Map(),
+  loads: new Map(),
   kept: [],
   notices: [],
 };
@@ -64,8 +71,17 @@ export function isDirty(state: SessionState): boolean {
   return state.edits > state.cleared;
 }
 
-export function noticeText({ kind, scene }: SessionNotice): string {
+export function noticeText({ kind, scene, saveOff }: SessionNotice): string {
   const name = scene === '' ? 'the scene' : scene;
+  if (kind === 'replaced') {
+    return `The scene was loaded again. The unsaved edits to ${name} are gone.`;
+  }
+  if (kind === 'rewound') {
+    const gone = `Another client put the world back to another state. The unsaved edits to ${name} may be gone`;
+    return saveOff
+      ? `${gone}. Save is off, because this world no longer comes from a scene file; another client can write it with \`scene.save\`.`
+      : `${gone}: check before you save.`;
+  }
   return kind === 'lost'
     ? `The unsaved edits to ${name} are lost: the game that held them is gone.`
     : `Lost the connection to the game. It may still hold the unsaved edits to ${name}.`;
@@ -95,6 +111,22 @@ function detach(state: SessionState): SessionState {
   return { ...state, url: null, cleared: state.edits, kept: [...state.kept.filter((k) => k.url !== state.url), mark] };
 }
 
+/** The notices after another client replaced a world that held unsaved edits. */
+function noticeReplaced(state: SessionState, outcome: SceneChangeOutcome): readonly SessionNotice[] {
+  const url = state.url ?? '';
+  const scene = state.savePath;
+  if (outcome.replaced === 'gone') {
+    return [...state.notices, { kind: 'replaced', scene, url }];
+  }
+  const saveOff = outcome.savePath === '';
+  // One per address: a client that scrubs a sequence restores many times a second.
+  const shown = state.notices.find((n) => n.kind === 'rewound' && n.url === url);
+  if (shown === undefined) {
+    return [...state.notices, { kind: 'rewound', scene, url, ...(saveOff && { saveOff }) }];
+  }
+  return saveOff && !shown.saveOff ? state.notices.map((n) => (n === shown ? { ...n, saveOff } : n)) : state.notices;
+}
+
 function lose(state: SessionState, url: string): SessionState {
   const current = state.url === url && isDirty(state);
   const kept = state.kept.find((k) => k.url === url);
@@ -116,8 +148,10 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
       return { ...state, edits: state.edits + 1 };
     case 'sent':
       return { ...state, sent: new Map(state.sent).set(event.id, { path: event.path, upTo: state.edits }) };
+    case 'loadSent':
+      return { ...state, loads: new Map(state.loads).set(event.id, event.path) };
     case 'rejected':
-      return { ...state, sent: without(state.sent, event.id) };
+      return { ...state, sent: without(state.sent, event.id), loads: without(state.loads, event.id) };
     case 'saved': {
       // The entry stays for the `scene.changed` that may still be on its way.
       const save = state.sent.get(event.id);
@@ -126,8 +160,11 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
     case 'changed': {
       const { outcome } = event;
       const own = outcome.ownSaveId === null ? undefined : state.sent.get(outcome.ownSaveId);
+      const notices = outcome.replaced !== undefined && isDirty(state) ? noticeReplaced(state, outcome) : state.notices;
       return {
         ...state,
+        notices,
+        loads: outcome.ownLoadId === undefined ? state.loads : without(state.loads, outcome.ownLoadId),
         savePath: outcome.savePath ?? state.savePath,
         cleared: outcome.clearDirty ? clearUpTo(state, own?.upTo ?? state.edits) : state.cleared,
         sent: outcome.ownSaveId === null ? state.sent : without(state.sent, outcome.ownSaveId),
@@ -142,6 +179,7 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
         ...left,
         url: event.url,
         sent: new Map(),
+        loads: new Map(),
         savePath: mark?.scene ?? left.savePath,
         frame: mark === undefined ? left.frame : mark.frame,
         edits: mark === undefined ? left.edits : left.edits + 1,

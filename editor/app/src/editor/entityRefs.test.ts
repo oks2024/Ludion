@@ -124,7 +124,7 @@ describe('loadEntityRefs', () => {
   it('builds the index from engine.describe', async () => {
     const call: CallFn = async () =>
       ({ kind: 'engine_description', description: { components: { Parent: { ...MARK } } } }) as never;
-    expect([...(await loadEntityRefs(call))]).toEqual([['Parent', ['']]]);
+    expect([...(await loadEntityRefs(call)).refs]).toEqual([['Parent', ['']]]);
   });
 
   it('names an unexpected reply', async () => {

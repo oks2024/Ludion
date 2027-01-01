@@ -4,8 +4,10 @@
 // *response-powered*. There is no engine-side stack and no `undo.*` protocol method — every undo
 // or redo is an ordinary protocol command derived from data the mutation's own response carried
 // back (`component.set` → `{previous}`, `component.remove` → `{previous}`, `entity.destroy` →
-// `{components}`). Parity holds by construction: any client (the agent included) gets the same
-// affordance for free, because the inverse is just another public command.
+// `{components}`). The one read is before an overwriting set is undone or redone: the wire takes whole
+// components, so only the fields the step changed are put into the value the entity holds now. Parity
+// holds by construction: any client (the agent included) gets the same affordance for free, because the
+// inverse is just another public command.
 //
 // The one structural wrinkle is destroy→undo. Undoing a destroy respawns the entity, and the ECS
 // hands back a *fresh* `EntityId` (a new generation, possibly a new index) — the old id is dead
@@ -21,9 +23,11 @@ import { componentSet } from '../protocol/commands';
 import { stringifyWire } from '../protocol/wireJson';
 import { type DiagnosticView, diagnosticText, toDiagnostic } from '../viewer/diagnostic';
 import { type EntityRefIndex, type Unrestored, remapRefsAt, repairLiveRefs } from './entityRefs';
+import { type FieldFacts, compareField, isObject } from './fieldDiff';
 
 const NO_SUFFIXES: readonly string[] = [];
 const NO_REFS: EntityRefIndex = new Map();
+const NO_FACTS: FieldFacts = new Map();
 
 /** An entity handle as it appears on the wire. */
 export type EntityId = { index: number; generation: number };
@@ -57,16 +61,33 @@ export type Remap = { from: EntityId; to: EntityId };
  * and `remaps` lists every respawn substitution the step performed, in the order they happened — the
  * caller follows its selection through them. On failure the offending `entry` and `error` are
  * reported and the whole group is dropped from history; `landed` says that some command took effect
- * before it, and `remaps` what respawned.
+ * before it, and `remaps` what respawned. `idle` marks a step that sent nothing, and `notes` says what
+ * it left or overwrote of changes made since.
  */
 export type StepResult =
   | null // nothing to undo/redo
-  | { ok: true; entries: UndoEntry[]; remaps: Remap[]; unrestored?: Unrestored[] }
-  | { ok: false; entry: UndoEntry; error: unknown; landed?: true; remaps?: Remap[]; unrestored?: Unrestored[] };
+  | { ok: true; entries: UndoEntry[]; remaps: Remap[]; idle?: true; notes?: string[]; unrestored?: Unrestored[] }
+  | {
+      ok: false;
+      entry: UndoEntry;
+      error: unknown;
+      landed?: true;
+      remaps?: Remap[];
+      notes?: string[];
+      unrestored?: Unrestored[];
+    };
 
-/** What a step's banner says: its failure, the references it could not restore, or nothing. */
+/** `failure` with `message` after its own, or `message` alone. */
+function also(failure: DiagnosticView | null, message: string): DiagnosticView {
+  return failure === null
+    ? { code: null, message, help: null }
+    : { ...failure, message: `${failure.message}. ${message}` };
+}
+
+/** What a step's banner says: its failure, its notes, the references it could not restore, or nothing. */
 export function stepDiagnostic(result: NonNullable<StepResult>): DiagnosticView | null {
-  const failure = result.ok ? null : toDiagnostic(result.error);
+  const thrown = result.ok ? null : toDiagnostic(result.error);
+  const failure = result.notes === undefined ? thrown : also(thrown, result.notes.join(' '));
   if (result.unrestored === undefined) return failure;
   const lost = result.unrestored.map(({ entity, name, component, error }) => {
     const holder =
@@ -75,10 +96,7 @@ export function stepDiagnostic(result: NonNullable<StepResult>): DiagnosticView 
         : `the reference in ${component} of ${name ?? `entity ${entity.index}v${entity.generation}`}`;
     return `${holder}: ${diagnosticText(toDiagnostic(error))}`;
   });
-  const message = `Not restored, set again before saving: ${lost.join('; ')}`;
-  return failure === null
-    ? { code: null, message, help: null }
-    : { ...failure, message: `${failure.message}. ${message}` };
+  return also(failure, `Not restored, set again before saving: ${lost.join('; ')}`);
 }
 
 /** True when two ids name the same live handle (index *and* generation must match). */
@@ -261,19 +279,28 @@ export const UNDO_LIMIT = 64;
 export class UndoHistory {
   private undoStack: UndoEntry[][] = [];
   private redoStack: UndoEntry[][] = [];
+  private recorded = 0;
+  private cleared = 0;
   private refs: EntityRefIndex | null = null;
+  private facts: FieldFacts = NO_FACTS;
 
   /** The ref-bearing component fields of the connected engine, or `null` until loaded. */
   get entityRefs(): EntityRefIndex | null {
     return this.refs;
   }
 
+  /** What the connected engine's schemas say of each field, loaded with {@link entityRefs}. */
+  get fieldFacts(): FieldFacts {
+    return this.facts;
+  }
+
   /**
-   * Sets the entity-ref index. It belongs to the engine, so {@link clear} keeps it; a new client
-   * resets it to `null`.
+   * Sets what the engine's schemas say. It belongs to the engine, so {@link clear} keeps it; a new
+   * client resets it to `null`.
    */
-  setEntityRefs(refs: EntityRefIndex | null): void {
+  setEntityRefs(refs: EntityRefIndex | null, facts: FieldFacts = NO_FACTS): void {
     this.refs = refs;
+    this.facts = facts;
   }
 
   /** Drops the oldest groups beyond {@link UNDO_LIMIT}; the redo stack only holds popped undo groups. */
@@ -285,6 +312,7 @@ export class UndoHistory {
 
   /** Records a single edit as its own one-entry undoable group and drops any redo branch. */
   push(entry: UndoEntry): void {
+    this.recorded += 1;
     this.undoStack.push([entry]);
     this.cap();
     this.redoStack = [];
@@ -293,9 +321,20 @@ export class UndoHistory {
   /** Records several entries (applied order) as ONE undoable group and drops any redo branch. Empty groups are ignored. */
   pushGroup(entries: UndoEntry[]): void {
     if (entries.length === 0) return;
+    this.recorded += 1;
     this.undoStack.push([...entries]);
     this.cap();
     this.redoStack = [];
+  }
+
+  /** How many groups have been recorded, for a step to tell whether one was while it ran. */
+  get recordedGroups(): number {
+    return this.recorded;
+  }
+
+  /** How often the history was cleared, for a step to tell whether it was while it ran. */
+  get clearings(): number {
+    return this.cleared;
   }
 
   get canUndo(): boolean {
@@ -308,6 +347,7 @@ export class UndoHistory {
 
   /** Empties both stacks (called on `scene.load`). */
   clear(): void {
+    this.cleared += 1;
     this.undoStack = [];
     this.redoStack = [];
   }
@@ -333,9 +373,12 @@ export class UndoHistory {
     return this.redoStack.pop();
   }
 
-  /** Pushes a group onto the undo stack without clearing redo (used when a redo re-enters history). */
-  pushUndo(group: UndoEntry[]): void {
-    this.undoStack.push(group);
+  /**
+   * Puts a group back on the undo stack without clearing redo (used when a redo re-enters history),
+   * below the `newer` groups recorded since it was taken.
+   */
+  pushUndo(group: UndoEntry[], newer = 0): void {
+    this.undoStack.splice(Math.max(0, this.undoStack.length - newer), 0, group);
     this.cap();
   }
 
@@ -358,6 +401,75 @@ function spawnedEntity(body: ResponseBody): EntityId | null {
   return { index, generation };
 }
 
+/** An overwriting `set`, the one kind of entry that is merged into what the entity holds now. */
+type SetEntry = Extract<UndoEntry, { kind: 'set' }>;
+
+interface Merge {
+  /** What to write, or null when none of the step's fields is put back. */
+  readonly send: { readonly value: unknown } | null;
+  readonly notes: readonly string[];
+}
+
+const changedSince = (name: string): string => `${name} was changed since; left as it is.`;
+
+const overwritten = (name: string): string => `${name} may have been changed since; it was overwritten.`;
+
+/**
+ * Puts `to` in place of `from`, the value the step left, for the fields where they differ and `current`
+ * still holds what the step left. The rest of `current` stays. A value that is no object, or is one
+ * entity reference (`isRef`), is put back whole.
+ */
+function merge(
+  component: string,
+  from: unknown,
+  to: unknown,
+  current: unknown,
+  facts: FieldFacts,
+  isRef: boolean,
+): Merge {
+  if (isRef || !isObject(from) || !isObject(to) || !isObject(current)) {
+    const whole = (a: unknown, b: unknown) => compareField(a, b, undefined, '');
+    if (whole(from, to) === 'same') return { send: null, notes: [] };
+    const held = whole(current, from);
+    const name = `\`${component}\``;
+    if (held === 'different') return { send: null, notes: [changedSince(name)] };
+    return { send: { value: to }, notes: held === 'unknown' && current !== undefined ? [overwritten(name)] : [] };
+  }
+  const fields = facts.get(component);
+  const value: Record<string, unknown> = { ...current };
+  const notes: string[] = [];
+  let put = false;
+  for (const field of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    if (compareField(from[field], to[field], fields, field) === 'same') continue;
+    const verdict = compareField(current[field], from[field], fields, field);
+    const name = `\`${field}\` of \`${component}\``;
+    if (verdict === 'different') {
+      notes.push(changedSince(name));
+      continue;
+    }
+    // The engine fills nested keys, so a step that sent a partial nested value gets the note although
+    // nobody else touched it.
+    if (verdict === 'unknown' && current[field] !== undefined) notes.push(overwritten(name));
+    put = true;
+    if (to[field] === undefined) delete value[field];
+    else value[field] = to[field];
+  }
+  return { send: put ? { value } : null, notes };
+}
+
+/** The component `entry` set, as the entity holds it now, respawned ids read as their new ones. */
+async function readCurrent(
+  call: CallFn,
+  entry: SetEntry,
+  refs: EntityRefIndex,
+  remaps: readonly Remap[],
+): Promise<unknown> {
+  const body = await call({ method: 'component.get', params: { entity: entry.entity, component: entry.component } });
+  let value = (body as { value?: unknown }).value;
+  for (const { from, to } of remaps) value = remapRefsAt(value, suffixesOf(refs, entry.component), from, to);
+  return value;
+}
+
 /**
  * Runs one popped `group` as a single step: sends each member's command in `execOrder` over the
  * indices, and moves the retargeted group onto the opposite stack via `pushBack`.
@@ -374,6 +486,9 @@ function spawnedEntity(body: ResponseBody): EntityId | null {
  * group has run, a follow-up `component.set` writes the remapped value of every ref-bearing component of
  * every respawned entry whose remaps changed it.
  *
+ * An overwriting `set` is read first and written through {@link merge}. When that read fails without an
+ * answer from the engine and nothing has landed, the group goes back where it was (`putBack`).
+ *
  * A rejected call DROPS the whole group (already popped, never re-stacked, no partial group on the
  * opposite stack) so a stale member — e.g. its entity was destroyed by a running sim — can't wedge
  * the history. Members executed before the failure stay executed; that is accepted (never-wedge > all-or-nothing).
@@ -388,6 +503,7 @@ async function runGroup(
   toCommand: (entry: UndoEntry) => Command,
   execOrder: 'reverse' | 'forward',
   pushBack: (group: UndoEntry[]) => void,
+  putBack: (group: UndoEntry[]) => void,
 ): Promise<StepResult> {
   let wg = [...group];
   const remaps: Remap[] = [];
@@ -396,12 +512,15 @@ async function runGroup(
   const forward = [...wg.keys()];
   const indices = execOrder === 'reverse' ? forward.reverse() : forward;
   let landed = false;
+  const notes: string[] = [];
+  const said = (): { notes?: string[] } => (notes.length > 0 ? { notes } : {});
   const failed = (entry: UndoEntry, error: unknown): NonNullable<StepResult> => ({
     ok: false,
     entry,
     error,
     ...(landed ? { landed: true as const } : {}),
     ...(remaps.length > 0 ? { remaps } : {}),
+    ...said(),
   });
   const finish = async (result: NonNullable<StepResult>): Promise<StepResult> => {
     const unrestored = await repairLiveRefs(remaps, refs, call);
@@ -410,9 +529,28 @@ async function runGroup(
 
   for (const i of indices) {
     const entry = wg[i]!;
+    let command: Command;
+    if (entry.kind === 'set' && entry.before !== null) {
+      let current: unknown;
+      try {
+        current = await readCurrent(call, entry, refs, remaps);
+      } catch (error) {
+        // A refusal is for good (the entity or component is gone); a lost connection is not.
+        if (toDiagnostic(error).code === null && !landed) putBack(group);
+        return finish(failed(entry, error));
+      }
+      const [from, to] = execOrder === 'reverse' ? [entry.after, entry.before] : [entry.before, entry.after];
+      const isRef = suffixesOf(refs, entry.component).includes('');
+      const merged = merge(entry.component, from, to, current, history.fieldFacts, isRef);
+      notes.push(...merged.notes);
+      if (merged.send === null) continue;
+      command = componentSet(entry.entity, entry.component, merged.send.value as object);
+    } else {
+      command = toCommand(entry);
+    }
     let body: ResponseBody;
     try {
-      body = await call(toCommand(entry));
+      body = await call(command);
     } catch (error) {
       return finish(failed(entry, error));
     }
@@ -449,7 +587,18 @@ async function runGroup(
   }
 
   pushBack(wg);
-  return finish({ ok: true, entries: wg, remaps });
+  return finish({ ok: true, entries: wg, remaps, ...(landed ? {} : { idle: true as const }), ...said() });
+}
+
+/**
+ * How a step puts a group on a stack: not at all once the history was cleared, for the group is of the
+ * world that went with it.
+ */
+function unlessCleared(history: UndoHistory): (push: () => void) => void {
+  const clearings = history.clearings;
+  return (push) => {
+    if (history.clearings === clearings) push();
+  };
 }
 
 /**
@@ -460,7 +609,21 @@ async function runGroup(
 export async function executeUndo(history: UndoHistory, call: CallFn): Promise<StepResult> {
   const group = history.popUndo();
   if (group === undefined) return null;
-  return runGroup(history, call, group, inverseCommand, 'reverse', (g) => history.pushRedo(g));
+  const popped = history.recordedGroups;
+  const restack = unlessCleared(history);
+  return runGroup(
+    history,
+    call,
+    group,
+    inverseCommand,
+    'reverse',
+    (g) =>
+      restack(() => {
+        // An edit recorded meanwhile ended the redo branch.
+        if (history.recordedGroups === popped) history.pushRedo(g);
+      }),
+    (g) => restack(() => history.pushUndo(g, history.recordedGroups - popped)),
+  );
 }
 
 /**
@@ -471,5 +634,18 @@ export async function executeUndo(history: UndoHistory, call: CallFn): Promise<S
 export async function executeRedo(history: UndoHistory, call: CallFn): Promise<StepResult> {
   const group = history.popRedo();
   if (group === undefined) return null;
-  return runGroup(history, call, group, redoCommand, 'forward', (g) => history.pushUndo(g));
+  const popped = history.recordedGroups;
+  const restack = unlessCleared(history);
+  return runGroup(
+    history,
+    call,
+    group,
+    redoCommand,
+    'forward',
+    (g) => restack(() => history.pushUndo(g, history.recordedGroups - popped)),
+    (g) =>
+      restack(() => {
+        if (history.recordedGroups === popped) history.pushRedo(g);
+      }),
+  );
 }
