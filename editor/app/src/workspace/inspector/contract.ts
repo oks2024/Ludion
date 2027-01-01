@@ -21,6 +21,12 @@ export interface EditPort {
   preview(pointer: string, value: unknown): void
   /** One undo step. */
   commit(pointer: string, value: unknown): void
+  /**
+   * `preview` and `commit` with one value per `target.entities`, in that order; `undefined` leaves
+   * that object alone.
+   */
+  previewEach(pointer: string, values: readonly unknown[]): void
+  commitEach(pointer: string, values: readonly unknown[]): void
   /** Takes the preview back: every object shows its own value again. */
   cancel(): void
 }
@@ -30,6 +36,8 @@ export interface SectionProps {
   readonly target: InspectorTarget
   /** The primary object's value of the section's component. */
   readonly value: unknown
+  /** Each object's own value of it, in the order of `target.entities`. */
+  readonly values: readonly unknown[]
   /** The pointers whose values differ between the selected objects. */
   readonly mixed: ReadonlySet<string>
   readonly edit: EditPort

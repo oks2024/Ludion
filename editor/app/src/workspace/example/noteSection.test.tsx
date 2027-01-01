@@ -9,12 +9,18 @@ import { noteSection } from './noteSection.tsx'
 
 async function mount() {
   const { default: Section } = await noteSection.load()
-  const edit = { preview: vi.fn(), commit: vi.fn(), cancel: vi.fn() }
+  const edit = {
+    preview: vi.fn(),
+    commit: vi.fn(),
+    previewEach: vi.fn(),
+    commitEach: vi.fn(),
+    cancel: vi.fn(),
+  }
   const target = { entities: [], primary: { index: 1, generation: 0 }, components: ['Note'] }
   const element = document.createElement('div')
   document.body.append(element)
   const root = createRoot(element)
-  act(() => root.render(<Section target={target} value={{ text: 'old' }} mixed={new Set()} edit={edit} />))
+  act(() => root.render(<Section target={target} value={{ text: 'old' }} values={[{ text: 'old' }]} mixed={new Set()} edit={edit} />))
   const input = element.querySelector('input')!
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
   const type = (text: string) =>
@@ -66,13 +72,19 @@ describe('the note section', () => {
     const element = document.createElement('div')
     document.body.append(element)
     const root = createRoot(element)
-    const port = () => ({ preview: vi.fn(), commit: vi.fn(), cancel: vi.fn() })
+    const port = () => ({
+      preview: vi.fn(),
+      commit: vi.fn(),
+      previewEach: vi.fn(),
+      commitEach: vi.fn(),
+      cancel: vi.fn(),
+    })
     const show = (index: number, text: string, edit: ReturnType<typeof port>) => {
       const primary = { index, generation: 0 }
       const target = { entities: [primary], primary, components: ['Note'] }
       act(() =>
         root.render(
-          <Section key={sectionKey(target, 'Note')} target={target} value={{ text }} mixed={new Set()} edit={edit} />,
+          <Section key={sectionKey(target, 'Note')} target={target} value={{ text }} values={[{ text }]} mixed={new Set()} edit={edit} />,
         ),
       )
     }
