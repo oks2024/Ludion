@@ -62,6 +62,21 @@
 6. **Edit mode pauses the sim** (editor convention, not engine enforcement): entering edit mode
    sends `sim.pause`; play-testing resumes. Editing a running world stays possible over the wire —
    it's just not what the editor's edit mode does, because live systems overwrite what you drag.
+   **Play is a trial.** Pressing Play takes an `engine.snapshot`, and Edit goes back to it, with the
+   unsaved mark, the save path, the selection and the undo history of that moment. The editor asks
+   first when the world was edited during Play. A way out that saves (close, project switch and the
+   rest) goes back before it writes. After the connection was lost during Play, Edit always asks:
+   nothing on the wire names a process, so what was edited before a rebuild cannot be seen. A
+   project's own game starts paused, in Edit.
+   The engine sends the events of a pass after its replies, so Edit puts the editor's state back on
+   the event of its own restore, and another client's load or save that arrives before it ends
+   nothing; without that event after two seconds the editor says so, and keeps no save path if it
+   saw the scene replaced. That event, if it comes after all, puts the path back. A connection lost
+   before the reply says nothing of whether the restore ran: where the scene was seen replaced, the
+   session stays held and Save is off until Edit goes back again. Only another client's load ends
+   the way back: a restore of its own and a scrubbed sequence send the same event, and after one
+   the editor says why Save is off. While a paused session is held, the editor says that Edit has
+   yet to go back.
 7. **Gizmo drags:** live preview via throttled `component.set` (the inspector already round-trips
    at ~3 Hz; drags send at ~10–15 Hz), **one undo entry per drag** (value-at-mousedown →
    value-at-release). The recording keeps every intermediate set — a replay shows what happened,

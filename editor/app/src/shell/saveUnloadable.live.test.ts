@@ -49,7 +49,7 @@ describe.skipIf(unavailable !== null)(
             {
               path,
               generator: { kind: 'none' },
-              dirty: true,
+              unsaved: path,
               startFrame: () => null,
               scene: () => 0,
               settleCompare: () => Promise.resolve(),

@@ -168,3 +168,15 @@ describe('sceneChangeOutcome', () => {
     expect(sceneChangeOutcome(data, none, 'a.yaml').replaced).toBeUndefined();
   });
 });
+
+describe('an own restore', () => {
+  it('replaces nothing and is no foreign restore', () => {
+    const outcome = sceneChangeOutcome({ kind: 'restore', request_id: 4 }, none, 'a.yaml', none, new Set([4]));
+    expect(outcome).toEqual({ resetEditState: false, clearDirty: false, savePath: null, ownSaveId: null, ownRestoreId: 4 });
+  });
+
+  it('with another id is a foreign one', () => {
+    const outcome = sceneChangeOutcome({ kind: 'restore', request_id: 5 }, none, 'a.yaml', none, new Set([4]));
+    expect(outcome.replaced).toBe('maybe');
+  });
+});

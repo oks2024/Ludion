@@ -21,7 +21,7 @@ const offenders = (pattern: RegExp, allowed: readonly string[]): string[] =>
 const OWN_CLIENTS = ['perf/PerformanceView.tsx', 'views/EffectsView.tsx', 'views/ModelsView.tsx', 'views/VoxelArtistView.tsx'];
 
 const PASSING = [
-  'ai.describe', 'asset.reload', 'component.get', 'engine.describe', 'input.inject', 'prefab.overrides',
+  'ai.describe', 'asset.reload', 'component.get', 'engine.describe', 'engine.snapshot', 'input.inject', 'prefab.overrides',
   'profile.capture', 'query.entities', 'render.bounds', 'render.dump_graph', 'render.gi_rebake',
   'render.screenshot', 'render.size', 'render.view', 'scene.check', 'sim.hash', 'sim.pause', 'sim.resume', 'sim.set_speed', 'sim.step',
   'stream.subscribe', 'stream.unsubscribe',

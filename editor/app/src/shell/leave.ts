@@ -24,6 +24,8 @@ export interface LeaveDeps {
   /** A number that changes when the world is replaced or the connection is. */
   readonly scene: () => number;
   readonly probePlayed: () => Promise<boolean>;
+  /** Whether a Play session holds the scene: disconnecting then gives up the way back to it. */
+  readonly inPlay: () => boolean;
   /** Resolves null when another question is already open. */
   readonly choose: (request: ChoiceRequest) => Promise<string | null>;
   readonly save: (playedAccepted: boolean) => Promise<SaveResult>;
@@ -71,13 +73,16 @@ function question(
   scene: string | null,
   kept: readonly KeptMark[],
   entries: readonly UnsavedEntry[],
-  offer: { readonly save: boolean; readonly played: boolean },
+  offer: { readonly save: boolean; readonly played: boolean; readonly inPlay: boolean },
   terminals: readonly string[],
 ): ChoiceRequest {
   const lines: string[] = [];
   if (exit === 'disconnect') {
     // Only the scene can be at stake here (`loses`, `stopsGame`).
-    lines.push(`${scene} has unsaved changes. The game keeps them until it stops; undo history is lost.`);
+    const fate = offer.inPlay
+      ? 'Disconnecting during Play gives up the way back to them.'
+      : 'The game keeps them until it stops; undo history is lost.';
+    lines.push(`${scene} has unsaved changes. ${fate}`);
   } else {
     const names = [...(scene === null ? [] : [scene]), ...kept.map((k) => sceneName(k.scene)), ...entries.map((e) => e.label)];
     lines.push(`Not saved to disk: ${names.join(', ')}.`);
@@ -151,7 +156,8 @@ export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
         return false;
       }
       const asked = deps.session().edits;
-      const request = question(exit, scene, kept, entries, { save, played }, exit === 'close' ? deps.terminals() : []);
+      const offer = { save, played, inPlay: deps.inPlay() };
+      const request = question(exit, scene, kept, entries, offer, exit === 'close' ? deps.terminals() : []);
       asking = true;
       let answer: string | null;
       try {

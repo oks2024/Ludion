@@ -50,3 +50,10 @@ describe('wireJson', () => {
     expect(() => parseWire('[18446744073709551615] x')).toThrow(SyntaxError);
   });
 });
+
+describe('negative zero', () => {
+  it('is written as -0.0, which the engine reads back as it was', () => {
+    expect(stringifyWire({ a: -0, b: [0, -0] })).toBe('{"a":-0.0,"b":[0,-0.0]}');
+    expect(Object.is((parseWire('{"a":-0.0}') as { a: number }).a, -0)).toBe(true);
+  });
+});

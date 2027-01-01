@@ -33,6 +33,7 @@ function rig(answers: (string | null)[] = []) {
     canSave: (): boolean => true,
     scene: (): number => 0,
     probePlayed: async (): Promise<boolean> => false,
+    inPlay: (): boolean => false,
     choose: async (request: ChoiceRequest): Promise<string | null> => {
       asked.push(request);
       return answers.shift() ?? 'cancel';
@@ -348,7 +349,7 @@ describe('leaving a scene whose base is lost', () => {
         {
           path: deps.session().savePath,
           generator: { kind: 'none' },
-          dirty: true,
+          unsaved: deps.session().savePath,
           startFrame: () => 40,
           scene: deps.scene,
           settleCompare: async () => {},
@@ -404,7 +405,7 @@ describe('leaving a scene that would not open again', () => {
         {
           path: deps.session().savePath,
           generator: { kind: 'none' },
-          dirty: true,
+          unsaved: deps.session().savePath,
           startFrame: () => 40,
           scene: deps.scene,
           settleCompare: async () => {},
@@ -501,5 +502,25 @@ describe('leaving a scene that would not open again', () => {
     answerCopy('copy');
     expect(await first).toBe(false);
     expect(saved).toHaveLength(2);
+  });
+});
+
+describe('a way out during Play', () => {
+  it('asks for a plain Save over the held view, and asks about later edits again', async () => {
+    const { deps, asked, dispatch } = rig(['discard']);
+    dispatch({ type: 'edit' });
+    const held = () => ({ ...deps.session(), savePath: 'held.yaml' });
+    const view = held();
+    const leave = createLeave({
+      ...deps,
+      inPlay: () => true,
+      session: () => ({ ...view, cleared: view.edits - 1 }),
+    });
+    expect(await leave('disconnect')).toBe(true);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].message).toBe(
+      'held.yaml has unsaved changes. Disconnecting during Play gives up the way back to them.',
+    );
+    expect(ids(asked[0])).toEqual(['save', 'discard', 'cancel']);
   });
 });

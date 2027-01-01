@@ -175,3 +175,101 @@ describe('a scene replaced over unsaved edits', () => {
     expect(run([load(open, 8)], open).notices).toEqual([]);
   });
 });
+
+describe('going back after Play', () => {
+  const restored: SessionEvent = {
+    type: 'changed',
+    outcome: { resetEditState: false, clearDirty: false, savePath: null, ownSaveId: null, ownRestoreId: 9 },
+  };
+
+  it('holds an own restore until its event, a rejection or a new connection', () => {
+    const sent = run([{ type: 'restoreSent', id: 9 }], open);
+    expect([...sent.restores]).toEqual([9]);
+    expect(run([restored], sent).restores.size).toBe(0);
+    expect(run([{ type: 'rejected', id: 9 }], sent).restores.size).toBe(0);
+    expect(run([{ type: 'attached', url: URL_A }], sent).restores.size).toBe(0);
+  });
+
+  it('puts back the save path and a clean mark', () => {
+    const played = run([{ type: 'edit' }], open);
+    const back = run([{ type: 'playRestored', savePath: 'other.yaml', dirty: false }], played);
+    expect(back.savePath).toBe('other.yaml');
+    expect(isDirty(back)).toBe(false);
+  });
+
+  it('a save sent before does not clear the mark that was put back', () => {
+    const sent = run([{ type: 'edit' }, { type: 'sent', id: 7, path: 'level.yaml' }], open);
+    const back = run([{ type: 'playRestored', savePath: 'level.yaml', dirty: true }], sent);
+    expect(isDirty(back)).toBe(true);
+    expect(isDirty(run([{ type: 'saved', id: 7 }, ownSave(7)], back))).toBe(true);
+  });
+
+  it('with a session held, a new engine loses nothing', () => {
+    const gone = run([{ type: 'edit' }, { type: 'frame', frame: 40 }], open);
+    const back = run([{ type: 'probed', url: URL_A, frame: 2, held: true }], gone);
+    expect(back.notices).toEqual([]);
+    expect(isDirty(back)).toBe(true);
+    expect(back.frame).toBe(2);
+  });
+});
+
+describe('a game that exits during Play', () => {
+  const held = { scene: 'held.yaml', unsaved: true };
+  const lost = [{ kind: 'lost', scene: 'held.yaml', url: URL_A }];
+
+  it('says that the held edits are lost, though the live mark is clean', () => {
+    const state = run([{ type: 'gameExited', url: URL_A, held }, { type: 'detached', frame: 40 }], open);
+    expect(state.notices).toEqual(lost);
+    expect(state.kept).toEqual([]);
+  });
+
+  it('says it once, with the held path, when the live mark is set too', () => {
+    const state = run([{ type: 'edit' }, { type: 'gameExited', url: URL_A, held }, { type: 'detached', frame: 40 }], open);
+    expect(state.notices).toEqual(lost);
+    expect(isDirty(state)).toBe(false);
+    expect(state.kept).toEqual([]);
+  });
+
+  it('says nothing for a clean held scene, or for another game', () => {
+    const clean = { scene: 'held.yaml', unsaved: false };
+    expect(run([{ type: 'gameExited', url: URL_A, held: clean }], open).notices).toEqual([]);
+    expect(run([{ type: 'gameExited', url: 'ws://b', held }], open).notices).toEqual([]);
+  });
+});
+
+describe('another client’s change and a held Play session', () => {
+  const dirty: SessionState = { ...INITIAL_SESSION, url: 'ws://a', savePath: 'two.yaml', edits: 1 };
+  const loaded = {
+    resetEditState: true,
+    clearDirty: true,
+    savePath: 'other.yaml',
+    ownSaveId: null,
+    replaced: 'gone',
+  } as const;
+
+  it('says nothing while the session is kept', () => {
+    const next = reduceSession(dirty, { type: 'changed', outcome: loaded, held: { kind: 'kept' } });
+    expect(next.notices).toEqual([]);
+  });
+
+  it('names the held scene once when the session is dropped unsaved, whatever the live mark says', () => {
+    const held = { kind: 'dropped', scene: 'level.yaml', unsaved: true } as const;
+    for (const state of [dirty, { ...dirty, edits: 0 }]) {
+      const next = reduceSession(state, { type: 'changed', outcome: loaded, held });
+      expect(next.notices).toEqual([{ kind: 'replaced', scene: 'level.yaml', url: 'ws://a' }]);
+    }
+  });
+
+  it('says nothing for a clean one, or for a load this editor sent', () => {
+    const clean = { kind: 'dropped', scene: 'level.yaml', unsaved: false } as const;
+    expect(reduceSession(dirty, { type: 'changed', outcome: loaded, held: clean }).notices).toEqual([]);
+    const own = { resetEditState: true, clearDirty: true, savePath: 'other.yaml', ownSaveId: null, ownLoadId: 1 };
+    const held = { kind: 'dropped', scene: 'level.yaml', unsaved: true } as const;
+    expect(reduceSession(dirty, { type: 'changed', outcome: own, held }).notices).toEqual([]);
+  });
+
+  it('names what a refused going back left behind', () => {
+    const next = reduceSession(dirty, { type: 'heldLost', scene: 'level.yaml' });
+    expect(next.notices).toEqual([{ kind: 'replaced', scene: 'level.yaml', url: 'ws://a' }]);
+  });
+});

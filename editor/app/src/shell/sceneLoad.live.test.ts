@@ -68,7 +68,7 @@ describe.skipIf(unavailable !== null)(
           const result = await saver({
             path,
             generator: { kind: 'none' },
-            dirty: true,
+            unsaved: path,
             startFrame: () => start,
             scene: () => 0,
             settleCompare: () => Promise.resolve(),

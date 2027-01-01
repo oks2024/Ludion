@@ -32,7 +32,7 @@ function rig(
   const deps: SceneSaveDeps = {
     path: 'main.yaml',
     generator: { kind: 'none' },
-    dirty: true,
+    unsaved: 'main.yaml',
     startFrame: () => start,
     scene: () => 0,
     settleCompare: () => Promise.resolve(),
@@ -93,10 +93,10 @@ describe('sceneSave', () => {
 
   it('says a reload loses the edits only when there are some', async () => {
     const dirty = rig({ now: 41 });
-    const clean = rig({ now: 41, dirty: false });
+    const clean = rig({ now: 41, unsaved: null });
     await createSceneSaver()(dirty.deps);
     await createSceneSaver()(clean.deps);
-    expect(dirty.asked[0]?.message).toContain('unsaved edits');
+    expect(dirty.asked[0]?.message).toContain('Reload scene throws away the unsaved edits to main.yaml.');
     expect(clean.asked[0]?.message).not.toContain('unsaved edits');
   });
 

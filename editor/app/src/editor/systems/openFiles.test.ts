@@ -37,6 +37,7 @@ describe('leaving a document whose write always fails', () => {
       closes: files.isOpen,
       scene: () => 0,
       terminals: () => [],
+      inPlay: () => false,
       choose: async (request) => {
         asked.push(request.message);
         return 'cancel';

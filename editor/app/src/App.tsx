@@ -41,6 +41,7 @@ import { PROJECT_DIR_KEY, pickProjectDir, resolveProjectDir, toStoredProjectDir 
 import { RECENT_PROJECTS_KEY, parseRecents, pushRecent } from './shell/recents';
 import { switchProject } from './shell/projectSwitch';
 import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './shell/leave';
+import { createPlaySession, type PlaySession, type SaveTarget } from './shell/playSession';
 import { INITIAL_SESSION, isDirty, noticeText, reduceSession, type SessionEvent } from './shell/session';
 import { unsavedList } from './shell/unsaved';
 import { DocumentGate } from './shell/documentGate';
@@ -263,11 +264,16 @@ export default function App() {
   // What the engine does, as `shell/runLabel.ts` follows it.
   const labelWatchRef = useRef(FRESH_WATCH);
   const modePressesRef = useRef(0);
+  // A transition of Play or Edit starts or ends: what is read at render has to be read again.
+  const [, setTransitions] = useState(0);
   const handleModePress = useCallback((): void => {
+    setTransitions((count) => count + 1);
     modePressesRef.current += 1;
     labelWatchRef.current = pressedWatch(labelWatchRef.current);
   }, []);
   const [selection, setSelection] = useState<EntityId | null>(null);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   // The human's placed 3D pointer (a virtual "here" marker, world coords) — an editor concept, not a
   // scene entity. The viewport places/refines it; App persists it for the status bar + context bridge.
   const [pointer, setPointer] = useState<readonly [number, number, number] | null>(null);
@@ -275,9 +281,12 @@ export default function App() {
   // the state is its mirror for the render.
   const workRef = useRef(INITIAL_SESSION);
   const [work, setWork] = useState(INITIAL_SESSION);
+  // Play and Edit (`shell/playSession.ts`), created further down, where the scene load is.
+  const playRef = useRef<PlaySession | null>(null);
   const dispatchWork = useCallback((event: SessionEvent): void => {
     workRef.current = reduceSession(workRef.current, event);
     setWork(workRef.current);
+    if (event.type === 'edit') playRef.current?.on({ type: 'edit' });
   }, []);
   const dirty = isDirty(work);
   const savePath = work.savePath;
@@ -513,6 +522,7 @@ export default function App() {
   }, []);
 
   const teardown = useCallback(() => {
+    playRef.current?.on({ type: 'drop' });
     dispatchWork({ type: 'detached', frame: seenFrameRef.current });
     dialGateRef.current.invalidate();
     clearReconnectTimer();
@@ -580,6 +590,10 @@ export default function App() {
       cancelled = true;
     };
   }, [sceneRoot, savePath, client]);
+  const generatorRef = useRef(generator);
+  generatorRef.current = generator;
+  const sceneRootRef = useRef(sceneRoot);
+  sceneRootRef.current = sceneRoot;
   const [gameStatus, setGameStatus] = useState<StageStatus>(GAME_STOPPED);
   // A `stageStart` rejection (missing manifest, no cargo) — the host never reports these as a status
   // event, same as the stages' own `stageError`.
@@ -634,6 +648,7 @@ export default function App() {
         setGameError(null);
         setGameStatus(await stageStart(GAME_SLOT, gameOpts(validProject.dir, validProject.defaultScene), replace));
         if (replace) {
+          playRef.current?.on({ type: 'drop' });
           dispatchWork({ type: 'forget' });
         }
       } catch (e: unknown) {
@@ -822,6 +837,7 @@ export default function App() {
       const body = await active.call({ method: 'engine.describe' });
       if (clientRef.current === active) {
         setSceneBase(parseSceneBase(body));
+        playRef.current?.on({ type: 'described', body });
       }
       return body;
     } catch {
@@ -842,9 +858,14 @@ export default function App() {
         (body) => {
           if (body !== null && clientRef.current === active) {
             labelWatchRef.current = noteAnswer(labelWatchRef.current, body);
+            playRef.current?.on({ type: 'described', body });
           }
           const run = body === null ? null : parseRun(body);
-          const stale = clientRef.current !== active || modeRef.current !== mode || modePressesRef.current !== presses;
+          const stale =
+            clientRef.current !== active ||
+            modeRef.current !== mode ||
+            modePressesRef.current !== presses ||
+            playRef.current?.busy() === true;
           if (run !== null && !stale) changeMode(runLabel(run));
         },
         // No answer: the label stands.
@@ -856,6 +877,8 @@ export default function App() {
 
   const handlePollFrame = useCallback(
     (frame: number | null): void => {
+      // Play and Edit change the label and the world themselves.
+      if (playRef.current?.busy() === true) return;
       const { watch, ask } = watchPoll(labelWatchRef.current, modeRef.current, frame);
       labelWatchRef.current = watch;
       const active = clientRef.current;
@@ -892,12 +915,17 @@ export default function App() {
       // Another client may reuse one of our request ids, so an own save matches by id and the path
       // it sent. See `sceneChangeOutcome`.
       const ownSaves = new Map([...workRef.current.sent].map(([id, save]) => [id, save.path]));
-      const outcome = sceneChangeOutcome(event.data, ownSaves, workRef.current.savePath, workRef.current.loads);
-      startFrameRef.current = nextStart(startFrameRef.current, {
-        type: 'changed',
-        kind: event.data.kind,
-        frame: typeof event.frame === 'number' ? event.frame : null,
-      });
+      const { savePath: heldPath, loads, restores } = workRef.current;
+      const outcome = sceneChangeOutcome(event.data, ownSaves, heldPath, loads, restores);
+      const held = playRef.current?.on({ type: 'changed', data: event.data, outcome });
+      // Our own restore put the start frame back itself.
+      if (outcome.ownRestoreId === undefined) {
+        startFrameRef.current = nextStart(startFrameRef.current, {
+          type: 'changed',
+          kind: event.data.kind,
+          frame: typeof event.frame === 'number' ? event.frame : null,
+        });
+      }
       if (outcome.resetEditState) {
         sceneEpochRef.current += 1;
         compareHolds.clear();
@@ -909,7 +937,7 @@ export default function App() {
         setPointer(null);
         setUndoError(null);
       }
-      dispatchWork({ type: 'changed', outcome });
+      dispatchWork({ type: 'changed', outcome, held });
     });
 
     // A failed subscribe here just means dirty-tracking degrades to save-triggered clears only;
@@ -955,6 +983,70 @@ export default function App() {
     },
     [changeMode, dispatchWork],
   );
+
+  // A file that changed on disk during Play is reloaded again once Edit has restored the world.
+  useEffect(() => {
+    if (client === null) {
+      return;
+    }
+    const offEvent = client.onEvent((event) => {
+      if (event.event === 'asset.reloaded' && sub.accepts(event.sub)) {
+        playRef.current?.on({ type: 'reloaded', path: event.data.path });
+      }
+    });
+    const sub = openSubscription(client, 'asset.reloaded');
+    return () => {
+      offEvent();
+      sub.close();
+    };
+  }, [client]);
+
+  const [play] = useState(() =>
+    createPlaySession({
+      client: () => clientRef.current,
+      root: () => sceneRootRef.current,
+      label: () => modeRef.current,
+      setLabel: changeMode,
+      pressed: handleModePress,
+      settleCompare: () => compareHolds.settle(),
+      clearCompare: () => compareHolds.clear(),
+      scene: () => sceneEpochRef.current,
+      raiseScene: () => {
+        sceneEpochRef.current += 1;
+      },
+      live: () => ({
+        dirty: isDirty(workRef.current),
+        savePath: workRef.current.savePath,
+        generator: generatorRef.current,
+        startFrame: startFrameRef.current,
+        selection: selectionRef.current,
+        history: historyRef.current.capture(),
+      }),
+      putBack: (state) => {
+        if (state.history === null) {
+          historyRef.current.clear();
+        } else {
+          historyRef.current.put(state.history);
+        }
+        bumpHistory();
+        setSelection(state.selection);
+        startFrameRef.current = state.startFrame;
+        setSaveConflict(false);
+        setUndoError(null);
+        dispatchWork({ type: 'playRestored', savePath: state.savePath, dirty: state.dirty });
+      },
+      restoreSent: (id) => dispatchWork({ type: 'restoreSent', id }),
+      rejected: (id) => dispatchWork({ type: 'rejected', id }),
+      markUnsaved: () => dispatchWork({ type: 'edit' }),
+      forgetPath: () => dispatchWork({ type: 'playRestored', savePath: '', dirty: true }),
+      lost: (scene) => dispatchWork({ type: 'heldLost', scene }),
+      withdraw: (message) => setSessionError((shown) => (shown?.message === message ? null : shown)),
+      choose,
+      report: setSessionError,
+      load: loadMainScene,
+    }),
+  );
+  playRef.current = play;
 
   // Opens a base layer through the scene picker's own path.
   const handleOpenBase = useCallback(
@@ -1192,19 +1284,21 @@ export default function App() {
   );
 
   // The one save, shared by every way of asking for it.
+  // `target` is handed in by a way out that has just gone back from Play, before this render.
   const saveScene = useCallback(
-    async (options: SaveOptions = {}): Promise<SaveResult> => {
+    async (options: SaveOptions = {}, target?: SaveTarget): Promise<SaveResult> => {
       const active = clientRef.current;
       if (active === null) {
         return { kind: 'refused', reason: null };
       }
       const epoch = sceneEpochRef.current;
       let sentId: number | null = null;
+      const path = target?.savePath ?? savePath;
       const result = await saver(
         {
-          path: savePath,
-          generator,
-          dirty,
+          path,
+          generator: target?.generator ?? generator,
+          unsaved: play.lostByReload(workRef.current, path, target?.dirty ?? dirty),
           startFrame: () => startFrameRef.current,
           scene: () => sceneEpochRef.current,
           onPlayedConfirmed: (frame) => {
@@ -1243,6 +1337,7 @@ export default function App() {
           if (sentId !== null) {
             dispatchWork({ type: 'saved', id: sentId });
           }
+          play.on({ type: 'saved', path: result.copyPath ?? path });
           break;
         case 'conflict':
           setSessionError(null);
@@ -1261,24 +1356,33 @@ export default function App() {
       }
       return result;
     },
-    [saver, savePath, sceneRoot, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene],
+    [saver, savePath, sceneRoot, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene, play],
   );
+  const saveSceneRef = useRef(saveScene);
+  saveSceneRef.current = saveScene;
 
   // The question every way out asks (`shell/leave.ts`), rebuilt each render so that it reads the
   // present scene, path and client.
   const leaveDeps: LeaveDeps = {
     flush: () => openFiles.flushAll(),
-    session: () => workRef.current,
+    session: () => play.view(workRef.current),
     entries: () => unsavedList.entries(),
     closes: openFiles.isOpen,
     terminals: () =>
       VIEWS.flatMap((view) => listSessions(view.id))
         .filter((terminal) => !terminal.exited)
         .map((terminal) => terminal.label),
-    canSave: () => clientRef.current?.isConnected === true && saveGate(savePath, generator).canSave,
+    canSave: () => {
+      const target = play.target() ?? { savePath, generator };
+      return clientRef.current?.isConnected === true && saveGate(target.savePath, target.generator).canSave;
+    },
     scene: () => sceneEpochRef.current,
     probePlayed: async () => {
       exitFrameRef.current = null;
+      // A way out during Play writes the scene of before it.
+      if (play.held()) {
+        return false;
+      }
       const active = clientRef.current;
       if (active === null) {
         return true;
@@ -1290,8 +1394,12 @@ export default function App() {
       exitFrameRef.current = world.frame;
       return world.played;
     },
+    inPlay: play.held,
     choose,
-    save: (playedAccepted) => saveScene({ playedAccepted, playedFrame: exitFrameRef.current }),
+    save: (playedAccepted) =>
+      play.exitSave((target) =>
+        saveSceneRef.current({ playedAccepted, playedFrame: exitFrameRef.current }, target),
+      ),
     report: (message) => setSessionError({ code: null, message, help: null }),
   };
   const leaveDepsRef = useRef(leaveDeps);
@@ -1307,6 +1415,7 @@ export default function App() {
       canSave: () => leaveDepsRef.current.canSave(),
       scene: () => leaveDepsRef.current.scene(),
       probePlayed: () => leaveDepsRef.current.probePlayed(),
+      inPlay: () => leaveDepsRef.current.inPlay(),
       choose: (request) => leaveDepsRef.current.choose(request),
       save: (playedAccepted) => leaveDepsRef.current.save(playedAccepted),
       report: (message) => leaveDepsRef.current.report(message),
@@ -1351,12 +1460,13 @@ export default function App() {
 
   const reloadScene = useCallback(async (): Promise<void> => {
     try {
+      if (!(await play.confirmReload(workRef.current))) return;
       await loadMainScene(savePath);
       setSaveConflict(false);
     } catch (err) {
       setSessionError(toDiagnostic(err));
     }
-  }, [savePath, loadMainScene]);
+  }, [savePath, loadMainScene, play]);
 
   // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, edit mode only, and never when focus is in a text field (native
   // text-editing undo must keep working in the inspector's drafts).
@@ -1416,7 +1526,7 @@ export default function App() {
       next.callFull({ method: 'sim.hash' }).then(
         ({ frame }) => {
           if (frame !== null && clientRef.current === next) {
-            dispatchWork({ type: 'probed', url: target, frame });
+            dispatchWork({ type: 'probed', url: target, frame, held: play.held() });
           }
         },
         // Unknown is not lost: the mark stays.
@@ -1426,7 +1536,8 @@ export default function App() {
     setClient(next);
     setHello(nextHello);
     setSchemaDrift(schemaMismatch(SCHEMA_HASH, nextHello.schema_hash));
-  }, [dispatchWork]);
+    play.on({ type: 'client' });
+  }, [dispatchWork, play]);
 
   // One reconnect attempt (a `connect` effect): open a fresh socket, run the handshake, and classify
   // the outcome for the machine: a failure is an ordinary retry; success promotes the client. Kept
@@ -1548,7 +1659,9 @@ export default function App() {
   // cannot take the mark of whatever answers at that url later.
   useEffect(() => {
     if ((gameStatus.phase === 'exited' || gameStatus.phase === 'failed') && gameStatus.url !== null) {
-      dispatchWork({ type: 'gameExited', url: gameStatus.url });
+      // Before the effect below tears the session down, and what Play holds with it.
+      const held = playRef.current?.atStake(workRef.current);
+      dispatchWork({ type: 'gameExited', url: gameStatus.url, held });
     }
   }, [gameStatus, dispatchWork]);
   useEffect(() => {
@@ -1602,7 +1715,6 @@ export default function App() {
             it has nothing to show — and nothing to act on — without one. */}
         {session !== null && (
           <SessionStrip
-            client={session.client}
             hello={session.hello}
             url={url}
             sceneRoot={sceneRoot}
@@ -1610,8 +1722,9 @@ export default function App() {
             onDisconnect={() => void handleDisconnect()}
             onLeaveScene={() => confirmLeave('scene')}
             mode={mode}
-            onModeChange={changeMode}
-            onModePress={handleModePress}
+            pausedInPlay={mode === 'edit' && play.held() && !play.busy()}
+            onPlay={() => void play.play()}
+            onEdit={() => void play.edit()}
             dirty={dirty}
             savePath={savePath}
             canSave={canSave}

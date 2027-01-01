@@ -417,13 +417,14 @@ export function parseNumberDraft(draft: string, integer: boolean, wide: boolean)
   const trimmed = draft.trim();
   if (wide && /^-?\d+$/.test(trimmed)) {
     const n = Number(trimmed);
-    return Number.isSafeInteger(n) ? n : BigInt(trimmed);
+    return Number.isSafeInteger(n) ? n + 0 : BigInt(trimmed);
   }
   const n = Number(trimmed);
   if (trimmed === '' || !Number.isFinite(n) || (integer && !Number.isInteger(n))) {
     return null;
   }
-  return n;
+  // `-0` goes on the wire as `-0.0`, which an integer field of the engine refuses.
+  return integer ? n + 0 : n;
 }
 
 /**

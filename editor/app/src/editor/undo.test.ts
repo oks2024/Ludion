@@ -1262,3 +1262,33 @@ describe('undo and redo of a set touch only the fields that step changed', () =>
     expect([h.canUndo, h.canRedo]).toEqual([false, false]);
   });
 });
+
+describe('UndoHistory capture and put', () => {
+  const set = (after: number): UndoEntry => ({ kind: 'set', entity: E(1, 0), component: 'T', before: 0, after });
+
+  it('a later edit does not reach the copy, and the copy goes back', () => {
+    const history = new UndoHistory();
+    history.push(set(1));
+    history.push(set(2));
+    history.pushRedo(history.popUndo()!);
+    const copy = history.capture();
+    history.push(set(3));
+    history.remap(E(1, 0), E(1, 1));
+    history.put(copy);
+    expect(history.popRedo()).toEqual([set(2)]);
+    expect(history.popUndo()).toEqual([set(1)]);
+    expect(history.canUndo).toBe(false);
+    history.put(copy);
+    expect(history.popUndo()).toEqual([set(1)]);
+  });
+
+  it('put counts as a clearing and keeps the entity refs', () => {
+    const history = new UndoHistory();
+    history.setEntityRefs(CORE_REFS);
+    const copy = history.capture();
+    const clearings = history.clearings;
+    history.put(copy);
+    expect(history.clearings).toBe(clearings + 1);
+    expect(history.entityRefs).toBe(CORE_REFS);
+  });
+});

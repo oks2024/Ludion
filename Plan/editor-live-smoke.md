@@ -338,3 +338,31 @@ A project with a scene that has a moving object, `ludion dev`, the editor attach
 9. [ ] Move an object twice. Start a third drag and, with the button still down, press undo twice fast, then release. The object stays where the drag left it, and the banner says that `translation` of `Transform` was changed since. One more undo puts it back where the drag began.
 10. [ ] The second client sends `engine.snapshot`. Move an object and do not save. The second client sends `engine.restore` with that snapshot: the banner says that another client put the world back, that the unsaved edits may be gone and that Save is off because the world no longer comes from a scene file; Save is off. Close the window: the editor asks.
 11. [ ] Press Edit, start dragging a gizmo handle and keep the button down, then stop the game and start it again. Once the editor is attached, keep dragging and release: the object in the new game does not follow the pointer, and nothing is marked unsaved by the drag.
+
+## Play and Edit
+A project whose scene has a physics body in the air, in Level Designer view, and a second client on the same game (`ludion-mcp` or any wire client).
+
+1. [ ] Open the project: the game starts on Edit and nothing moves.
+2. [ ] Move an object, select it, press Play, let the body fall, press Edit: nothing is asked, the body is back in the air, the object is where you put it and still selected, the scene still shows unsaved and Ctrl+Z undoes the move.
+3. [ ] Without an edit: Play, Edit. The scene shows saved, Save asks nothing, and `git diff` shows no change.
+4. [ ] Press Play and let the second client spawn an entity. Edit: the question **Keep the changes made during Play?**, Cancel focused. Escape: the game runs again. Edit, **Keep the changes**: the entity stays and the scene shows unsaved. Repeat and choose **Go back**: the new entity is gone.
+5. [ ] Press Play and let the second client send `scene.save` for the open scene: a banner says to press Edit, then Save. Do that: the file holds the authored scene again.
+
+Each way out during Play, after an unsaved move and with the body fallen:
+6. [ ] Close the window, **Save**: the file holds the move, and the body where it was authored.
+7. [ ] Project switch, Restart the game and **Open base** or the scene picker: **Save** writes the same; **Discard** leaves the file alone; Cancel leaves the game running.
+8. [ ] Disconnect: the question says that disconnecting during Play gives up the way back.
+9. [ ] Close during Play after the second client spawned an entity, **Save**: the Play question follows; **Cancel** keeps the window open, the game running and the file untouched.
+10. [ ] With a running replay (the second client starts one), press Edit: an error is shown, and Edit works again once the replay ends.
+
+What can happen meanwhile:
+11. [ ] A game that switches levels (breakout): move something, Play until the level changes, press Edit: the first level is back with the move, unsaved. Repeat and close the window during the second level, **Save**: the first level's file is written.
+12. [ ] Press Play and touch a source file so the game rebuilds. Once attached again press Edit: the question says that the connection was lost during Play. **Go back**: the scene of before Play is back and the undo history is empty.
+13. [ ] Change a data document (a pattern, a strings table) on disk, then press Play, change it again, press Edit: the game plays the newest text.
+14. [ ] In a scene with `base:`, press Play, change the base file, press Edit: the scene stands over the new base, and Save asks nothing.
+15. [ ] Move something, press Play, then the second client sends `scene.load`: a banner says that Edit will not go back, and one message that the unsaved edits to the first scene are gone. Press Edit: the game pauses and nothing is put back.
+16. [ ] Move something, press Play, let the level change, then stop the game process: one message says that the unsaved edits to the first level's file are lost.
+17. [ ] As 16, but move something in the second level, close the window, **Save**, **Keep the changes**: a banner says the world cannot be saved here, and the window stays.
+18. [ ] Press Play, then the second client sends `engine.restore`: a banner says why Save is off. Edit asks, and **Go back** gives the scene of before Play with its save path. Scrub a sequence from the second client instead: Edit goes back without a question.
+19. [ ] Press Play, then the second client sends `sim.pause`: the strip says that the game is paused during Play, and Edit does not look pressed.
+20. [ ] Move something, press Play, let the level change, press Ctrl+S: the question says that **Reload scene** throws away the unsaved edits to the first level's file. **Cancel**, press Edit after an edit by the second client: the question says that keeping the changes gives those edits up.

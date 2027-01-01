@@ -4,23 +4,21 @@
 // failures surface as a diagnostic (routed up to App's banner row via `onError`, since the 42px strip
 // has no room inline).
 //
-// Edit mode pauses the sim (sim.pause) and play resumes it (sim.resume) — an editor convention, not an
-// engine one (Plan/phase-6-editing.md decision #6). Save writes the served scene to `savePath` (the
+// Play is a trial and Edit goes back from it (Plan/phase-6-editing.md decision #6); both buttons only
+// ask App's play session (`playSession.ts`). Save writes the served scene to `savePath` (the
 // path the `scene.changed` event prefilled; disabled for a `generated_from:` scene, naming its
 // generator) through App's one guarded save (`sceneSave.ts`); it also binds Ctrl+S. The run controls (step/speed/hash)
 // the old panel exposed have no home in this design and were retired — the Edit/Play toggle preserves
 // the pause/resume semantics that mattered for editing.
 
-import { useCallback, useEffect } from 'react';
+import { useEffect } from 'react';
 import type { ServerHello } from '@ludion/protocol';
-import type { ProtocolClient } from '../protocol/client';
 import type { EditorMode } from '../App';
-import { toDiagnostic, type DiagnosticView } from '../viewer/diagnostic';
+import type { DiagnosticView } from '../viewer/diagnostic';
 import { isTextEditingTarget } from '../viewer/keymap';
 import { ScenePicker } from './ScenePicker';
 
 interface SessionStripProps {
-  readonly client: ProtocolClient;
   readonly hello: ServerHello;
   readonly url: string;
   /** The booted scene's directory — the root `scene.load` resolves paths against. `''` before a
@@ -31,9 +29,10 @@ interface SessionStripProps {
   readonly onDisconnect: () => void;
   readonly onLeaveScene: () => Promise<boolean>;
   readonly mode: EditorMode;
-  readonly onModeChange: (mode: EditorMode) => void;
-  /** A mode button was pressed, ahead of the engine's answer. */
-  readonly onModePress: () => void;
+  /** The label is Edit, but Play's scene is still held: Edit has yet to go back to it. */
+  readonly pausedInPlay: boolean;
+  readonly onPlay: () => void;
+  readonly onEdit: () => void;
   readonly dirty: boolean;
   readonly savePath: string;
   /** `saveGate`'s answer for the served scene. */
@@ -48,12 +47,11 @@ interface SessionStripProps {
   readonly canRedo: boolean;
   readonly onUndo: () => void;
   readonly onRedo: () => void;
-  /** Surfaces a mode command failure in App's banner row (latest-wins; null clears). */
+  /** Surfaces a scene picker failure in App's banner row (latest-wins; null clears). */
   readonly onError: (diagnostic: DiagnosticView | null) => void;
 }
 
 export function SessionStrip({
-  client,
   hello,
   url,
   sceneRoot,
@@ -61,8 +59,9 @@ export function SessionStrip({
   onDisconnect,
   onLeaveScene,
   mode,
-  onModeChange,
-  onModePress,
+  pausedInPlay,
+  onPlay,
+  onEdit,
   dirty,
   savePath,
   canSave,
@@ -76,20 +75,6 @@ export function SessionStrip({
   onRedo,
   onError,
 }: SessionStripProps) {
-  const handleModeChange = useCallback(
-    async (next: EditorMode): Promise<void> => {
-      onModePress();
-      try {
-        await client.call({ method: next === 'edit' ? 'sim.pause' : 'sim.resume' });
-        onError(null);
-        onModeChange(next);
-      } catch (err) {
-        onError(toDiagnostic(err));
-      }
-    },
-    [client, onModePress, onModeChange, onError],
-  );
-
   // Ctrl+S saves (any mode, whenever a path is known) — never while a text field is focused, so the
   // browser's own save-page shortcut is only overridden when the editor is the intended target.
   useEffect(() => {
@@ -116,15 +101,15 @@ export function SessionStrip({
         <div className="segmented" role="group" aria-label="Editor mode">
           <button
             type="button"
-            className={mode === 'edit' ? 'active' : undefined}
-            onClick={() => void handleModeChange('edit')}
+            className={mode === 'edit' && !pausedInPlay ? 'active' : undefined}
+            onClick={onEdit}
           >
             Edit
           </button>
           <button
             type="button"
             className={mode === 'play' ? 'active' : undefined}
-            onClick={() => void handleModeChange('play')}
+            onClick={onPlay}
           >
             Play
           </button>
@@ -168,6 +153,11 @@ export function SessionStrip({
           <span className="sep">·</span>connected
         </button>
       </div>
+      {pausedInPlay && (
+        <div className="code-banner" role="status">
+          <span className="code-banner-text">Paused during Play. Press Edit to go back to the scene as it was.</span>
+        </div>
+      )}
       {conflict && (
         <div className="code-banner" role="alert">
           <span className="code-banner-text">

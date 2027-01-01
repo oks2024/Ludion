@@ -266,6 +266,12 @@ export function redoCommand(entry: UndoEntry): Command {
 /** How many steps back any editor history remembers — bounds memory, not reach. */
 export const UNDO_LIMIT = 64;
 
+/** Both stacks of a history, as they were at one moment. */
+export interface HistoryCopy {
+  readonly undo: readonly (readonly UndoEntry[])[];
+  readonly redo: readonly (readonly UndoEntry[])[];
+}
+
 /**
  * Two stacks of *groups*. Each stack element is an ordered `UndoEntry[]` that undoes/redoes as ONE
  * user-visible step — a lone inspector edit is a group of one; a cascade (e.g. destroying a parent,
@@ -350,6 +356,19 @@ export class UndoHistory {
     this.cleared += 1;
     this.undoStack = [];
     this.redoStack = [];
+  }
+
+  capture(): HistoryCopy {
+    const copy = (stack: readonly (readonly UndoEntry[])[]) => stack.map((group) => [...group]);
+    return { undo: copy(this.undoStack), redo: copy(this.redoStack) };
+  }
+
+  /** Puts a captured history back. It counts as a clearing: a step or a drag that runs meanwhile
+   *  belongs to the world that is gone. */
+  put(history: HistoryCopy): void {
+    this.cleared += 1;
+    this.undoStack = history.undo.map((group) => [...group]);
+    this.redoStack = history.redo.map((group) => [...group]);
   }
 
   /**

@@ -1374,3 +1374,12 @@ describe('u64 round trip', () => {
     expect(fields.map((f) => (f.kind === 'number' || f.kind === 'vector' ? f.wide : null))).toEqual([true, false, true]);
   });
 });
+
+describe('a typed -0', () => {
+  it('is 0 in an integer field, whose engine type refuses -0.0', () => {
+    expect(Object.is(parseNumberDraft('-0', true, false), 0)).toBe(true);
+    expect(Object.is(parseNumberDraft('-0', true, true), 0)).toBe(true);
+    expect(Object.is(parseNumberDraft('-0.0', true, false), 0)).toBe(true);
+    expect(Object.is(parseNumberDraft('-0', false, false), -0)).toBe(true);
+  });
+});

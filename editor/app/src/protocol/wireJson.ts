@@ -133,13 +133,15 @@ export function parseWire(text: string): unknown {
   return value;
 }
 
-/** `JSON.stringify(value, null, indent)`, except a `bigint` is written as its exact digits. */
+/** `JSON.stringify(value, null, indent)`, except a `bigint` is written as its exact digits and `-0`
+ *  as `-0.0`, so that a value read from the engine goes back as it was. */
 export function stringifyWire(value: unknown, indent?: number): string {
   return write(value, indent ?? 0, '') ?? 'undefined';
 }
 
 function write(value: unknown, indent: number, pad: string): string | undefined {
   if (typeof value === 'bigint') return value.toString();
+  if (Object.is(value, -0)) return '-0.0';
   if (value === null || typeof value !== 'object') {
     return typeof value === 'function' || typeof value === 'symbol' ? undefined : JSON.stringify(value);
   }

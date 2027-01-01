@@ -34,23 +34,42 @@ export interface SessionState {
   readonly sent: ReadonlyMap<number, { readonly path: string; readonly upTo: number }>;
   /** Loads in flight: request id to the path sent. */
   readonly loads: ReadonlyMap<number, string>;
+  /** Restores in flight: request ids. */
+  readonly restores: ReadonlySet<number>;
   readonly kept: readonly KeptMark[];
   readonly notices: readonly SessionNotice[];
 }
+
+/** What another client's change did to a held Play session: Edit still goes back from it, or not,
+ *  and then the scene it held. */
+export type HeldFate =
+  | { readonly kind: 'kept' }
+  | { readonly kind: 'dropped'; readonly scene: string; readonly unsaved: boolean };
 
 export type SessionEvent =
   | { readonly type: 'edit' }
   | { readonly type: 'sent'; readonly id: number; readonly path: string }
   | { readonly type: 'loadSent'; readonly id: number; readonly path: string }
+  | { readonly type: 'restoreSent'; readonly id: number }
+  /** Edit went back to the scene of before Play, with its path and unsaved mark. */
+  | { readonly type: 'playRestored'; readonly savePath: string; readonly dirty: boolean }
   | { readonly type: 'rejected'; readonly id: number }
   | { readonly type: 'saved'; readonly id: number }
-  | { readonly type: 'changed'; readonly outcome: SceneChangeOutcome }
+  | { readonly type: 'changed'; readonly outcome: SceneChangeOutcome; readonly held?: HeldFate }
+  /** A held Play session ended without going back, its scene unsaved. */
+  | { readonly type: 'heldLost'; readonly scene: string }
   | { readonly type: 'frame'; readonly frame: number | null }
   | { readonly type: 'attached'; readonly url: string }
-  | { readonly type: 'probed'; readonly url: string; readonly frame: number }
+  /** `held`: a Play session holds the scene, so a new engine loses nothing. */
+  | { readonly type: 'probed'; readonly url: string; readonly frame: number; readonly held?: boolean }
   | { readonly type: 'detached'; readonly frame: number | null }
   | { readonly type: 'retriesEnded' }
-  | { readonly type: 'gameExited'; readonly url: string }
+  /** `held`: what a Play session held of that game. */
+  | {
+      readonly type: 'gameExited';
+      readonly url: string;
+      readonly held?: { readonly scene: string; readonly unsaved: boolean };
+    }
   /** The human accepted losing the scene edits. */
   | { readonly type: 'forget' }
   | { readonly type: 'dismiss'; readonly index: number };
@@ -63,6 +82,7 @@ export const INITIAL_SESSION: SessionState = {
   frame: null,
   sent: new Map(),
   loads: new Map(),
+  restores: new Set(),
   kept: [],
   notices: [],
 };
@@ -98,6 +118,12 @@ function without<K, V>(map: ReadonlyMap<K, V>, key: K): ReadonlyMap<K, V> {
   return next;
 }
 
+function withoutId(set: ReadonlySet<number>, id: number): ReadonlySet<number> {
+  const next = new Set(set);
+  next.delete(id);
+  return next;
+}
+
 function clearUpTo(state: SessionState, upTo: number): number {
   return Math.max(state.cleared, upTo);
 }
@@ -127,13 +153,28 @@ function noticeReplaced(state: SessionState, outcome: SceneChangeOutcome): reado
   return saveOff && !shown.saveOff ? state.notices.map((n) => (n === shown ? { ...n, saveOff } : n)) : state.notices;
 }
 
-function lose(state: SessionState, url: string): SessionState {
-  const current = state.url === url && isDirty(state);
+/** The notices after a change of another client's. While a session is held, what is at stake is the
+ *  held scene, not the live mark: kept, nothing is lost. */
+function noticeChange(state: SessionState, outcome: SceneChangeOutcome, held?: HeldFate): readonly SessionNotice[] {
+  if (outcome.replaced === undefined) return state.notices;
+  if (held === undefined) return isDirty(state) ? noticeReplaced(state, outcome) : state.notices;
+  return held.kind === 'dropped' && held.unsaved ? noticeHeld(state, held.scene) : state.notices;
+}
+
+function noticeHeld(state: SessionState, scene: string): readonly SessionNotice[] {
+  return [...state.notices, { kind: 'replaced', scene, url: state.url ?? '' }];
+}
+
+/** `held` is the unsaved scene a Play session holds, whatever the live mark says. */
+function lose(state: SessionState, url: string, held?: string): SessionState {
+  const playing = state.url === url && held !== undefined;
+  const current = playing || (state.url === url && isDirty(state));
   const kept = state.kept.find((k) => k.url === url);
   if (!current && kept === undefined) {
     return state;
   }
-  const notice: SessionNotice = { kind: 'lost', scene: current ? state.savePath : (kept?.scene ?? ''), url };
+  const scene = playing ? held : current ? state.savePath : (kept?.scene ?? '');
+  const notice: SessionNotice = { kind: 'lost', scene, url };
   return {
     ...state,
     cleared: current ? state.edits : state.cleared,
@@ -150,8 +191,23 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
       return { ...state, sent: new Map(state.sent).set(event.id, { path: event.path, upTo: state.edits }) };
     case 'loadSent':
       return { ...state, loads: new Map(state.loads).set(event.id, event.path) };
+    case 'restoreSent':
+      return { ...state, restores: new Set(state.restores).add(event.id) };
+    case 'playRestored':
+      // A mark is put back as a new edit, which a save sent before does not cover.
+      return {
+        ...state,
+        savePath: event.savePath,
+        edits: event.dirty ? state.edits + 1 : state.edits,
+        cleared: state.edits,
+      };
     case 'rejected':
-      return { ...state, sent: without(state.sent, event.id), loads: without(state.loads, event.id) };
+      return {
+        ...state,
+        sent: without(state.sent, event.id),
+        loads: without(state.loads, event.id),
+        restores: withoutId(state.restores, event.id),
+      };
     case 'saved': {
       // The entry stays for the `scene.changed` that may still be on its way.
       const save = state.sent.get(event.id);
@@ -160,16 +216,19 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
     case 'changed': {
       const { outcome } = event;
       const own = outcome.ownSaveId === null ? undefined : state.sent.get(outcome.ownSaveId);
-      const notices = outcome.replaced !== undefined && isDirty(state) ? noticeReplaced(state, outcome) : state.notices;
+      const notices = noticeChange(state, outcome, event.held);
       return {
         ...state,
         notices,
         loads: outcome.ownLoadId === undefined ? state.loads : without(state.loads, outcome.ownLoadId),
+        restores: outcome.ownRestoreId === undefined ? state.restores : withoutId(state.restores, outcome.ownRestoreId),
         savePath: outcome.savePath ?? state.savePath,
         cleared: outcome.clearDirty ? clearUpTo(state, own?.upTo ?? state.edits) : state.cleared,
         sent: outcome.ownSaveId === null ? state.sent : without(state.sent, outcome.ownSaveId),
       };
     }
+    case 'heldLost':
+      return { ...state, notices: noticeHeld(state, event.scene) };
     case 'frame':
       return event.frame === null ? state : { ...state, frame: event.frame };
     case 'attached': {
@@ -180,6 +239,7 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
         url: event.url,
         sent: new Map(),
         loads: new Map(),
+        restores: new Set(),
         savePath: mark?.scene ?? left.savePath,
         frame: mark === undefined ? left.frame : mark.frame,
         edits: mark === undefined ? left.edits : left.edits + 1,
@@ -192,7 +252,7 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
         return state;
       }
       // With a new engine, the one with the edits is gone.
-      const next = isNewEngine(state.frame, event.frame) ? lose(state, event.url) : state;
+      const next = !event.held && isNewEngine(state.frame, event.frame) ? lose(state, event.url) : state;
       return { ...next, frame: event.frame };
     }
     case 'detached':
@@ -209,7 +269,7 @@ export function reduceSession(state: SessionState, event: SessionEvent): Session
         ],
       };
     case 'gameExited':
-      return lose(state, event.url);
+      return lose(state, event.url, event.held?.unsaved ? event.held.scene : undefined);
     case 'forget':
       return { ...state, cleared: state.edits, kept: [] };
     case 'dismiss':

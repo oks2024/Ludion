@@ -19,12 +19,13 @@ export interface GateClient {
 export interface EditGate {
   /**
    * Runs `run` once the writes already sent are answered, after any step queued before it, holding
-   * every other write until it settles. `raw` is for the step's own commands; the remaps it returns
-   * apply to everything sent afterwards. Resolves null without calling `run` when the world was
-   * replaced, or a `scene.load` landed, since the step was asked for.
+   * every other write until it settles. `raw` is for the step's own commands, and `send` for one
+   * that needs its request id; the remaps the step returns apply to everything sent afterwards.
+   * Resolves null without calling `run` when the world was replaced, or a `scene.load` landed,
+   * since the step was asked for.
    */
   step<T extends { readonly remaps: readonly Remap[]; readonly refs: EntityRefIndex }>(
-    run: (raw: CallFn) => Promise<T>,
+    run: (raw: CallFn, send: GateClient['callFull']) => Promise<T>,
   ): Promise<T | null>;
   /** Every remap of this world, oldest first. */
   remaps(): readonly Remap[];
@@ -188,7 +189,7 @@ function createGate(send: GateClient['callFull'], epoch: () => number, loaded: (
               return;
             }
             const before = current();
-            const out = await run(raw);
+            const out = await run(raw, send);
             if (current() === before && out.remaps.length > 0) {
               remaps = [...remaps, ...out.remaps];
               refs = out.refs;

@@ -15,6 +15,8 @@ export interface SceneChangeOutcome {
   readonly ownSaveId: number | null;
   /** The matched id in `ownLoads`, to delete from it. */
   readonly ownLoadId?: number;
+  /** The matched id in `ownRestores`: the restore this editor sent, which puts its own state back. */
+  readonly ownRestoreId?: number;
   /** The world was replaced by something this session did not ask for: its unsaved edits are `gone`,
    *  or the world it went back to may hold them (`maybe`). A level switch by the game is neither. */
   readonly replaced?: 'gone' | 'maybe';
@@ -29,6 +31,7 @@ export function sceneChangeOutcome(
   ownSaves: ReadonlyMap<number, string>,
   currentSavePath: string,
   ownLoads: ReadonlyMap<number, string> = new Map(),
+  ownRestores: ReadonlySet<number> = new Set(),
 ): SceneChangeOutcome {
   const path = data.path ?? null;
   if (data.kind === 'save') {
@@ -43,6 +46,10 @@ export function sceneChangeOutcome(
       return { resetEditState: false, clearDirty: false, savePath: path, ownSaveId: null };
     }
     return { resetEditState: false, clearDirty: false, savePath: null, ownSaveId: null };
+  }
+  if (data.kind === 'restore' && data.request_id != null && ownRestores.has(data.request_id)) {
+    const ownRestoreId = data.request_id;
+    return { resetEditState: false, clearDirty: false, savePath: null, ownSaveId: null, ownRestoreId };
   }
   // The save path follows the world; a switch, restore or checkpoint restore with no path clears it so Ctrl+S cannot
   // write the old file over a world that no longer comes from it. Only a pathless load keeps it.

@@ -61,7 +61,7 @@ describe.skipIf(unavailable !== null)(
           const result = await saver({
             path,
             generator: { kind: 'none' },
-            dirty: true,
+            unsaved: path,
             startFrame: () => start,
             scene: () => 0,
             settleCompare: () => Promise.resolve(),
@@ -167,7 +167,7 @@ async function restoredVariant(temp: string, meanwhile: () => void = () => {}) {
         {
           path,
           generator: { kind: 'none' },
-          dirty: true,
+          unsaved: path,
           startFrame: () => null,
           scene: () => 0,
           settleCompare: () => Promise.resolve(),

@@ -340,3 +340,22 @@ describe('commands that run ticks', () => {
     await Promise.all([step, save, pause]);
   });
 });
+
+describe('a step that needs its request id', () => {
+  it('sends through callFull, unrewritten, with the id reported', async () => {
+    const seen: number[] = [];
+    const client = {
+      async callFull(_command: Command, onRequestId?: (id: number) => void): Promise<FullResponse> {
+        onRequestId?.(42);
+        return { body: { kind: 'ack' } as ResponseBody, frame: 1, gameFrame: 1 };
+      },
+    };
+    gateClient(client, () => 0, () => {});
+    const out = await gateFor(client).step(async (_raw, send) => {
+      await send({ method: 'engine.restore', params: { snapshot: {} } }, (id) => void seen.push(id));
+      return { remaps: [], refs: new Map() };
+    });
+    expect(out).not.toBeNull();
+    expect(seen).toEqual([42]);
+  });
+});

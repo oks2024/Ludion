@@ -36,7 +36,8 @@ interface Reply {
 export interface SceneSaveDeps {
   readonly path: string;
   readonly generator: GeneratorState;
-  readonly dirty: boolean;
+  /** The scene whose unsaved edits a reload would throw away; null when there are none. */
+  readonly unsaved: string | null;
   readonly startFrame: () => StartFrame;
   /** A number that changes when the world is replaced or the connection is. */
   readonly scene: () => number;
@@ -79,10 +80,10 @@ export async function probePlayed(
   }
 }
 
-function playedQuestion(dirty: boolean): ChoiceRequest {
+function playedQuestion(unsaved: string | null): ChoiceRequest {
   return {
     title: 'Save a played world?',
-    message: dirty ? `${PLAYED} Reload scene throws away your unsaved edits.` : PLAYED,
+    message: unsaved === null ? PLAYED : `${PLAYED} Reload scene throws away the unsaved edits to ${unsaved}.`,
     buttons: [
       { id: 'save', label: 'Save anyway' },
       { id: 'reload', label: 'Reload scene' },
@@ -259,7 +260,7 @@ async function guardedSave(deps: SceneSaveDeps, options: SaveOptions): Promise<S
     if (options.playedAccepted !== true) {
       const world = await probePlayed(deps);
       if (world.played) {
-        const answer = await deps.choose(playedQuestion(deps.dirty));
+        const answer = await deps.choose(playedQuestion(deps.unsaved));
         if (answer === 'reload' && deps.scene() === scene) {
           await deps.load(deps.path);
         }
