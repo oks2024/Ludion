@@ -64,7 +64,7 @@ export function gameCard(input: {
         slot: {
           tone: 'idle',
           title: 'The game is not running',
-          detail: `Run it to start playing and editing ${projectName} live.`,
+          detail: `Run it to edit ${projectName} live. It starts paused; Play runs it.`,
           canRestart: false,
           canAddScenes: false,
         },

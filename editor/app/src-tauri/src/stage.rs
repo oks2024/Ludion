@@ -510,6 +510,8 @@ impl StageCommand {
                 scene.clone(),
                 "--addr".to_string(),
                 addr.clone(),
+                // The editor opens a game in Edit mode; Play resumes it.
+                "--paused".to_string(),
             ],
         }
     }
@@ -2815,7 +2817,13 @@ mod tests {
         );
         assert_eq!(
             command.engine_args(),
-            ["--scene", "scenes/main.yaml", "--addr", "127.0.0.1:9411"]
+            [
+                "--scene",
+                "scenes/main.yaml",
+                "--addr",
+                "127.0.0.1:9411",
+                "--paused"
+            ]
         );
         assert_eq!(command.cwd(repo_root), project);
     }
