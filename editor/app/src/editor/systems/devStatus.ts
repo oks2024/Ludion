@@ -1,7 +1,7 @@
 // Pure parsing, seq-gating, and path-matching for `<projectDir>/.ludion/dev-status.json` — the file
 // `ludion dev` writes atomically on every build transition (Wave B). The code panel polls it, and
 // this module turns its bytes into a typed status, decides whether a poll saw something new (the
-// monotonic `seq`), and matches rustc diagnostic file paths against the open file. All pure, so it's
+// `seq` and time), and matches rustc diagnostic file paths against the open file. All pure, so it's
 // unit-tested against literals (devStatus.test.ts) with no host or timers.
 
 export type DevState = 'building' | 'ok' | 'failed' | 'crashed' | 'restore_failed';
@@ -99,10 +99,11 @@ export function parseDevStatus(text: string): DevStatus | null {
   };
 }
 
-/** True when a freshly-read status is newer than the last one reacted to (monotonic `seq`). A `null`
- *  previous seq (nothing seen yet) is always newer. Lets the poll skip re-rendering an unchanged file. */
-export function isNewer(prevSeq: number | null, status: DevStatus): boolean {
-  return prevSeq === null || status.seq > prevSeq;
+/** True when a freshly-read status is not the one last reacted to (`null`: none yet). Any difference
+ *  counts: `seq` starts over with each `ludion dev` run, so a new run's numbers are lower than the
+ *  old one's. Lets the poll skip re-rendering an unchanged file. */
+export function isNewer(previous: Pick<DevStatus, 'seq' | 'timestamp'> | null, status: DevStatus): boolean {
+  return previous === null || status.seq !== previous.seq || status.timestamp !== previous.timestamp;
 }
 
 /** Normalize a path for tolerant comparison: `\`→`/`, collapse runs, lowercase (Windows paths are

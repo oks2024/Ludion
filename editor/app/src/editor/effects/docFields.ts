@@ -18,11 +18,23 @@
 // `#[serde(default)]` in Rust, so an absent key and an explicit `null` mean the same thing — and an
 // empty collection would render in FLOW style, which the engine's content walk skips.
 //
+// AN EDIT IS APPLIED HERE TOO (`applyDocChange`), on top of `yamlDoc.ts`, because what it writes
+// depends on the schema: which numbers are floats, and what an omitted list holds.
+//
 // Pure: no React, no Tauri, no DOM.
 
-import { deriveFields, type FieldDescriptor, type FieldPath } from '../../viewer/inspect-fields';
+import { deriveFields, valueAtPath, type FieldDescriptor, type FieldPath } from '../../viewer/inspect-fields';
 import type { CommitCadence } from '../../viewer/useComponentCommit';
-import { float } from './yamlDoc';
+import {
+  float,
+  moveItem,
+  removeAtPath,
+  renameKey,
+  setAtPath,
+  shortestFloat,
+  valueAt,
+  type PatternFile,
+} from './yamlDoc';
 
 /** One edit a form row asks for: a whole-value write at a path, or a removal. */
 export type DocEdit =
@@ -33,6 +45,25 @@ export type DocEdit =
       readonly cadence?: CommitCadence;
     }
   | { readonly op: 'remove'; readonly path: FieldPath };
+
+/** An edit of a document's structure: a map key renamed where it stands, or a list item moved. */
+export type DocStructureEdit =
+  | { readonly op: 'rename'; readonly path: FieldPath; readonly from: string; readonly to: string }
+  | { readonly op: 'move'; readonly path: FieldPath; readonly from: number; readonly to: number };
+
+export type DocChange = DocEdit | DocStructureEdit;
+
+/** A list whose items name entries of a map: `field` of each item at `list` is a key of `map`. */
+export interface DocReference {
+  readonly map: FieldPath;
+  readonly list: FieldPath;
+  readonly field: string;
+}
+
+/** A pattern's timeline entries name its bullets. */
+export const PATTERN_REFERENCES: readonly DocReference[] = [
+  { map: ['bullets'], list: ['timeline'], field: 'bullet' },
+];
 
 /** What every node carries: where it writes, what it is called, and the schema's own prose. */
 interface DocNodeBase {
@@ -476,4 +507,107 @@ export function formLeaves(nodes: readonly DocNode[]): readonly FieldDescriptor[
   };
   nodes.forEach(walk);
   return leaves;
+}
+
+/** The default the schema declares for the field at `path`, as a reader would type it, or
+ *  `undefined` when an omitted field has none to show (`null`, an empty list or map). */
+export function schemaDefault(root: unknown, path: FieldPath): unknown {
+  if (path.length === 0) {
+    return undefined;
+  }
+  const parent = unwrapNullable(subschemaAt(root, path.slice(0, -1)), root);
+  const step = path[path.length - 1];
+  if (!isRecord(parent) || typeof step !== 'string' || !isRecord(parent.properties)) {
+    return undefined;
+  }
+  // The default may sit beside a `$ref`, so the property is read before it is resolved.
+  const raw = parent.properties[step];
+  const node = resolve(raw, root);
+  const declared = isRecord(raw) && raw.default !== undefined ? raw.default : isRecord(node) ? node.default : undefined;
+  if (declared === undefined || declared === null || isEmptyCollection(declared)) {
+    return undefined;
+  }
+  const short = (value: unknown): unknown =>
+    Array.isArray(value) ? value.map(short) : typeof value === 'number' ? shortestFloat(value) : value;
+  return short(declared);
+}
+
+/** How many list items name the map entry at `path`: what a removal of it would leave dangling. */
+export function referenceUses(value: unknown, references: readonly DocReference[], path: FieldPath): number {
+  const key = path[path.length - 1];
+  let uses = 0;
+  for (const reference of references) {
+    if (path.length !== reference.map.length + 1 || reference.map.some((step, i) => step !== path[i])) {
+      continue;
+    }
+    const list = valueAtPath(value, reference.list);
+    if (Array.isArray(list)) {
+      uses += list.filter((item) => isRecord(item) && item[reference.field] === key).length;
+    }
+  }
+  return uses;
+}
+
+/** Setting one element of a fixed list the file omits means the whole default list with that
+ *  element changed: a list holding only the one element is not a value of the field. */
+function wholeList(
+  file: PatternFile,
+  path: FieldPath,
+  value: unknown,
+  schema: unknown,
+): { readonly path: FieldPath; readonly value: unknown } {
+  const index = path[path.length - 1];
+  const parent = path.slice(0, -1);
+  if (typeof index !== 'number' || parent.length === 0 || valueAt(file, parent) !== undefined) {
+    return { path, value };
+  }
+  const node = unwrapNullable(subschemaAt(schema, parent), schema);
+  if (!isRecord(node) || !isFixedNumericArray(node, schema)) {
+    return { path, value };
+  }
+  const base = schemaDefault(schema, parent) ?? defaultForSchema(node, schema);
+  const list = Array.isArray(base) ? [...base] : [];
+  list[index] = value;
+  return { path: parent, value: list };
+}
+
+/** Applies one form edit to `file`, in place. `false` when it was refused and nothing changed. A
+ *  rename also renames every reference to the entry. */
+export function applyDocChange(
+  file: PatternFile,
+  change: DocChange,
+  schema: unknown,
+  references: readonly DocReference[] = [],
+): boolean {
+  switch (change.op) {
+    case 'set': {
+      const write = wholeList(file, change.path, change.value, schema);
+      setAtPath(file, write.path, markFloats(write.value, subschemaAt(schema, write.path), schema));
+      return true;
+    }
+    case 'remove':
+      removeAtPath(file, change.path);
+      return true;
+    case 'move':
+      return moveItem(file, change.path, change.from, change.to);
+    case 'rename': {
+      if (!renameKey(file, change.path, change.from, change.to)) {
+        return false;
+      }
+      for (const reference of references) {
+        if (reference.map.join('.') !== change.path.join('.')) {
+          continue;
+        }
+        const list = valueAt(file, reference.list);
+        if (Array.isArray(list)) {
+          list.forEach((item, i) => {
+            if (isRecord(item) && item[reference.field] === change.from) {
+              setAtPath(file, [...reference.list, i, reference.field], change.to);
+            }
+          });
+        }
+      }
+      return true;
+    }
+  }
 }

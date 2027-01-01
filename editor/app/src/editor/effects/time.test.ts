@@ -21,6 +21,21 @@ describe('constants', () => {
   });
 });
 
+const SCHEMAS = Object.values(
+  import.meta.glob('../../../../../crates/ludion-components/tests/snapshots/component_schemas.json', {
+    import: 'default',
+    eager: true,
+  }),
+)[0] as { ParticleEmitter: { properties: { life: { default: [number, number] } } } };
+
+describe('the engine default life', () => {
+  it('is the one the component schema declares', () => {
+    const [, longest] = SCHEMAS.ParticleEmitter.properties.life.default;
+    // A fine tick rate, so a changed default cannot round to the same frame.
+    expect(periodFrames({}, 1e6)).toBe(periodFrames({ duration: 0, life: [0, longest] }, 1e6));
+  });
+});
+
 describe('periodFrames', () => {
   it('uses the engine defaults (duration 0, life[1] 1.4) when the value carries neither', () => {
     expect(periodFrames({})).toBe(Math.ceil(1.4 * 60));

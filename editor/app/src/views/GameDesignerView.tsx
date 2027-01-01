@@ -64,6 +64,8 @@ export function GameDesignerView(props: GameDesignerViewProps) {
   // Takes precedence over the system-resolved source until the next system is opened.
   const [override, setOverride] = useState<ResolvedSource | null>(null);
   const [maximized, setMaximized] = useState(false);
+  // Why the last diagnostics click opened nothing.
+  const [openFailure, setOpenFailure] = useState<string | null>(null);
 
   // Resolve a newly-opened system's source (module-path candidates → file, then the target fn line).
   // Tauri-only (the host serves the file read); a missing project dir or a failed resolution surfaces
@@ -125,12 +127,13 @@ export function GameDesignerView(props: GameDesignerViewProps) {
 
   // Opening a system clears any diagnostics-driven override so its source wins again.
   const handleOpenSystem = useCallback((system: SystemDesc) => {
+    setOpenFailure(null);
     setOverride(null);
     setOpenSystem(system);
   }, []);
 
   // Open an arbitrary file at a line (a diagnostics row for another file). Tauri-only; a failed read
-  // surfaces in the code panel's error state via the override path.
+  // keeps the open file and says why.
   const handleOpenPath = useCallback(
     async (filePath: string, line: number) => {
       if (!isTauri()) {
@@ -139,8 +142,9 @@ export function GameDesignerView(props: GameDesignerViewProps) {
       try {
         const text = await readEditorFile(filePath);
         setOverride({ path: filePath, text, line });
-      } catch {
-        setOverride(null);
+        setOpenFailure(null);
+      } catch (err) {
+        setOpenFailure(`Could not open ${filePath}: ${String(err)}. Check that the file still exists, then build again.`);
       }
     },
     [],
@@ -204,6 +208,7 @@ export function GameDesignerView(props: GameDesignerViewProps) {
             source={effectiveSource}
             status={effectiveStatus}
             errorText={codeError}
+            notice={openFailure}
             maximized={maximized}
             onToggleMaximize={() => setMaximized((m) => !m)}
             projectDir={props.projectDir}

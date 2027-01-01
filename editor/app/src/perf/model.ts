@@ -106,17 +106,23 @@ export function emptyRing(): WindowRing {
 /**
  * Appends a window, dropping the oldest past {@link MAX_WINDOWS}.
  *
+ * A window that ends before the newest kept one starts means the frame count went back (a restart
+ * or a reload): the ring starts over with it.
+ *
  * Two windows are refused rather than appended:
  *  - a **capture** window, which measures frames the rolling stream also measures — keeping it would
  *    draw the same frames twice, on top of each other;
- *  - one that does not start after the newest kept window, which is a duplicate or a reordered
- *    delivery. The frame axis is only meaningful ascending.
+ *  - one that does not start after the newest kept window yet reaches into it, which is a duplicate
+ *    or a reordered delivery. The frame axis is only meaningful ascending.
  */
 export function pushWindow(ring: WindowRing, window: PerfWindow): WindowRing {
   if (window.capture) {
     return ring;
   }
   const newest = ring.windows.at(-1);
+  if (newest !== undefined && window.last_frame < newest.first_frame) {
+    return { windows: [window] };
+  }
   if (newest !== undefined && window.first_frame <= newest.first_frame) {
     return ring;
   }
@@ -155,6 +161,61 @@ export function seriesKey(kind: SeriesKind, name: string): string {
 
 /** The frame-total series' key — the one series that is a line rather than a band. */
 export const TOTAL_KEY = seriesKey('total', 'frame');
+
+/** Whether `next` started over from an earlier frame than `previous` had reached. */
+export function ringRestarted(previous: WindowRing, next: WindowRing): boolean {
+  const before = previous.windows.at(-1);
+  const after = next.windows.at(-1);
+  return before !== undefined && after !== undefined && after.first_frame < before.first_frame;
+}
+
+/** One measured name within one window. */
+interface Column {
+  readonly kind: SeriesKind;
+  readonly name: string;
+  readonly values: readonly (number | null)[];
+}
+
+/** A window never changes, so its samples are read once, however long it stays in the ring. */
+const COLUMNS = new WeakMap<PerfWindow, readonly Column[]>();
+
+function columnsOf(window: PerfWindow): readonly Column[] {
+  const known = COLUMNS.get(window);
+  if (known !== undefined) {
+    return known;
+  }
+  const s = window.samples;
+  const count = s.frames.length;
+  const columns: Column[] = [];
+  const put = (kind: SeriesKind, name: string, read: (i: number) => number | null): void => {
+    columns.push({ kind, name, values: Array.from({ length: count }, (_, i) => read(i)) });
+  };
+
+  put('total', 'frame', (i) => s.frame_total_ms[i] ?? null);
+  s.system_names.forEach((name, row) => {
+    const values = s.system_ms[row];
+    put('system', name, (i) => values?.[i] ?? null);
+  });
+  put('sequential', 'extract', (i) => s.extract_ms[i] ?? null);
+  put('sequential', 'submit', (i) => s.submit_ms[i] ?? null);
+  s.pass_names.forEach((name, row) => {
+    const values = s.pass_ms[row];
+    put('pass', name, (i) => values?.[i] ?? null);
+  });
+  const transport = window.transport;
+  if (transport != null) {
+    const encode = transport.encode_ms;
+    const send = transport.send_ms;
+    if (encode !== undefined && encode.length > 0) {
+      put('transport', 'encode', (i) => encode[i] ?? null);
+    }
+    if (send !== undefined && send.length > 0) {
+      put('transport', 'send', (i) => send[i] ?? null);
+    }
+  }
+  COLUMNS.set(window, columns);
+  return columns;
+}
 
 interface Accumulator {
   readonly key: string;
@@ -195,44 +256,18 @@ export function extractSeries(ring: WindowRing): SeriesSet {
   }
 
   for (const window of ring.windows) {
-    const s = window.samples;
-    const count = s.frames.length;
     const base = frames.length;
-    for (const frame of s.frames) {
+    for (const frame of window.samples.frames) {
       frames.push(frame);
     }
-
-    const put = (kind: SeriesKind, name: string, read: (i: number) => number | null): void => {
-      const entry = at(kind, name);
+    for (const column of columnsOf(window)) {
+      const entry = at(column.kind, column.name);
       // Pad any window this name missed, then write its own column run.
       while (entry.values.length < base) {
         entry.values.push(null);
       }
-      for (let i = 0; i < count; i += 1) {
-        entry.values.push(read(i));
-      }
-    };
-
-    put('total', 'frame', (i) => s.frame_total_ms[i] ?? null);
-    s.system_names.forEach((name, row) => {
-      const values = s.system_ms[row];
-      put('system', name, (i) => values?.[i] ?? null);
-    });
-    put('sequential', 'extract', (i) => s.extract_ms[i] ?? null);
-    put('sequential', 'submit', (i) => s.submit_ms[i] ?? null);
-    s.pass_names.forEach((name, row) => {
-      const values = s.pass_ms[row];
-      put('pass', name, (i) => values?.[i] ?? null);
-    });
-    const transport = window.transport;
-    if (transport != null) {
-      const encode = transport.encode_ms;
-      const send = transport.send_ms;
-      if (encode !== undefined && encode.length > 0) {
-        put('transport', 'encode', (i) => encode[i] ?? null);
-      }
-      if (send !== undefined && send.length > 0) {
-        put('transport', 'send', (i) => send[i] ?? null);
+      for (const value of column.values) {
+        entry.values.push(value);
       }
     }
   }
@@ -243,12 +278,17 @@ export function extractSeries(ring: WindowRing): SeriesSet {
     while (entry.values.length < total) {
       entry.values.push(null);
     }
+    // A median sorts the whole series, so only a series somebody ranks or labels pays for one.
+    let ranked: number | undefined;
     return {
       key: entry.key,
       name: entry.name,
       kind: entry.kind,
       values: entry.values,
-      medianMs: median(entry.values),
+      get medianMs(): number {
+        ranked ??= median(entry.values);
+        return ranked;
+      },
     };
   });
 
@@ -278,6 +318,12 @@ export const LANE_KINDS: Readonly<Record<Lane, readonly SeriesKind[]>> = {
   gpu: ['pass'],
   transport: ['transport'],
 };
+
+/** Whether a lane has anything to draw, without ranking it. */
+export function laneHasData(set: SeriesSet, lane: Lane): boolean {
+  const kinds = LANE_KINDS[lane];
+  return set.series.some((s) => kinds.includes(s.kind) && s.values.some((v) => v !== null));
+}
 
 /** The series a lane stacks, ranked by median (biggest at the bottom of the stack). */
 export function laneSeries(set: SeriesSet, lane: Lane): readonly Series[] {

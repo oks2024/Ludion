@@ -75,6 +75,14 @@ describe('setAtPath', () => {
     expect(renderDoc(doc)).toContain('  - at: 60\n    bullet: needle\n    speed: 6.0\n');
   });
 
+  it('can edit inside an entry it has just added', () => {
+    const doc = parseDoc(SOURCE);
+    setAtPath(doc, ['bullets', 'orb'], { life: 100 });
+    setAtPath(doc, ['bullets', 'orb', 'size'], [float(1), float(2)]);
+    setAtPath(doc, ['bullets', 'orb', 'size', 0], float(3));
+    expect(renderDoc(doc)).toContain('  orb:\n    life: 100\n    size:\n      - 3.0\n      - 2.0\n');
+  });
+
   it('gives a float a fraction digit and an integer none', () => {
     const doc = parseDoc(SOURCE);
     setAtPath(doc, ['bullets', 'needle', 'hit_radius'], float(1));

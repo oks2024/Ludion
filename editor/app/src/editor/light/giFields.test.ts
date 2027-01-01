@@ -21,6 +21,38 @@ import {
   stepListFor,
 } from './giFields';
 
+interface GiSchema {
+  readonly properties: Readonly<Record<string, { readonly default?: number }>>;
+}
+
+const SCHEMAS = Object.values(
+  import.meta.glob('../../../../../crates/ludion-components/tests/snapshots/component_schemas.json', {
+    import: 'default',
+    eager: true,
+  }),
+)[0] as { GiVolume: GiSchema };
+
+/** What the panel's table disagrees with the component about: a field only one side has, or a
+ *  different default. */
+function drift(schema: GiSchema): string[] {
+  const names = new Set([...Object.keys(schema.properties), ...GI_FIELD_NAMES]);
+  return [...names].filter((name) => {
+    const row = GI_FIELD_ORDER.find((candidate) => candidate.name === name);
+    return row === undefined || schema.properties[name] === undefined || row.shipped !== schema.properties[name].default;
+  });
+}
+
+describe('the field table against the component schema', () => {
+  it('has the component’s fields and defaults', () => {
+    expect(drift(SCHEMAS.GiVolume)).toEqual([]);
+  });
+
+  it('reports a field the component grew', () => {
+    const grown = { properties: { ...SCHEMAS.GiVolume.properties, sixth: { default: 0 } } };
+    expect(drift(grown)).toEqual(['sixth']);
+  });
+});
+
 /** The value `component.get` returns for a real `GiVolume`: serde writes every field. */
 const AUTHORED = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   cell_size: 0.5,

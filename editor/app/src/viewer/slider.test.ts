@@ -8,7 +8,7 @@ import { beginCompare, endCompare, type CompareSession } from '../editor/compare
 import { neutralPatch } from '../editor/art/chain';
 import { POST_PROCESS } from '../editor/art/target';
 import type { EntityId } from '../editor/undo';
-import { clampToLegal, dragValue, niceStep, quantize, SliderDrag, widen } from './slider';
+import { clampToLegal, dragValue, hasSlider, niceStep, quantize, SliderDrag, widen } from './slider';
 
 function range(min: number, max: number, hardMin: number | null = null, hardMax: number | null = null): FieldRange {
   return { min, max, hardMin, hardMax };
@@ -60,6 +60,26 @@ describe('widen', () => {
   it('falls back to the declared travel for a value that is not a number', () => {
     expect(widen(range(0, 1), Number.NaN)).toEqual(range(0, 1));
     expect(widen(range(0, 1), Number.POSITIVE_INFINITY)).toEqual(range(0, 1));
+  });
+});
+
+describe('widen far outside the declared travel', () => {
+  it('follows a value up to ten spans beyond either end', () => {
+    expect(widen(range(0, 1), 11)).toEqual(range(0, 11));
+    expect(widen(range(0, 1), -10)).toEqual(range(-10, 1));
+  });
+
+  it('keeps the declared travel for a value further than that', () => {
+    expect(widen(range(0, 1), 11.5)).toEqual(range(0, 1));
+    expect(widen(range(-4, 4), -1e9)).toEqual(range(-4, 4));
+  });
+});
+
+describe('hasSlider', () => {
+  it('drops the track of a whole number declared wider than 1000', () => {
+    expect(hasSlider(range(0, 1000), true)).toBe(true);
+    expect(hasSlider(range(1, 4096), true)).toBe(false);
+    expect(hasSlider(range(0, 4096), false)).toBe(true);
   });
 });
 
@@ -211,6 +231,27 @@ describe('SliderDrag cadence', () => {
     expect(clicked.end(0.1)).toEqual({ done: true });
   });
 
+  it('writes nothing without a move, whatever position the track reports at release', () => {
+    // A step of 0.01 shows 0.725 as 0.73.
+    expect(begin(0.725).end(0.73)).toEqual({ done: true });
+  });
+
+  it('is dropped by a value it did not write, and keeps its own echoes', () => {
+    const drag = begin(0.1);
+    drag.move(0.4, 0);
+    expect(drag.follow(Math.fround(0.4))).toBe(false);
+    expect(drag.follow(0.1)).toBe(false);
+    expect(drag.follow(0.2)).toBe(true);
+    expect(drag.end(0.4)).toEqual({});
+  });
+
+  it('allows a field that reads back near what was written', () => {
+    const drag = begin(0.1);
+    drag.move(0.4, 0);
+    expect(drag.follow(0.4004, 0.001)).toBe(false);
+    expect(drag.follow(0.402, 0.001)).toBe(true);
+  });
+
   it('ignores events outside a gesture', () => {
     const drag = new SliderDrag();
     expect(drag.move(0.4, 0)).toEqual({});
@@ -340,6 +381,7 @@ describe('a slider drag and a hold-to-compare exclude each other', () => {
     engine = patchValue(endCompare(start.session).command);
 
     const drag = begin(0.4);
+    drag.move(0.2, 0);
     const up = drag.end(0.2);
     engine = { ...engine, bloom_strength: up.commit! };
     expect(engine.bloom_strength).toBe(0.2);

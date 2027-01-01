@@ -132,15 +132,21 @@ export function AssetBrowser({
 
   // Directories are open by default (the library is shallow and a hidden model is a lost model);
   // `collapsed` is the human's exceptions. A search overrides them so a match three folders down is
-  // visible without clicking, and revealing the selection expands its ancestors the same way.
+  // visible without clicking, and a new selection opens its ancestors, which the human may close
+  // again.
   const searching = query.trim() !== '';
-  const expandedAncestors = useMemo(
-    () => (selected === null ? new Set<string>() : new Set(ancestorDirs(selected))),
-    [selected],
-  );
+  useEffect(() => {
+    if (selected !== null) {
+      setCollapsed((current) => {
+        const next = new Set(current);
+        ancestorDirs(selected).forEach((dir) => next.delete(dir));
+        return next.size === current.size ? current : next;
+      });
+    }
+  }, [selected]);
   const isOpen = useCallback(
-    (relPath: string): boolean => searching || expandedAncestors.has(relPath) || !collapsed.has(relPath),
-    [searching, expandedAncestors, collapsed],
+    (relPath: string): boolean => searching || !collapsed.has(relPath),
+    [searching, collapsed],
   );
   const toggle = useCallback((relPath: string): void => {
     setCollapsed((current) => {

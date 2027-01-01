@@ -79,14 +79,18 @@ describe('parseDevStatus', () => {
 });
 
 describe('isNewer', () => {
-  const status = (seq: number) => parseDevStatus(JSON.stringify({ state: 'ok', seq }))!;
-  it('is newer when no previous seq or the seq advanced', () => {
+  const status = (seq: number, timestamp = '2026-01-01T10:00:00Z') =>
+    parseDevStatus(JSON.stringify({ state: 'ok', seq, timestamp }))!;
+  it('accepts the first status and an advanced one', () => {
     expect(isNewer(null, status(1))).toBe(true);
-    expect(isNewer(3, status(4))).toBe(true);
+    expect(isNewer(status(3), status(4))).toBe(true);
   });
-  it('is not newer for an equal or older seq', () => {
-    expect(isNewer(4, status(4))).toBe(false);
-    expect(isNewer(5, status(4))).toBe(false);
+  it('accepts a new run, whose numbers start over', () => {
+    expect(isNewer(status(41), status(0, '2026-01-01T11:00:00Z'))).toBe(true);
+    expect(isNewer(status(0), status(0, '2026-01-01T11:00:00Z'))).toBe(true);
+  });
+  it('ignores the same file read again', () => {
+    expect(isNewer(status(4), status(4))).toBe(false);
   });
 });
 

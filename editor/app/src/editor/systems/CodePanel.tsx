@@ -29,6 +29,8 @@ interface CodePanelProps {
   readonly status: CodePanelStatus;
   /** A human-readable reason shown in the error state. */
   readonly errorText: string | null;
+  /** Something that failed without changing what the panel shows. */
+  readonly notice?: string | null;
   readonly maximized: boolean;
   readonly onToggleMaximize: () => void;
   /** The game project dir (root of `.ludion/dev-status.json` and relative rustc paths). */
@@ -42,6 +44,7 @@ export function CodePanel({
   source,
   status,
   errorText,
+  notice = null,
   maximized,
   onToggleMaximize,
   projectDir,
@@ -92,11 +95,11 @@ export function CodePanel({
   const save = useCallback(() => void sessionRef.current?.save(), []);
   const onEdit = useCallback((text: string) => sessionRef.current?.edit(text), []);
 
-  // --- dev-status integration (parse/seq-gate in devStatus.ts) ---
+  // --- dev-status integration (parse and change test in devStatus.ts) ---
   const [devStatus, setDevStatus] = useState<DevStatus | null>(null);
-  const lastSeqRef = useRef<number | null>(null);
+  const lastStatusRef = useRef<DevStatus | null>(null);
   useEffect(() => {
-    lastSeqRef.current = null;
+    lastStatusRef.current = null;
     setDevStatus(null);
     if (!isTauri() || projectDir === '') {
       return;
@@ -107,8 +110,8 @@ export function CodePanel({
       try {
         const text = await readEditorFile(statusPath);
         const parsed = parseDevStatus(text);
-        if (!cancelled && parsed !== null && isNewer(lastSeqRef.current, parsed)) {
-          lastSeqRef.current = parsed.seq;
+        if (!cancelled && parsed !== null && isNewer(lastStatusRef.current, parsed)) {
+          lastStatusRef.current = parsed;
           setDevStatus(parsed);
         }
       } catch {
@@ -194,6 +197,11 @@ export function CodePanel({
           <button type="button" className="icon-btn" onClick={() => sessionRef.current?.keepMine()}>
             Keep mine
           </button>
+        </div>
+      )}
+      {notice !== null && (
+        <div className="code-banner danger" role="alert">
+          {notice}
         </div>
       )}
       {file.saveError !== null && <div className="code-banner danger">Save failed: {file.saveError}</div>}

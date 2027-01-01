@@ -15,6 +15,8 @@ import {
   OTHER_KEY,
   pushWindow,
   readColumn,
+  ringRestarted,
+  laneHasData,
   seriesKey,
   TOTAL_KEY,
   type PerfWindow,
@@ -85,7 +87,7 @@ describe('the window ring', () => {
   it('refuses a duplicate or reordered window: the frame axis only means anything ascending', () => {
     let ring = pushWindow(emptyRing(), makeWindow({ first_frame: 30 }));
     ring = pushWindow(ring, makeWindow({ first_frame: 30 }));
-    ring = pushWindow(ring, makeWindow({ first_frame: 27 }));
+    ring = pushWindow(ring, makeWindow({ first_frame: 28 }));
     expect(ring.windows).toHaveLength(1);
     ring = pushWindow(ring, makeWindow({ first_frame: 33 }));
     expect(ring.windows.map((w) => w.first_frame)).toEqual([30, 33]);
@@ -424,5 +426,59 @@ describe('formatMs', () => {
     expect(formatMs(null)).toBe('—');
     expect(formatMs(undefined)).toBe('—');
     expect(formatMs(Number.NaN)).toBe('—');
+  });
+});
+
+describe('a ring that starts over', () => {
+  const full = (): ReturnType<typeof emptyRing> => {
+    let ring = emptyRing();
+    for (let i = 0; i < 60; i += 1) {
+      ring = pushWindow(ring, makeWindow({ first_frame: 100 + i * 60, frames: 60 }));
+    }
+    return ring;
+  };
+
+  it('keeps one window when the frame count goes back', () => {
+    const before = full();
+    const after = pushWindow(before, makeWindow({ first_frame: 0, frames: 60 }));
+    expect(after.windows).toHaveLength(1);
+    expect(ringRestarted(before, after)).toBe(true);
+  });
+
+  it('still refuses a duplicate, and an appended window is no restart', () => {
+    const before = full();
+    expect(pushWindow(before, before.windows[before.windows.length - 1])).toBe(before);
+    const after = pushWindow(before, makeWindow({ first_frame: 100 + 60 * 60, frames: 60 }));
+    expect(ringRestarted(before, after)).toBe(false);
+  });
+
+  it('reads the samples of one new window only', () => {
+    let reads = 0;
+    const counted = (first: number): PerfWindow => {
+      const window = makeWindow({ first_frame: first, frames: 60 });
+      const frame_total_ms = new Proxy(window.samples.frame_total_ms, {
+        get: (target, key) => {
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            reads += 1;
+          }
+          return Reflect.get(target, key) as unknown;
+        },
+      });
+      return { ...window, samples: { ...window.samples, frame_total_ms } };
+    };
+    let ring = emptyRing();
+    for (let i = 0; i < MAX_WINDOWS; i += 1) {
+      ring = pushWindow(ring, counted(i * 60));
+    }
+    extractSeries(ring);
+    reads = 0;
+    extractSeries(pushWindow(ring, counted(MAX_WINDOWS * 60)));
+    expect(reads).toBe(60);
+  });
+
+  it('says whether a lane has samples', () => {
+    const set = extractSeries(full());
+    expect(laneHasData(set, 'sim')).toBe(true);
+    expect(laneHasData(set, 'transport')).toBe(false);
   });
 });

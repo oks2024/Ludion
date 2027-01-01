@@ -75,10 +75,12 @@ import {
   foldSeries,
   formatMs,
   FRAME_BUDGET_MS,
+  laneHasData,
   laneSeries,
   latestBreakdown,
   OTHER_KEY,
   pushWindow,
+  ringRestarted,
   type ColumnReadout,
   type Lane,
   type PerfWindow,
@@ -138,7 +140,8 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
   const [frames, setFrames] = useState<number>(CAPTURE_LENGTHS[0]);
   const [capturing, setCapturing] = useState(false);
   const [report, setReport] = useState<ProfileReport | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
+  /** The last file written, and which button wrote it. */
+  const [saved, setSaved] = useState<{ readonly from: 'timeline' | 'capture'; readonly path: string } | null>(null);
   const [error, setError] = useState<DiagnosticView | null>(null);
   const [preview, setPreview] = useState<boolean>(() => {
     try {
@@ -186,6 +189,15 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
     };
   }, [client]);
 
+  // The hovered column belongs to the frames the ring held before it started over.
+  const shownRing = useRef(ring);
+  useEffect(() => {
+    if (ringRestarted(shownRing.current, ring)) {
+      setHover(null);
+    }
+    shownRing.current = ring;
+  }, [ring]);
+
   // "No new windows" is a real state with a real cause (windows close on frames, so a paused sim
   // closes none) and it needs saying. Armed off each arrival rather than polled.
   useEffect(() => {
@@ -202,10 +214,7 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
     [ranked, hidden],
   );
   const breakdown = useMemo(() => latestBreakdown(ring, PALETTE_SLOTS), [ring]);
-  const laneHasData = useMemo(
-    () => new Map(LANES.map(({ id }) => [id, laneSeries(set, id).length > 0])),
-    [set],
-  );
+  const lanesWithData = useMemo(() => new Map(LANES.map(({ id }) => [id, laneHasData(set, id)])), [set]);
 
   const slotOf = useCallback(
     (key: string): number | null => (key === OTHER_KEY ? null : slotFor(registryRef.current, key)),
@@ -267,11 +276,11 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
 
   // --- saving ------------------------------------------------------------------------------------
   const save = useCallback(
-    (name: string, text: string): void => {
+    (from: 'timeline' | 'capture', name: string, text: string): void => {
       if (isTauri() && projectDir !== '') {
         const path = `${projectDir}/.ludion/${name}`;
         void writeEditorFile(path, text)
-          .then(() => setSaved(path))
+          .then(() => setSaved({ from, path }))
           .catch((err: unknown) => setError(toDiagnostic(err)));
         return;
       }
@@ -284,7 +293,7 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
       // Deferred: revoking in the same task can cancel a download that has only just been handed to
       // the browser.
       window.setTimeout(() => URL.revokeObjectURL(href), 0);
-      setSaved(name);
+      setSaved({ from, path: name });
     },
     [projectDir],
   );
@@ -300,18 +309,18 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
     if (report === null) {
       return;
     }
-    save(`${captureStem}.trace.json`, JSON.stringify(traceFromReport({ ...report, samples: report.samples ?? null })));
+    save('capture', `${captureStem}.trace.json`, JSON.stringify(traceFromReport({ ...report, samples: report.samples ?? null })));
   }, [report, captureStem, save]);
 
   const saveJson = useCallback((): void => {
     if (report === null) {
       return;
     }
-    save(`${captureStem}.json`, JSON.stringify(report, null, 2));
+    save('capture', `${captureStem}.json`, JSON.stringify(report, null, 2));
   }, [report, captureStem, save]);
 
   const saveStreamTrace = useCallback((): void => {
-    save(`profile-stream-f${set.frames[0] ?? 0}-${set.frames.at(-1) ?? 0}.trace.json`, JSON.stringify(traceFromRing(ring, sceneName)));
+    save('timeline', `profile-stream-f${set.frames[0] ?? 0}-${set.frames.at(-1) ?? 0}.trace.json`, JSON.stringify(traceFromRing(ring, sceneName)));
   }, [ring, set, sceneName, save]);
 
   // --- the panel ---------------------------------------------------------------------------------
@@ -387,8 +396,7 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
             )}
             {stale && (
               <p className="pf-note">
-                No new windows. They close on sim frames, so a paused sim closes none — resume the sim
-                or leave edit mode to keep the timeline moving.
+                No new windows for 2.5 seconds. A paused simulation sends none.
               </p>
             )}
           </div>
@@ -419,8 +427,8 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
                 key={id}
                 className={id === lane ? 'pf-lane pf-lane-on' : 'pf-lane'}
                 onClick={() => setLane(id)}
-                disabled={laneHasData.get(id) !== true}
-                title={laneHasData.get(id) === true ? undefined : 'nothing measured on this lane yet'}
+                disabled={lanesWithData.get(id) !== true}
+                title={lanesWithData.get(id) === true ? undefined : 'nothing measured on this lane yet'}
               >
                 {label}
               </button>
@@ -447,6 +455,11 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
             <button type="button" className="icon-btn" onClick={saveStreamTrace} disabled={ring.windows.length === 0}>
               Save timeline trace
             </button>
+            {saved?.from === 'timeline' && (
+              <span className="pf-group-note">
+                saved to <code>{saved.path}</code>
+              </span>
+            )}
           </div>
         </div>
 
@@ -543,7 +556,12 @@ export function PerformanceView({ client, mode, url, sceneName, projectDir, onFr
               tick <span className="num">{formatMs(report.sim.frame_total_median_ms)} ms</span> ·{' '}
               {report.sim.systems.length} systems ·{' '}
               {report.gpu.timestamps_supported ? `${report.gpu.passes.length} GPU passes` : 'no GPU timestamps'}
-              {saved !== null && <> · saved to <code>{saved}</code></>}
+              {saved?.from === 'capture' && (
+                <>
+                  {' '}
+                  · saved to <code>{saved.path}</code>
+                </>
+              )}
             </div>
           </div>
         )}

@@ -12,6 +12,9 @@
 // whose authored values all sit under `0.01`), wider than legal, or declared where no legal bound
 // exists at all.
 //
+// LOOKING WRITES NOTHING. A track snaps the value it is handed to its step, so what it reports at
+// release is not the value the gesture opened on. Only a gesture that moved writes.
+//
 // TWO SEND CADENCES, ONE UNDO ENTRY. `SliderDrag` at the bottom is the gesture's policy, modelled on
 // `editor/gizmo/controller.ts` and sharing its clock: throttled latest-wins previews move the frame
 // while the handle travels, and the exact value at release is sent unthrottled so the last pointer
@@ -40,14 +43,32 @@ export function quantize(value: number, digits: number = QUANTIZE_DIGITS): numbe
   return Number.isFinite(value) ? Number(value.toPrecision(digits)) : value;
 }
 
-/** The range widened to contain `value` — a slider must never silently rewrite the number it was
- *  opened on, so an authored value outside the declared travel extends the track instead of being
- *  clipped by it. The legal bounds are untouched: widening travel does not make a value legal. */
+/** How many declared spans beyond its travel a value may pull the track. */
+const WIDEN_LIMIT_SPANS = 10;
+
+/** The range widened to contain `value`, so an authored value outside the declared travel extends the
+ *  track instead of being clipped by it. A value far outside it (a sentinel such as `-1e9`) is not
+ *  followed: the track would have no usable travel left, and the number box shows the value. The
+ *  legal bounds are untouched: widening travel does not make a value legal. */
 export function widen(range: FieldRange, value: number): FieldRange {
   if (!Number.isFinite(value)) {
     return range;
   }
+  const span = range.max - range.min;
+  if (span > 0 && Math.max(range.min - value, value - range.max) > WIDEN_LIMIT_SPANS * span) {
+    return range;
+  }
   return { ...range, min: Math.min(range.min, value), max: Math.max(range.max, value) };
+}
+
+/** The widest declared range of a whole number that still gets a track. */
+const MAX_INTEGER_SLIDER_SPAN = 1000;
+
+/** Whether a field gets a track at all. A wide whole number (a size in pixels, a seed) cannot be set
+ *  exactly by dragging, so it gets a number box only. `range` is the declared one, never a widened
+ *  one. */
+export function hasSlider(range: Pick<FieldRange, 'min' | 'max'>, integer: boolean): boolean {
+  return !integer || range.max - range.min <= MAX_INTEGER_SLIDER_SPAN;
 }
 
 /** Fallback steps for a span that cannot be subdivided (degenerate or non-finite travel). */
@@ -129,6 +150,10 @@ interface SliderDragState {
   readonly integer: boolean;
   /** `shouldSendUpdate` clock; `-Infinity` so the first changed move always previews. */
   lastSentMs: number;
+  /** Whether the track reported a change. A gesture without one writes nothing. */
+  moved: boolean;
+  /** What the gesture itself has written: the field may show any of these on its way back. */
+  readonly sent: number[];
   /** Whether any preview went out — a gesture that ends back on `base` must still write, and the
    *  scene stays dirty, because the engine really did record those sets. */
   dirtied: boolean;
@@ -162,7 +187,7 @@ export class SliderDrag {
    */
   begin(base: number, range: FieldRange, integer: boolean): void {
     if (this.active === null) {
-      this.active = { base, range, integer, lastSentMs: Number.NEGATIVE_INFINITY, dirtied: false };
+      this.active = { base, range, integer, lastSentMs: Number.NEGATIVE_INFINITY, moved: false, sent: [], dirtied: false };
     }
   }
 
@@ -172,6 +197,7 @@ export class SliderDrag {
     if (a === null) {
       return {};
     }
+    a.moved = true;
     const handle = dragValue(raw, a.range, a.integer);
     // Skip previews only while the value has never left base; once one went out, a move back exactly
     // onto base must still write, or the engine would be left holding the last preview.
@@ -180,13 +206,30 @@ export class SliderDrag {
     }
     a.lastSentMs = nowMs;
     a.dirtied = true;
+    a.sent.push(handle);
     return { handle, preview: handle };
   }
 
   /**
+   * Tells a live gesture what its field holds now. A value further than `tolerance` from the base and
+   * from everything the gesture wrote came from somewhere else: the gesture is dropped, so that its
+   * release cannot write over it. Answers whether it was.
+   */
+  follow(value: number, tolerance = 0): boolean {
+    const a = this.active;
+    const ours = (own: number): boolean =>
+      Math.fround(own) === Math.fround(value) || Math.abs(own - value) <= tolerance;
+    if (a === null || ours(a.base) || a.sent.some(ours)) {
+      return false;
+    }
+    this.active = null;
+    return true;
+  }
+
+  /**
    * Ends the gesture on the exact value the track reports, whatever the throttle last let through.
-   * A gesture that neither moved nor previewed writes nothing — a redundant `component.set` would be
-   * an undo entry for an edit that did not happen.
+   * A gesture without a `move` writes nothing, whatever `raw` is: the track reports its snapped
+   * position, not the authored value. Nor does one that moved but never left its base.
    */
   end(raw: number): SliderInstruction {
     const a = this.active;
@@ -194,6 +237,9 @@ export class SliderDrag {
       return {};
     }
     this.active = null;
+    if (!a.moved) {
+      return { done: true };
+    }
     const final = dragValue(raw, a.range, a.integer);
     return final === a.base && !a.dirtied ? { done: true } : { commit: final, done: true };
   }

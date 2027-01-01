@@ -70,6 +70,7 @@ import { useViewCamera } from '../editor/camera/useViewCamera';
 import { EMPTY_GLYPH, parseVoxelDoc, type VoxelDoc } from '../editor/voxel/doc';
 import { setPaletteColor, setPaletteMaterial, type MaterialField } from '../editor/voxel/edit';
 import { defaultPaintGlyph } from '../editor/voxel/paint';
+import { useStableSphere } from '../editor/voxel/stableSphere';
 import { useClipPlayback } from '../editor/voxel/useClipPlayback';
 import { useVoxelEdit } from '../editor/voxel/useVoxelEdit';
 import { useDocumentGate } from '../shell/documentGate';
@@ -265,7 +266,8 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
   const [viewport, setViewport] = useState<ViewportSize>({ width: 16, height: 9 });
   const viewportRef = useRef<ViewportSize>(viewport);
   viewportRef.current = viewport;
-  const [referenceSphere, setReferenceSphere] = useState<Sphere | null>(null);
+  const [readReferenceSphere, setReferenceSphere] = useState<Sphere | null>(null);
+  const referenceSphere = useStableSphere(readReferenceSphere);
   // When the `voxel` context block was last emitted (throttle floor, see the effect below).
   const lastEmitRef = useRef(0);
 
@@ -515,9 +517,8 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
 
   // The subject's world sphere: its grid extent at its declared scale, placed at the origin (which
   // is where both stage scenes put `subject`).
-  const subjectSphere = useMemo(
-    () => (modelSize === null ? null : modelSphere(modelSize, declaredScale)),
-    [modelSize, declaredScale],
+  const subjectSphere = useStableSphere(
+    useMemo(() => (modelSize === null ? null : modelSphere(modelSize, declaredScale)), [modelSize, declaredScale]),
   );
 
   // The open part's REST-POSE box in the same world space, so the camera can be aimed at one limb.
@@ -526,7 +527,7 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
   //
   // `entities.subject` is a dependency because the subject's translation is read off the baseline
   // ref, which a dial or a rig switch refills.
-  const partSphere = useMemo<Sphere | null>(() => {
+  const readPartSphere = useMemo<Sphere | null>(() => {
     if (part === null || assembly?.size == null || partDoc?.size == null || entities.subject === null) {
       return null;
     }
@@ -534,6 +535,7 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
     const at = vec3(subjectBaseRef.current.transform.translation) ?? [0, 0, 0];
     return boxSphere(vAdd(box.min, at), vAdd(box.max, at));
   }, [part, assembly, partDoc, declaredScale, entities.subject]);
+  const partSphere = useStableSphere(readPartSphere);
 
   // ---------------------------------------------------------------------------------------------
   // The view camera. `selectionBounds` folds the framing mode and the reference figure in — the

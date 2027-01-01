@@ -1,11 +1,16 @@
-// The pattern tab's YAML layer: read a file into an editable document, set or remove one path, and
-// render it back as text a human would have written.
+// The YAML layer of a document form: read a file into an editable document, change one thing in it,
+// and render it back as text a human would have written.
 //
 // WHY `parseDocument` AND NOT `parse`. A pattern file is hand-authored and the tab writes it on
 // every edit, so a round trip that dropped the designer's header comments or re-ordered their keys
 // would destroy work nobody asked us to touch. `yaml`'s document API edits the parsed tree in
 // place: untouched nodes keep their comments, their order and their own formatting, and only the
 // path being set is rebuilt.
+//
+// CHANGE NODES, NEVER REPLACE THEM. A comment lives on a node, so a value is changed in the node that
+// holds it, a key is renamed in its pair and a list item is moved as it is. One catch: the library
+// keeps the comment above the first entry on the list or map itself. Before an entry moves or goes,
+// that comment is handed to it, and afterwards the new first entry's comment is handed back.
 //
 // BLOCK STYLE, ALWAYS. The engine's content walk reports a data document written in flow style as
 // `L1005` and does not load it (`ludion docs patterns`), so nothing here may emit `{ }` or `[ ]`. Created nodes are block
@@ -19,7 +24,8 @@
 //
 // Pure: no React, no Tauri, no DOM.
 
-import { Document, parseDocument, Scalar, isCollection } from 'yaml';
+import { Document, parseDocument, Scalar, isCollection, isMap, isNode, isScalar, isSeq } from 'yaml';
+import type { Node } from 'yaml';
 import type { FieldPath } from '../../viewer/inspect-fields';
 
 /** An editable pattern file. Mutated in place by `setAtPath`/`removeAtPath`, the `yaml` document
@@ -103,7 +109,82 @@ export function setAtPath(doc: PatternFile, path: FieldPath, value: unknown): vo
   if (path.length === 0) {
     return;
   }
-  doc.setIn([...path], toNode(value));
+  const next = toNode(value);
+  const existing: unknown = doc.getIn([...path], true);
+  const scalar = next instanceof Scalar ? next : null;
+  const plain: unknown = scalar === null ? next : scalar.value;
+  if (isScalar(existing) && (plain === null || typeof plain !== 'object')) {
+    existing.value = plain;
+    // The old spelling (`1e3`, `0x10`, its decimals) must not dictate the new one.
+    delete existing.format;
+    existing.minFractionDigits = scalar?.minFractionDigits;
+    return;
+  }
+  // A collection is made into nodes now, so that a later edit can reach inside it.
+  doc.setIn([...path], plain !== null && typeof plain === 'object' ? doc.createNode(next) : next);
+}
+
+/** The node a collection's entry keeps its comment on: a map pair's key, or the list item. */
+function commentHolder(collection: unknown, index: number): Node | null {
+  const entry: unknown = isMap(collection)
+    ? collection.items[index]?.key
+    : isSeq(collection)
+      ? collection.items[index]
+      : null;
+  return isNode(entry) ? entry : null;
+}
+
+/** Runs `change` on a list or map with the head comment on its first entry, then gives the comment of
+ *  whatever entry is first now back to the collection. */
+function withHeadOnEntry(collection: unknown, change: () => void): void {
+  if (!isCollection(collection)) {
+    change();
+    return;
+  }
+  const head = commentHolder(collection, 0);
+  if (head !== null && collection.commentBefore != null) {
+    head.commentBefore =
+      head.commentBefore == null ? collection.commentBefore : `${collection.commentBefore}\n${head.commentBefore}`;
+    collection.commentBefore = undefined;
+  }
+  change();
+  const first = commentHolder(collection, 0);
+  if (first !== null && first.commentBefore != null) {
+    collection.commentBefore = first.commentBefore;
+    first.commentBefore = undefined;
+  }
+}
+
+/** Renames a map's key where it stands. `false`, and nothing changed, for an empty name, a name in
+ *  use or a key that is not there. */
+export function renameKey(doc: PatternFile, path: FieldPath, from: string, to: string): boolean {
+  const map: unknown = doc.getIn([...path], true);
+  if (!isMap(map) || to === '' || map.has(to)) {
+    return false;
+  }
+  const pair = map.items.find((item) => String(isScalar(item.key) ? item.key.value : item.key) === from);
+  if (pair === undefined) {
+    return false;
+  }
+  if (isScalar(pair.key)) {
+    pair.key.value = to;
+  } else {
+    pair.key = new Scalar(to);
+  }
+  return true;
+}
+
+/** Moves a list item, comments and all, to index `to`. Out of range changes nothing. */
+export function moveItem(doc: PatternFile, path: FieldPath, from: number, to: number): boolean {
+  const list: unknown = doc.getIn([...path], true);
+  if (!isSeq(list) || from === to || from < 0 || to < 0 || from >= list.items.length || to >= list.items.length) {
+    return false;
+  }
+  withHeadOnEntry(list, () => {
+    const [moved] = list.items.splice(from, 1);
+    list.items.splice(to, 0, moved);
+  });
+  return true;
 }
 
 /**
@@ -117,14 +198,20 @@ export function removeAtPath(doc: PatternFile, path: FieldPath): void {
   if (path.length === 0) {
     return;
   }
-  doc.deleteIn([...path]);
+  const remove = (target: FieldPath): void => {
+    const parent: unknown = target.length === 1 ? doc.contents : doc.getIn(target.slice(0, -1), true);
+    withHeadOnEntry(parent, () => {
+      doc.deleteIn([...target]);
+    });
+  };
+  remove(path);
   for (let end = path.length - 1; end > 0; end -= 1) {
     const parentPath = path.slice(0, end);
     const parent: unknown = doc.getIn([...parentPath], true);
     if (!isCollection(parent) || parent.items.length > 0) {
       return;
     }
-    doc.deleteIn([...parentPath]);
+    remove(parentPath);
   }
 }
 

@@ -1,0 +1,44 @@
+.panel-boundary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+.panel-boundary p {
+  margin: 0;
+}
+
+.panel-boundary button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.panel-boundary details {
+  align-self: stretch;
+  color: var(--text-2);
+}
+
+.panel-boundary pre {
+  max-height: 200px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.panel-boundary [role='status'] {
+  margin-left: 8px;
+}

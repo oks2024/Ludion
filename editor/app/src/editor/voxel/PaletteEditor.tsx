@@ -4,18 +4,22 @@
 // the model under the game's own `env-night.yaml`. So the panel carries a one-click shortcut to the night rig
 // when you are not on it — the workflow is worth exactly as much as it is short.
 //
-// Every control is a live drag: `onChange` streams (throttled to the disk by `save.ts`) and the
-// release commits. A field the entry does not declare renders DISABLED WITH ITS REASON rather than
+// Every control is a live drag: changes stream (throttled to the disk by `save.ts`) and the release
+// commits. Looking writes nothing: the sliders are `SliderDrag` gestures and the colour box is a
+// `colorGesture`. A field the entry does not declare renders DISABLED WITH ITS REASON rather than
 // failing when clicked — `edit.ts` refuses to insert a missing material key, and `palette.ts` turns
 // that refusal into the same sentence the edit would have used.
 //
 // Thin: every value it produces comes from `palette.ts` and every write goes through the session's
-// `apply`. It holds no state of its own.
+// `apply`.
 
+import { useEffect, useRef } from 'react';
+import { changeColor, openColor, type ColorGesture, type RgbPatch } from '../../viewer/colorGesture';
 import { formatVoxelFloat, type MaterialField } from './edit';
 import type { PaletteEntry } from './doc';
-import { quantize } from '../../viewer/slider';
+import { MaterialSlider } from './MaterialSlider';
 import { colorControl, hexToLinear, materialControl, MATERIAL_FIELDS } from './palette';
+import { entryRgba } from './swatch';
 
 interface PaletteEditorProps {
   readonly entry: PaletteEntry;
@@ -30,6 +34,49 @@ interface PaletteEditorProps {
 
 export function PaletteEditor({ entry, disabled, onColor, onMaterial, onJudgeUnderNight }: PaletteEditorProps) {
   const color = colorControl(entry);
+  // `holds` is what the entry's colour reads while nobody else has written it.
+  const live = useRef<{ glyph: string; gesture: ColorGesture; holds: readonly number[] } | null>(null);
+
+  /** The live gesture, unless the entry is another one or holds what this editor did not write. */
+  const current = () => {
+    const now = entryRgba(entry);
+    const held = live.current;
+    const ours = held?.glyph === entry.glyph && held.holds.every((c, i) => c === now[i]);
+    return ours ? held : null;
+  };
+
+  // Controls that went off (a conflict, a lost session) end the gesture.
+  useEffect(() => {
+    if (disabled) {
+      live.current = null;
+    }
+  }, [disabled]);
+
+  const openGesture = (hex: string): ColorGesture => {
+    const held = current();
+    const gesture = openColor(held?.gesture ?? null, hex, entryRgba(entry));
+    live.current = { glyph: entry.glyph, gesture, holds: held?.holds ?? entryRgba(entry).slice(0, 3) };
+    return gesture;
+  };
+
+  // A channel the gesture leaves alone is sent as it stands, which the editor splices nothing for.
+  const send = (gesture: ColorGesture, patch: RgbPatch): void => {
+    const now = entryRgba(entry);
+    const rgb = [patch[0] ?? now[0], patch[1] ?? now[1], patch[2] ?? now[2]] as const;
+    live.current = { glyph: entry.glyph, gesture, holds: rgb };
+    onColor(rgb, false);
+  };
+
+  // The release writes no colour of its own: it sends the entry's, which only flushes what the
+  // changes left pending.
+  const closeGesture = (): void => {
+    const wrote = current()?.gesture.patch != null;
+    live.current = null;
+    if (wrote) {
+      const [r, g, b] = entryRgba(entry);
+      onColor([r, g, b], true);
+    }
+  };
 
   return (
     <div className="vx-editor">
@@ -58,8 +105,14 @@ export function PaletteEditor({ entry, disabled, onColor, onMaterial, onJudgeUnd
               value={color.hex}
               disabled={disabled}
               aria-label={`Albedo of glyph ${entry.glyph}`}
-              onChange={(event) => emitColor(event.target.value, false, onColor)}
-              onBlur={(event) => emitColor(event.target.value, true, onColor)}
+              onFocus={() => openGesture(color.hex)}
+              onChange={(event) => {
+                const gesture = changeColor(openGesture(color.hex), event.target.value, hexToLinear);
+                if (gesture.patch !== null) {
+                  send(gesture, gesture.patch);
+                }
+              }}
+              onBlur={closeGesture}
             />
             <span className="vx-ctl-value">{color.hex}</span>
           </>
@@ -74,22 +127,14 @@ export function PaletteEditor({ entry, disabled, onColor, onMaterial, onJudgeUnd
           <label className="vx-ctl" key={field}>
             <span className="vx-ctl-name">{field}</span>
             {control.editable ? (
-              <>
-                <input
-                  type="range"
-                  className="vx-range"
-                  min={control.range.min}
-                  max={control.range.max}
-                  step={control.range.step}
-                  value={control.value}
-                  disabled={disabled}
-                  aria-label={`${field} of glyph ${entry.glyph}`}
-                  onChange={(event) => emitMaterial(field, event.target.value, false, onMaterial)}
-                  onPointerUp={(event) => emitMaterial(field, event.currentTarget.value, true, onMaterial)}
-                  onKeyUp={(event) => emitMaterial(field, event.currentTarget.value, true, onMaterial)}
-                />
-                <span className="vx-ctl-value num">{formatVoxelFloat(control.value)}</span>
-              </>
+              <MaterialSlider
+                key={entry.glyph}
+                label={`${field} of glyph ${entry.glyph}`}
+                value={control.value}
+                range={control.range}
+                disabled={disabled}
+                send={(value, commit) => onMaterial(field, value, commit)}
+              />
             ) : (
               <span className="vx-ctl-why">{control.reason}</span>
             )}
@@ -104,29 +149,4 @@ export function PaletteEditor({ entry, disabled, onColor, onMaterial, onJudgeUnd
       </p>
     </div>
   );
-}
-
-/** Decodes the picker's hex to quantized linear and forwards it; an unparsable value is dropped
- *  rather than guessed at. */
-function emitColor(
-  hex: string,
-  commit: boolean,
-  onColor: (rgb: readonly [number, number, number], commit: boolean) => void,
-): void {
-  const rgb = hexToLinear(hex);
-  if (rgb !== null) {
-    onColor(rgb, commit);
-  }
-}
-
-function emitMaterial(
-  field: MaterialField,
-  raw: string,
-  commit: boolean,
-  onMaterial: (field: MaterialField, value: number, commit: boolean) => void,
-): void {
-  const value = Number(raw);
-  if (Number.isFinite(value)) {
-    onMaterial(field, quantize(value), commit);
-  }
 }
