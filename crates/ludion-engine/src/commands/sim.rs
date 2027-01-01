@@ -85,6 +85,8 @@ pub(crate) fn step(engine: &mut Engine, params: SimStepParams) -> Result<Respons
         ));
     }
     engine.adopt_panic_pause();
+    // A panic still held is an earlier free-running tick's: reported then, not this step's.
+    engine.take_system_panic();
     let ran = engine.step_ticks(params.ticks);
     if let Some(panic) = engine.take_system_panic() {
         engine.note_applied_before_error(Command::SimStep(SimStepParams {

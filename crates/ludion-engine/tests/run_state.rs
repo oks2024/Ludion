@@ -319,6 +319,35 @@ fn a_playback_is_named_and_its_pause_is_the_state() {
     assert_eq!(held["state"], json!("paused"));
 }
 
+// --- a step answers for its own ticks -----------------------------------------------------------
+
+#[test]
+fn a_step_does_not_answer_with_the_panic_of_an_earlier_tick() {
+    let (_root, mut engine) = over("step-after-panic", "level.yaml");
+    run_into_panic(&mut engine);
+    set_fuse(&mut engine, false);
+    step(&mut engine, 1).expect("the step's own tick runs clean");
+    assert_eq!(run(&mut engine)["panic"]["code"], json!("L4007"));
+}
+
+#[test]
+fn a_step_that_panics_again_answers_with_its_own_tick() {
+    let (_root, mut engine) = over("step-panics-again", "level.yaml");
+    run_into_panic(&mut engine);
+    let frame = engine.frame().as_u64();
+    let found = engine
+        .execute(Command::SimStep(SimStepParams {
+            ticks: 1,
+            hash: false,
+        }))
+        .expect_err("the fuse is still armed");
+    assert_eq!(found.code.to_string(), "L4007");
+    assert!(
+        found.message.contains(&format!("on frame {frame}:")),
+        "{found}"
+    );
+}
+
 // --- a load keeps the pause and the speed -------------------------------------------------------
 
 #[test]
