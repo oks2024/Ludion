@@ -1,3 +1,4 @@
+import type { ResponseBody } from '@ludion/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   INITIAL_RUN,
@@ -8,6 +9,7 @@ import {
   afterStep,
   loopDue,
   periodFrames,
+  runOf,
   withSpeed,
 } from './time';
 
@@ -102,5 +104,24 @@ describe('SimRun', () => {
     expect(withSpeed(run, -1)).toBe(run);
     expect(withSpeed(run, Number.NaN)).toBe(run);
     expect(withSpeed(run, Infinity)).toBe(run);
+  });
+});
+
+describe('runOf', () => {
+  const described = (run?: unknown) =>
+    ({ kind: 'engine_description', description: run === undefined ? {} : { run } }) as unknown as ResponseBody;
+
+  it.each([
+    [{ state: 'paused', speed: 0.5 }, { paused: true, speed: 0.5 }],
+    [{ state: 'stepping', speed: 1 }, { paused: true, speed: 1 }],
+    [{ state: 'running', speed: 0.25 }, { paused: false, speed: 0.25 }],
+    [{ state: 'paused', speed: 0 }, { paused: true, speed: 1 }],
+    [{ state: 'running', speed: 'fast' }, { paused: false, speed: 1 }],
+  ])('reads %o', (run, expected) => {
+    expect(runOf(described(run))).toEqual(expected);
+  });
+
+  it('is INITIAL_RUN from an engine without run', () => {
+    expect(runOf(described())).toEqual(INITIAL_RUN);
   });
 });

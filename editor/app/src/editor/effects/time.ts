@@ -9,6 +9,9 @@
 //
 // Pure: no React, no protocol client.
 
+import type { ResponseBody } from '@ludion/protocol';
+import { parseRun } from '../../shell/runLabel';
+
 /** The engine's fixed tick rate (`TickRate::DEFAULT`, `crates/ludion-core/src/time.rs`). */
 export const TICK_HZ = 60;
 
@@ -68,9 +71,21 @@ export interface SimRun {
   readonly speed: number;
 }
 
-/** A `ludion serve` session starts running unless launched with `--paused`, and the host spawns
- *  the effects stage without it. */
+/** The strip until the engine has answered. */
 export const INITIAL_RUN: SimRun = { paused: false, speed: 1 };
+
+/** The run state an `engine.describe` reply reports; `INITIAL_RUN` from an engine without `run`. */
+export function runOf(body: ResponseBody): SimRun {
+  const run = parseRun(body);
+  if (run === null) {
+    return INITIAL_RUN;
+  }
+  const { speed } = (body as { description?: { run?: { speed?: unknown } } }).description?.run ?? {};
+  return {
+    paused: run.state !== 'running',
+    speed: typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? speed : INITIAL_RUN.speed,
+  };
+}
 
 /** `sim.step` runs its requested ticks and then pauses — Edit mode's frozen sim time otherwise
  *  keeps advancing every step call forever. */

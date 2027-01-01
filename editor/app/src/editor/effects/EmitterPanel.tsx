@@ -72,7 +72,8 @@ export interface EmitterPanelProps {
   readonly onRestartPattern: () => void;
   /** The pattern tab's surface, mounted only while that tab is open. */
   readonly pattern: ReactNode;
-  readonly onRun: (run: SimRun) => void;
+  /** What a control changed, once the engine has taken the command. */
+  readonly onRun: (pressed: Partial<SimRun>) => void;
   readonly onLoop: (loop: boolean) => void;
   readonly onError: (diagnostic: DiagnosticView) => void;
 }
@@ -106,17 +107,17 @@ export function EmitterPanel(props: EmitterPanelProps) {
   );
 
   const togglePause = useCallback((): void => {
-    send({ method: run.paused ? 'sim.resume' : 'sim.pause' }, () => onRun(afterPauseToggle(run)));
+    send({ method: run.paused ? 'sim.resume' : 'sim.pause' }, () => onRun({ paused: afterPauseToggle(run).paused }));
   }, [send, run, onRun]);
 
   // One tick, and the engine pauses after it — which is what makes a burst readable frame by frame.
   const step = useCallback((): void => {
-    send({ method: 'sim.step', params: { ticks: 1 } }, () => onRun(afterStep(run)));
+    send({ method: 'sim.step', params: { ticks: 1 } }, () => onRun({ paused: afterStep(run).paused }));
   }, [send, run, onRun]);
 
   const setSpeed = useCallback(
     (speed: number): void => {
-      send({ method: 'sim.set_speed', params: { speed } }, () => onRun(withSpeed(run, speed)));
+      send({ method: 'sim.set_speed', params: { speed } }, () => onRun({ speed: withSpeed(run, speed).speed }));
     },
     [send, run, onRun],
   );
@@ -176,7 +177,7 @@ export function EmitterPanel(props: EmitterPanelProps) {
             value={run.speed}
             onChange={(event) => setSpeed(Number(event.target.value))}
           >
-            {SPEEDS.map((speed) => (
+            {(SPEEDS.includes(run.speed) ? SPEEDS : [...SPEEDS, run.speed].sort((a, b) => a - b)).map((speed) => (
               <option key={speed} value={speed}>
                 ×{speed}
               </option>

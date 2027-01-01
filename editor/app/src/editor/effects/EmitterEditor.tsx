@@ -21,7 +21,7 @@
 // dirty flag and no save: a write is reported to nobody — there is nothing to invert and nothing to
 // persist. What a human agrees to is carried into the game's scene or `tunables.rs` by hand.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ResponseBody } from '@ludion/protocol';
 import type { EntityId } from '../../App';
 import type { ProtocolClient } from '../../protocol/client';
@@ -43,7 +43,7 @@ import {
   SUBJECT,
   TARGET,
 } from './stage';
-import { INITIAL_RUN, loopDue, periodFrames, type SimRun } from './time';
+import { INITIAL_RUN, loopDue, periodFrames, runOf, type SimRun } from './time';
 
 /** The stage scene without its extension — the status bar's name for this session. */
 const STAGE_LABEL = STAGE_SCENE.replace(/\.yaml$/, '');
@@ -102,9 +102,15 @@ export function EmitterEditor({ client, projectDir, onStatusNote }: EmitterEdito
   const [looping, setLooping] = useState(false);
   const [error, setError] = useState<DiagnosticView | null>(null);
 
-  // Reading the stage, once per client: the `subject` entity by name, and the one component schema
-  // the field rows are derived from. A fresh session is running at ×1 — the host spawns it without
-  // `--paused` — so the strip's state resets with it rather than describing the session before.
+  /** What the person set on the strip: it stands against an answer that comes after it. */
+  const pressedRef = useRef<Partial<SimRun>>({});
+  const handleRun = useCallback((pressed: Partial<SimRun>): void => {
+    pressedRef.current = { ...pressedRef.current, ...pressed };
+    setRun((old) => ({ ...old, ...pressed }));
+  }, []);
+
+  // Reading the stage, once per client: the `subject` entity by name, the component schema the field
+  // rows are derived from, and how the session runs.
   useEffect(() => {
     let cancelled = false;
     setEntity(null);
@@ -114,6 +120,7 @@ export function EmitterEditor({ client, projectDir, onStatusNote }: EmitterEdito
     setPolled(null);
     setFrame(null);
     setRun(INITIAL_RUN);
+    pressedRef.current = {};
     void (async () => {
       try {
         const rows = parseHierarchy(
@@ -128,6 +135,7 @@ export function EmitterEditor({ client, projectDir, onStatusNote }: EmitterEdito
         if (!cancelled) {
           setSchema(emitterSchema(described));
           setDocSchema(patternDocSchema(described));
+          setRun({ ...runOf(described), ...pressedRef.current });
         }
       } catch (err) {
         if (!cancelled) {
@@ -287,7 +295,7 @@ export function EmitterEditor({ client, projectDir, onStatusNote }: EmitterEdito
             onError={setError}
           />
         }
-        onRun={setRun}
+        onRun={handleRun}
         onLoop={setLooping}
         onError={setError}
       />

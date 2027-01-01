@@ -366,3 +366,11 @@ What can happen meanwhile:
 18. [ ] Press Play, then the second client sends `engine.restore`: a banner says why Save is off. Edit asks, and **Go back** gives the scene of before Play with its save path. Scrub a sequence from the second client instead: Edit goes back without a question.
 19. [ ] Press Play, then the second client sends `sim.pause`: the strip says that the game is paused during Play, and Edit does not look pressed.
 20. [ ] Move something, press Play, let the level change, press Ctrl+S: the question says that **Reload scene** throws away the unsaved edits to the first level's file. **Cancel**, press Edit after an edit by the second client: the question says that keeping the changes gives those edits up.
+
+## Reading
+With a scene of some thousand entities (or a generated map), in Level Designer view:
+1. [ ] Scroll the tree with the wheel, then walk it with Tab: rows are there wherever you look, and the keyboard never falls back to the page.
+2. [ ] Click an object in the viewport that the tree does not show: the tree scrolls to it, once. Scroll away: it stays where you put it.
+3. [ ] Scroll, then drag a row onto another: it moves under the row you released on.
+4. [ ] Select an entity and destroy it from a second client: the inspector says that it is gone.
+5. [ ] In Effects view, pause the stage with a second client, leave the view and come back: the strip says paused.

@@ -119,8 +119,7 @@ export interface ClipTransition {
 }
 
 /** Rest pose on a running session at ×1 — the state a freshly staged model is in, because the host
- *  spawns the stage engine without `--paused` (`editor/app/src-tauri/src/stage.rs`), exactly as the
- *  Effects strip's `INITIAL_RUN` records for its own. */
+ *  spawns the stage engine without `--paused` (`editor/app/src-tauri/src/stage.rs`). */
 export const INITIAL_CLIP_STATE: ClipState = {
   clip: null,
   playing: true,
