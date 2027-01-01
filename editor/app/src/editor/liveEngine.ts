@@ -7,10 +7,11 @@
 // why; with it set, an engine that does not start is a failure.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach } from 'vitest';
+import { afterAll, afterEach, beforeAll } from 'vitest';
 
 // `process` is a Node global not in this project's DOM-oriented lib types.
 const proc = (globalThis as unknown as { process: { env: Record<string, string | undefined> } })
@@ -37,7 +38,8 @@ export function serve(scene: string, { paused }: { readonly paused: boolean }): 
   const args = ['serve', '--scene', scene, '--addr', '127.0.0.1:0', ...(paused ? ['--paused'] : [])];
   const child = spawn(binary, args);
   children.add(child);
-  child.on('exit', () => children.delete(child));
+  // `close` comes also for an engine that never started.
+  child.on('close', () => children.delete(child));
   return new Promise((resolve, reject) => {
     let out = '';
     const fail = (why: string): void => {
@@ -57,6 +59,44 @@ export function serve(scene: string, { paused }: { readonly paused: boolean }): 
     child.on('error', (error) => fail(error.message));
     child.on('exit', (code) => fail(`exited with ${code}`));
   });
+}
+
+/** A temporary folder for one suite, to be called in its `describe` body. That body runs in a
+ *  skipped suite too, but hooks do not: so the path is given at once, and only hooks make, fill and
+ *  remove the folder. */
+export function suiteFolder(prefix: string, fill: (folder: string) => void = () => {}): string {
+  const folder = join(tmpdir(), `${prefix}${crypto.randomUUID()}`);
+  beforeAll(() => {
+    mkdirSync(folder);
+    fill(folder);
+  }, SLOW_MS);
+  afterAll(async () => {
+    // An engine holds its files until it has really ended. One served here by a test that timed out
+    // is among them.
+    await Promise.all(
+      [...children].map((child) => {
+        const closed = new Promise((done) => child.once('close', done));
+        kill(child);
+        return closed;
+      }),
+    );
+    try {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+    } catch (error) {
+      throw new Error(`a live suite left its folder behind: ${folder}: ${String(error)}`);
+    }
+  }, SLOW_MS);
+  return folder;
+}
+
+/** A folder for one test inside a `suiteFolder`, which removes it. */
+export const testFolder = (suite: string): string => mkdtempSync(join(suite, 't-'));
+
+/** Copies the named files and folders of `examples/gallery` into `folder`. */
+export function copyGallery(folder: string, names: readonly string[]): void {
+  for (const name of names) {
+    cpSync(join(repo, 'examples', 'gallery', name), join(folder, name), { recursive: true });
+  }
 }
 
 /** A save's result, reason and error included, as the message of an assertion on it. */

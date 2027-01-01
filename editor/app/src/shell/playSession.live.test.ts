@@ -4,14 +4,13 @@
 // Each test starts its own paused server (`editor/liveEngine.ts`) over a temporary folder and writes
 // only there.
 
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command, SceneChangedData } from '@ludion/protocol';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { EditorMode } from '../App';
 import { gateClient, gateFor } from '../editor/editGate';
-import { engineUnavailable, said, serve, SLOW_MS } from '../editor/liveEngine';
+import { engineUnavailable, said, serve, SLOW_MS, suiteFolder, testFolder } from '../editor/liveEngine';
 import { parseSceneBase } from '../editor/scene-base';
 import { executeUndo, UndoHistory } from '../editor/undo';
 import { ProtocolClient } from '../protocol/client';
@@ -357,20 +356,15 @@ async function editorOn(temp: string) {
 describe.skipIf(unavailable !== null)(
   `Play and Edit against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temps: string[] = [];
+    const temps = suiteFolder('ludion-play-');
     const folder = (files: Record<string, string>): string => {
-      const temp = mkdtempSync(join(tmpdir(), 'ludion-play-'));
-      temps.push(temp);
+      const temp = testFolder(temps);
       for (const [name, text] of Object.entries(files)) {
         mkdirSync(join(temp, name, '..'), { recursive: true });
         writeFileSync(join(temp, name), text);
       }
       return temp;
     };
-    afterAll(() => {
-      for (const temp of temps) rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
-    }, SLOW_MS);
-
     /** Serves a folder, saves the scene once so that it is canonical, and runs `body`. */
     const over = (
       files: Record<string, string>,

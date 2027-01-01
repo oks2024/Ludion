@@ -1,12 +1,11 @@
 // Every component Add offers, added to an object in a real engine with what it needs, and taken
 // back again.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { entityRefIndex } from '../../editor/entityRefs'
-import { engineUnavailable, serve, SLOW_MS } from '../../editor/liveEngine'
+import { engineUnavailable, serve, SLOW_MS, suiteFolder } from '../../editor/liveEngine'
 import { type CallFn, type EntityId, inverseCommand, type UndoEntry } from '../../editor/undo'
 import { ProtocolClient } from '../../protocol/client'
 import { choicesFor, planAdd } from './actions.ts'
@@ -26,7 +25,7 @@ const unavailable = await engineUnavailable()
 if (unavailable !== null) console.warn(`components.live.test.ts skipped: ${unavailable}`)
 
 describe.skipIf(unavailable !== null)('components against a live engine', () => {
-  const temp = mkdtempSync(join(tmpdir(), 'ludion-components-'))
+  const temp = suiteFolder('ludion-components-')
   let client = new ProtocolClient()
   const call: CallFn = (cmd) => client.call(cmd)
   let schemas: Record<string, unknown> = {}
@@ -48,7 +47,6 @@ describe.skipIf(unavailable !== null)('components against a live engine', () => 
     client.close()
     stop()
   })
-  afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS)
 
   const facts = async (): Promise<ObjectFacts[]> => {
     const body = (await call({

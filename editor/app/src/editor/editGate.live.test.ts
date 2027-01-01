@@ -4,15 +4,14 @@
 // there.
 
 import type { Command } from '@ludion/protocol';
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { ProtocolClient } from '../protocol/client';
 import { componentSet } from '../protocol/commands';
 import { gateClient, gateFor } from './editGate';
 import { loadEntityRefs } from './entityRefs';
-import { engineUnavailable, repo, serve, SLOW_MS } from './liveEngine';
+import { copyGallery, engineUnavailable, serve, SLOW_MS, suiteFolder } from './liveEngine';
 import { mutationToEntries } from './mutations';
 import { type CallFn, type EntityId, UndoHistory, executeUndo } from './undo';
 import { runUndoStep } from './undoStep';
@@ -23,9 +22,7 @@ if (unavailable !== null) console.warn(`editGate.live.test.ts skipped: ${unavail
 describe.skipIf(unavailable !== null)(
   `overlapping undos against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-gate-'));
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
+    const temp = suiteFolder('ludion-gate-', (folder) => copyGallery(folder, ['camera-rig.yaml', 'paths']));
 
     // The second undo is pressed at once, or while the first one's repair is reading the world.
     it.each(['at once', 'during the repair'] as const)(

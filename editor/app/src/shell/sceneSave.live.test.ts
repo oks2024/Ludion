@@ -6,11 +6,10 @@
 // Starts its own server (`editor/liveEngine.ts`) over a temporary project folder and writes only
 // there.
 
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, said, serve, SLOW_MS } from '../editor/liveEngine';
+import { describe, expect, it } from 'vitest';
+import { copyGallery, engineUnavailable, said, serve, SLOW_MS, suiteFolder, testFolder } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { nextStart, type StartFrame } from './playedWorld';
 import { createSceneSaver } from './sceneSave';
@@ -21,9 +20,7 @@ if (unavailable !== null) console.warn(`sceneSave.live.test.ts skipped: ${unavai
 describe.skipIf(unavailable !== null)(
   `the played question against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-save-'));
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
+    const temp = suiteFolder('ludion-save-', (folder) => copyGallery(folder, ['camera-rig.yaml', 'paths']));
 
     it('asks once per run of the world, not once per save', async () => {
       // `scene.save` takes a path relative to the served scene's directory.
@@ -193,15 +190,8 @@ async function restoredVariant(temp: string, meanwhile: () => void = () => {}) {
 describe.skipIf(unavailable !== null)(
   `a based scene after a restore, against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temps: string[] = [];
-    const folder = (): string => {
-      const temp = mkdtempSync(join(tmpdir(), 'ludion-copy-'));
-      temps.push(temp);
-      return temp;
-    };
-    afterAll(() => {
-      for (const temp of temps) rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
-    }, SLOW_MS);
+    const temps = suiteFolder('ludion-copy-');
+    const folder = (): string => testFolder(temps);
 
     it('writes the copy, leaves the scene and its base alone, then saves the copy unasked', async () => {
       const temp = folder();

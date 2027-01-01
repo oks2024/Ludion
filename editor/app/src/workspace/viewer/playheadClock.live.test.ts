@@ -1,10 +1,8 @@
 // The playhead clock against a real engine: a paused stage takes the writes and its time stands.
 
-import { cpSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
-import { engineUnavailable, repo, serve, SLOW_MS } from '../../editor/liveEngine.ts'
+import { describe, expect, it } from 'vitest'
+import { copyGallery, engineUnavailable, serve, SLOW_MS, suiteFolder } from '../../editor/liveEngine.ts'
 import { parseHierarchy } from '../../editor/hierarchy.ts'
 import { ProtocolClient } from '../../protocol/client.ts'
 import { createPlayheadClock } from './playheadClock.ts'
@@ -15,9 +13,7 @@ if (unavailable !== null) console.warn(`playheadClock.live.test.ts skipped: ${un
 describe.skipIf(unavailable !== null)(
   `playhead clock against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-playhead-'))
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true })
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS)
+    const temp = suiteFolder('ludion-playhead-', (folder) => copyGallery(folder, ['assembly-ground.yaml', 'voxels']))
 
     it(
       'moves an animated object forward and back without moving the sim',

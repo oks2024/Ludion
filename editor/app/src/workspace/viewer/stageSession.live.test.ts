@@ -1,10 +1,8 @@
 // The stage session against a real engine: what an earlier client left set does not reach a picture.
 
-import { cpSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
-import { engineUnavailable, repo, serve, SLOW_MS } from '../../editor/liveEngine.ts'
+import { describe, expect, it, vi } from 'vitest'
+import { copyGallery, engineUnavailable, serve, SLOW_MS, suiteFolder } from '../../editor/liveEngine.ts'
 import { ProtocolClient } from '../../protocol/client.ts'
 import type { StageStatus } from '../../shell/host.ts'
 import { createStageSession, type StageHost } from './stageSession.ts'
@@ -15,9 +13,7 @@ if (unavailable !== null) console.warn(`stageSession.live.test.ts skipped: ${una
 describe.skipIf(unavailable !== null)(
   `stage session against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-stage-'))
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true })
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS)
+    const temp = suiteFolder('ludion-stage-', (folder) => copyGallery(folder, ['assembly-ground.yaml', 'voxels']))
 
     it(
       'attaches to a running stage at normal speed with no debug drawing',

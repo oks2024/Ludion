@@ -4,11 +4,10 @@
 // Starts its own server (`editor/liveEngine.ts`) over a temporary copy of the gallery and writes
 // only there.
 
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, said, serve, SLOW_MS } from '../editor/liveEngine';
+import { describe, expect, it } from 'vitest';
+import { copyGallery, engineUnavailable, said, serve, SLOW_MS, suiteFolder } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { createSceneSaver } from './sceneSave';
 
@@ -18,9 +17,7 @@ if (unavailable !== null) console.warn(`saveUnloadable.live.test.ts skipped: ${u
 describe.skipIf(unavailable !== null)(
   `a save that would not open, against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-unloadable-'));
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
+    const temp = suiteFolder('ludion-unloadable-', (folder) => copyGallery(folder, ['camera-rig.yaml', 'paths']));
 
     it('copies, replaces, and says when the file changed', async () => {
       const path = 'camera-rig.yaml';

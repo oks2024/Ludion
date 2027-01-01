@@ -3,14 +3,13 @@
 //
 // Starts its own paused server (`liveEngine.ts`) over a scene written to a temporary folder.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { ProtocolClient } from '../protocol/client';
 import { duplicateEntity, spawnArchetype } from './entity-ops';
 import { loadEntityRefs } from './entityRefs';
-import { engineUnavailable, serve, SLOW_MS } from './liveEngine';
+import { engineUnavailable, serve, SLOW_MS, suiteFolder } from './liveEngine';
 import { mutationToEntries } from './mutations';
 import { ARCHETYPES, componentsFor, sceneCameras, spawnCommand } from './palette';
 import { type CallFn, type EntityId, UndoHistory, executeUndo } from './undo';
@@ -108,10 +107,10 @@ type Listed = { entity: EntityId; components: Record<string, unknown> & { Name?:
 describe.skipIf(unavailable !== null)(
   `objects against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-objects-'));
-    writeFileSync(join(temp, 'scene.yaml'), SCENE);
-    writeFileSync(join(temp, 'lamp.prefab.yaml'), PREFAB);
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
+    const temp = suiteFolder('ludion-objects-', (folder) => {
+      writeFileSync(join(folder, 'scene.yaml'), SCENE);
+      writeFileSync(join(folder, 'lamp.prefab.yaml'), PREFAB);
+    });
 
     async function withEngine(body: (context: Context) => Promise<void>): Promise<void> {
       const { url, child } = await serve(join(temp, 'scene.yaml'), { paused: true });

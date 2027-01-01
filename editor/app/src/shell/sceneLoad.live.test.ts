@@ -4,11 +4,9 @@
 // Starts its own running server (`editor/liveEngine.ts`) over a temporary copy of the gallery and
 // writes only there.
 
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, said, serve, SLOW_MS } from '../editor/liveEngine';
+import { describe, expect, it } from 'vitest';
+import { copyGallery, engineUnavailable, said, serve, SLOW_MS, suiteFolder } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { nextStart, type StartFrame } from './playedWorld';
 import { loadScene } from './sceneLoad';
@@ -20,9 +18,7 @@ if (unavailable !== null) console.warn(`sceneLoad.live.test.ts skipped: ${unavai
 describe.skipIf(unavailable !== null)(
   `a scene picked in Edit mode on a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-load-'));
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
+    const temp = suiteFolder('ludion-load-', (folder) => copyGallery(folder, ['camera-rig.yaml', 'paths']));
 
     it('stays paused after the load, so the second save does not ask', async () => {
       const path = 'camera-rig.yaml';
