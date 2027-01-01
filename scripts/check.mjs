@@ -625,7 +625,7 @@ const fuzzTestStep = { name: 'fuzz-test', cmd: 'cargo', args: ['test', ...FUZZ_M
 // `--scope` path classifier (scripts/check-scope.test.mjs); the sync's lane order
 // (scripts/check-lanes.test.mjs); and the replay comparer's.
 // Mirrors ci.yml's `Gate script tests` step.
-const gateScriptsStep = { name: 'gate-scripts', cmd: 'node', args: ['--test', 'ci/scripts/gate-scripts.test.mjs', 'scripts/check-scope.test.mjs', 'scripts/check-lanes.test.mjs', 'scripts/replay-diff.test.mjs'], log: 'gate-scripts.log' };
+const gateScriptsStep = { name: 'gate-scripts', cmd: 'node', args: ['--test', 'ci/scripts/gate-scripts.test.mjs', 'scripts/check-scope.test.mjs', 'scripts/check-lanes.test.mjs', 'scripts/replay-diff.test.mjs', 'scripts/third-party.test.mjs'], log: 'gate-scripts.log' };
 // Needs editor/protocol's installed dependencies, so it runs in the node lane behind the npm-deps verdict.
 const schemaDriftTestStep = { name: 'schema-drift-test', cmd: 'node', args: ['--test', 'ci/scripts/schema-drift.test.mjs'], log: 'schema-drift-test.log' };
 

@@ -1,0 +1,83 @@
+[
+  {
+    "crate": "intel_tex_2",
+    "version": "0.5.0",
+    "what": "Intel's ISPC Texture Compressor",
+    "file": "ispc-texture-compressor.txt",
+    "from": "https://raw.githubusercontent.com/GameTechDev/ISPCTextureCompressor/14d998c02b71c356ff3a1ec1adc9243a517bbf38/license.txt"
+  },
+  {
+    "crate": "meshopt",
+    "version": "0.7.0",
+    "what": "meshoptimizer 1.3",
+    "file": "meshoptimizer.txt",
+    "from": "https://raw.githubusercontent.com/zeux/meshoptimizer/v1.3/LICENSE.md"
+  },
+  {
+    "crate": "webview2-com-sys",
+    "version": "0.38.2",
+    "what": "Microsoft's WebView2 loader, SDK 1.0.3650.58",
+    "file": "webview2-sdk.txt",
+    "from": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3650.58/microsoft.web.webview2.1.0.3650.58.nupkg"
+  },
+  {
+    "crate": "webview2-com-sys",
+    "version": "0.38.2",
+    "what": "the notices of the WebView2 SDK",
+    "file": "webview2-sdk-notice.txt",
+    "from": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3650.58/microsoft.web.webview2.1.0.3650.58.nupkg"
+  },
+  {
+    "crate": "zstd-sys",
+    "version": "2.1.2+zstd.1.5.7",
+    "what": "libdivsufsort, in zstd's dictionary builder",
+    "file": "libdivsufsort.txt",
+    "note": "zstd is offered under BSD or GPLv2; the Ludion editor uses it under the BSD licence",
+    "from": "https://raw.githubusercontent.com/y-256/libdivsufsort/5f60d6f026c30fb4ac296f696b3c8b0eb71bd428/LICENSE"
+  },
+  {
+    "crate": "ctt-astcenc",
+    "version": "0.6.0",
+    "own": "cpp/ is Arm's astcenc, with parts by Jose Fonseca and Olaf Bernstein under its Apache-2.0 headers; the crate carries that text"
+  },
+  {
+    "crate": "nix",
+    "version": "0.28.0",
+    "own": "test/test_kmod is a kernel module of the crate's own tests; it is not compiled into the program"
+  },
+  {
+    "crate": "nix",
+    "version": "0.31.3",
+    "own": "test/test_kmod is a kernel module of the crate's own tests; it is not compiled into the program"
+  },
+  {
+    "crate": "objc-sys",
+    "version": "0.3.5",
+    "own": "a few declarations and an exception shim written by the crate's author"
+  },
+  {
+    "crate": "objc2-exception-helper",
+    "version": "0.1.1",
+    "own": "an exception shim written by the crate's author"
+  },
+  {
+    "crate": "qoi",
+    "version": "0.4.1",
+    "own": "ext/qoi is Dominic Szablewski's C codec, for the crate's benchmarks; without a build script it is not compiled into the program"
+  },
+  {
+    "crate": "walkdir",
+    "version": "2.5.0",
+    "own": "compare/nftw.c is the author's comparison program; it is not compiled into the crate"
+  },
+  {
+    "crate": "windows_x86_64_msvc",
+    "version": "0.52.6",
+    "own": "an import library that the windows-rs project, the crate's own, makes"
+  },
+  {
+    "crate": "windows_x86_64_msvc",
+    "version": "0.53.1",
+    "own": "an import library that the windows-rs project, the crate's own, makes"
+  }
+]

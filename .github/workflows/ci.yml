@@ -457,7 +457,7 @@ jobs:
       # The gate scripts' own tests: the canary's probes, no other gate writes a tracked file, the
       # check.mjs run lock, its --scope path classifier and lane order; the replay comparer.
       - name: Gate script tests
-        run: node --test ci/scripts/gate-scripts.test.mjs scripts/check-scope.test.mjs scripts/check-lanes.test.mjs scripts/replay-diff.test.mjs
+        run: node --test ci/scripts/gate-scripts.test.mjs scripts/check-scope.test.mjs scripts/check-lanes.test.mjs scripts/replay-diff.test.mjs scripts/third-party.test.mjs
 
       # Schema drift writes no tracked file; fails, never skips, without the protocol dependencies.
       - name: Schema drift writes nothing
