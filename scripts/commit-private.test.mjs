@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { UNRELATED, git, noreply, makeWorld, expectCode, assertLinearMirror, remoteFile, assertNeverPublished, trackedPrivateWorld, loreHolds, FOREIGN, CONFIG_LINE } from './commit-test-world.mjs';
+import { UNRELATED, git, noreply, makeWorld, expectCode, trackedPrivateWorld, loreHolds, FOREIGN, CONFIG_LINE } from './commit-test-world.mjs';
 
 describe('commit.mjs', { concurrency: true }, () => {
   test('10. only --mirror-only untracks a private path (gitignore minus loreignore)', (t) => {
@@ -180,17 +180,20 @@ describe('commit.mjs', { concurrency: true }, () => {
   });
 
   for (const [label, opts] of [['no tip', { remote: false, init: 'master' }], ['a remote', { remote: true }]]) {
-    test(`25. git staging the mirror did not make refuses the mirror commit untouched (${label})`, (t) => {
+    test(`25. git staging nobody should make does not refuse: it is named and dropped (${label})`, (t) => {
       const w = makeWorld(t, { remote: opts.remote });
       const a = w.workspace('a', opts.init ? { init: opts.init } : {});
       a.write('wip-git.txt', 'wip\n');
       a.git('add', 'wip-git.txt');
       a.write('x.txt', 'X\n');
       const r = a.commit('add x', 'x.txt');
-      expectCode(r, 1);
-      assert.match(r.out, /git index holds staging this mirror commit did not make/);
+      expectCode(r, 0);
+      assert.match(r.out, /staging nobody should make by hand; it was dropped[\s\S]*wip-git\.txt/);
       assert.equal(w.server().rev, 2);
-      assert.ok(a.git('diff', '--cached', '--name-only').split('\n').includes('wip-git.txt'));
+      assert.equal(a.git('diff', '--cached', '--name-only'), '');
+      assert.equal(a.git('show', 'HEAD:x.txt'), 'X');
+      assert.throws(() => a.git('show', 'HEAD:wip-git.txt'));
+      assert.equal(a.read('wip-git.txt').toString(), 'wip\n');
     });
   }
 
@@ -204,108 +207,6 @@ describe('commit.mjs', { concurrency: true }, () => {
     assert.equal(a.git('rev-parse', 'HEAD'), head);
     assert.ok(loreHolds(w, 'ci/private/n.md', 'edit1\n'));
   });
-
-  // A private-only commit writes a mirror commit when it carries one held locally; its message was
-  // never scanned, so none of it may be published.
-  for (const [label, hold, holdCode] of [
-    ['--no-push', (w, a) => a.commit('add c', 'c.txt', '--no-push'), 0],
-    [
-      'an unreachable remote',
-      (w, a) => {
-        a.git('remote', 'set-url', 'origin', path.join(w.root, 'missing.git'));
-        const r = a.commit('add c', 'c.txt');
-        a.git('remote', 'set-url', 'origin', w.bare);
-        return r;
-      },
-      1,
-    ],
-  ]) {
-    test(`29. a private-only commit carrying a mirror commit held by ${label} publishes no message of its own`, (t) => {
-      const w = makeWorld(t);
-      const a = w.workspace('a');
-      a.write('.gitignore', '.lore/\n/ci/private/\n');
-      expectCode(a.commit('declare private', '.gitignore'), 0);
-      a.write('c.txt', 'C\n');
-      expectCode(hold(w, a), holdCode);
-      a.write('ci/private/n.md', 'notes\n');
-      expectCode(a.commit('private words', 'ci/private/n.md', ...(label === '--no-push' ? ['--offline'] : [])), 0);
-
-      assert.equal(remoteFile(w, 'c.txt'), 'C');
-      assert.doesNotMatch(w.remote('log', '--all', '--format=%B'), /private words/);
-      const [own, held] = ['private words', 'add c'].map((m) => w.server().log.find((l) => l.message === m));
-      assert.equal(
-        w.remote('log', '-1', '--format=%B', 'main'),
-        'Mirror catch-up: earlier changes that had not reached the remote\n\n' +
-          `[lore ${own.rev} | ${own.sig}]\nAlso carries: [lore ${held.rev} | ${held.sig}]`,
-      );
-      assertNeverPublished(w, 'ci/private/n.md');
-      assertLinearMirror(w);
-    });
-  }
-
-  // The title follows what the commit adds to the mirror, not what it names: none of these adds
-  // anything public, so each publishes the held commit under the neutral title.
-  for (const [label, args] of [
-    ['a parent directory', ['ci']],
-    ['--all', ['--all']],
-    ['beside an unchanged public file', ['ci/private/n.md', 'README.md']],
-  ]) {
-    for (const hold of ['--no-push', 'an unreachable remote']) {
-      test(`37. private changes committed as ${label} publish no message, over a commit held by ${hold}`, (t) => {
-        const w = makeWorld(t);
-        const a = w.workspace('a');
-        // `scripts/` holds the copies under test, which `--all` must not publish.
-        a.write('.gitignore', '.lore/\nscripts/\n/ci/private/\n');
-        a.write('ci/tools/a.sh', 'one\n');
-        expectCode(a.commit('declare private', '.gitignore', 'ci'), 0);
-        a.write('c.txt', 'C\n');
-        if (hold === '--no-push') {
-          expectCode(a.commit('add c', 'c.txt', '--no-push'), 0);
-        } else {
-          a.git('remote', 'set-url', 'origin', path.join(w.root, 'missing.git'));
-          expectCode(a.commit('add c', 'c.txt'), 1);
-          a.git('remote', 'set-url', 'origin', w.bare);
-        }
-        a.write('ci/private/n.md', 'notes\n');
-        expectCode(a.commit('private words', ...args, ...(hold === '--no-push' ? ['--offline'] : [])), 0);
-
-        assert.equal(remoteFile(w, 'c.txt'), 'C');
-        assert.doesNotMatch(w.remote('log', '--all', '--format=%B'), /private words/);
-        assert.match(w.remote('log', '-1', '--format=%B', 'main'), /^Mirror catch-up: earlier changes/);
-        assertNeverPublished(w, 'ci/private/n.md');
-        assertLinearMirror(w);
-      });
-    }
-  }
-
-  // A held --mirror-only untracks a private file the remote still has. The next mirror build puts it
-  // back from the tip, which is nothing that commit adds, so its message stays out.
-  for (const [label, args] of [
-    ['a parent directory', ['ci']],
-    ['--all', ['--all']],
-    ['beside an unchanged public file', ['ci/private/n.md', 'README.md']],
-  ]) {
-    test(`42. a held untracking does not publish the message of private changes committed as ${label}`, (t) => {
-      const w = makeWorld(t);
-      const a = w.workspace('a');
-      a.write('ci/tools/a.sh', 'one\n');
-      a.write('ci/private/n.md', 'orig\n');
-      expectCode(a.commit('add ci', 'ci'), 0);
-      a.write('.gitignore', '.lore/\nscripts/\n/ci/private/\n');
-      expectCode(a.commit('declare private', '.gitignore'), 0);
-      a.write('c.txt', 'C\n');
-      expectCode(a.commit('add c', 'c.txt', '--no-push'), 0);
-      expectCode(a.commit('--mirror-only', 'untrack', 'README.md', '--no-push'), 0);
-      assert.ok(!a.git('ls-files').split('\n').includes('ci/private/n.md'));
-
-      a.write('ci/private/n.md', 'edit\n');
-      expectCode(a.commit('private words', ...args, '--offline'), 0);
-      assert.equal(remoteFile(w, 'c.txt'), 'C');
-      assert.equal(remoteFile(w, 'ci/private/n.md'), 'orig');
-      assert.doesNotMatch(w.remote('log', '--all', '--format=%B'), /private words/);
-      assertLinearMirror(w);
-    });
-  }
 
   test('33. a private-only commit needs the address only when it would carry a held mirror commit', (t) => {
     const w = makeWorld(t);
@@ -363,16 +264,20 @@ describe('commit.mjs', { concurrency: true }, () => {
       assert.equal(w.server().rev, rev);
     });
 
-    test('28b. file contents holding a token block the mirror commit of a normal commit; Lore keeps them', (t) => {
+    test('28b. file contents holding a token refuse a normal commit before Lore has it', (t) => {
       const { w, a } = tokenWorld(t);
       const head = a.git('rev-parse', 'HEAD');
+      const rev = w.server().rev;
       a.write('x.txt', `leak ${TOKEN}\n`);
       const r = a.commit('add x', 'x.txt');
       expectCode(r, 1);
       assert.match(r.out, /private token/);
-      assert.match(r.out, /Lore is committed but the git mirror is NOT/);
-      assert.ok(loreHolds(w, 'x.txt', `leak ${TOKEN}\n`));
+      assert.match(r.out, /nothing was committed/);
+      assert.equal(w.server().rev, rev);
+      assert.equal(a.lore().rev, rev);
+      assert.deepEqual(a.lore().staged, {});
       assert.equal(a.git('rev-parse', 'HEAD'), head);
+      assert.equal(a.git('for-each-ref', 'refs/ludion'), '');
     });
 
     test('28c. file contents holding a token block the --all-style catch-up mirror', (t) => {
@@ -387,15 +292,26 @@ describe('commit.mjs', { concurrency: true }, () => {
       assert.equal(a.git('rev-parse', 'HEAD'), head);
     });
 
-    test('28d. a file changed between Lore staging and the mirror commit is refused', (t) => {
+    test('28d. a file edited before `lore commit` is kept by Lore and refused by the mirror', (t) => {
       const { w, a } = tokenWorld(t);
       const head = a.git('rev-parse', 'HEAD');
       a.write('x.txt', 'X\n');
-      w.setServer({ mutateOnCommit: { file: path.join(a.dir, 'x.txt'), content: 'changed\n' } });
+      w.setServer({ mutateBeforeCommit: { file: path.join(a.dir, 'x.txt'), content: 'changed\n' } });
       const r = a.commit('add x', 'x.txt');
       expectCode(r, 1);
-      assert.match(r.out, /changed between Lore staging/);
+      assert.match(r.out, /differ between what was prepared/);
+      assert.match(r.out, /--mirror-only "<message>" "x\.txt"/);
+      assert.ok(loreHolds(w, 'x.txt', 'changed\n'));
       assert.equal(a.git('rev-parse', 'HEAD'), head);
+      assert.equal(a.git('for-each-ref', 'refs/ludion'), '');
+    });
+
+    test('28e. a file edited just after `lore commit` changes nothing: the committed bytes are published', (t) => {
+      const { w, a } = tokenWorld(t);
+      a.write('x.txt', 'X\n');
+      w.setServer({ mutateOnCommit: { file: path.join(a.dir, 'x.txt'), content: 'changed\n' } });
+      expectCode(a.commit('add x', 'x.txt'), 0);
+      assert.equal(a.git('show', 'HEAD:x.txt'), 'X');
     });
   });
 });

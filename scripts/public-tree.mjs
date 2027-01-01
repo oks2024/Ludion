@@ -123,7 +123,7 @@ ${add.stderr}`);
 
 const NODE_TESTS = [
   ['scripts/voxel/grid.test.mjs', 'scripts/voxel/shapes.test.mjs', 'scripts/voxel/shade.test.mjs'],
-  ['scripts/commit.test.mjs', 'scripts/commit-private.test.mjs', 'scripts/commit-guards.test.mjs', 'scripts/privacy-canary.test.mjs', 'scripts/mirror-lib.test.mjs', 'scripts/public-tree.test.mjs', 'scripts/deps-prune.test.mjs'],
+  ['scripts/commit.test.mjs', 'scripts/commit-gaps.test.mjs', 'scripts/commit-private.test.mjs', 'scripts/commit-messages.test.mjs', 'scripts/commit-guards.test.mjs', 'scripts/commit-recover.test.mjs', 'scripts/commit-publish.test.mjs', 'scripts/commit-held.test.mjs', 'scripts/commit-answers.test.mjs', 'scripts/privacy-canary.test.mjs', 'scripts/mirror-lib.test.mjs', 'scripts/public-tree.test.mjs', 'scripts/deps-prune.test.mjs'],
   ['scripts/physics-pin-ritual.test.mjs'],
   ['ci/scripts/gate-scripts.test.mjs', 'scripts/check-lanes.test.mjs', 'scripts/replay-diff.test.mjs'],
 ];

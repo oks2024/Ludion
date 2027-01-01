@@ -1,8 +1,8 @@
 // Pure helpers for commit.mjs's shared-checkout safety (which staged entries a commit owns, which
 // are foreign, how many files `lore stage` reported) and for what a mirror commit may carry, which
-// privacy-canary.mjs checks too. No I/O: scripts/commit.test.mjs drives them with fixtures.
+// privacy-canary.mjs checks too. No I/O: scripts/commit-guards.test.mjs drives them with fixtures.
 
-import { isPrivate, overlaps } from './mirror-lib.mjs';
+import { overlaps } from './mirror-lib.mjs';
 
 // Every trailer in a mirror commit's message, a collapsed commit's `Also carries:` lines included.
 export const TRAILER = /\[lore (\d+) \| ([0-9a-f]{64})\]/g;
@@ -90,7 +90,18 @@ export function parseSyncState(jsonText) {
   return data.revisionLocal && data.revisionLocal === data.revisionRemote ? 'in-sync' : 'unknown';
 }
 
-// Git index paths a mirror commit did not stage itself: not named, not private.
-export function foreignIndexPaths(indexPaths, named, privatePathList) {
-  return named === null ? [] : indexPaths.filter((p) => !fileOwned(p, named) && !isPrivate(p, privatePathList));
+// The `data` of every record named `tag` in `lore --json` output. The records are picked by name:
+// error `log` and `complete` records can follow good ones.
+export function loreRecords(jsonText, tag) {
+  const records = [];
+  for (const line of jsonText.split(/\r?\n/)) {
+    if (!line.includes(`"${tag}"`)) continue;
+    try {
+      const record = JSON.parse(line);
+      if (record.tagName === tag) records.push(record.data);
+    } catch {
+      // Not a record.
+    }
+  }
+  return records;
 }

@@ -56,9 +56,11 @@
 //   --against <tree>        with --tree: only what <tree> adds or changes against this one
 //   --history               scan the published commits instead of the tree; takes no other mode
 //
+// What was asked of git and did not come back whole is a failure, never less to scan.
+//
 // Exit 0 clean or skipped (public clone), 1 on any hit (`--history`: any hit in a commit that is
-// not known), 2 on a usage error or a missing `origin/main`, 3 on a missing or empty list on a
-// private checkout. Tree output is sorted by path, history output newest first.
+// not known), 2 on a usage error, a missing `origin/main` or a git answer that failed or is short, 3
+// on a missing or empty list on a private checkout. Tree output is sorted by path, history output newest first.
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
 import { spawnSync } from 'node:child_process';
@@ -229,22 +231,27 @@ function git(args, input, maxBuffer = 64 * 1024 * 1024) {
   return r;
 }
 
+function fail(what) {
+  console.error(`privacy-canary: ${what}`);
+  process.exit(2);
+}
+
+// The records of a NUL-terminated git listing.
+function records(r, what) {
+  if (r.status !== 0) fail(`${what} failed:\n${r.stderr}`);
+  const text = r.stdout.toString('utf8');
+  if (text && !text.endsWith('\0')) fail(`${what} was cut short`);
+  return text.split('\0').slice(0, -1);
+}
+
 // Tracked-or-untracked minus ignored. `--no-index` is load-bearing: without it check-ignore never
 // reports a tracked path, and the private block in `.gitignore` covers paths the current mirror
 // still tracks. Exit 1 from check-ignore means "nothing ignored", not an error.
 function publicFiles() {
   const ls = git(['ls-files', '-co', '--exclude-standard', '-z']);
-  if (ls.status !== 0) {
-    console.error(`privacy-canary: git ls-files failed:\n${ls.stderr}`);
-    process.exit(2);
-  }
-  const tracked = ls.stdout.toString('utf8').split('\0').filter(Boolean);
+  const tracked = records(ls, 'git ls-files');
   const ci = git(['check-ignore', '--no-index', '--stdin', '-z'], ls.stdout);
-  if (ci.status !== 0 && ci.status !== 1) {
-    console.error(`privacy-canary: git check-ignore failed:\n${ci.stderr}`);
-    process.exit(2);
-  }
-  const ignored = new Set(ci.stdout.toString('utf8').split('\0').filter(Boolean));
+  const ignored = new Set(records(ci.status === 1 ? { ...ci, status: 0 } : ci, 'git check-ignore'));
   return tracked.filter((f) => !ignored.has(f));
 }
 
@@ -266,49 +273,51 @@ async function scanDisk() {
   return { hits, scanned };
 }
 
+// The tree a tree or commit names.
+function treeOf(ref) {
+  const r = git(['rev-parse', '--verify', '--quiet', `${ref}^{tree}`]);
+  const oid = r.stdout.toString('utf8').trim();
+  if (r.status !== 0 || !oid) fail(`git rev-parse found no tree for ${ref}`);
+  return oid;
+}
+
 // The files a git listing adds or changes: `ls-tree` records are `<mode> <type> <oid>\t<path>`,
 // raw diff records `:<mode> <mode> <oid> <oid> <status>` followed by the path.
 function listedEntries(args) {
-  const r = git(args);
-  if (r.status !== 0) {
-    console.error(`privacy-canary: git ${args[0]} failed:\n${r.stderr}`);
-    process.exit(2);
-  }
-  const fields = r.stdout.toString('utf8').split('\0').filter(Boolean);
+  const what = `git ${args[0]}`;
+  const fields = records(git(args), what);
+  const unread = () => fail(`${what} answered with a record this script cannot read`);
   if (args[0] === 'ls-tree') {
     return fields.map((record) => {
-      const tab = record.indexOf('\t');
-      const [mode, , oid] = record.slice(0, tab).split(' ');
-      return { mode, oid, file: record.slice(tab + 1) };
+      const m = record.match(/^(\d{6}) \w+ ([0-9a-f]+)\t([^]+)$/) ?? unread();
+      return { mode: m[1], oid: m[2], file: m[3] };
     });
   }
   const entries = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [, mode, , oid, status] = fields[i].split(' ');
-    if (status !== 'D') entries.push({ mode, oid, file: fields[i + 1] });
+  for (let i = 0; i < fields.length; i += 2) {
+    const m = fields[i].match(/^:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]+) ([A-Z])\d*$/) ?? unread();
+    if (fields[i + 1] === undefined) unread();
+    if (m[3] !== 'D') entries.push({ mode: m[1], oid: m[2], file: fields[i + 1] });
   }
+  // Two trees that differ have a change to list.
+  if (args[0] === 'diff-tree' && !fields.length && treeOf(values.against) !== treeOf(values.tree)) fail(`${what} listed no change`);
   return entries;
 }
 
-// Blob bytes by oid. Anything but a blob for an oid fails the run: it would pass unread.
+// Blob bytes by oid. Anything but the whole blob of every oid fails the run: it would pass unread.
 function readBlobs(oids) {
   const blobs = new Map();
   if (!oids.length) return blobs;
   const r = git(['cat-file', '--batch'], `${oids.join('\n')}\n`, 1024 * 1024 * 1024);
-  if (r.status !== 0) {
-    console.error(`privacy-canary: git cat-file failed:\n${r.stderr}`);
-    process.exit(2);
-  }
+  if (r.status !== 0) fail(`git cat-file failed:\n${r.stderr}`);
   let pos = 0;
-  while (pos < r.stdout.length) {
+  for (const oid of oids) {
     const eol = r.stdout.indexOf(0x0a, pos);
-    const [oid, type, size] = r.stdout.subarray(pos, eol).toString('utf8').split(' ');
-    if (type !== 'blob') {
-      console.error(`privacy-canary: git cat-file did not return object ${oid}`);
-      process.exit(2);
-    }
-    blobs.set(oid, r.stdout.subarray(eol + 1, eol + 1 + Number(size)));
-    pos = eol + 1 + Number(size) + 1;
+    const [got, type, size] = r.stdout.subarray(pos, Math.max(eol, pos)).toString('utf8').split(' ');
+    const end = eol + 1 + Number(size);
+    if (eol < 0 || got !== oid || type !== 'blob' || r.stdout[end] !== 0x0a) fail(`git cat-file did not return object ${oid} in full`);
+    blobs.set(oid, r.stdout.subarray(eol + 1, end));
+    pos = end + 1;
   }
   return blobs;
 }
@@ -318,6 +327,10 @@ function scanObjects() {
   if (values.against !== undefined) args = ['diff-tree', '-r', '-z', '--no-renames', '--no-abbrev', values.against, values.tree, '--'];
   else if (values.tree !== undefined) args = ['ls-tree', '-r', '-z', '--full-tree', values.tree, '--'];
   const entries = listedEntries(args).sort((a, b) => (a.file < b.file ? -1 : 1));
+  if (args[0] === 'ls-tree' && !entries.length) {
+    const empty = git(['hash-object', '-t', 'tree', '--stdin'], '');
+    if (empty.status !== 0 || treeOf(values.tree) !== empty.stdout.toString('utf8').trim()) fail('git ls-tree listed no file');
+  }
   const searchable = entries.filter((e) => !UNSEARCHABLE_MODES.has(e.mode));
   const blobs = readBlobs([...new Set(searchable.map((e) => e.oid))]);
   const hits = entries.flatMap((e) => scanFile(e.file, UNSEARCHABLE_MODES.has(e.mode) ? null : blobs.get(e.oid)));
@@ -357,7 +370,8 @@ function scanHistory() {
   const known = new Set(
     existsSync(knownPath) ? readFileSync(knownPath, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : [],
   );
-  const fields = log.stdout.toString('utf8').split('\0');
+  const fields = records(log, 'git log');
+  if (!fields.length || fields.length % 6) fail('git log did not list whole commits');
   let commits = 0;
   let hits = 0;
   let fresh = 0;

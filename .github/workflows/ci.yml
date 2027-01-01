@@ -242,7 +242,7 @@ jobs:
       # an offline mirror commit is carried, contributions are refused and round-trip through
       # `--import`; the public-tree export's tests ride along. Mirrors scripts/check.mjs `commit-wrapper`.
       - name: commit wrapper tests
-        run: node --test scripts/commit.test.mjs scripts/commit-private.test.mjs scripts/commit-guards.test.mjs scripts/privacy-canary.test.mjs scripts/mirror-lib.test.mjs scripts/public-tree.test.mjs scripts/deps-prune.test.mjs
+        run: node --test scripts/commit.test.mjs scripts/commit-gaps.test.mjs scripts/commit-private.test.mjs scripts/commit-messages.test.mjs scripts/commit-guards.test.mjs scripts/commit-recover.test.mjs scripts/commit-publish.test.mjs scripts/commit-held.test.mjs scripts/commit-answers.test.mjs scripts/privacy-canary.test.mjs scripts/mirror-lib.test.mjs scripts/public-tree.test.mjs scripts/deps-prune.test.mjs
 
       # The physics pin ritual's helpers (scripts/physics-pin-ritual.test.mjs): the nextest failure-line
       # parser and the leftover-version scan, pure Node. Mirrors scripts/check.mjs `pin-ritual`.

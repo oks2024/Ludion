@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet, parseSyncState } from './commit-lib.mjs';
+import { foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet, parseSyncState } from './commit-lib.mjs';
 import { hex, noreply, makeWorld, expectCode, assertLinearMirror, remoteFile, pushContribution, FOREIGN, CONFIG_LINE } from './commit-test-world.mjs';
 
 describe('commit.mjs', { concurrency: true }, () => {
@@ -185,17 +185,23 @@ describe('commit.mjs: unpushed work and what people met', { concurrency: true },
     });
   }
 
-  test('60. --all with nothing to commit still catches the mirror up over an unpushed revision', (t) => {
-    const { a } = world(t);
+  test('60. --all with nothing to commit holds the mirror over an unpushed revision, and catches it up after', (t) => {
+    // With a remote: the held commit has somewhere to go once Lore is pushed.
+    const { a } = world(t, { remote: true });
     a.write('x.txt', 'X\n');
     expectCode(a.commit('add x', 'x.txt', '--no-push'), 0);
-    const r = a.commit('sweep', '--all');
-    expectCode(r, 0);
-    assert.match(r.out, /git mirror caught up/);
+    const held = a.commit('sweep', '--all');
+    expectCode(held, 1);
+    assert.match(held.out, /revision 2 is not on the server/);
     a.write('y.txt', 'Y\n');
     const dirty = a.commit('sweep', '--all');
     expectCode(dirty, 2);
     assert.match(dirty.out, /not pushed yet/);
+    rmSync(path.join(a.dir, 'y.txt'));
+    a.loreRun('push');
+    const r = a.commit('sweep', '--all');
+    expectCode(r, 0);
+    assert.match(r.out, /git mirror caught up/);
   });
 
   test('65. --all with only a staged move is refused over an unpushed revision', (t) => {
@@ -347,9 +353,4 @@ describe('commit-lib', () => {
     for (const text of ['', 'not json', '{"tagName":"complete","data":{}}']) assert.equal(parseSyncState(text), 'unknown');
   });
 
-  test('foreignIndexPaths skips owned and private paths', () => {
-    assert.deepEqual(foreignIndexPaths(['x.txt', 'd/y.txt', 'ci/private/n.md'], ['x.txt'], ['ci/private']), ['d/y.txt']);
-    assert.deepEqual(foreignIndexPaths(['d/y.txt'], null, []), []);
-    assert.deepEqual(foreignIndexPaths(['d/y.txt'], [], []), ['d/y.txt']);
-  });
 });
