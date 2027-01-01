@@ -1,0 +1,2 @@
+name = "walk-basic"
+default_scene = "scenes/main.yaml"

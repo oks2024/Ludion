@@ -1,0 +1,137 @@
+format: 1
+name: walk
+seed: 0
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 2.5
+          - 8.0
+        rotation:
+          - -14.0
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 50.0
+        near: 0.1
+        far: 1000.0
+  - name: ground
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 0.0
+        rotation:
+          - 0.0
+          - 0.0
+          - 0.0
+        scale:
+          - 12.0
+          - 1.0
+          - 12.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.45
+          - 0.5
+          - 0.55
+          - 1.0
+        roughness: 1.0
+        metallic: 0.0
+        emissive: 0.0
+        flash: 0.0
+        flash_color:
+          - 1.0
+          - 1.0
+          - 1.0
+  - name: crate
+    components:
+      Transform:
+        translation:
+          - -1.5
+          - 0.5
+          - 0.0
+        rotation:
+          - 0.0
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.85
+          - 0.55
+          - 0.25
+          - 1.0
+        roughness: 1.0
+        metallic: 0.0
+        emissive: 0.0
+        flash: 0.0
+        flash_color:
+          - 1.0
+          - 1.0
+          - 1.0
+  - name: pillar
+    components:
+      Transform:
+        translation:
+          - 1.5
+          - 1.0
+          - -0.5
+        rotation:
+          - 0.0
+          - 0.0
+          - 0.0
+        scale:
+          - 0.75
+          - 2.0
+          - 0.75
+      Mesh:
+        shape: cube
+        color:
+          - 0.3
+          - 0.7
+          - 0.65
+          - 1.0
+        roughness: 1.0
+        metallic: 0.0
+        emissive: 0.0
+        flash: 0.0
+        flash_color:
+          - 1.0
+          - 1.0
+          - 1.0
+  - name: lamp
+    components:
+      Transform:
+        translation:
+          - 2.0
+          - 4.0
+          - 3.0
+        rotation:
+          - 0.0
+          - 0.0
+          - 0.0
+        scale:
+          - 1.0
+          - 1.0
+          - 1.0
+      PointLight:
+        color:
+          - 1.0
+          - 1.0
+          - 1.0
+        intensity: 4.0
+        range: 20.0

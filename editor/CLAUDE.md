@@ -56,3 +56,6 @@ node scripts/check.mjs --frontend-only   # oxlint + tsc -b + vitest, ~10 s
 node scripts/check.mjs                   # adds the Tauri host's Rust gates and schema-drift
 LUDION_BIN=<ludion binary> npx vitest run live.test   # in editor/app: real-engine suites; check.mjs `vitest-live`
 ```
+
+A visible change also gets a walk (`editor/app/walks/README.md`): the built page in a headless
+browser against a real engine. Look at its screenshot.
