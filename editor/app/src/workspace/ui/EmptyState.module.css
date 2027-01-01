@@ -1,0 +1,25 @@
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.icon {
+  display: flex;
+  color: var(--text-3);
+}
+
+.title {
+  font-weight: 600;
+}
+
+.text {
+  max-width: 320px;
+  margin: 0 0 var(--space-2);
+  color: var(--text-2);
+}

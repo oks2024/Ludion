@@ -1,0 +1,59 @@
+/* Everything here is scoped under `.ws`. Specificity stays at element level so that a component's
+   own class always wins. */
+:where(.ws) {
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--text-size);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+:where(.ws),
+:where(.ws) *,
+:where(.ws) *::before,
+:where(.ws) *::after {
+  box-sizing: border-box;
+}
+
+:where(.ws) button,
+:where(.ws) input,
+:where(.ws) select,
+:where(.ws) textarea {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+}
+
+:where(.ws) button {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws:focus-visible,
+.ws :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+.ws::-webkit-scrollbar,
+.ws ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.ws::-webkit-scrollbar-track,
+.ws ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ws::-webkit-scrollbar-thumb,
+.ws ::-webkit-scrollbar-thumb {
+  background: var(--overlay);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 6px;
+}

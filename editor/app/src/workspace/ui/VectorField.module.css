@@ -1,0 +1,6 @@
+.vector {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+}

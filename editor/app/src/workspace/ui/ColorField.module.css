@@ -1,0 +1,41 @@
+.color {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+}
+
+.disabled {
+  opacity: 0.5;
+}
+
+input.swatch {
+  flex: none;
+  width: 30px;
+  height: var(--control-h-sm);
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+  cursor: pointer;
+}
+
+input.hex {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: var(--control-h-sm);
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+  outline: 0;
+}
+
+input.hex:focus {
+  border-color: var(--accent);
+}
+
+input.hex[aria-invalid='true'] {
+  border-color: var(--danger);
+}

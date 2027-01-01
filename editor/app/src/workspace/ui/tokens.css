@@ -1,0 +1,83 @@
+/* The names shared with index.css take these values once this file loads, so older views follow. */
+:root {
+  color-scheme: dark;
+
+  --base: #08090b;
+  --panel: #0f1114;
+  --raised: #16181d;
+  --overlay: #1d2026;
+  --hover: #22252c;
+  --border: #23262c;
+  --border-2: #2f333b;
+
+  --text: #edeef2;
+  --text-2: #a3a8b3;
+  --text-3: #737a88;
+
+  --edit: #6e7bff;
+  --live: #e9a23b;
+  --accent: var(--edit);
+  --accent-dim: rgba(110, 123, 255, 0.15);
+  --accent-dim2: rgba(110, 123, 255, 0.28);
+  --on-accent: #fff;
+
+  --ok: #3fbf8a;
+  --warn: #d9a344;
+  --danger: #e5604c;
+  --danger-text: #f08a79;
+  --on-live: #1b1204;
+
+  --gx: #e06456;
+  --gy: #4fc98a;
+  --gz: #54a6e8;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-lg: 8px;
+
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', -apple-system,
+    'SF Pro Text', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'SF Mono', Consolas, ui-monospace, monospace;
+  --text-size: 13px;
+  --text-size-sm: 12px;
+  --text-size-xs: 11px;
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+
+  --control-h: 28px;
+  --control-h-sm: 26px;
+
+  --z-menu: 30;
+  --z-dialog: 40;
+  /* A menu or list opened from inside a dialog. */
+  --z-dialog-menu: 45;
+  --z-palette: 50;
+  --z-toast: 60;
+  --z-tooltip: 70;
+
+  --shadow-menu: 0 14px 40px rgba(0, 0, 0, 0.55);
+  --shadow-dialog: 0 24px 70px rgba(0, 0, 0, 0.65);
+
+  --time-fast: 120ms;
+  --time-slow: 200ms;
+}
+
+/* On the root element: menus and dialogs render outside the app's tree. */
+:root[data-mode='live'] {
+  --accent: var(--live);
+  --accent-dim: rgba(233, 162, 59, 0.15);
+  --accent-dim2: rgba(233, 162, 59, 0.3);
+  --on-accent: var(--on-live);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --time-fast: 0ms;
+    --time-slow: 0ms;
+  }
+}

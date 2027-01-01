@@ -1,0 +1,42 @@
+.grid {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.grid:focus-visible {
+  outline-offset: -2px;
+}
+
+.space {
+  position: relative;
+}
+
+.row {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.card {
+  min-width: 0;
+  padding: 5px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+  user-select: none;
+}
+
+.card:hover {
+  background: var(--raised);
+}
+
+.card[aria-selected='true'] {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}

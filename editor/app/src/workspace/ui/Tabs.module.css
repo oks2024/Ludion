@@ -1,0 +1,56 @@
+.segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--base);
+}
+
+.row {
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+}
+
+button.tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+button.tab:hover {
+  color: var(--text);
+}
+
+.segmented button.tab {
+  flex: 1;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+}
+
+.segmented button.tab[data-active] {
+  background: var(--overlay);
+  color: var(--text);
+}
+
+.row button.tab {
+  height: var(--control-h);
+  padding: 0 9px;
+  border-radius: var(--radius);
+}
+
+.row button.tab[data-active] {
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

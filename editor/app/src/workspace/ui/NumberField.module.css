@@ -1,0 +1,71 @@
+.field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: var(--control-h-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+}
+
+.field:focus-within {
+  border-color: var(--accent);
+}
+
+.field:has([aria-invalid='true']) {
+  border-color: var(--danger);
+}
+
+.field:has([data-disabled]) {
+  opacity: 0.5;
+}
+
+.tag {
+  flex: none;
+  padding-left: 5px;
+  font-size: var(--text-size-sm);
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.x .tag {
+  color: var(--gx);
+}
+
+.y .tag {
+  color: var(--gy);
+}
+
+.z .tag {
+  color: var(--gz);
+}
+
+input.input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px 0 7px;
+  border: 0;
+  background: none;
+  font-variant-numeric: tabular-nums;
+  outline: 0;
+}
+
+input.tagged {
+  padding-left: 4px;
+}
+
+input.input:focus-visible {
+  outline: 0;
+}
+
+.unit {
+  flex: none;
+  padding-right: 6px;
+  color: var(--text-3);
+  font-size: var(--text-size-sm);
+}

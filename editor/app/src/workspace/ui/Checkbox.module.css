@@ -1,0 +1,47 @@
+.row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.box {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+}
+
+.box[data-checked],
+.box[data-indeterminate] {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.indicator {
+  display: grid;
+  place-items: center;
+}
+
+.dash {
+  width: 8px;
+  height: 2px;
+  background: currentcolor;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

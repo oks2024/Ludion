@@ -1,0 +1,36 @@
+.switch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--overlay);
+  cursor: pointer;
+  transition: background var(--time-fast);
+}
+
+.switch[data-checked] {
+  background: var(--accent);
+}
+
+.switch[data-disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: left var(--time-fast);
+}
+
+.thumb[data-checked] {
+  left: 14px;
+  background: #fff;
+}

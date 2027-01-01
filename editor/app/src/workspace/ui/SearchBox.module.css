@@ -1,0 +1,48 @@
+.box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--control-h);
+  padding: 0 7px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--base);
+  color: var(--text-3);
+}
+
+.box:focus-within {
+  border-color: var(--accent);
+}
+
+input.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  outline: 0;
+}
+
+input.input:focus-visible {
+  outline: 0;
+}
+
+.input::placeholder {
+  color: var(--text-3);
+}
+
+button.clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+}
+
+button.clear:hover {
+  background: var(--hover);
+  color: var(--text);
+}

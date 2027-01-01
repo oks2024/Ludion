@@ -1,0 +1,36 @@
+.row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.label {
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.label:hover {
+  color: var(--text);
+}
+
+.scrub {
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.temporary .label {
+  color: var(--live);
+}
+
+.value {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}

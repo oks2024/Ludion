@@ -1,0 +1,7 @@
+.menu {
+  z-index: var(--z-menu);
+}
+
+.overDialog {
+  z-index: var(--z-dialog-menu);
+}

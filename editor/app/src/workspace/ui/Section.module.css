@@ -1,0 +1,52 @@
+.section {
+  border-top: 1px solid var(--border);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding-right: 8px;
+}
+
+button.trigger {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  align-self: stretch;
+  min-width: 0;
+  padding-left: 12px;
+  font-weight: 600;
+}
+
+.twist {
+  display: flex;
+  color: var(--text-3);
+  transition: transform var(--time-fast);
+}
+
+.trigger[data-panel-open] .twist {
+  transform: rotate(90deg);
+}
+
+.title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu {
+  display: flex;
+  opacity: 0;
+}
+
+.head:hover .menu,
+.menu:focus-within,
+.menu:has([data-popup-open]) {
+  opacity: 1;
+}
+
+.body {
+  padding: 2px 12px 12px;
+}

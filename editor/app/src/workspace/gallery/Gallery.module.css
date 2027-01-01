@@ -1,0 +1,110 @@
+:global(html),
+:global(body) {
+  margin: 0;
+  background: var(--base);
+}
+
+.page {
+  min-height: 100vh;
+  padding: 0 12px 140px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+}
+
+.header h1 {
+  margin: 0 auto 0 0;
+  font-size: 14px;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(328px, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.block h2 {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.picture {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  padding: 10px;
+  background: linear-gradient(#6b5558, #b79c84);
+}
+
+.box {
+  height: 180px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.split {
+  display: flex;
+  height: 90px;
+  border: 1px solid var(--border);
+}
+
+.split > div {
+  background: var(--raised);
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 8px;
+}
+
+.thumb {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-sm);
+  background: #2c2e40;
+  color: var(--text-2);
+}
+
+.cardName {
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardKind {
+  display: block;
+  color: var(--text-3);
+  font-size: 12px;
+}

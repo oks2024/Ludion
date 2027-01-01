@@ -1,0 +1,29 @@
+/* Five pixels to grab, drawn only when pointed at; the panel's own border is the resting line. */
+.splitter {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  align-self: stretch;
+  touch-action: none;
+}
+
+.vertical {
+  width: 5px;
+  margin: 0 -2px;
+  cursor: col-resize;
+}
+
+.horizontal {
+  height: 5px;
+  margin: -2px 0;
+  cursor: row-resize;
+}
+
+.splitter:hover,
+.dragging {
+  background: var(--accent);
+}
+
+.splitter:focus-visible {
+  background: var(--accent);
+}

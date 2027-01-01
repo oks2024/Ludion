@@ -1,0 +1,64 @@
+.slider {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bar {
+  flex: 1;
+  min-width: 0;
+  border-radius: 3px;
+}
+
+.disabled {
+  opacity: 0.4;
+}
+
+.root {
+  width: 100%;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 16px;
+  padding: 0 7px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.disabled .control {
+  cursor: default;
+}
+
+.track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-2);
+}
+
+.indicator {
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.thumb:has(:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.slider .number {
+  flex: 0 0 54px;
+}

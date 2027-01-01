@@ -1,0 +1,26 @@
+.badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: var(--text-size-xs);
+  font-weight: 700;
+}
+
+.warn {
+  background: var(--warn);
+  color: var(--on-live);
+}
+
+.danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+.neutral {
+  background: var(--overlay);
+  color: var(--text-2);
+}
