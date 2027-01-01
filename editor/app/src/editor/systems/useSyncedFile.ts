@@ -20,7 +20,7 @@ import {
 } from './syncedFile';
 import { openFiles } from './openFiles';
 
-const HOST_IO: FileIo = {
+export const HOST_IO: FileIo = {
   read: readEditorFile,
   stat: statEditorFile,
   write: (path, text) => writeEditorFile(path, text),

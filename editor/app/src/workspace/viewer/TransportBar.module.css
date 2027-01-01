@@ -1,0 +1,148 @@
+.bar {
+  flex: none;
+  min-height: 104px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  user-select: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The one lit button of the row. */
+.row button.play {
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.row button.play:hover {
+  background: var(--accent-dim2);
+}
+
+.row button.speed {
+  flex: none;
+  gap: 5px;
+  width: auto;
+  border-color: transparent;
+  background: none;
+  color: var(--text-2);
+}
+
+.row button.speed:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.label {
+  min-width: 0;
+  margin-left: 6px;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.time {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.frames {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+button.frame {
+  position: relative;
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-width: 0;
+  height: 44px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+  color: var(--text-3);
+  font-size: var(--text-size-xs);
+}
+
+button.frame:hover {
+  border-color: var(--border-2);
+}
+
+button.frame.on {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+button.frame:disabled {
+  cursor: default;
+  opacity: 0.38;
+}
+
+/* As tall as the frame strip, so that the picture above does not move between the two. */
+.timeline {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  margin-top: 8px;
+  padding: 0 6px;
+}
+
+.track {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.disabled {
+  cursor: default;
+  opacity: 0.38;
+}
+
+.line {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+  border-radius: 3px;
+  background: var(--overlay);
+}
+
+.done {
+  height: 100%;
+  background: var(--accent);
+}
+
+.head {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.mark {
+  position: absolute;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  margin-left: -4px;
+  border-radius: 1px;
+  background: var(--text);
+  transform: rotate(45deg);
+}

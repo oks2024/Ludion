@@ -205,6 +205,8 @@ export interface ViewCameraOptions {
   readonly forceGame?: boolean;
   /** `false` detaches the keys and the send loop: a view that is mounted but not on screen. */
   readonly enabled?: boolean;
+  /** Asked before the camera acts on a key press outside a text field; left out, it takes them all. */
+  readonly acceptsKey?: (event: KeyboardEvent) => boolean;
 }
 
 /** The pointer props a view spreads onto its viewport element. `onPointerDown` answers whether the
@@ -317,6 +319,7 @@ export function useViewCamera(options: ViewCameraOptions): ViewCamera {
     baseFovYDeg,
     forceGame = false,
     enabled = true,
+    acceptsKey,
   } = options;
 
   const [pose, setPose] = useState<CameraPose>(DEFAULT_VIEW_POSE);
@@ -342,6 +345,7 @@ export function useViewCamera(options: ViewCameraOptions): ViewCamera {
   const plainLeftOrbitsRef = useRef(plainLeftOrbits);
   const selectionBoundsRef = useRef(selectionBounds);
   const homePoseRef = useRef(homePose);
+  const acceptsKeyRef = useRef(acceptsKey);
   const storageKeyRef = useRef<string | null>(null);
   /** Whether the pose on hand is one the human (or a restore) put there, rather than the default. */
   const posedRef = useRef(false);
@@ -366,6 +370,7 @@ export function useViewCamera(options: ViewCameraOptions): ViewCamera {
   plainLeftOrbitsRef.current = plainLeftOrbits;
   selectionBoundsRef.current = selectionBounds;
   homePoseRef.current = homePose;
+  acceptsKeyRef.current = acceptsKey;
   storageKeyRef.current = scenePath === null ? null : viewCameraStorageKey(viewId, scenePath);
 
   // --- the send loop --------------------------------------------------------------------------- //
@@ -749,7 +754,7 @@ export function useViewCamera(options: ViewCameraOptions): ViewCamera {
     }
     const held = heldRef.current;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (isEditableTarget(event.target)) {
+      if (isEditableTarget(event.target) || acceptsKeyRef.current?.(event) === false) {
         return;
       }
       shiftRef.current = event.shiftKey;
