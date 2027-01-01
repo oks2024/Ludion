@@ -14,8 +14,9 @@
 // realistic framings in `examples/gallery/*.yaml`. The entity `name:` is authored through the spawn
 // `name` param, never a `Name` component key — passing both is rejected (L3014).
 //
-// A second `camera` in a scene that already has one surfaces the engine's multi-camera diagnostic
-// (L2101) in the shared banner. That's expected and deliberately NOT special-cased here.
+// An engine scene holds exactly one main camera (a second one is L2101 and nothing draws), so a camera
+// added to a scene that has one is a secondary view: `componentsFor` gives it a switched-off
+// `RenderView`, which the designer can turn on or swap with the main one.
 
 import type { Command } from '@ludion/protocol';
 
@@ -55,7 +56,7 @@ export const ARCHETYPES: readonly Archetype[] = [
     name: 'Mesh',
     components: {
       Transform: { translation: [0, 0, 0] },
-      Mesh: { primitive: 'cube', color: [0.8, 0.8, 0.82, 1] },
+      Mesh: { shape: 'cube', color: [0.8, 0.8, 0.82, 1] },
     },
   },
   {
@@ -194,6 +195,40 @@ export const ARCHETYPES: readonly Archetype[] = [
 ];
 
 /** Builds the `entity.spawn` command for an archetype (name param + default components). */
-export function spawnCommand(archetype: Archetype): Command {
-  return { method: 'entity.spawn', params: { name: archetype.name, components: archetype.components } };
+export function spawnCommand(archetype: Archetype, components = archetype.components): Command {
+  return { method: 'entity.spawn', params: { name: archetype.name, components } };
+}
+
+/** The cameras a scene already holds, as far as adding one more is concerned. */
+export interface SceneCameras {
+  /** Whether a `Camera` without a `RenderView` exists. */
+  readonly hasMain: boolean;
+  /** Every `RenderView.name`; they must stay unique. */
+  readonly viewNames: readonly string[];
+}
+
+/** Reads {@link SceneCameras} from the component maps of the scene's entities. */
+export function sceneCameras(entities: readonly Record<string, unknown>[]): SceneCameras {
+  const views = entities.flatMap((components) => {
+    const name = (components.RenderView as { name?: unknown } | undefined)?.name;
+    return typeof name === 'string' ? [name] : [];
+  });
+  return { hasMain: entities.some((c) => c.Camera !== undefined && c.RenderView === undefined), viewNames: views };
+}
+
+/** The components to spawn `archetype` with in a scene holding `cameras`. */
+export function componentsFor(archetype: Archetype, cameras: SceneCameras): Record<string, unknown> {
+  if (archetype.id !== 'camera' || !cameras.hasMain) {
+    return archetype.components;
+  }
+  return { ...archetype.components, RenderView: { name: freeViewName('camera', cameras.viewNames), enabled: false } };
+}
+
+/** `base`, or `base-2`, `base-3`… past the `RenderView` names already taken. */
+export function freeViewName(base: string, taken: readonly string[]): string {
+  let name = base;
+  for (let n = 2; taken.includes(name); n += 1) {
+    name = `${base}-${n}`;
+  }
+  return name;
 }

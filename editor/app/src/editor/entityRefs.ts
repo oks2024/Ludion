@@ -2,8 +2,8 @@
 //
 // Mirrors `entity_ref_fields` in `crates/ludion-ecs/src/entity_ref.rs`: the engine marks every
 // entity-ref field with the `x-entity-ref` schema keyword, and `engine.describe` serves each
-// component's schema, so the editor needs no list of component names. The engine refuses a marked
-// reference inside a list, map or tuple at registration (L1392), so none reaches this walk.
+// component's schema, so the editor needs no list of component names. A list or map may hold marked
+// references (`EntityRefCollection`): its suffix carries a `*` step, which stands for every element.
 
 import type { Command } from '@ludion/protocol';
 import { componentSet } from '../protocol/commands';
@@ -55,6 +55,9 @@ function walk(root: unknown, node: unknown, suffix: string, depth: number, found
       walk(root, property, `${suffix}/${escapeSegment(key)}`, depth + 1, found);
     }
   }
+  for (const element of [node.items, node.additionalProperties]) {
+    if (isObject(element)) walk(root, element, `${suffix}/*`, depth + 1, found);
+  }
   for (const combinator of ['anyOf', 'oneOf', 'allOf']) {
     const branches = node[combinator];
     if (!Array.isArray(branches)) continue;
@@ -89,8 +92,16 @@ function remapAt(value: unknown, keys: readonly string[], from: EntityId, to: En
   if (keys.length === 0) {
     return sameId(value, from) ? { index: to.index, generation: to.generation } : value;
   }
-  if (!isObject(value)) return value;
   const [key, ...rest] = keys;
+  if (key === '*' && Array.isArray(value)) {
+    const next = value.map((element) => remapAt(element, rest, from, to));
+    return next.every((element, i) => element === value[i]) ? value : next;
+  }
+  if (!isObject(value)) return value;
+  if (key === '*') {
+    const next = Object.entries(value).map(([k, element]) => [k, remapAt(element, rest, from, to)] as const);
+    return next.every(([k, element]) => element === value[k]) ? value : Object.fromEntries(next);
+  }
   const child = value[key!];
   if (child === undefined) return value;
   const next = remapAt(child, rest, from, to);

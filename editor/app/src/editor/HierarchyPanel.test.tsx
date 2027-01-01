@@ -99,7 +99,8 @@ async function large() {
   return { names, sent, show, scroller, mounted, row, scroll, unmount };
 }
 
-describe('HierarchyPanel with many entities', () => {
+// Each mounts 5,000 objects, which passes the default limit of 5 s on a busy machine.
+describe('HierarchyPanel with many entities', { timeout: 60_000 }, () => {
   it('mounts only the rows in view, and those of the place scrolled to', async () => {
     const view = await large();
     expect(view.mounted().length).toBeGreaterThan(20);

@@ -45,8 +45,17 @@ describe('entityRefSuffixes', () => {
     expect(entityRefSuffixes(schema)).toEqual(['/who']);
   });
 
-  it('does not walk arrays', () => {
-    expect(entityRefSuffixes({ properties: { list: { type: 'array', items: { ...MARK } } } })).toEqual([]);
+  it('walks the elements of a list and the values of a map', () => {
+    const list = { type: 'array', items: { ...MARK } };
+    const map = { type: 'object', additionalProperties: { type: 'object', properties: { entity: { ...MARK } } } };
+    expect(entityRefSuffixes({ properties: { list, map } })).toEqual(['/list/*', '/map/*/entity']);
+  });
+
+  it('remaps through lists and maps, and leaves an unchanged value as it was', () => {
+    const value = { list: [ref(E(1, 0)), ref(E(2, 0))], map: { a: { entity: ref(E(1, 0)) }, b: {} } };
+    const out = remapRefsAt(value, ['/list/*', '/map/*/entity'], E(1, 0), E(9, 1));
+    expect(out).toEqual({ list: [ref(E(9, 1)), ref(E(2, 0))], map: { a: { entity: ref(E(9, 1)) }, b: {} } });
+    expect(remapRefsAt(value, ['/list/*', '/map/*/entity'], E(7, 0), E(9, 1))).toBe(value);
   });
 
   it('stops at the depth cap', () => {

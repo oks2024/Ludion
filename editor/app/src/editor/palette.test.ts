@@ -1,6 +1,6 @@
 import type { Command } from '@ludion/protocol';
 import { describe, expect, it } from 'vitest';
-import { ARCHETYPES, spawnCommand, type Archetype } from './palette';
+import { ARCHETYPES, componentsFor, sceneCameras, spawnCommand, type Archetype } from './palette';
 
 function paramsOf(command: Command): Record<string, unknown> {
   return (command as { params?: Record<string, unknown> }).params ?? {};
@@ -81,5 +81,27 @@ describe('spawnCommand', () => {
     const command = spawnCommand(archetype);
     expect((command as { method: string }).method).toBe('entity.spawn');
     expect(paramsOf(command)).toEqual({ name: 'X', components: { Transform: {} } });
+  });
+});
+
+describe('adding a camera', () => {
+  const camera = ARCHETYPES.find((a) => a.id === 'camera')!;
+
+  it('makes the first camera the main one', () => {
+    expect(componentsFor(camera, sceneCameras([{ Transform: {} }]))).toBe(camera.components);
+  });
+
+  it('makes a later camera a switched-off view with a free name', () => {
+    const scene = sceneCameras([{ Camera: {} }, { Camera: {}, RenderView: { name: 'camera' } }]);
+    expect(componentsFor(camera, scene)).toMatchObject({ RenderView: { name: 'camera-2', enabled: false } });
+  });
+
+  it('counts a camera that is only a view as no main camera', () => {
+    expect(sceneCameras([{ Camera: {}, RenderView: { name: 'radar' } }]).hasMain).toBe(false);
+  });
+
+  it('leaves other pieces alone', () => {
+    const mesh = ARCHETYPES.find((a) => a.id === 'mesh')!;
+    expect(componentsFor(mesh, { hasMain: true, viewNames: [] })).toBe(mesh.components);
   });
 });

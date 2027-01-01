@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { deriveFields } from '../viewer/inspect-fields';
+import { ARCHETYPES, componentsFor, type SceneCameras } from './palette';
 
 type Schema = Record<string, unknown>;
 
@@ -130,4 +131,57 @@ describe('wide integer inventory', () => {
       expect(wide, `${name}.${path.join('.')} is a wide field`).toBe(true);
     }
   });
+});
+
+/** Why `value` does not fit `node`: undeclared fields, missing required ones, wrong types. */
+function problems(value: unknown, node: unknown, root: Schema, at: string): string[] {
+  if (!isRecord(node)) return [];
+  const out: string[] = [];
+  if (typeof node.$ref === 'string') out.push(...problems(value, resolve(node, root), root, at));
+  for (const key of ['oneOf', 'anyOf']) {
+    const branches = node[key];
+    if (!Array.isArray(branches)) continue;
+    const tries = branches.map((b) => problems(value, b, root, at));
+    if (!tries.some((t) => t.length === 0)) out.push(`${at} fits no variant: ${tries.flat().join('; ')}`);
+  }
+  if (Array.isArray(node.allOf)) for (const b of node.allOf) out.push(...problems(value, b, root, at));
+  if ('const' in node && value !== node.const) out.push(`${at} is not ${String(node.const)}`);
+  if (Array.isArray(node.enum) && !node.enum.includes(value)) out.push(`${at} is not one of ${node.enum.join(', ')}`);
+
+  const types = typeNames(node);
+  const actual = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+  const fits = (t: string): boolean => t === actual || (t === 'integer' && Number.isInteger(value));
+  if (types.length > 0 && !types.some(fits)) return [...out, `${at} is ${actual}, not ${types.join('|')}`];
+
+  if (Array.isArray(value)) {
+    if (typeof node.minItems === 'number' && value.length < node.minItems) out.push(`${at} is too short`);
+    if (typeof node.maxItems === 'number' && value.length > node.maxItems) out.push(`${at} is too long`);
+    value.forEach((item, i) => out.push(...problems(item, node.items, root, `${at}.${i}`)));
+  } else if (isRecord(value) && (isRecord(node.properties) || Array.isArray(node.required))) {
+    const declared = isRecord(node.properties) ? node.properties : {};
+    const required = Array.isArray(node.required) ? (node.required as string[]) : [];
+    for (const name of required) if (!(name in value)) out.push(`${at}.${name} is required`);
+    for (const [name, child] of Object.entries(value)) {
+      if (name in declared) out.push(...problems(child, declared[name], root, `${at}.${name}`));
+      else if (node.additionalProperties === undefined) out.push(`${at}.${name} is not declared`);
+    }
+  }
+  return out;
+}
+
+describe('palette pieces against the engine schemas', () => {
+  const scenes: readonly [string, SceneCameras][] = [
+    ['an empty scene', { hasMain: false, viewNames: [] }],
+    ['a scene with a camera', { hasMain: true, viewNames: ['camera'] }],
+  ];
+  it.each(ARCHETYPES.flatMap((a) => scenes.map(([scene, cameras]) => [a.id, scene, a, cameras] as const)))(
+    '%s fits its components (%s)',
+    (_id, _scene, archetype, cameras) => {
+      for (const [component, value] of Object.entries(componentsFor(archetype, cameras))) {
+        const root = SCHEMAS[component];
+        expect(root, `component ${component} is in the snapshot`).toBeDefined();
+        expect(problems(value, root, root, component)).toEqual([]);
+      }
+    },
+  );
 });
