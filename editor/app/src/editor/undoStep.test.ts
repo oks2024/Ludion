@@ -37,8 +37,8 @@ describe('runUndoStep', () => {
     const h = new UndoHistory();
     h.setEntityRefs(new Map());
     h.pushGroup([
-      { kind: 'destroy', entity, components: {} },
       { kind: 'destroy', entity: { index: 2, generation: 0 }, components: {} },
+      { kind: 'destroy', entity, components: {} },
     ]);
     let spawns = 0;
     const call: CallFn = async () => {

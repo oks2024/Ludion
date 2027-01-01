@@ -19,11 +19,13 @@
 // whole state machine is unit-testable without a WebSocket (see undo.test.ts).
 
 import type { Command, ResponseBody } from '@ludion/protocol';
+import { ProtocolError } from '../protocol/client';
 import { componentSet } from '../protocol/commands';
 import { stringifyWire } from '../protocol/wireJson';
 import { type DiagnosticView, diagnosticText, toDiagnostic } from '../viewer/diagnostic';
 import { type EntityRefIndex, type Unrestored, remapRefsAt, repairLiveRefs } from './entityRefs';
 import { type FieldFacts, compareField, isObject } from './fieldDiff';
+import { mutationToEntries } from './mutations';
 
 const NO_SUFFIXES: readonly string[] = [];
 const NO_REFS: EntityRefIndex = new Map();
@@ -266,10 +268,14 @@ export function redoCommand(entry: UndoEntry): Command {
 /** How many steps back any editor history remembers — bounds memory, not reach. */
 export const UNDO_LIMIT = 64;
 
+/** What an undo says once it has run through all that is left of a longer history. */
+export const HISTORY_CUT = 'Older steps are no longer available.';
+
 /** Both stacks of a history, as they were at one moment. */
 export interface HistoryCopy {
   readonly undo: readonly (readonly UndoEntry[])[];
   readonly redo: readonly (readonly UndoEntry[])[];
+  readonly cut: boolean;
 }
 
 /**
@@ -287,6 +293,7 @@ export class UndoHistory {
   private redoStack: UndoEntry[][] = [];
   private recorded = 0;
   private cleared = 0;
+  private cut = false;
   private refs: EntityRefIndex | null = null;
   private facts: FieldFacts = NO_FACTS;
 
@@ -313,6 +320,7 @@ export class UndoHistory {
   private cap(): void {
     if (this.undoStack.length > UNDO_LIMIT) {
       this.undoStack.splice(0, this.undoStack.length - UNDO_LIMIT);
+      this.cut = true;
     }
   }
 
@@ -343,6 +351,11 @@ export class UndoHistory {
     return this.cleared;
   }
 
+  /** Whether the limit has dropped a group since the last {@link clear}. */
+  get isCut(): boolean {
+    return this.cut;
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }
@@ -354,19 +367,21 @@ export class UndoHistory {
   /** Empties both stacks (called on `scene.load`). */
   clear(): void {
     this.cleared += 1;
+    this.cut = false;
     this.undoStack = [];
     this.redoStack = [];
   }
 
   capture(): HistoryCopy {
     const copy = (stack: readonly (readonly UndoEntry[])[]) => stack.map((group) => [...group]);
-    return { undo: copy(this.undoStack), redo: copy(this.redoStack) };
+    return { undo: copy(this.undoStack), redo: copy(this.redoStack), cut: this.cut };
   }
 
   /** Puts a captured history back. It counts as a clearing: a step or a drag that runs meanwhile
    *  belongs to the world that is gone. */
   put(history: HistoryCopy): void {
     this.cleared += 1;
+    this.cut = history.cut;
     this.undoStack = history.undo.map((group) => [...group]);
     this.redoStack = history.redo.map((group) => [...group]);
   }
@@ -419,6 +434,63 @@ function spawnedEntity(body: ResponseBody): EntityId | null {
   if (typeof index !== 'number' || typeof generation !== 'number') return null;
   return { index, generation };
 }
+
+/** A cascade's destroy as `mutationToEntries` lays it out: the descendants, then the victim. */
+function isSubtree(group: readonly UndoEntry[]): boolean {
+  return group.length > 1 && group.every((entry) => entry.kind === 'destroy');
+}
+
+/**
+ * The order that puts a deleted subtree back into its slots: a destroy frees the victim's, then its
+ * descendants' by ascending index, and a spawn takes the slot freed last.
+ */
+function spawnOrder(group: readonly UndoEntry[]): number[] {
+  // Spawned or destroyed in between, the slots differ from the old ones.
+  const victim = group.length - 1;
+  const descendants = [...group.keys()].slice(0, victim);
+  descendants.sort((a, b) => group[b]!.entity.index - group[a]!.entity.index);
+  return [...descendants, victim];
+}
+
+/** The spawn of a descendant, whose parent may not live yet. */
+function orphanSpawn(entry: UndoEntry): Command {
+  const components = { ...componentsOf(entry) };
+  delete components.Parent;
+  return respawnCommand(entry.entity, components);
+}
+
+/** Destroys what a refused step had spawned, last first. `left` counts those still there; `theirs`
+ *  says that an entity under one of them, which only another client can have put there, went too. */
+async function takeBack(call: CallFn, spawned: readonly Remap[]): Promise<{ left: number; theirs: boolean }> {
+  let left = 0;
+  let theirs = false;
+  for (const { to } of [...spawned].reverse()) {
+    try {
+      const body = await call({ method: 'entity.destroy', params: { entity: to } });
+      theirs ||= ((body as { descendants?: unknown[] }).descendants?.length ?? 0) > 0;
+    } catch (error) {
+      // `L0002`: not alive, so somebody else has destroyed it.
+      if (!(error instanceof ProtocolError && error.code === 'L0002')) left += 1;
+    }
+  }
+  return { left, theirs };
+}
+
+/** Whether the engine says that `entity` is not there. */
+async function isGone(call: CallFn, entity: EntityId): Promise<boolean> {
+  const body = await call({ method: 'query.entities', params: { filter: [], include: [], entities: [entity] } });
+  return (body as { entities?: unknown[] }).entities?.length === 0;
+}
+
+const loose = (count: number): string => {
+  const what =
+    count === 0
+      ? 'Entities may have been'
+      : count === 1
+        ? 'At least 1 entity was'
+        : `At least ${count} entities were`;
+  return `${what} restored without their parent. Check the scene before saving.`;
+};
 
 /** An overwriting `set`, the one kind of entry that is merged into what the entity holds now. */
 type SetEntry = Extract<UndoEntry, { kind: 'set' }>;
@@ -508,7 +580,12 @@ async function readCurrent(
  * An overwriting `set` is read first and written through {@link merge}. When that read fails without an
  * answer from the engine and nothing has landed, the group goes back where it was (`putBack`).
  *
- * A rejected call DROPS the whole group (already popped, never re-stacked, no partial group on the
+ * A deleted subtree is spawned in {@link spawnOrder}, the descendants without their `Parent`, which the
+ * follow-up writes. Before the first, the parent of the deleted entity is looked for: without it the
+ * group is dropped. When the engine refuses a spawn all the same, what was spawned is destroyed again.
+ * A lost connection leaves no way to do that, and the step says so.
+ *
+ * A rejected call otherwise DROPS the whole group (already popped, never re-stacked, no partial group on the
  * opposite stack) so a stale member — e.g. its entity was destroyed by a running sim — can't wedge
  * the history. Members executed before the failure stay executed; that is accepted (never-wedge > all-or-nothing).
  *
@@ -528,8 +605,9 @@ async function runGroup(
   const remaps: Remap[] = [];
   const refs = history.entityRefs ?? NO_REFS;
   const sentRefs = new Map<number, Map<string, string>>();
+  const subtree = execOrder === 'reverse' && isSubtree(group);
   const forward = [...wg.keys()];
-  const indices = execOrder === 'reverse' ? forward.reverse() : forward;
+  const indices = subtree ? spawnOrder(group) : execOrder === 'reverse' ? forward.reverse() : forward;
   let landed = false;
   const notes: string[] = [];
   const said = (): { notes?: string[] } => (notes.length > 0 ? { notes } : {});
@@ -541,10 +619,31 @@ async function runGroup(
     ...(remaps.length > 0 ? { remaps } : {}),
     ...said(),
   });
+  // A subtree's spawns may be taken back, so the history learns their ids only once they stand.
+  const keep = (): void => {
+    if (subtree) for (const { from, to } of remaps) history.remap(from, to);
+  };
   const finish = async (result: NonNullable<StepResult>): Promise<StepResult> => {
     const unrestored = await repairLiveRefs(remaps, refs, call);
     return unrestored.length === 0 ? result : { ...result, unrestored };
   };
+
+  const victim = wg[wg.length - 1]!;
+  const parent = subtree ? (componentsOf(victim)?.Parent as EntityId | undefined) : undefined;
+  if (parent !== undefined) {
+    try {
+      if (await isGone(call, parent)) {
+        notes.push('This delete can no longer be undone.');
+        return failed(victim, new Error('The parent of this entity is gone'));
+      }
+    } catch (error) {
+      // A refusal of the look leaves the spawns to tell.
+      if (toDiagnostic(error).code === null) {
+        putBack(group);
+        return failed(victim, error);
+      }
+    }
+  }
 
   for (const i of indices) {
     const entry = wg[i]!;
@@ -564,6 +663,8 @@ async function runGroup(
       notes.push(...merged.notes);
       if (merged.send === null) continue;
       command = componentSet(entry.entity, entry.component, merged.send.value as object);
+    } else if (subtree && i !== group.length - 1) {
+      command = orphanSpawn(entry);
     } else {
       command = toCommand(entry);
     }
@@ -571,6 +672,23 @@ async function runGroup(
     try {
       body = await call(command);
     } catch (error) {
+      if (!subtree) return finish(failed(entry, error));
+      if (error instanceof ProtocolError) {
+        const { left, theirs } = await takeBack(call, remaps);
+        if (theirs) {
+          landed = true;
+          notes.push('An entity that another client had added went with it.');
+        }
+        if (left === 0) {
+          // A dead parent's id never lives again, so a group kept would block every older step.
+          notes.push('This delete can no longer be undone.');
+          return { ok: false, entry, error, ...(theirs ? { landed: true as const } : {}), ...said() };
+        }
+        notes.push(loose(left));
+      } else {
+        notes.push(loose(remaps.length));
+      }
+      keep();
       return finish(failed(entry, error));
     }
     landed = true;
@@ -582,12 +700,18 @@ async function runGroup(
       for (const name of refs.keys()) {
         if (components?.[name] !== undefined) sent.set(name, stringifyWire(components[name]));
       }
+      // Left out of the spawn, so written whatever it compares to.
+      if (subtree && i !== group.length - 1 && components?.Parent !== undefined) sent.set('Parent', '');
       sentRefs.set(i, sent);
       wg = remapGroup(wg, refs, from, newId);
-      history.remap(from, newId);
+      if (!subtree) history.remap(from, newId);
       remaps.push({ from, to: newId });
     }
   }
+
+  keep();
+  let orphans = subtree ? group.length - 1 : 0;
+  let refused: { readonly entry: UndoEntry; readonly error: unknown } | null = null;
 
   // A respawned entity was sent the old ids of entities not yet respawned, whose new ids exist only
   // now, so repair every ref-bearing component the remaps changed after it was sent.
@@ -599,10 +723,22 @@ async function runGroup(
       if (value === undefined || stringifyWire(value) === before) continue;
       try {
         await call(componentSet(entry.entity, name, value as object));
+        if (name === 'Parent' && before === '') orphans -= 1;
       } catch (error) {
+        if (!subtree) return finish(failed(entry, error));
+        // One refusal must not leave the others without their parent.
+        if (error instanceof ProtocolError) {
+          refused ??= { entry, error };
+          continue;
+        }
+        if (orphans > 0) notes.push(loose(orphans));
         return finish(failed(entry, error));
       }
     }
+  }
+  if (refused !== null) {
+    if (orphans > 0) notes.push(loose(orphans));
+    return finish(failed(refused.entry, refused.error));
   }
 
   pushBack(wg);
@@ -645,23 +781,48 @@ export async function executeUndo(history: UndoHistory, call: CallFn): Promise<S
   );
 }
 
+/** Destroys the victim of a delete, the rest going with it in the engine's order. What the reply lists is
+ *  what the next undo restores: it may hold more than was undone. */
+async function redoSubtree(
+  call: CallFn,
+  group: UndoEntry[],
+  pushBack: (group: UndoEntry[]) => void,
+): Promise<StepResult> {
+  const victim = group[group.length - 1]!;
+  const command = redoCommand(victim);
+  let body: ResponseBody;
+  try {
+    body = await call(command);
+  } catch (error) {
+    return { ok: false, entry: victim, error };
+  }
+  const listed = mutationToEntries({ command, body });
+  const entries = listed.length > 0 ? listed : group;
+  pushBack(entries);
+  return { ok: true, entries, remaps: [] };
+}
+
 /**
  * Redoes the top undone group: pop it and send each member's {@link redoCommand} in applied order,
  * then move the retargeted group back onto the undo stack. Mirror of {@link executeUndo} — redoing a
- * spawn respawns and yields a new id just as undoing a destroy does.
+ * spawn respawns and yields a new id just as undoing a destroy does. A delete goes by
+ * {@link redoSubtree}.
  */
 export async function executeRedo(history: UndoHistory, call: CallFn): Promise<StepResult> {
   const group = history.popRedo();
   if (group === undefined) return null;
   const popped = history.recordedGroups;
   const restack = unlessCleared(history);
+  const pushBack = (g: UndoEntry[]): void => restack(() => history.pushUndo(g, history.recordedGroups - popped));
+  // One entity too: another client may have put something under it since the undo.
+  if (group.every((entry) => entry.kind === 'destroy')) return redoSubtree(call, group, pushBack);
   return runGroup(
     history,
     call,
     group,
     redoCommand,
     'forward',
-    (g) => restack(() => history.pushUndo(g, history.recordedGroups - popped)),
+    pushBack,
     (g) =>
       restack(() => {
         if (history.recordedGroups === popped) history.pushRedo(g);

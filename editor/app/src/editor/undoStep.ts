@@ -2,7 +2,7 @@
 
 import { type DiagnosticView, diagnosticText, toDiagnostic } from '../viewer/diagnostic';
 import { loadEntityRefs, type EntityRefIndex } from './entityRefs';
-import { type CallFn, type Remap, type UndoHistory, type executeUndo, stepDiagnostic } from './undo';
+import { type CallFn, HISTORY_CUT, type Remap, type UndoHistory, executeUndo, stepDiagnostic } from './undo';
 
 export interface UndoStepReport {
   /** False on an empty stack: nothing to show or change. */
@@ -27,7 +27,11 @@ export async function runUndoStep(history: UndoHistory, step: typeof executeUndo
   }
   const refs = history.entityRefs ?? nothing.refs;
   const result = await step(history, call);
-  if (result === null) return nothing;
+  if (result === null) {
+    return step === executeUndo && history.isCut
+      ? { ...nothing, stepped: true, diagnostic: { code: null, message: HISTORY_CUT, help: null } }
+      : nothing;
+  }
   return {
     stepped: true,
     diagnostic: stepDiagnostic(result),

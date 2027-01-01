@@ -767,17 +767,16 @@ describe('undo remaps every engine-marked entity-ref field, not just Parent and 
       { kind: 'destroy', entity: C, components: { Parent: ref(P), PatternPlayer: { target: ref(P), pattern: 'ring' } } },
       { kind: 'destroy', entity: P, components: { Name: 'p' } },
     ]);
-    const fresh = [P2, C2];
+    const fresh = [C2, P2];
     let n = 0;
     const { call, calls } = recordingCaller((cmd) => (methodOf(cmd) === 'entity.spawn' ? spawned(fresh[n++]!) : ACK));
 
     await executeUndo(h, call);
 
-    expect(calls).toHaveLength(2);
-    expect(paramsOf(calls[1]!).components).toEqual({
-      Parent: ref(P2),
-      PatternPlayer: { target: ref(P2), pattern: 'ring' },
-    });
+    expect(calls.map(paramsOf).filter((p) => p.component !== undefined)).toEqual([
+      { entity: C2, component: 'Parent', value: ref(P2) },
+      { entity: C2, component: 'PatternPlayer', value: { target: ref(P2), pattern: 'ring' } },
+    ]);
   });
 
   it('repairs a parent field that names a child respawned after it', async () => {
@@ -787,15 +786,15 @@ describe('undo remaps every engine-marked entity-ref field, not just Parent and 
       { kind: 'destroy', entity: C, components: { Parent: ref(P) } },
       { kind: 'destroy', entity: P, components: { Volley: { source: ref(C) } } },
     ]);
-    const fresh = [P2, C2];
+    const fresh = [C2, P2];
     let n = 0;
     const { call, calls } = recordingCaller((cmd) => (methodOf(cmd) === 'entity.spawn' ? spawned(fresh[n++]!) : ACK));
 
     await executeUndo(h, call);
 
-    expect(calls).toHaveLength(3);
-    expect(methodOf(calls[2]!)).toBe('component.set');
-    expect(paramsOf(calls[2]!)).toEqual({ entity: P2, component: 'Volley', value: { source: ref(C2) } });
+    expect(calls.map(methodOf)).toEqual(['entity.spawn', 'entity.spawn', 'component.set']);
+    expect(paramsOf(calls[1]!).components).toEqual({ Volley: { source: ref(C2) } });
+    expect(paramsOf(calls[2]!)).toEqual({ entity: C2, component: 'Parent', value: ref(P2) });
   });
 
   it('follows a game-registered component with no name list in the editor', async () => {
@@ -805,13 +804,13 @@ describe('undo remaps every engine-marked entity-ref field, not just Parent and 
       { kind: 'destroy', entity: C, components: { Leash: { holder: ref(P), slack: 2 } } },
       { kind: 'destroy', entity: P, components: { Name: 'p' } },
     ]);
-    const fresh = [P2, C2];
+    const fresh = [C2, P2];
     let n = 0;
     const { call, calls } = recordingCaller((cmd) => (methodOf(cmd) === 'entity.spawn' ? spawned(fresh[n++]!) : ACK));
 
     await executeUndo(h, call);
 
-    expect(paramsOf(calls[1]!).components).toEqual({ Leash: { holder: ref(P2), slack: 2 } });
+    expect(paramsOf(calls[2]!)).toEqual({ entity: C2, component: 'Leash', value: { holder: ref(P2), slack: 2 } });
   });
 });
 
@@ -886,7 +885,7 @@ describe('presentation entities respawn flagged', () => {
     expect((paramsOf(repairs[0]!).value as { root: EntityId }).root).toEqual(ref(freshRoot));
   });
 
-  it('flags every part, parents first, when undoing the delete of a placed prefab', async () => {
+  it('flags every part, the root last, when undoing the delete of a placed prefab', async () => {
     const root = P(1);
     const arm = P(2);
     const entries = mutationToEntries({
@@ -905,10 +904,10 @@ describe('presentation entities respawn flagged', () => {
     expect(result).toMatchObject({ ok: true });
     const spawns = calls.filter((c) => methodOf(c) === 'entity.spawn');
     expect(spawns.map(flagOf)).toEqual([true, true]);
-    expect((paramsOf(spawns[0]!).components as Record<string, unknown>).Name).toBe('root');
-    const child = paramsOf(spawns[1]!).components as { Parent: EntityId };
-    expect(child.Parent.index).toBeGreaterThanOrEqual(PRESENTATION_BASE); // remapped to the fresh root
-    expect(child.Parent).not.toEqual(ref(root));
+    expect((paramsOf(spawns[1]!).components as Record<string, unknown>).Name).toBe('root');
+    const parent = paramsOf(calls.find((c) => methodOf(c) === 'component.set')!).value as EntityId;
+    expect(parent.index).toBeGreaterThanOrEqual(PRESENTATION_BASE); // remapped to the fresh root
+    expect(parent).not.toEqual(ref(root));
   });
 
   it('flags the undo of deleting one child, under its live parent, and stays flagged on later cycles', async () => {
@@ -940,8 +939,8 @@ describe('presentation entities respawn flagged', () => {
     const { call, calls } = engineLike();
     await executeUndo(h, call);
     const spawns = calls.filter((c) => methodOf(c) === 'entity.spawn');
-    expect(spawns.map((c) => (paramsOf(c).components as { Name: string }).Name)).toEqual(['body', 'visual']);
-    expect(spawns.map(flagOf)).toEqual([undefined, true]);
+    expect(spawns.map((c) => (paramsOf(c).components as { Name: string }).Name)).toEqual(['visual', 'body']);
+    expect(spawns.map(flagOf)).toEqual([true, undefined]);
   });
 
   it('inverse and redo of destroy/spawn entries flag by the entry id', () => {
@@ -1022,8 +1021,8 @@ describe('references held by live entities', () => {
     world.add(CAMERA, { CameraRig: { target: HERO } });
     const h = rigHistory();
     h.pushGroup([
-      { kind: 'destroy', entity: E(3, 0), components: {} },
       { kind: 'destroy', entity: HERO, components: {} },
+      { kind: 'destroy', entity: E(3, 0), components: {} },
     ]);
     const result = await executeUndo(h, world.call);
     expect(result).toMatchObject({ ok: false });
@@ -1290,5 +1289,360 @@ describe('UndoHistory capture and put', () => {
     history.put(copy);
     expect(history.clearings).toBe(clearings + 1);
     expect(history.entityRefs).toBe(CORE_REFS);
+  });
+});
+
+// --- a deleted subtree ------------------------------------------------------------------------
+
+/** A refusal as the engine sends one. */
+const refusal = (message: string, code = 'L0002'): ProtocolError => new ProtocolError({ code, message });
+
+interface Slot {
+  entity: EntityId;
+  components: Record<string, unknown>;
+}
+
+/**
+ * Slots handed out as `ludion-ecs` does it: a destroy frees the root, then its descendants by
+ * ascending index, and a spawn takes the slot freed last. The two index ranges have a list each. A
+ * spawn under a dead parent is refused. `refuse` returns what a command fails with, if anything.
+ */
+function slotEngine(refuse: (cmd: Command) => unknown = () => undefined) {
+  const slots = new Map<number, Slot>();
+  const generations = new Map<number, number>();
+  const free = [[] as number[], [] as number[]];
+  const next = [0, PRESENTATION_BASE];
+  const alive = (id: EntityId): boolean => slots.get(id.index)?.entity.generation === id.generation;
+  const parentOf = (s: Slot): EntityId | undefined => s.components.Parent as EntityId | undefined;
+  const childrenOf = (id: EntityId): Slot[] =>
+    [...slots.values()].filter((s) => parentOf(s)?.index === id.index && parentOf(s)?.generation === id.generation);
+  const spawn = (components: Record<string, unknown>, presentation = false): EntityId => {
+    const range = presentation ? 1 : 0;
+    const index = free[range]!.pop() ?? next[range]!++;
+    const entity = E(index, generations.get(index) ?? 0);
+    slots.set(index, { entity, components: structuredClone(components) });
+    return entity;
+  };
+  const destroy = (id: EntityId) => {
+    const under: Slot[] = [];
+    const walk = (of: EntityId) => {
+      for (const child of childrenOf(of)) {
+        under.push(child);
+        walk(child.entity);
+      }
+    };
+    walk(id);
+    const root = slots.get(id.index)!;
+    const descendants = [...under].sort((a, b) => a.entity.index - b.entity.index);
+    for (const slot of [root, ...descendants]) {
+      const { index, generation } = slot.entity;
+      slots.delete(index);
+      generations.set(index, generation + 1);
+      free[index >= PRESENTATION_BASE ? 1 : 0]!.push(index);
+    }
+    return { root, descendants: under };
+  };
+  const calls: Command[] = [];
+  const call: CallFn = async (cmd) => {
+    const p = paramsOf(cmd);
+    if (methodOf(cmd) !== 'component.get' && methodOf(cmd) !== 'query.entities') calls.push(cmd);
+    const failure = refuse(cmd);
+    if (failure !== undefined) throw failure;
+    if (methodOf(cmd) === 'query.entities') {
+      const asked = (cmd.params as { entities?: EntityId[] }).entities;
+      const entities = [...slots.values()].filter((s) => asked === undefined || asked.some((id) => alive(id) && id.index === s.entity.index));
+      return { kind: 'query_result', entities } as unknown as ResponseBody;
+    }
+    if (methodOf(cmd) === 'entity.spawn') {
+      const parent = p.components!.Parent as EntityId | undefined;
+      if (parent !== undefined && !alive(parent)) throw refusal('no such parent');
+      return spawned(spawn(p.components!, (cmd.params as { presentation?: boolean }).presentation));
+    }
+    if (!alive(p.entity!)) throw refusal('the entity is not alive');
+    if (methodOf(cmd) === 'entity.destroy') {
+      const { root, descendants } = destroy(p.entity!);
+      return {
+        kind: 'entity_destroyed',
+        components: root.components,
+        descendants: descendants.map((s) => ({ entity: s.entity, components: s.components })),
+      } as unknown as ResponseBody;
+    }
+    slots.get(p.entity!.index)!.components[p.component!] = p.value;
+    return ACK;
+  };
+  /** The world as a save would see it: by slot, parents by name. */
+  const saved = (): string[] =>
+    [...slots.values()]
+      .sort((a, b) => a.entity.index - b.entity.index)
+      .map((s) => {
+        const parent = parentOf(s);
+        const held = parent === undefined ? '' : ` under ${alive(parent) ? slots.get(parent.index)!.components.Name : 'a dead entity'}`;
+        return `${s.entity.index} ${s.components.Name as string}${held}`;
+      });
+  const named = (name: string): EntityId => [...slots.values()].find((s) => s.components.Name === name)!.entity;
+  /** An `entity.destroy` recorded as the app records one. */
+  const remove = async (history: UndoHistory, name: string): Promise<void> => {
+    const command = { method: 'entity.destroy', params: { entity: named(name) } } as Command;
+    history.pushGroup(mutationToEntries({ command, body: await call(command) }));
+  };
+  const add = (name: string, parent?: string, presentation = false): EntityId =>
+    spawn({ Name: name, ...(parent === undefined ? {} : { Parent: named(parent) }) }, presentation);
+  return { call, calls, add, named, remove, destroy, saved, spawn, slots };
+}
+
+/** `top` > `parent` > (`a` > `leaf`), `b`, `c`, with a bystander in between, all out of order. */
+function family(refuse?: (cmd: Command) => unknown) {
+  const engine = slotEngine(refuse);
+  engine.add('top');
+  engine.add('parent', 'top');
+  engine.add('b', 'parent');
+  engine.add('bystander');
+  engine.add('a', 'parent');
+  engine.add('c', 'parent');
+  engine.add('leaf', 'a');
+  const history = new UndoHistory();
+  history.setEntityRefs(CORE_REFS);
+  return { engine, history };
+}
+
+const spawnsOf = (calls: Command[]): string[] =>
+  calls.filter((c) => methodOf(c) === 'entity.spawn').map((c) => paramsOf(c).components!.Name as string);
+
+describe('undo and redo of a deleted subtree', () => {
+  it('puts every entity back into its slot, also after redo and undo', async () => {
+    const { engine, history } = family();
+    const before = engine.saved();
+    await engine.remove(history, 'parent');
+    engine.calls.length = 0;
+
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(before);
+    expect(spawnsOf(engine.calls)).toEqual(['leaf', 'c', 'a', 'b', 'parent']);
+
+    engine.calls.length = 0;
+    expect(await executeRedo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.calls.map(methodOf)).toEqual(['entity.destroy']);
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(before);
+  });
+
+  it('brings back with the next undo a child added between undo and redo', async () => {
+    const { engine, history } = family();
+    await engine.remove(history, 'parent');
+    await executeUndo(history, engine.call);
+    engine.add('theirs', 'parent');
+    const before = engine.saved();
+
+    await executeRedo(history, engine.call);
+    expect(engine.saved()).toEqual(['0 top', '3 bystander']);
+    await executeUndo(history, engine.call);
+
+    expect(engine.saved()).toEqual(before);
+  });
+
+  /** The family's `parent` deleted, with an older edit of the bystander below on the stack. */
+  async function deleted(refuse: (cmd: Command) => unknown) {
+    const { engine, history } = family(refuse);
+    const bystander = engine.named('bystander');
+    history.push({ kind: 'set', entity: bystander, component: 'T', before: 0, after: 1 });
+    const older = history.capture();
+    await engine.remove(history, 'parent');
+    const before = engine.saved();
+    engine.calls.length = 0;
+    return { engine, history, older, before };
+  }
+
+  /** Refuses the spawn of `name`. */
+  const refusing = (name: string) => (cmd: Command) =>
+    methodOf(cmd) === 'entity.spawn' && paramsOf(cmd).components!.Name === name
+      ? refusal('no such parent')
+      : undefined;
+
+  it.each(['parent', 'a'])('takes the whole step back and drops it when the spawn of %s is refused', async (name) => {
+    const { engine, history, older, before } = await deleted(refusing(name));
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(result).toMatchObject({ ok: false });
+    expect(result).not.toHaveProperty('remaps');
+    expect(result).not.toHaveProperty('landed');
+    expect(stepDiagnostic(result!)!.message).toBe('no such parent. This delete can no longer be undone.');
+    expect(engine.saved()).toEqual(before);
+    expect(history.capture()).toEqual(older);
+    engine.calls.length = 0;
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.calls.map(methodOf)).toEqual(['component.set']);
+  });
+
+  it('counts a spawn that is gone already as taken back', async () => {
+    const refuse = refusing('parent');
+    let theirs = false;
+    const { engine, history, older, before } = await deleted((cmd) => {
+      if (methodOf(cmd) === 'entity.destroy' && theirs && engine.slots.size > 3) {
+        // Another client got there first.
+        engine.destroy(paramsOf(cmd).entity!);
+      }
+      return refuse(cmd);
+    });
+    theirs = true;
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(result).not.toHaveProperty('landed');
+    expect(stepDiagnostic(result!)!.message).toContain('This delete can no longer be undone.');
+    expect(engine.saved()).toEqual(before);
+    expect(history.capture()).toEqual(older);
+  });
+
+  it('cleans nothing up when the connection is lost, and says how many are loose', async () => {
+    let spawns = 0;
+    const { engine, history } = await deleted((cmd) =>
+      methodOf(cmd) === 'entity.spawn' && ++spawns === 3 ? new Error('the connection closed') : undefined,
+    );
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(result).toMatchObject({ ok: false, landed: true });
+    expect(engine.calls.map(methodOf)).toEqual(['entity.spawn', 'entity.spawn', 'entity.spawn']);
+    expect(stepDiagnostic(result!)!.message).toContain('At least 2 entities were restored without their parent');
+  });
+
+  it('sets the other parents when one is refused, and takes nothing back', async () => {
+    const { engine, history } = await deleted((cmd) =>
+      methodOf(cmd) === 'component.set' && paramsOf(cmd).entity!.index === 6 ? refusal('refused') : undefined,
+    );
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(result).toMatchObject({ ok: false, landed: true });
+    expect(engine.saved()).toEqual([
+      '0 top', '1 parent under top', '2 b under parent', '3 bystander', '4 a under parent', '5 c under parent', '6 leaf',
+    ]);
+    expect(engine.calls.map(methodOf)).not.toContain('entity.destroy');
+    expect(stepDiagnostic(result!)!.message).toBe('refused. At least 1 entity was restored without their parent. Check the scene before saving.');
+  });
+
+  it('gives back what another client put under a single restored entity before the redo', async () => {
+    const { engine, history } = family();
+    await engine.remove(history, 'c');
+    await executeUndo(history, engine.call);
+    engine.add('theirs', 'c');
+    const before = engine.saved();
+
+    await executeRedo(history, engine.call);
+    await executeUndo(history, engine.call);
+
+    expect(engine.saved()).toEqual(before);
+  });
+
+  /** `parent` deleted, and then its own parent by another client. */
+  async function orphaned(refuse: (cmd: Command) => unknown = () => undefined) {
+    const deletion = await deleted(refuse);
+    deletion.engine.destroy(deletion.engine.named('top'));
+    return { ...deletion, before: deletion.engine.saved() };
+  }
+
+  it('sends no spawn when the parent of the deleted entity is gone', async () => {
+    let spawns = 0;
+    const { engine, history, older, before } = await orphaned((cmd) => {
+      // Another client would add a child at the last spawn.
+      if (methodOf(cmd) === 'entity.spawn' && ++spawns === 5) engine.add('theirs', 'leaf');
+      return undefined;
+    });
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(engine.calls).toEqual([]);
+    expect(engine.saved()).toEqual(before);
+    expect(result).not.toHaveProperty('landed');
+    expect(stepDiagnostic(result!)!.message).toBe('The parent of this entity is gone. This delete can no longer be undone.');
+    expect(history.capture()).toEqual(older);
+  });
+
+  it('keeps the step when the connection is lost as the parent is looked for', async () => {
+    const { engine, history } = await deleted((cmd) =>
+      methodOf(cmd) === 'query.entities' ? new Error('the connection closed') : undefined,
+    );
+    const held = history.capture();
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(result).toMatchObject({ ok: false });
+    expect(engine.calls).toEqual([]);
+    expect(history.capture()).toEqual(held);
+  });
+
+  it('goes on when the engine refuses to look for the parent', async () => {
+    const { engine, history } = await deleted((cmd) =>
+      methodOf(cmd) === 'query.entities' && (cmd.params as { entities?: unknown }).entities !== undefined
+        ? refusal('no')
+        : undefined,
+    );
+
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+  });
+
+  it('says that an entity of another client went with what was taken back', async () => {
+    const refuse = refusing('parent');
+    const { engine, history } = await deleted((cmd) => {
+      if (methodOf(cmd) === 'entity.spawn' && paramsOf(cmd).components!.Name === 'parent') {
+        // Put under `b`, which was spawned just before.
+        engine.spawn({ Name: 'theirs', Parent: engine.named('b') });
+      }
+      return refuse(cmd);
+    });
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(result).toMatchObject({ ok: false, landed: true });
+    expect(stepDiagnostic(result!)!.message).toBe(
+      'no such parent. An entity that another client had added went with it. This delete can no longer be undone.',
+    );
+  });
+
+  it('says how many are loose when the connection is lost among the parents', async () => {
+    let sets = 0;
+    const { engine, history } = await deleted((cmd) =>
+      methodOf(cmd) === 'component.set' && ++sets === 2 ? new Error('the connection closed') : undefined,
+    );
+
+    const result = await executeUndo(history, engine.call);
+
+    expect(stepDiagnostic(result!)!.message).toContain('At least 3 entities were restored without their parent');
+  });
+});
+
+describe('a cut history', () => {
+  const entry = (i: number): UndoEntry => ({ kind: 'set', entity: E(i, 0), component: 'T', before: 0, after: i });
+
+  it('is noted by the cap, forgotten by a clear and carried by a capture', () => {
+    const h = new UndoHistory();
+    for (let i = 0; i < UNDO_LIMIT; i += 1) h.push(entry(i));
+    expect(h.isCut).toBe(false);
+    h.pushGroup([entry(UNDO_LIMIT)]);
+    expect(h.isCut).toBe(true);
+    const copy = h.capture();
+    h.clear();
+    expect(h.isCut).toBe(false);
+    h.put(copy);
+    expect(h.isCut).toBe(true);
+  });
+
+  it('is said by an undo on the emptied stack, and not by a redo', async () => {
+    const h = new UndoHistory();
+    h.setEntityRefs(CORE_REFS);
+    const { call } = recordingCaller(() => ACK);
+    for (let i = 0; i <= UNDO_LIMIT; i += 1) h.push(entry(i));
+    for (let i = 0; i < UNDO_LIMIT; i += 1) await executeUndo(h, call);
+
+    const undo = await runUndoStep(h, executeUndo, call);
+
+    expect(undo).toMatchObject({ stepped: true, edited: false });
+    expect(undo.diagnostic!.message).toBe('Older steps are no longer available.');
+    const empty = new UndoHistory();
+    empty.setEntityRefs(CORE_REFS);
+    expect((await runUndoStep(empty, executeUndo, call)).stepped).toBe(false);
+    for (let i = 0; i < UNDO_LIMIT; i += 1) await executeRedo(h, call);
+    expect((await runUndoStep(h, executeRedo, call)).stepped).toBe(false);
   });
 });

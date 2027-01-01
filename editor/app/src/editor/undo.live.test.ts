@@ -14,6 +14,18 @@ import { engineUnavailable, repo, serve, SLOW_MS } from './liveEngine';
 import { mutationToEntries } from './mutations';
 import { type CallFn, type EntityId, UndoHistory, executeRedo, executeUndo, stepDiagnostic } from './undo';
 
+interface Session {
+  readonly call: CallFn;
+  /** A second client of the same engine. */
+  readonly agent: CallFn;
+  readonly history: UndoHistory;
+  readonly rows: () => Promise<{ entity: EntityId; components: Record<string, unknown> & { Name?: string } }[]>;
+  readonly named: (name: string) => Promise<EntityId>;
+  readonly remove: (entity: EntityId) => Promise<void>;
+  /** Saves to `file` in the scene folder and returns its text. */
+  readonly save: (file: string) => Promise<string>;
+}
+
 const unavailable = await engineUnavailable();
 if (unavailable !== null) console.warn(`undo.live.test.ts skipped: ${unavailable}`);
 
@@ -69,6 +81,136 @@ describe.skipIf(unavailable !== null)(
           child.kill();
         }
       },
+      120_000,
+    );
+
+    type Row = { entity: EntityId; components: Record<string, unknown> & { Name?: string } };
+
+    /** A scene of the temporary folder served to two clients, with a history for the first. */
+    async function session(scene: string, body: (s: Session) => Promise<void>): Promise<void> {
+      const { url, child } = await serve(join(temp, scene), { paused: true });
+      const client = new ProtocolClient();
+      const agent = new ProtocolClient();
+      try {
+        await client.connect(url, SLOW_MS);
+        await agent.connect(url, SLOW_MS);
+        const call: CallFn = (cmd) => client.call(cmd);
+        const history = new UndoHistory();
+        const facts = await loadEntityRefs(call);
+        history.setEntityRefs(facts.refs, facts.fields);
+        const rows = async (): Promise<Row[]> => {
+          const body = await call({ method: 'query.entities', params: { filter: [], include: ['Name', 'Parent'] } });
+          return (body as unknown as { entities: Row[] }).entities;
+        };
+        await body({
+          call,
+          agent: (cmd) => agent.call(cmd),
+          history,
+          rows,
+          named: async (name) => (await rows()).find((row) => row.components.Name === name)!.entity,
+          remove: async (entity) => {
+            const command = { method: 'entity.destroy' as const, params: { entity } };
+            history.pushGroup(mutationToEntries({ command, body: await call(command) }));
+          },
+          save: async (file) => {
+            await call({ method: 'scene.save', params: { path: file, force: true } });
+            return readFileSync(join(temp, file), 'utf8');
+          },
+        });
+      } finally {
+        client.close();
+        agent.close();
+        child.kill();
+      }
+    }
+
+    const spawnUnder = async (s: Session, name: string, parent: string | null): Promise<void> => {
+      const components = { Name: name, Transform: {}, ...(parent === null ? {} : { Parent: await s.named(parent) }) };
+      await s.call({ method: 'entity.spawn', params: { components } });
+    };
+
+    /** `top` > `parent` > (`a` > `leaf`), `b`, `c`, with a bystander in between, all out of order. */
+    const family = async (s: Session): Promise<void> => {
+      for (const [name, parent] of [
+        ['top', null],
+        ['parent', 'top'],
+        ['b', 'parent'],
+        ['bystander', null],
+        ['a', 'parent'],
+        ['c', 'parent'],
+        ['leaf', 'a'],
+      ] as const) {
+        await spawnUnder(s, name, parent);
+      }
+    };
+
+    it(
+      'a deleted subtree comes back into its places, and with it what another client added to it',
+      () =>
+        session('camera-rig.yaml', async (s) => {
+          await family(s);
+          const unedited = await s.save('unedited-family.yaml');
+          await s.remove(await s.named('parent'));
+
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await s.save('undone-family.yaml')).toBe(unedited);
+          expect(await executeRedo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await s.save('again-family.yaml')).toBe(unedited);
+
+          await s.agent({
+            method: 'entity.spawn',
+            params: { components: { Name: 'theirs', Parent: await s.named('parent') } },
+          });
+          const joined = await s.save('joined-family.yaml');
+          expect(await executeRedo(s.history, s.call)).toMatchObject({ ok: true });
+          expect((await s.rows()).map((row) => row.components.Name)).not.toContain('theirs');
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await s.save('rejoined-family.yaml')).toBe(joined);
+        }),
+      120_000,
+    );
+
+    it(
+      'takes nothing back when another client has deleted the parent of the deleted subtree',
+      () =>
+        session('camera-rig.yaml', async (s) => {
+          await family(s);
+          const bystander = await s.named('bystander');
+          const command = componentSet(bystander, 'Transform', { translation: [1, 0, 0] });
+          s.history.pushGroup(mutationToEntries({ command, body: await s.call(command) }));
+          await s.remove(await s.named('parent'));
+          await s.agent({ method: 'entity.destroy', params: { entity: await s.named('top') } });
+          const count = (await s.rows()).length;
+          const before = await s.save('before-orphans.yaml');
+
+          const result = await executeUndo(s.history, s.call);
+
+          expect(result).toMatchObject({ ok: false });
+          expect((await s.rows()).length).toBe(count);
+          expect(await s.save('after-orphans.yaml')).toBe(before);
+          expect(stepDiagnostic(result!)!.message).toContain('This delete can no longer be undone.');
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await s.save('older-undone.yaml')).not.toBe(before);
+        }),
+      120_000,
+    );
+
+    it(
+      'a deleted prefab instance with a part rotated by -0.0 comes back without a new override',
+      () =>
+        session('prefab-clips.yaml', async (s) => {
+          const lid = await s.named('opening/lid');
+          const body = await s.call({ method: 'component.get', params: { entity: lid, component: 'Transform' } });
+          const value = (body as unknown as { value: Record<string, unknown> }).value;
+          await s.call(componentSet(lid, 'Transform', { ...value, rotation: [-0, -0, -0] }));
+          const unedited = await s.save('unedited-prefab.yaml');
+          expect(unedited).toContain('-0.0');
+          await s.remove(await s.named('opening/base'));
+
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await s.save('undone-prefab.yaml')).toBe(unedited);
+        }),
       120_000,
     );
 

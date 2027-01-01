@@ -47,8 +47,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 /**
  * Every {@link UndoEntry} that inverts `record`, in applied order. Only `entity.destroy` can yield
  * more than one: its cascaded `descendants` (parents before children on the wire) come first,
- * deepest last-listed first, then the victim — so undo, which runs a group in reverse, respawns the
- * victim and then each descendant parent-first, and redo destroys leaves before their parents.
+ * deepest last-listed first, then the victim. `undo.ts` takes that layout for a deleted subtree and
+ * orders its own commands.
  */
 export function mutationToEntries(record: MutationRecord): UndoEntry[] {
   const victim = mutationToEntry(record);
