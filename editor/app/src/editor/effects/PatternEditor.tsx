@@ -31,7 +31,7 @@
 // tab still lists, edits and saves against the bundled schema (`patternSchema.ts`); what it cannot
 // do is play anything, and it says which.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { ResponseBody } from '@ludion/protocol';
 import type { ProtocolClient } from '../../protocol/client';
 import { componentSet, entityRef } from '../../protocol/commands';
@@ -40,11 +40,13 @@ import { listEditorDir } from '../../shell/host';
 import { readEditorFile, writeEditorFile } from '../../terminal/pty';
 import { diagnosticText, toDiagnostic, type DiagnosticView } from '../../viewer/diagnostic';
 import type { FieldPath } from '../../viewer/inspect-fields';
+import { DraftInput } from '../../viewer/FieldWidgets';
+import { numberText } from '../../viewer/numberText';
 import type { EntityId } from '../undo';
 import { useSyncedFile } from '../systems/useSyncedFile';
 import { useDocumentGate } from '../../shell/documentGate';
 import { DocForm } from './DocForm';
-import { deriveDocForm, markFloats, subschemaAt, type DocEdit } from './docFields';
+import { applyDocChange, deriveDocForm, PATTERN_REFERENCES, type DocChange } from './docFields';
 import {
   docKey,
   docLabel,
@@ -57,7 +59,7 @@ import {
 } from './patternFiles';
 import { PATTERN_SCHEMA } from './patternSchema';
 import { contentRoot, PATTERN_PLAYER, TRANSFORM } from './stage';
-import { docValue, parseDoc, removeAtPath, renderDoc, setAtPath } from './yamlDoc';
+import { docValue, parseDoc, renderDoc } from './yamlDoc';
 
 /** The line the view owes a human the moment the tab opens. */
 const IMMEDIATE_WRITE_NOTE = 'Edits write the file immediately — the file is the pattern’s only truth.';
@@ -119,6 +121,14 @@ export function PatternEditor(props: PatternEditorProps) {
   /** The target's whole `Transform`: `component.set` replaces a component, never patches it. */
   const targetTransform = useRef<Record<string, unknown> | null>(null);
 
+  // A file that did not parse at open is read again by closing its session for one render.
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    if (retrying) {
+      setRetrying(false);
+    }
+  }, [retrying]);
+
   const {
     current,
     edit: writeEdit,
@@ -128,7 +138,9 @@ export function PatternEditor(props: PatternEditorProps) {
     phase,
     reload,
     keepMine,
-  } = useSyncedFile(openKey === null ? null : docPath(root, openKey), {
+    undo,
+    canUndo,
+  } = useSyncedFile(openKey === null || retrying ? null : docPath(root, openKey), {
     parse: parseDoc,
     source: renderDoc,
     afterWrite: async (written) => {
@@ -227,20 +239,15 @@ export function PatternEditor(props: PatternEditorProps) {
   );
 
   // The session loads the file; once it has, the stage subject plays it. A file that cannot be read
-  // closes the tab's document and surfaces the error.
+  // stays open, with the reason in the tab.
   useEffect(() => {
-    if (loadError !== null) {
-      setOpenKey(null);
-      onError(toDiagnostic(loadError));
-      return;
-    }
     if (openKey === null) {
       pointedKey.current = null;
     } else if (doc !== null && pointedKey.current !== openKey) {
       pointedKey.current = openKey;
       void pointPlayer(openKey).catch((err: unknown) => onError(toDiagnostic(err)));
     }
-  }, [openKey, doc, loadError, pointPlayer, onError]);
+  }, [openKey, doc, pointPlayer, onError]);
 
   // Leaving the tab (or the session) stops the stage firing a document nobody is looking at.
   useEffect(
@@ -266,22 +273,57 @@ export function PatternEditor(props: PatternEditorProps) {
    * with the document's first bullet kind, so "Add" produces a document the engine accepts.
    */
   const applyEdit = useCallback(
-    (change: DocEdit): void => {
+    (change: DocChange): void => {
       const file = current();
       if (file === null) {
         return;
       }
       // The session's document is never mutated: the `yaml` document API edits in place.
       const next = file.clone();
-      if (change.op === 'remove') {
-        removeAtPath(next, change.path);
-      } else {
-        const filled = fillNewTimelineEntry(change.path, change.value, value);
-        setAtPath(next, change.path, markFloats(filled, subschemaAt(formSchema, change.path), formSchema));
+      const filled =
+        change.op === 'set' ? { ...change, value: fillNewTimelineEntry(change.path, change.value, value) } : change;
+      if (!applyDocChange(next, filled, formSchema, PATTERN_REFERENCES)) {
+        if (change.op === 'rename') {
+          setNote(`\`${change.to}\` is already used here. Pick another name.`);
+        }
+        return;
       }
+      refocus.current = true;
       writeEdit(next, change.op === 'set' && change.cadence === 'preview' ? 'throttle' : 'commit');
     },
     [current, formSchema, value, writeEdit],
+  );
+
+  // An edit can remove the control that had the focus (a removal's own button). The focus comes back
+  // to the tab, so that Ctrl+Z still undoes this file and not the scene.
+  const formRef = useRef<HTMLDivElement | null>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (refocus.current && document.activeElement === document.body) {
+      formRef.current?.focus();
+    }
+    refocus.current = false;
+  }, [doc]);
+
+  const onKeyDown = useCallback(
+    (event: KeyboardEvent): void => {
+      const key = event.key.toLowerCase();
+      if (!(event.ctrlKey || event.metaKey) || (key !== 'z' && key !== 'y')) {
+        return;
+      }
+      // A text box keeps its own undo for what is being typed.
+      const target = event.target as HTMLElement;
+      if (target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type === 'text')) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      // The file session has no redo: those keys do nothing here, rather than redo a scene edit.
+      if (key === 'z' && !event.shiftKey) {
+        undo();
+      }
+    },
+    [undo],
   );
 
   // ---------------------------------------------------------------------------------------------
@@ -353,7 +395,7 @@ export function PatternEditor(props: PatternEditorProps) {
   }, [fresh, keys, root, relist, open, onError]);
 
   return (
-    <div className="fx-pattern">
+    <div className="fx-pattern" ref={formRef} tabIndex={-1} onKeyDown={onKeyDown}>
       <div className="fx-doc-head">
         <select
           className="fx-select fx-doc-pick"
@@ -374,6 +416,15 @@ export function PatternEditor(props: PatternEditorProps) {
         </select>
         <button type="button" className="icon-btn fx-mini" onClick={() => void relist()}>
           Rescan
+        </button>
+        <button
+          type="button"
+          className="icon-btn fx-mini"
+          disabled={!canUndo}
+          title="Undo the last edit of this file (Ctrl+Z)"
+          onClick={undo}
+        >
+          Undo
         </button>
       </div>
 
@@ -396,6 +447,21 @@ export function PatternEditor(props: PatternEditorProps) {
           <button type="button" className="icon-btn" onClick={keepMine}>
             Keep mine
           </button>
+        </div>
+      )}
+      {loadError !== null && (
+        <div className="code-banner danger" role="alert">
+          <span className="code-banner-text">
+            {doc === null
+              ? 'This pattern cannot be read. Fix the file (or ask the agent to), then try again.'
+              : 'The file on disk can no longer be read, so your edits are not saved. Fix the file, or ask the agent to.'}{' '}
+            {loadError}
+          </span>
+          {doc === null && (
+            <button type="button" className="icon-btn" onClick={() => setRetrying(true)}>
+              Try again
+            </button>
+          )}
         </div>
       )}
       {(writeError ?? note) !== null && <p className="fx-hint fx-doc-note">{writeError ?? note}</p>}
@@ -423,15 +489,17 @@ export function PatternEditor(props: PatternEditorProps) {
           {TARGET_AXES.map((axis) => (
             <label className="fx-target-axis" key={axis.label}>
               <span className="field-channel">{axis.label}</span>
-              <input
+              <DraftInput
+                name={`aim target ${axis.label}`}
                 className="field-input"
                 inputMode="decimal"
-                value={String(translation[axis.index] ?? 0)}
-                onChange={(event) => {
-                  const next = Number(event.target.value);
-                  if (Number.isFinite(next)) {
-                    moveTarget(axis.index, next);
+                text={numberText(translation[axis.index] ?? 0)}
+                onCommit={(draft) => {
+                  const next = Number(draft);
+                  if (draft.trim() === '' || !Number.isFinite(next)) {
+                    return 'A number is needed.';
                   }
+                  moveTarget(axis.index, next);
                 }}
               />
             </label>
@@ -439,16 +507,23 @@ export function PatternEditor(props: PatternEditorProps) {
         </div>
       )}
 
-      {value === null ? (
+      {value !== null ? (
+        // Keyed, so that a rejected draft does not show on the next document.
+        <DocForm
+          key={openKey}
+          nodes={nodes}
+          value={value}
+          schema={formSchema}
+          references={PATTERN_REFERENCES}
+          onEdit={applyEdit}
+        />
+      ) : loadError === null ? (
         <p className="fx-hint">
           {keys.length === 0 && !listing
             ? 'No kind: pattern document under the project’s content root yet — name one above.'
             : 'Choose a pattern document to edit.'}
         </p>
-      ) : (
-        // Keyed, so that a rejected draft does not show on the next document.
-        <DocForm key={openKey} nodes={nodes} value={value} onEdit={applyEdit} />
-      )}
+      ) : null}
     </div>
   );
 }

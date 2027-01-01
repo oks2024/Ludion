@@ -12,10 +12,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { toDiagnostic, type DiagnosticView } from '../viewer/diagnostic';
+import { sceneListError } from '../viewer/sceneListError';
 import { listEditorDir, type DirEntry } from './host';
 import { readEditorFile } from '../terminal/pty';
 import { docParts } from './docpath';
-import { isConfinementRefusal } from './hostRefusal';
 import { isTauri } from './tauri';
 import { listScenes, pickScene, sameScenePath, type SceneEntry } from './sceneList';
 
@@ -56,7 +56,7 @@ export function ScenePicker({ load, sceneRoot, savePath, confirmLeave, onError }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setListError(isConfinementRefusal(err) ? String(err) : 'No scenes folder in this project');
+          setListError(sceneListError(err));
         }
       });
     return () => {

@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cameraTranslation,
-  chooseHit,
   cyclePick,
   rankHits,
   clientToEnginePoint,
@@ -91,69 +89,6 @@ describe('pointInRect', () => {
 describe('rectArea', () => {
   it('multiplies width by height', () => {
     expect(rectArea({ x: 0, y: 0, w: 4, h: 5 })).toBe(20);
-  });
-});
-
-describe('chooseHit', () => {
-  it('returns null when no rect contains the point', () => {
-    const cs = [bounds({ entity: { index: 1, generation: 0 }, screenRect: { x: 0, y: 0, w: 5, h: 5 } })];
-    expect(chooseHit({ x: 50, y: 50 }, cs, null)).toBeNull();
-  });
-
-  it('ignores off-screen entities even if their rect contains the point', () => {
-    const cs = [
-      bounds({ entity: { index: 1, generation: 0 }, onScreen: false, screenRect: { x: 0, y: 0, w: 100, h: 100 } }),
-    ];
-    expect(chooseHit({ x: 10, y: 10 }, cs, null)).toBeNull();
-  });
-
-  it('ignores entities with a null rect (behind the camera)', () => {
-    const cs = [bounds({ entity: { index: 1, generation: 0 }, screenRect: null })];
-    expect(chooseHit({ x: 0, y: 0 }, cs, null)).toBeNull();
-  });
-
-  it('returns the sole hit', () => {
-    const cs = [bounds({ entity: { index: 7, generation: 2 }, screenRect: { x: 0, y: 0, w: 20, h: 20 } })];
-    expect(chooseHit({ x: 5, y: 5 }, cs, null)).toEqual({ index: 7, generation: 2 });
-  });
-
-  it('picks the entity nearest the camera among overlapping rects', () => {
-    // Both rects contain the point; the near one (world center closer to the camera) wins even though
-    // its screen rect is the larger of the two (so area fallback would have chosen the other).
-    const near = bounds({
-      entity: { index: 1, generation: 0 },
-      screenRect: { x: 0, y: 0, w: 100, h: 100 },
-      worldCenter: [0, 0, 1],
-    });
-    const far = bounds({
-      entity: { index: 2, generation: 0 },
-      screenRect: { x: 0, y: 0, w: 10, h: 10 },
-      worldCenter: [0, 0, 50],
-    });
-    const camera: [number, number, number] = [0, 0, -5];
-    expect(chooseHit({ x: 5, y: 5 }, [far, near], camera)).toEqual({ index: 1, generation: 0 });
-  });
-
-  it('falls back to the smallest-area rect when no camera is given', () => {
-    const big = bounds({
-      entity: { index: 1, generation: 0 },
-      screenRect: { x: 0, y: 0, w: 100, h: 100 },
-      worldCenter: [0, 0, 1],
-    });
-    const small = bounds({
-      entity: { index: 2, generation: 0 },
-      screenRect: { x: 0, y: 0, w: 10, h: 10 },
-      worldCenter: [0, 0, 50],
-    });
-    expect(chooseHit({ x: 5, y: 5 }, [big, small], null)).toEqual({ index: 2, generation: 0 });
-  });
-
-  it('resolves ties to the first candidate in extract order', () => {
-    const a = bounds({ entity: { index: 1, generation: 0 }, screenRect: { x: 0, y: 0, w: 10, h: 10 }, worldCenter: [0, 0, 0] });
-    const b = bounds({ entity: { index: 2, generation: 0 }, screenRect: { x: 0, y: 0, w: 10, h: 10 }, worldCenter: [0, 0, 0] });
-    const camera: [number, number, number] = [0, 0, -1];
-    expect(chooseHit({ x: 5, y: 5 }, [a, b], camera)).toEqual({ index: 1, generation: 0 });
-    expect(chooseHit({ x: 5, y: 5 }, [a, b], null)).toEqual({ index: 1, generation: 0 });
   });
 });
 
@@ -294,46 +229,6 @@ describe('parseEntityBounds', () => {
   });
 });
 
-describe('cameraTranslation', () => {
-  it('reads the first camera match Transform translation', () => {
-    const body = {
-      kind: 'query_result',
-      entities: [{ entity: { index: 4, generation: 0 }, components: { Transform: { translation: [1, 2, 3] } } }],
-    };
-    expect(cameraTranslation(body)).toEqual([1, 2, 3]);
-  });
-
-  it('picks the first of multiple camera matches', () => {
-    const body = {
-      kind: 'query_result',
-      entities: [
-        { entity: { index: 4, generation: 0 }, components: { Transform: { translation: [1, 0, 0] } } },
-        { entity: { index: 5, generation: 0 }, components: { Transform: { translation: [9, 0, 0] } } },
-      ],
-    };
-    expect(cameraTranslation(body)).toEqual([1, 0, 0]);
-  });
-
-  it('skips a match whose Transform is unreadable and takes the next good one', () => {
-    const body = {
-      kind: 'query_result',
-      entities: [
-        { entity: { index: 4, generation: 0 }, components: {} },
-        { entity: { index: 5, generation: 0 }, components: { Transform: { translation: [7, 8, 9] } } },
-      ],
-    };
-    expect(cameraTranslation(body)).toEqual([7, 8, 9]);
-  });
-
-  it('returns null when no camera matched (empty result)', () => {
-    expect(cameraTranslation({ kind: 'query_result', entities: [] })).toBeNull();
-  });
-
-  it('returns null for the wrong body kind', () => {
-    expect(cameraTranslation({ kind: 'render_bounds', entities: [] })).toBeNull();
-  });
-});
-
 const LOOK_DOWN: Ray = { origin: [0, 10, 0], dir: [0, -Math.SQRT1_2, -Math.SQRT1_2] };
 const WIDE = { x: 0, y: 0, w: 800, h: 600 };
 const SMALL = { x: 380, y: 280, w: 40, h: 40 };
@@ -394,15 +289,19 @@ describe('cyclePick', () => {
     expect(cyclePick(first.state, AT, ranked, null).hit).toEqual(id(1));
   });
 
+  it('keeps the pick on the second click of a double-click', () => {
+    const first = cyclePick(null, AT, ranked, null);
+    const second = cyclePick(first.state, AT, ranked, first.hit);
+    // Before the first click's selection has arrived, and after it.
+    for (const selected of [first.hit, second.hit]) {
+      const double = cyclePick(second.state, AT, ranked, selected, 2);
+      expect(double.hit).toEqual(id(2));
+      expect(double.state).toEqual(second.state);
+    }
+    expect(cyclePick(null, AT, ranked, null, 2).hit).toEqual(id(1));
+  });
+
   it('picks nothing from an empty list', () => {
     expect(cyclePick(null, AT, [], null)).toEqual({ hit: null, state: null });
-  });
-});
-
-describe('cameraTranslation with a second view', () => {
-  it('skips a camera that carries a RenderView', () => {
-    const entity = (translation: number[], extra: object) => ({ components: { Transform: { translation }, ...extra } });
-    const body = { kind: 'query_result', entities: [entity([9, 9, 9], { RenderView: {} }), entity([1, 2, 3], {})] };
-    expect(cameraTranslation(body)).toEqual([1, 2, 3]);
   });
 });

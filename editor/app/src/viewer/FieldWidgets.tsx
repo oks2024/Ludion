@@ -53,8 +53,10 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { parseWire, stringifyWire } from '../protocol/wireJson';
 import { parseNumberDraft, type FieldDescriptor, type FieldPath, type FieldRange, type VariantOption } from './inspect-fields';
-import { niceStep, SliderDrag, widen, type SliderInstruction } from './slider';
+import { numberText } from './numberText';
+import { hasSlider, niceStep, SliderDrag, widen, type SliderInstruction } from './slider';
 import type { CommitCadence } from './useComponentCommit';
+import './FieldWidgets.css';
 
 // --- the widgets' pure logic ---------------------------------------------------------------------
 //
@@ -181,7 +183,7 @@ export function FieldWidget({
 }): ReactNode {
   switch (field.kind) {
     case 'number':
-      if (field.range !== null && isSliderValue(value)) {
+      if (field.range !== null && isSliderValue(value) && hasSlider(field.range, field.integer)) {
         return (
           <RangeInput
             range={field.range}
@@ -197,7 +199,7 @@ export function FieldWidget({
           name={fieldName(field.path)}
           className="field-input"
           inputMode={field.integer ? 'numeric' : 'decimal'}
-          text={numText(value)}
+          text={numberText(value)}
           onCommit={(draft) =>
             commitNumber(draft, field.integer, field.wide, value, (n) => commit(field.path, n))
           }
@@ -239,7 +241,7 @@ export function FieldWidget({
       // with the channel it writes. An unranged vector is N number boxes and stays a single row.
       // Stacking follows the declared range rather than what each element happens to hold, so a
       // component whose value cannot carry a handle drops to a number box without breaking the column.
-      const stacked = field.range !== null;
+      const stacked = field.range !== null && hasSlider(field.range, field.integer);
       return (
         <div className={stacked ? 'field-vector field-vector-stack' : 'field-vector'}>
           {field.color && (
@@ -254,7 +256,7 @@ export function FieldWidget({
             const channel = channelName(i, field.length);
             // The range is declared per element, so every component gets its own track over it.
             const input =
-              field.range !== null && isSliderValue(element) ? (
+              stacked && field.range !== null && isSliderValue(element) ? (
                 <RangeInput
                   range={field.range}
                   integer={field.integer}
@@ -270,7 +272,7 @@ export function FieldWidget({
                   name={fieldName([...field.path, i])}
                   className="field-input"
                   inputMode={field.integer ? 'numeric' : 'decimal'}
-                  text={numText(element)}
+                  text={numberText(element)}
                   onCommit={(draft) =>
                     commitNumber(draft, field.integer, field.wide, element, (n) => commit([...field.path, i], n))
                   }
@@ -411,6 +413,15 @@ export function RangeInput({
   // that captures the base Escape restores.
   const beginGesture = (): void => drag.begin(value, range, integer);
 
+  // Another writer's value ends the gesture, so that its release cannot write over it. The half step
+  // allows a number that is derived from what was sent (a grade's channels).
+  const tolerance = niceStep(travel.min, travel.max, integer) / 2;
+  useEffect(() => {
+    if (drag.follow(value, tolerance)) {
+      setHandle(null);
+    }
+  }, [drag, value, tolerance]);
+
   const apply = (instruction: SliderInstruction): void => {
     if (instruction.done === true) {
       // The gesture's own value is dropped in favour of the caller's, which composes the committed
@@ -461,7 +472,7 @@ export function RangeInput({
           className="field-input field-readout num"
           autoFocus
           inputMode={integer ? 'numeric' : 'decimal'}
-          text={numText(shown)}
+          text={numberText(shown)}
           onCommit={(draft) =>
             commitNumber(draft, integer, false, value, (n) => {
               if (typeof n === 'number') send(n);
@@ -476,7 +487,7 @@ export function RangeInput({
           title="Click to type an exact value."
           onClick={() => setTyping(true)}
         >
-          {numText(shown)}
+          {numberText(shown)}
         </button>
       )}
     </div>
@@ -487,8 +498,9 @@ export function RangeInput({
  *  at the top of this file. `onCommit` receives the raw draft and decides whether it is worth sending,
  *  or returns why it cannot be read. `onDone` fires when the edit ends, except on a rejected draft, so a
  *  caller that swapped a readout into this input can swap it back. */
-function DraftInput({
+export function DraftInput({
   name,
+  label,
   text,
   className,
   multiline = false,
@@ -498,6 +510,8 @@ function DraftInput({
   onDone,
 }: {
   readonly name: string;
+  /** The accessible name of an input that has no label element. */
+  readonly label?: string;
   readonly text: string;
   readonly className: string;
   readonly multiline?: boolean;
@@ -553,6 +567,7 @@ function DraftInput({
     spellCheck: false,
     autoFocus,
     value: draft,
+    'aria-label': label,
     'data-commits-on-blur': true,
     'data-field': name,
     'aria-invalid': problem === null ? undefined : true,
@@ -627,10 +642,6 @@ function commitNumber(
   if (n !== current) {
     send(n);
   }
-}
-
-function numText(value: unknown): string {
-  return typeof value === 'number' ? String(value) : value === undefined || value === null ? '' : String(value);
 }
 
 function strText(value: unknown): string {

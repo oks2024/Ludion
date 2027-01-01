@@ -84,6 +84,8 @@ import { GizmoController } from '../editor/gizmo/controller';
 import {
   OVERRIDE_FALLBACK_FOV_Y_DEG,
   readSceneCamera,
+  sceneCameraProblem,
+  sceneCameraQuery,
   gizmoParentQuery,
   gizmoPoseQuery,
   mergeQueryBodies,
@@ -96,20 +98,22 @@ import type { Vec3 } from '../editor/gizmo/vecmath';
 import { useViewCamera } from '../editor/camera/useViewCamera';
 import type { Sphere, Viewport as CameraViewport } from '../editor/voxel/orbit';
 import type { ContextCamera } from '../terminal/context';
-import type { GizmoFrame, SnapSettings } from '../editor/gizmo/drag';
+import type { GizmoFrame } from '../editor/gizmo/drag';
 import { resolvePlacement } from '../editor/pointer/placement';
 import { buildMarkerGizmo, MarkerDragController } from '../editor/pointer/markerDrag';
 import { type DragWrites, endHeldDrag, startDragWrites, swallowClick, writeDragEnd, writePreview } from './dragEnd';
 import { HistoryClearings } from './historyClearings';
+import { useSnapSetting } from './useSnapSetting';
 import {
-  cameraTranslation,
   canvasClientRect,
-  chooseHit,
   clientToEnginePoint,
+  cyclePick,
   engineRectToCssRect,
   parseEntityBounds,
+  rankHits,
   selectedScreenRect,
   type EntityScreenBounds,
+  type PickState,
   type Rect,
 } from './picking';
 
@@ -163,8 +167,6 @@ const GIZMO_MODES: readonly GizmoMode[] = ['translate', 'rotate', 'scale'];
 /** How often the selection overlay re-queries `render.bounds` (~3 Hz) — the same low-Hz poll the
  *  inspector uses, enough to track an entity the sim keeps moving without thrashing the engine. */
 const OVERLAY_POLL_MS = 300;
-
-const NO_SNAP: SnapSettings = { translateStep: 0, rotateStepDeg: 0, scaleStep: 0 };
 
 /** The `localStorage` identity the view camera's pose is kept under here. ONE id for all four views
  *  that frame this viewport (Level Designer, Art Director, Lighter, Game Designer): they share one
@@ -363,7 +365,12 @@ export function Viewport({
 
   // --- Gizmo state (viewport-local tools; App doesn't need mode/snap) ---------------------------
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
-  const [snap, setSnap] = useState<SnapSettings>(NO_SNAP);
+  const [snap, setSnap] = useSnapSetting();
+  // Why the scene's camera cannot be clicked through, from its last read; `null` when it can.
+  const [cameraProblem, setCameraProblem] = useState<string | null>(null);
+  const lastPickRef = useRef<PickState | null>(null);
+  // The click now arriving is a press on a gizmo handle that never became a drag.
+  const handleClickRef = useRef(false);
   const [gizmoLayout, setGizmoLayout] = useState<GizmoLayout | null>(null);
   const [canvasBox, setCanvasBox] = useState<CanvasBox | null>(null);
 
@@ -507,12 +514,10 @@ export function Viewport({
       }
       const size = { width: canvas.width, height: canvas.height };
       try {
-        const camBody = await client.call({
-          method: 'query.entities',
-          params: { filter: ['Camera'], include: ['Transform', 'Camera'] },
-        });
+        const camBody = await client.call({ method: 'query.entities', params: sceneCameraQuery() });
         const scene = readSceneCamera(camBody);
         noteSceneCamera(scene);
+        setCameraProblem(sceneCameraProblem(camBody));
         const kit = projectionKit(scene, size);
         if (kit === null) {
           if (!skipEntity) clearEntityGizmo();
@@ -659,10 +664,7 @@ export function Viewport({
       }
       const body = await client.call({ method: 'render.bounds', params: { camera: boundsCamera() } });
       const bounds = parseEntityBounds(body) ?? [];
-      const camBody = await client.call({
-        method: 'query.entities',
-        params: { filter: ['Camera'], include: ['Transform', 'Camera'] },
-      });
+      const camBody = await client.call({ method: 'query.entities', params: sceneCameraQuery() });
       const liveCanvas = canvasRef.current;
       if (liveCanvas === null) {
         return null;
@@ -670,6 +672,7 @@ export function Viewport({
       const size = { width: liveCanvas.width, height: liveCanvas.height };
       const scene = readSceneCamera(camBody);
       noteSceneCamera(scene);
+      setCameraProblem(sceneCameraProblem(camBody));
       const kit = projectionKit(scene, size);
       if (kit === null) {
         return null;
@@ -686,6 +689,9 @@ export function Viewport({
 
   const handleStageClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
+      const clicks = event.detail;
+      const fromHandle = handleClickRef.current;
+      handleClickRef.current = false;
       // A click that closes a gizmo drag is no pick, nor is a second pointer's, during it or after.
       if (swallowClick(draggingRef.current || draggingMarkerRef.current, suppressClickRef, secondPressRef)) {
         return;
@@ -745,25 +751,30 @@ export function Viewport({
             return;
           }
           boundsRef.current = bounds;
-          // The camera translation is the depth tie-break for overlapping rects, and must be the
-          // camera the rects were projected through — while the view camera is showing, that is the
-          // flown pose, which needs no round-trip. A failure to read it (no camera, error) is
-          // non-fatal: `chooseHit` falls back to the smallest-area rect.
-          let cameraAt: readonly [number, number, number] | null = null;
-          if (cameraModeRef.current === 'view') {
-            cameraAt = cameraPoseRef.current.translation;
-          } else {
+          // The ray must come from the camera the rects were projected through; without one,
+          // `rankHits` falls back to the smallest rect.
+          let scene = sceneCameraRef.current;
+          if (cameraModeRef.current !== 'view') {
             try {
-              const cameraBody = await client.call({
-                method: 'query.entities',
-                params: { filter: ['Camera'], include: ['Transform'] },
-              });
-              cameraAt = cameraTranslation(cameraBody);
+              const camBody = await client.call({ method: 'query.entities', params: sceneCameraQuery() });
+              scene = readSceneCamera(camBody);
+              setCameraProblem(sceneCameraProblem(camBody));
             } catch {
-              cameraAt = null;
+              scene = null;
             }
           }
-          const hit = chooseHit(point, bounds, cameraAt);
+          const size = { width: canvas.width, height: canvas.height };
+          const kit = projectionKit(scene, size);
+          const ray = kit === null ? null : screenToRay(point, size, kit.invViewProj);
+          const ranked = rankHits(point, bounds, ray);
+          const selected = selectionRef.current;
+          // A short press on a handle only walks down the candidates under the selected object: on
+          // the tip of an arm, over something else or nothing, it must not move the selection.
+          if (fromHandle && !ranked.some((e) => e.index === selected?.index && e.generation === selected.generation)) {
+            return;
+          }
+          const { hit, state } = cyclePick(lastPickRef.current, point, ranked, selected, clicks);
+          lastPickRef.current = state;
           setPickError(null);
           onSelect(hit);
           // We already hold the bounds this pick used — refresh the box immediately rather than
@@ -776,7 +787,7 @@ export function Viewport({
         }
       })();
     },
-    [mode, client, onSelect, applyOverlay, refreshOverlays, onPointerChange, boundsCamera, resolveWorldPoint],
+    [mode, client, onSelect, applyOverlay, refreshOverlays, onPointerChange, boundsCamera, resolveWorldPoint, projectionKit],
   );
 
   // Hands the resolver to App for place-by-drag; the client rect is checked here because
@@ -1201,6 +1212,12 @@ export function Viewport({
         }
         return;
       }
+      // A press on a handle that never moved is a click, or a second one could not reach what stands
+      // behind the selected object.
+      if (event.type === 'pointerup' && draggingRef.current && !controllerRef.current.moved) {
+        suppressClickRef.current = false;
+        handleClickRef.current = true;
+      }
       endDragsRef.current();
     },
     [mode, injectMouse, coalescer, isOtherPointer],
@@ -1409,13 +1426,15 @@ export function Viewport({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mode, clearMarker]);
 
+  // The free view camera looks through its own pose, whatever the scene's cameras are.
+  const shownCameraProblem = mode === 'edit' && camera.mode !== 'view' ? cameraProblem : null;
   const frameMs = status.fps > 0 ? (1000 / status.fps).toFixed(1) : '—';
   const hint =
     mode === 'edit'
       ? armed
         ? 'click to place the 3D pointer · Esc to cancel'
-        : 'click to select · drag a handle to transform · W/E/R · P to point · G for the game camera'
-      : 'click the viewport, then use the keyboard';
+        : 'Click to select · drag a handle to move it · W move, E turn, R resize · P marks a spot, Shift+P clears it · G switches between your view and the game camera'
+      : 'Click the picture, then play with the keyboard and mouse';
 
   return (
     <>
@@ -1497,10 +1516,13 @@ export function Viewport({
           <span className="num">{formatLag(status.lag)}</span>
         </div>
 
-        {focused && mode === 'play' && <div className="vp-capture">input capture</div>}
+        {focused && mode === 'play' && <div className="vp-capture">Keyboard goes to the game</div>}
 
-        {(pickError !== null || dragError !== null || camera.error !== null) && (
+        {(pickError !== null || dragError !== null || camera.error !== null || shownCameraProblem !== null) && (
           <div className="vp-pickerror">
+            {shownCameraProblem !== null && (
+              <DiagnosticBanner diagnostic={{ code: null, message: shownCameraProblem, help: null }} />
+            )}
             {dragError !== null && <DiagnosticBanner diagnostic={dragError} onDismiss={() => setDragError(null)} />}
             {pickError !== null && <DiagnosticBanner diagnostic={pickError} onDismiss={() => setPickError(null)} />}
             {camera.error !== null && <DiagnosticBanner diagnostic={camera.error} onDismiss={camera.dismissError} />}
@@ -1552,7 +1574,7 @@ export function Viewport({
               ))}
             </div>
             <div className="gizmo-snaps">
-              <label>
+              <label title="Snap step for moving. 0 is off.">
                 grid
                 <input
                   type="number"
@@ -1562,7 +1584,7 @@ export function Viewport({
                   onChange={(e) => setSnap((s) => ({ ...s, translateStep: snapStep(e.target.value) }))}
                 />
               </label>
-              <label>
+              <label title="Snap step for turning, in degrees. 0 is off.">
                 deg
                 <input
                   type="number"
@@ -1572,7 +1594,7 @@ export function Viewport({
                   onChange={(e) => setSnap((s) => ({ ...s, rotateStepDeg: snapStep(e.target.value) }))}
                 />
               </label>
-              <label>
+              <label title="Snap step for resizing. 0 is off.">
                 scale
                 <input
                   type="number"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import type { Command, ResponseBody, ServerHello } from '@ludion/protocol';
+import type { ResponseBody, ServerHello } from '@ludion/protocol';
 import { ProtocolClient } from './protocol/client';
 import { schemaMismatch } from './protocol/schemaCheck';
 import { SCHEMA_HASH } from './protocol/schemaHash';
@@ -20,7 +20,13 @@ import { PalettePanel } from './editor/PalettePanel';
 import { HierarchyPanel } from './editor/HierarchyPanel';
 import { PrefabBrowser } from './editor/PrefabBrowser';
 import { placePrefab } from './editor/prefab-place';
-import { duplicateEntity, destroyEntity, spawnArchetype, type EntityOpResult } from './editor/entity-ops';
+import { duplicateEntity, destroyEntity, type EntityOpResult } from './editor/entity-ops';
+import { addPiece } from './editor/object-add';
+import { createEditLock } from './editor/edit-lock';
+import { keysHeldBack, SCENE_VIEWS, useObjectKeys } from './editor/object-keys';
+import { ObjectMenu } from './editor/ObjectMenu';
+import type { Archetype } from './editor/palette';
+import { PanelBoundary } from './ui/PanelBoundary';
 import { isTextEditingTarget } from './viewer/keymap';
 import { CONNECTED, DEFAULT_BACKOFF, reconnectStatus, reduce, type ReconnectEvent, type ReconnectPhase } from './viewer/reconnect';
 import { Titlebar } from './shell/Titlebar';
@@ -1132,8 +1138,11 @@ export default function App() {
     dispatchWork({ type: 'edit' });
   }, [dispatchWork, followRemaps]);
 
-  // Shared tail for spawn and duplicate: record the (single) spawn as an undo entry, then either
-  // surface the failure or select the fresh entity. Both ops return the same `EntityOpResult` shape.
+  // Held from the first round trip of an add, a duplicate or a delete to the last.
+  const [editLock] = useState(createEditLock);
+  const editing = useSyncExternalStore(editLock.subscribe, editLock.busy);
+
+  // Records the spawn as an undo entry, then either surfaces the failure or selects the fresh entity.
   const finishSpawn = useCallback(
     (result: EntityOpResult): void => {
       for (const record of result.records) {
@@ -1152,44 +1161,85 @@ export default function App() {
   );
 
   const handleSpawn = useCallback(
-    async (command: Command): Promise<void> => {
-      const active = clientRef.current;
-      if (active === null) {
-        return;
-      }
-      finishSpawn(await spawnArchetype(command, (cmd) => active.call(cmd)));
-    },
-    [finishSpawn],
+    (archetype: Archetype): Promise<void> =>
+      editLock.run(async () => {
+        const active = clientRef.current;
+        if (active === null) {
+          return;
+        }
+        finishSpawn(await addPiece(archetype, cameraContext, (cmd) => active.call(cmd)));
+      }),
+    [cameraContext, finishSpawn, editLock],
   );
 
-  const handleDuplicate = useCallback(async (): Promise<void> => {
-    const active = clientRef.current;
-    if (active === null || selection === null || !canEditSelection(sceneBase, [selection])) {
-      return;
+  // A field still being typed in is sent and answered first, so that a copy holds its value and a
+  // delete does not cross it.
+  const fieldLanded = useCallback(async (active: ProtocolClient): Promise<boolean> => {
+    if (leaveField('scene') === 'none' && !gateFor(active).pending()) {
+      return true;
     }
-    finishSpawn(await duplicateEntity(selection, (cmd) => active.call(cmd)));
-  }, [selection, sceneBase, finishSpawn]);
+    const ended = await settleWrites(active, () => clientRef.current);
+    if (ended === 'unanswered' || ended === 'replaced') {
+      setUndoError({ code: null, message: 'Nothing was changed: the engine has not answered the last edit. Try again.', help: null });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const handleDuplicate = useCallback(
+    (): Promise<void> =>
+      editLock.run(async () => {
+        const active = clientRef.current;
+        if (active === null || selection === null || !canEditSelection(sceneBase, [selection])) {
+          return;
+        }
+        if (!(await fieldLanded(active))) {
+          return;
+        }
+        const result = await duplicateEntity(selection, (cmd) => active.call(cmd));
+        // The whole copy is one undo step.
+        if (result.records.length > 0) {
+          handleMutationGroup(result.records);
+        }
+        if (result.newEntity !== undefined) {
+          setSelection(result.newEntity);
+        }
+        if (result.error !== undefined) {
+          setUndoError(toDiagnostic(result.error));
+        } else {
+          setUndoError(result.notes.length === 0 ? null : { code: null, message: result.notes.join(' '), help: null });
+        }
+      }),
+    [selection, sceneBase, handleMutationGroup, fieldLanded, editLock],
+  );
 
   // Destroy reports its whole cascade through the group path. On success clear the selection (only if
   // it's still the entity we just destroyed); on a partial failure the records that landed are still
   // recorded as a group, and the error surfaces in the banner.
-  const handleDestroy = useCallback(async (): Promise<void> => {
-    const active = clientRef.current;
-    const victim = selection;
-    if (active === null || victim === null || !canEditSelection(sceneBase, [victim])) {
-      return;
-    }
-    const result = await destroyEntity(victim, (cmd) => active.call(cmd));
-    if (result.records.length > 0) {
-      handleMutationGroup(result.records);
-    }
-    if (result.error !== undefined) {
-      setUndoError(toDiagnostic(result.error));
-    } else {
-      setUndoError(null);
-      setSelection((current) => (current !== null && sameEntity(current, victim) ? null : current));
-    }
-  }, [selection, sceneBase, handleMutationGroup]);
+  const handleDestroy = useCallback(
+    (): Promise<void> =>
+      editLock.run(async () => {
+        const active = clientRef.current;
+        const victim = selection;
+        if (active === null || victim === null || !canEditSelection(sceneBase, [victim])) {
+          return;
+        }
+        if (!(await fieldLanded(active))) {
+          return;
+        }
+        const result = await destroyEntity(victim, (cmd) => active.call(cmd));
+        if (result.records.length > 0) {
+          handleMutationGroup(result.records);
+        }
+        if (result.error !== undefined) {
+          setUndoError(toDiagnostic(result.error));
+        } else {
+          setUndoError(null);
+          setSelection((current) => (current !== null && sameEntity(current, victim) ? null : current));
+        }
+      }),
+    [selection, sceneBase, handleMutationGroup, fieldLanded, editLock],
+  );
 
   // A gizmo drag reports its ONE undo entry here (decision #7) — deliberately NOT through
   // `handleMutation`: the drag's throttled preview `component.set`s bypass the undo stack entirely, and
@@ -1220,7 +1270,7 @@ export default function App() {
   const runStep = useCallback(
     async (step: typeof executeUndo): Promise<void> => {
       const active = clientRef.current;
-      if (active === null) {
+      if (active === null || editLock.busy()) {
         return;
       }
       stepBanner.asked();
@@ -1253,7 +1303,7 @@ export default function App() {
         }
       }
     },
-    [dispatchWork, compareHolds, stepBanner],
+    [dispatchWork, compareHolds, stepBanner, editLock],
   );
 
   const handleUndo = useCallback(() => runStep(executeUndo), [runStep]);
@@ -1378,9 +1428,10 @@ export default function App() {
   saveSceneRef.current = saveScene;
 
   const settle = useCallback(async (): Promise<Settled> => {
+    await editLock.idle();
     const active = clientRef.current;
     return active === null ? 'unanswered' : settleWrites(active, () => clientRef.current);
-  }, []);
+  }, [editLock]);
 
   // The question every way out asks (`shell/leave.ts`), rebuilt each render so that it reads the
   // present scene, path and client.
@@ -1427,7 +1478,7 @@ export default function App() {
     leaveField: () => leaveField('scene'),
     settle,
     refusals: () => (clientRef.current === null ? 0 : gateFor(clientRef.current).refusals()),
-    pending: () => clientRef.current !== null && gateFor(clientRef.current).pending(),
+    pending: () => editLock.busy() || (clientRef.current !== null && gateFor(clientRef.current).pending()),
     rejectedField: () => {
       const rejected = rejectedField();
       if (rejected === null) return null;
@@ -1513,24 +1564,31 @@ export default function App() {
       return;
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) {
+      // A panel with an undo of its own takes the key first.
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) {
         return;
       }
       if (isTextEditingTarget(event.target)) {
         return;
       }
       const key = event.key.toLowerCase();
-      if (key === 'z' && !event.shiftKey) {
+      const step = key === 'z' && !event.shiftKey ? handleUndo : key === 'y' || (key === 'z' && event.shiftKey) ? handleRedo : null;
+      if (step !== null) {
         event.preventDefault();
-        void handleUndo();
-      } else if (key === 'y' || (key === 'z' && event.shiftKey)) {
-        event.preventDefault();
-        void handleRedo();
+        if (!keysHeldBack()) void step();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mode, client, handleUndo, handleRedo]);
+
+  useObjectKeys(
+    mode === 'edit' && client !== null && question === null && SCENE_VIEWS.has(activeView),
+    () => void handleDestroy(),
+    () => void handleDuplicate(),
+  );
+  const [objectMenu, setObjectMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeObjectMenu = useCallback(() => setObjectMenu(null), []);
 
   // Installs a freshly-connected client as the live one. Swapping the `client` STATE is what makes
   // re-subscription complete by construction: every subscription lives in an effect keyed on `[client]`
@@ -1762,18 +1820,18 @@ export default function App() {
             mode={mode}
             pausedInPlay={mode === 'edit' && play.held() && !play.busy()}
             changing={play.busy()}
-            onPlay={() => void play.play()}
+            onPlay={() => void editLock.idle().then(() => play.play())}
             onEdit={() => void play.edit()}
             dirty={dirty}
             savePath={savePath}
             canSave={canSave}
             saveTitle={saveTitle}
             conflict={saveConflict}
-            onSave={(force) => void saveScene({ force })}
+            onSave={(force) => void editLock.idle().then(() => saveSceneRef.current({ force }))}
             onSettle={settle}
             onReload={() => void reloadScene()}
-            canUndo={historyRef.current.canUndo}
-            canRedo={historyRef.current.canRedo}
+            canUndo={!editing && historyRef.current.canUndo}
+            canRedo={!editing && historyRef.current.canRedo}
             historyCut={historyRef.current.isCut}
             onUndo={handleUndo}
             onRedo={handleRedo}
@@ -1921,14 +1979,16 @@ export default function App() {
              subscribed to, plus a small preview of the running game. No selection, no gizmo, no mutation
              path — so none of that is threaded through it; `mode` is, because the preview forwards input
              on the same play-mode gate every other frame surface uses. */
-          <PerformanceView
-            client={session.client}
-            mode={mode}
-            url={url}
-            sceneName={sceneName}
-            projectDir={projectDir}
-            onFrameStatus={setFrameStatus}
-          />
+          <PanelBoundary name="performance view" resetKey={sceneName}>
+            <PerformanceView
+              client={session.client}
+              mode={mode}
+              url={url}
+              sceneName={sceneName}
+              projectDir={projectDir}
+              onFrameStatus={setFrameStatus}
+            />
+          </PanelBoundary>
         ) : activeView === 'lighter' ? (
           <LighterView
             client={session.client}
@@ -1983,7 +2043,9 @@ export default function App() {
           <div className="main-row">
             {/* Left column: hierarchy over inspector. */}
             <div className="col col-side col-side-level">
+              <PanelBoundary name="object list" resetKey={sceneName}>
               <HierarchyPanel
+                onObjectMenu={(x, y) => setObjectMenu({ x, y })}
                 client={session.client}
                 mode={mode}
                 selection={selection}
@@ -1995,7 +2057,11 @@ export default function App() {
                 sceneBase={sceneBase}
                 onOpenBase={(path) => void handleOpenBase(path)}
               />
-              <PrefabBrowser root={sceneRoot} mode={mode} onPlace={(rel, x, y) => void handlePlacePrefab(rel, x, y)} />
+              </PanelBoundary>
+              <PanelBoundary name="prefab list" resetKey={sceneRoot}>
+                <PrefabBrowser root={sceneRoot} mode={mode} onPlace={(rel, x, y) => void handlePlacePrefab(rel, x, y)} />
+              </PanelBoundary>
+              <PanelBoundary name="Inspector" resetKey={selection === null ? null : `${selection.index}:${selection.generation}`}>
               <Inspector
                 client={session.client}
                 selection={selection}
@@ -2004,10 +2070,12 @@ export default function App() {
                 sceneBase={sceneBase}
                 onOpenBase={(path) => void handleOpenBase(path)}
               />
+              </PanelBoundary>
             </div>
 
             {/* Center column: viewport (+ relocated editor controls) over the kit shelf. */}
             <div className="col-center">
+              <PanelBoundary name="viewport" resetKey={sceneName}>
               <Viewport
                 client={session.client}
                 mode={mode}
@@ -2024,26 +2092,31 @@ export default function App() {
                 placeResolverRef={placeResolverRef}
                 selectionLocked={inheritedFrom(sceneBase, selection) !== null}
               />
-              <PalettePanel
-                mode={mode}
-                selection={selection}
-                onSpawn={(command) => void handleSpawn(command)}
-                onDuplicate={() => void handleDuplicate()}
-                onDestroy={() => void handleDestroy()}
-                selectionLocked={selection !== null && !canEditSelection(sceneBase, [selection])}
-              />
+              </PanelBoundary>
+              <PanelBoundary name="kit library" resetKey={sceneName}>
+                <PalettePanel
+                  mode={mode}
+                  selection={selection}
+                  onSpawn={(archetype) => void handleSpawn(archetype)}
+                  onDuplicate={() => void handleDuplicate()}
+                  onDestroy={() => void handleDestroy()}
+                  selectionLocked={selection !== null && !canEditSelection(sceneBase, [selection])}
+                />
+              </PanelBoundary>
             </div>
 
             {/* Right column: the persona terminal drawer (peer-client `claude` instances). */}
             <div className="col col-term">
-              <TerminalDrawer
-                url={url}
-                viewId="level-designer"
-                scenePath={sceneName ?? ''}
-                projectDir={projectDir}
-                projectName={projectName}
-                onOpenProjectSwitcher={openProjectSwitcher}
-              />
+              <PanelBoundary name="terminal" resetKey={projectDir}>
+                <TerminalDrawer
+                  url={url}
+                  viewId="level-designer"
+                  scenePath={sceneName ?? ''}
+                  projectDir={projectDir}
+                  projectName={projectName}
+                  onOpenProjectSwitcher={openProjectSwitcher}
+                />
+              </PanelBoundary>
             </div>
           </div>
         )}
@@ -2055,6 +2128,15 @@ export default function App() {
           pointer={pointer}
           note={statusNote}
         />
+        {objectMenu !== null && mode === 'edit' && (
+          <ObjectMenu
+            at={objectMenu}
+            locked={selection !== null && !canEditSelection(sceneBase, [selection]) ? 'Inherited from the base scene. Change it there.' : null}
+            onDuplicate={() => void handleDuplicate()}
+            onDelete={() => void handleDestroy()}
+            onClose={closeObjectMenu}
+          />
+        )}
         {question !== null && <ChoiceDialog request={question} onAnswer={choices.answer} />}
       </div>
     </HistoryClearings.Provider>

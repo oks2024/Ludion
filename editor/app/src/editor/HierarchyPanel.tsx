@@ -74,6 +74,8 @@ interface HierarchyPanelProps {
   readonly sceneBase?: SceneBase | null;
   /** Opens a base layer (discard-confirm included); `App` owns the load. */
   readonly onOpenBase?: (path: string) => void;
+  /** A right-click on an object row, which also selects it. */
+  readonly onObjectMenu?: (x: number, y: number) => void;
 }
 
 const POLL_INTERVAL_MS = 300;
@@ -97,7 +99,7 @@ interface DragSession {
   active: boolean;
 }
 
-export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup, onEntityCount, onPollFrame, sceneName, sceneBase = null, onOpenBase }: HierarchyPanelProps) {
+export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup, onEntityCount, onPollFrame, sceneName, sceneBase = null, onOpenBase, onObjectMenu }: HierarchyPanelProps) {
   const [rows, setRows] = useState<readonly HierarchyRow[]>([]);
   const [error, setError] = useState<DiagnosticView | null>(null);
 
@@ -349,6 +351,15 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
     return rowsRef.current.find((r) => entityKey(r.entity) === key)?.entity;
   };
 
+  const openMenu = (e: React.MouseEvent, entity: EntityId): void => {
+    if (mode !== 'edit' || onObjectMenu === undefined) {
+      return;
+    }
+    e.preventDefault();
+    onSelect(entity);
+    onObjectMenu(e.clientX, e.clientY);
+  };
+
   const startPress = (e: React.PointerEvent, subject: EntityId): void => {
     if (mode !== 'edit' || e.button !== 0 || lockedRef.current(subject)) {
       return;
@@ -454,6 +465,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
                     style={{ paddingLeft: 8 + outline.depth * 14 }}
                     title={outline.source}
                     onClick={() => onSelect(outline.root)}
+                    onContextMenu={(e) => openMenu(e, outline.root)}
                     onPointerEnter={() => setHover(null)}
                   >
                     <span
@@ -511,6 +523,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
                   style={{ paddingLeft: 8 + depth * 14 }}
                   title={title}
                   onClick={() => onSelect(row.entity)}
+                  onContextMenu={(e) => openMenu(e, row.entity)}
                   onPointerDown={(e) => startPress(e, row.entity)}
                   onPointerEnter={() => setHover(key)}
                   onPointerLeave={() => setHover(null)}

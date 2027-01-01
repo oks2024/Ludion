@@ -7,6 +7,8 @@ import { PatternEditor } from './PatternEditor';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const { undo } = vi.hoisted(() => ({ undo: vi.fn() }));
+
 vi.mock('../../shell/host', () => ({
   listEditorDir: async () => [
     { relPath: 'one.yaml', name: 'one.yaml', isDir: false },
@@ -31,6 +33,8 @@ vi.mock('../systems/useSyncedFile', () => {
       phase: 'idle',
       reload: () => {},
       keepMine: () => {},
+      undo,
+      canUndo: true,
     }),
   };
 });
@@ -68,5 +72,31 @@ describe('PatternEditor', () => {
     await pick(2);
 
     expect(probe().value).toBe('');
+  });
+
+  it('keeps the undo and redo keys away from the scene', async () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    mounted.push(() => {
+      act(() => root.unmount());
+      host.remove();
+    });
+    const client = { call: async () => ({ kind: 'ok' }) } as unknown as ProtocolClient;
+    await act(async () =>
+      root.render(
+        <PatternEditor client={client} subject={null} target={null} projectDir="/p" schema={null} onError={() => {}} />,
+      ),
+    );
+    const press = (key: string, shiftKey: boolean) => {
+      const event = new KeyboardEvent('keydown', { key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true });
+      act(() => void host.querySelector('.fx-pattern')!.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+
+    expect(press('y', false)).toBe(true);
+    expect(press('Z', true)).toBe(true);
+    expect(undo).not.toHaveBeenCalled();
+    expect(press('z', false)).toBe(true);
+    expect(undo).toHaveBeenCalledOnce();
   });
 });

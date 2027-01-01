@@ -863,3 +863,135 @@ describe.skipIf(unavailable !== null)('the mounted editor', { timeout: SLOW_MS }
     expect(app.text()).toBe(before);
   });
 });
+
+describe.skipIf(unavailable !== null)('objects in the mounted editor', { timeout: SLOW_MS }, () => {
+  type App = Awaited<ReturnType<typeof editor>>;
+  const listed = async (app: App) => {
+    const body = await app.send({ method: 'query.entities', params: { filter: [], include: ['Name', 'Camera', 'RenderView'] } });
+    return (body as unknown as { entities: { components: { Name?: string; Camera?: object; RenderView?: object } }[] }).entities;
+  };
+  const names = async (app: App) => (await listed(app)).map((e) => e.components.Name).sort();
+  const rowNamed = (name: string) =>
+    until(`the row ${name}`, () =>
+      all<HTMLButtonElement>('.tree-row').find((r) => r.querySelector('.name')?.textContent === name),
+    );
+  const key = async (key: string, more: object = {}, target: EventTarget = window): Promise<void> => {
+    await act(async () => {
+      target.dispatchEvent(new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+    });
+  };
+  const select = async (name: string): Promise<void> => {
+    const row = await rowNamed(name);
+    await act(async () => row.click());
+  };
+  const undo = () => press('.sessionbar .btn-group', 'Undo');
+
+  it('deletes by key and brings the object back with one Undo', async () => {
+    const app = await editor();
+    await select('ball');
+
+    await key('Delete');
+
+    await until('the ball to go', async () => (await names(app)).join() === 'eye');
+    await undo();
+    await until('the ball back', async () => (await names(app)).join() === 'ball,eye');
+  });
+
+  it('duplicates by key, selects the copy and undoes it in one step', async () => {
+    const app = await editor();
+    await select('ball');
+
+    await key('d', { ctrlKey: true });
+
+    await until('the copy', async () => (await names(app)).includes('ball-2'));
+    await until('the copy selected', () => document.querySelector('.tree-row.selected .name')?.textContent === 'ball-2');
+    await undo();
+    await until('no copy', async () => (await names(app)).join() === 'ball,eye');
+  });
+
+  it('leaves the keys alone while typing and during Play', async () => {
+    const app = await editor();
+    await select('ball');
+    const field = await until('a field', () => document.querySelector<HTMLInputElement>('.inspector input.field-input'));
+
+    await key('Delete', {}, field);
+    await app.play();
+    await key('Delete');
+
+    await app.barrier();
+    expect((await names(app)).join()).toBe('ball,eye');
+  });
+
+  it('copies the value of a field that is still being typed in', async () => {
+    const app = await editor();
+    await select('ball');
+    const field = await until('a field', () =>
+      all('.inspector .card')
+        .find((card) => card.querySelector('.card-title')?.textContent === 'Transform')
+        ?.querySelectorAll<HTMLInputElement>('.field input.field-input')[0],
+    );
+    await type(field, '3');
+
+    await press('.kitshelf', 'Duplicate');
+
+    await until('the copy with the typed value', async () => (await app.entity('ball-2'))?.components.Transform.translation[0] === 3.5);
+  });
+
+  it('takes no other edit while a copy is being made', async () => {
+    const app = await editor();
+    await select('ball');
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const client = clients().find((c) => c !== app.agent && c.isConnected)!;
+    const callFull = client.callFull.bind(client);
+    let asked = 0;
+    const slow = vi.spyOn(client, 'callFull').mockImplementation(async (command, onRequestId) => {
+      if (command.method === 'entity.spawn') {
+        asked += 1;
+        await held;
+      }
+      return callFull(command, onRequestId);
+    });
+    cleanups.push(() => slow.mockRestore());
+
+    await key('d', { ctrlKey: true });
+    await until('the spawn asked', () => asked === 1);
+    await key('Delete');
+    await key('d', { ctrlKey: true });
+    await key('z', { ctrlKey: true });
+    expect(takesPress(button('.sessionbar .btn-group', 'Undo')!)).toBe(false);
+    await act(async () => release());
+
+    await until('the copy selected', () => document.querySelector('.tree-row.selected .name')?.textContent === 'ball-2');
+    await app.barrier();
+    expect((await names(app)).join()).toBe('ball,ball-2,eye');
+  });
+
+  it('adds a camera from the kit without a second main camera', async () => {
+    const app = await editor();
+
+    await press('.kitshelf', 'Camera');
+
+    await until('the camera', async () => (await names(app)).includes('Camera'));
+    const main = (await listed(app)).filter((e) => e.components.Camera !== undefined && e.components.RenderView === undefined);
+    expect(main).toHaveLength(1);
+    await app.send({ method: 'render.bounds', params: {} });
+  });
+
+  it('duplicates and deletes from the menu of a row', async () => {
+    const app = await editor();
+    const menu = async (name: string, item: string): Promise<void> => {
+      const row = await rowNamed(name);
+      await act(async () => {
+        row.dispatchEvent(new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      });
+      await press('.object-menu', item);
+    };
+
+    await menu('ball', 'Duplicate');
+    await until('the copy', async () => (await names(app)).includes('ball-2'));
+    await menu('ball-2', 'Delete');
+
+    await until('the copy gone', async () => (await names(app)).join() === 'ball,eye');
+  });
+});

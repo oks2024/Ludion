@@ -160,3 +160,12 @@ describe('placePrefab', () => {
     expect(k((rootPart.PrefabInstance as { root: EntityId }).root)).toBe(root);
   });
 });
+
+describe('placePrefab options', () => {
+  it('starts from the given name and asks for a presentation instance', async () => {
+    const { call } = fakeEngine();
+    const sent: Command[] = [];
+    await placePrefab('crate.prefab.yaml', [0, 0, 0], (c) => (sent.push(c), call(c)), undefined, { baseName: 'box', presentation: true });
+    expect(paramsOf(sent.find((c) => methodOf(c) === 'prefab.spawn')!)).toMatchObject({ name: 'box', presentation: true });
+  });
+});

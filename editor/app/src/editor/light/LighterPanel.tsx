@@ -355,7 +355,7 @@ export function LighterPanel(props: LighterPanelProps) {
               to place a light the scene already has. */}
           {props.sun === null ? (
             <p className="lt-hint">
-              No sun in this scene — place a <code>DirectionalLight</code> from the Level Designer.
+              No sun in this scene. Add &quot;Sun&quot; from the Level Designer&apos;s kit library.
             </p>
           ) : props.sunValue === null ? (
             <p className="lt-hint">Reading the sun…</p>

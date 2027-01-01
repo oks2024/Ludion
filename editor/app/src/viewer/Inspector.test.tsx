@@ -151,7 +151,7 @@ describe('Inspector reads one entity', () => {
     await view.show(id(7));
     engine.names.delete(7);
     await nextPoll();
-    expect(view.host.textContent).toContain('Entity 7:0 is gone.');
+    expect(view.host.textContent).toContain('The selected object no longer exists.');
     expect(view.host.textContent).not.toContain('entity-7');
   });
 

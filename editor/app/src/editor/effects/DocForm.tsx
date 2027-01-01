@@ -6,23 +6,36 @@
 // a human learns that two identical-looking things are different. What this file adds is only what
 // a document has and a component does not: the containers.
 //
-// EVERY CONTROL EMITS A `DocEdit`, never a file write. This component holds no state beyond the
-// text a human is part-way through typing into a key or a new-entry name; the open document, the
+// EVERY CONTROL EMITS A `DocChange`, never a file write. This component holds no state beyond the
+// text a human is part-way through typing and a removal waiting to be confirmed; the open document, the
 // write and the reload all belong to `PatternEditor`. That is what keeps the whole derivation
 // testable without rendering anything.
 
 import { useCallback, useState, type ReactNode } from 'react';
-import type { FieldCommit } from '../../viewer/FieldWidgets';
+import { DraftInput, type FieldCommit } from '../../viewer/FieldWidgets';
 import { valueAtPath, type FieldPath } from '../../viewer/inspect-fields';
 import { FieldRow } from '../../viewer/Inspector';
-import type { DocEdit, DocListNode, DocMapNode, DocNode } from './docFields';
+import {
+  referenceUses,
+  schemaDefault,
+  type DocChange,
+  type DocListNode,
+  type DocMapNode,
+  type DocNode,
+  type DocReference,
+} from './docFields';
+import './DocForm.css';
 
 export interface DocFormProps {
   /** The derived tree (`deriveDocForm`). */
   readonly nodes: readonly DocNode[];
   /** The document value the tree was derived from — what each row displays. */
   readonly value: unknown;
-  readonly onEdit: (edit: DocEdit) => void;
+  /** The schema the tree was derived from: where an omitted field's default comes from. */
+  readonly schema: unknown;
+  /** Which list fields name which map's keys, so a removal can say what still uses it. */
+  readonly references?: readonly DocReference[];
+  readonly onEdit: (edit: DocChange) => void;
 }
 
 /** A path as a stable React key. */
@@ -30,7 +43,7 @@ function pathKey(path: FieldPath): string {
   return path.join('.');
 }
 
-export function DocForm({ nodes, value, onEdit }: DocFormProps) {
+export function DocForm({ nodes, value, schema, references = [], onEdit }: DocFormProps) {
   const commit: FieldCommit = useCallback(
     (path, next, cadence) => onEdit({ op: 'set', path, value: next, cadence }),
     [onEdit],
@@ -38,15 +51,25 @@ export function DocForm({ nodes, value, onEdit }: DocFormProps) {
 
   const render = (node: DocNode): ReactNode => {
     switch (node.kind) {
-      case 'field':
-        return (
+      case 'field': {
+        const written = valueAtPath(value, node.field.path);
+        const fallback = written === undefined ? schemaDefault(schema, node.field.path) : undefined;
+        const row = (
           <FieldRow
             key={pathKey(node.path)}
             field={node.field}
-            current={valueAtPath(value, node.field.path)}
+            current={written ?? fallback}
             commit={commit}
           />
         );
+        return fallback === undefined ? (
+          row
+        ) : (
+          <div className="fx-default" key={pathKey(node.path)} title="The default. The file does not set it.">
+            {row}
+          </div>
+        );
+      }
 
       case 'group':
         return (
@@ -81,7 +104,15 @@ export function DocForm({ nodes, value, onEdit }: DocFormProps) {
         );
 
       case 'map':
-        return <MapBlock key={pathKey(node.path)} node={node} onEdit={onEdit} render={render} />;
+        return (
+          <MapBlock
+            key={pathKey(node.path)}
+            node={node}
+            uses={(key) => referenceUses(value, references, [...node.path, key])}
+            onEdit={onEdit}
+            render={render}
+          />
+        );
 
       case 'list':
         return <ListBlock key={pathKey(node.path)} node={node} onEdit={onEdit} render={render} />;
@@ -91,18 +122,21 @@ export function DocForm({ nodes, value, onEdit }: DocFormProps) {
   return <div className="fx-doc-form">{nodes.map(render)}</div>;
 }
 
-/** A keyed map: rename, remove, add. A rename rewrites the whole map so the surviving entries keep
- *  their order — the one edit here that cannot be a single-path write. */
+/** A keyed map: rename, remove, add. Removing an entry that list items name asks first. */
 function MapBlock({
   node,
+  uses,
   onEdit,
   render,
 }: {
   readonly node: DocMapNode;
-  readonly onEdit: (edit: DocEdit) => void;
+  /** How many list items name the entry `key`. */
+  readonly uses: (key: string) => number;
+  readonly onEdit: (edit: DocChange) => void;
   readonly render: (node: DocNode) => ReactNode;
 }) {
   const [fresh, setFresh] = useState('');
+  const [asking, setAsking] = useState<string | null>(null);
 
   const add = (): void => {
     const key = fresh.trim();
@@ -115,10 +149,14 @@ function MapBlock({
 
   const rename = (from: string, to: string): void => {
     const next = to.trim();
-    if (next === '' || next === from || node.entries.some((entry) => entry.key === next)) {
-      return;
+    if (next !== '' && next !== from) {
+      onEdit({ op: 'rename', path: node.path, from, to: next });
     }
-    onEdit({ op: 'set', path: node.path, value: renameIn(node, from, next) });
+  };
+
+  const remove = (key: string): void => {
+    setAsking(null);
+    onEdit({ op: 'remove', path: [...node.path, key] });
   };
 
   return (
@@ -130,16 +168,37 @@ function MapBlock({
       {node.entries.map((entry) => (
         <div className="fx-entry" key={entry.key}>
           <div className="fx-entry-bar">
-            <NameInput value={entry.key} onCommit={(next) => rename(entry.key, next)} />
+            <DraftInput
+              name={`name of ${entry.key}`}
+              className="field-input fx-entry-name"
+              label={`name of ${entry.key}`}
+              text={entry.key}
+              onCommit={(next) => rename(entry.key, next)}
+            />
             <button
               type="button"
               className="icon-btn fx-mini"
               title={`remove ${entry.key}`}
-              onClick={() => onEdit({ op: 'remove', path: [...node.path, entry.key] })}
+              onClick={() => (uses(entry.key) > 0 ? setAsking(entry.key) : remove(entry.key))}
             >
               ✕
             </button>
           </div>
+          {asking === entry.key && (
+            <div className="fx-confirm" role="status">
+              <span>
+                {uses(entry.key) === 1
+                  ? `1 timeline entry uses ${entry.key}. Removing it leaves that entry without a bullet.`
+                  : `${uses(entry.key)} timeline entries use ${entry.key}. Removing it leaves them without a bullet.`}
+              </span>
+              <button type="button" className="icon-btn fx-mini" onClick={() => remove(entry.key)}>
+                Remove anyway
+              </button>
+              <button type="button" className="icon-btn fx-mini" onClick={() => setAsking(null)}>
+                Keep it
+              </button>
+            </div>
+          )}
           {render(entry.node)}
         </div>
       ))}
@@ -163,34 +222,17 @@ function MapBlock({
   );
 }
 
-/** The map's value with one key renamed in place, order preserved. */
-function renameIn(node: DocMapNode, from: string, to: string): Record<string, unknown> {
-  const renamed: Record<string, unknown> = {};
-  for (const entry of node.entries) {
-    renamed[entry.key === from ? to : entry.key] = entry.value;
-  }
-  return renamed;
-}
-
-/** An ordered list: append, remove, move. A move rewrites the whole list, for the map's reason. */
+/** An ordered list: append, remove, move. */
 function ListBlock({
   node,
   onEdit,
   render,
 }: {
   readonly node: DocListNode;
-  readonly onEdit: (edit: DocEdit) => void;
+  readonly onEdit: (edit: DocChange) => void;
   readonly render: (node: DocNode) => ReactNode;
 }) {
-  const move = (from: number, to: number): void => {
-    if (to < 0 || to >= node.values.length) {
-      return;
-    }
-    const next = [...node.values];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    onEdit({ op: 'set', path: node.path, value: next });
-  };
+  const move = (from: number, to: number): void => onEdit({ op: 'move', path: node.path, from, to });
 
   return (
     <section className="fx-block">
@@ -244,43 +286,5 @@ function ListBlock({
         </button>
       </div>
     </section>
-  );
-}
-
-/** A map key's own input: a local draft committed on Enter or blur, reverted on Escape — the same
- *  contract every text field in the editor keeps, minus the refresh race (a key only changes when
- *  this input changes it). */
-function NameInput({
-  value,
-  onCommit,
-}: {
-  readonly value: string;
-  readonly onCommit: (next: string) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  const [editing, setEditing] = useState(false);
-  const shown = editing ? draft : value;
-  return (
-    <input
-      className="field-input fx-entry-name"
-      value={shown}
-      onFocus={() => {
-        setDraft(value);
-        setEditing(true);
-      }}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        setEditing(false);
-        onCommit(draft);
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.currentTarget.blur();
-        } else if (event.key === 'Escape') {
-          setDraft(value);
-          setEditing(false);
-        }
-      }}
-    />
   );
 }

@@ -50,10 +50,11 @@ export function freeInstanceName(base: string, liveNames: readonly string[]): st
 }
 
 /** `prefab.spawn` for `relPath` (resolved against the content root) placed at `at`. */
-export function spawnCommand(relPath: string, name: string, at: Vec3): Command {
+export function spawnCommand(relPath: string, name: string, at: Vec3, presentation = false): Command {
+  const transform = { translation: [...at] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], scale: [1, 1, 1] as [number, number, number] };
   return {
     method: 'prefab.spawn',
-    params: { path: relPath, name, transform: { translation: [...at], rotation: [0, 0, 0], scale: [1, 1, 1] } },
+    params: { path: relPath, name, transform, ...(presentation ? { presentation } : {}) },
   };
 }
 
@@ -103,6 +104,13 @@ function spawnedEntities(body: ResponseBody): EntityId[] {
   return Array.isArray(entities) ? entities.flatMap((e) => asEntityId(e) ?? []) : [];
 }
 
+/** How {@link placePrefab} names and marks the instance. */
+export interface PlaceOptions {
+  /** The name to start from; the file's basename when absent. */
+  readonly baseName?: string;
+  readonly presentation?: boolean;
+}
+
 /**
  * Spawns `relPath` at `at` and returns the undo group for it plus the first part's id (for selection).
  * A rejected call rethrows with nothing recorded.
@@ -112,9 +120,10 @@ export async function placePrefab(
   at: Vec3,
   call: CallFn,
   componentNames: (call: CallFn) => Promise<string[]> = registryComponentNames,
+  options: PlaceOptions = {},
 ): Promise<{ entries: UndoEntry[]; first: EntityId | null }> {
-  const name = freeInstanceName(instanceBaseName(relPath), await liveNames(call));
-  const spawned = spawnedEntities(await call(spawnCommand(relPath, name, at)));
+  const name = freeInstanceName(options.baseName ?? instanceBaseName(relPath), await liveNames(call));
+  const spawned = spawnedEntities(await call(spawnCommand(relPath, name, at, options.presentation)));
   if (spawned.length === 0) {
     return { entries: [], first: null };
   }

@@ -163,9 +163,9 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
 
       <div className="insp-scroll">
         {selectedKey === null ? (
-          <p className="insp-hint">Select an entity to inspect its components.</p>
+          <p className="insp-hint">Select an object to see its properties.</p>
         ) : match === null ? (
-          <p className="insp-hint">Entity {selectedKey} is gone.</p>
+          <p className="insp-hint">The selected object no longer exists. Pick another one.</p>
         ) : match === undefined ? null : (
           <div className="insp-body">
             {inheritedFile !== null && sceneBase !== null && (

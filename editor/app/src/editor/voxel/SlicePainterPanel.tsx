@@ -213,9 +213,11 @@ export const SlicePainterPanel = memo(function SlicePainterPanel(props: SlicePai
   const { onRedo, onUndo } = props;
   const onKeyDown = useCallback(
     (event: ReactKeyboardEvent): void => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+      // Taken here, so the scene's own undo and redo leave these keys alone.
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
         event.preventDefault();
-        (event.shiftKey ? onRedo : onUndo)();
+        (key === 'y' || event.shiftKey ? onRedo : onUndo)();
         return;
       }
       if (event.key === '[' || event.key === ']') {

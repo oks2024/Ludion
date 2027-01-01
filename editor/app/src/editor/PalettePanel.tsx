@@ -5,18 +5,18 @@
 // matching how the session strip disables undo/redo in play mode.
 
 import type { ReactNode } from 'react';
-import type { Command } from '@ludion/protocol';
 import type { EditorMode, EntityId } from '../App';
-import { ARCHETYPES, spawnCommand } from './palette';
+import { isMac } from './object-keys';
+import { ARCHETYPES, type Archetype } from './palette';
 
 interface PalettePanelProps {
   readonly mode: EditorMode;
   readonly selection: EntityId | null;
-  /** Spawn a prebuilt archetype command (App runs it, records undo, selects the new entity). */
-  readonly onSpawn: (command: Command) => void;
+  /** Add a piece to the scene (App places it, records undo, selects the new object). */
+  readonly onSpawn: (archetype: Archetype) => void;
   /** Duplicate the current selection. */
   readonly onDuplicate: () => void;
-  /** Destroy the current selection (and un-parent its children). */
+  /** Delete the current selection and everything under it. */
   readonly onDestroy: () => void;
   /** The selection is inherited from a base scene: it can only be duplicated or destroyed there. */
   readonly selectionLocked?: boolean;
@@ -86,7 +86,7 @@ export function PalettePanel({ mode, selection, onSpawn, onDuplicate, onDestroy,
             type="button"
             className="icon-btn"
             disabled={!editing || !hasSelection || selectionLocked}
-            title={selectionLocked ? 'inherited from the base — edit it there' : undefined}
+            title={selectionLocked ? 'inherited from the base — edit it there' : isMac() ? 'Cmd+D' : 'Ctrl+D'}
             onClick={onDuplicate}
           >
             Duplicate
@@ -95,10 +95,10 @@ export function PalettePanel({ mode, selection, onSpawn, onDuplicate, onDestroy,
             type="button"
             className="icon-btn"
             disabled={!editing || !hasSelection || selectionLocked}
-            title={selectionLocked ? 'inherited from the base — edit it there' : undefined}
+            title={selectionLocked ? 'inherited from the base — edit it there' : isMac() ? 'Delete or Backspace' : 'Del'}
             onClick={onDestroy}
           >
-            Destroy
+            Delete
           </button>
         </div>
       </div>
@@ -109,8 +109,8 @@ export function PalettePanel({ mode, selection, onSpawn, onDuplicate, onDestroy,
             type="button"
             className="kit-tile"
             disabled={!editing}
-            title={editing ? `Spawn ${archetype.label}` : 'switch to Edit mode to spawn'}
-            onClick={() => onSpawn(spawnCommand(archetype))}
+            title={editing ? `Add ${archetype.label} in front of the view` : 'Switch to Edit to add objects'}
+            onClick={() => onSpawn(archetype)}
           >
             {ICONS[archetype.id] ?? FALLBACK_ICON}
             <span>{archetype.label}</span>

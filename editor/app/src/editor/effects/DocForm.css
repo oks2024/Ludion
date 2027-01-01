@@ -1,0 +1,17 @@
+/* A field the file does not set, showing its default. */
+.fx-default {
+  opacity: 0.55;
+}
+
+.fx-default:focus-within {
+  opacity: 1;
+}
+
+.fx-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  font-size: 11.5px;
+}

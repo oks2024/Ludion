@@ -10,7 +10,7 @@ walk('edit-save', { project: 'basic' }, async (w) => {
   // the selection when the engine announces it, so the crate is picked again after that.
   await w.click('Scenes');
   await w.click(w.page.getByText('main.yaml'));
-  await w.page.getByText('Select an entity to inspect its components.').waitFor();
+  await w.page.getByText('Select an object to see its properties.').waitFor();
   await w.click(crate);
   const x = w.page
     .locator('.inspector .card', { has: w.page.locator('.card-title', { hasText: 'Transform' }) })

@@ -1,0 +1,4 @@
+/* Four boxes share one narrow row: the padding leaves a number such as 0.85 readable. */
+.field-vector:not(.field-vector-stack) .field-input {
+  padding: 0 3px;
+}

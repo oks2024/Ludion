@@ -116,44 +116,6 @@ export function rectArea(r: Rect): number {
   return r.w * r.h;
 }
 
-/** The squared distance between two 3D points (squared to skip a needless `sqrt` in comparisons). */
-function distanceSq(a: readonly [number, number, number], b: readonly [number, number, number]): number {
-  const dx = a[0] - b[0];
-  const dy = a[1] - b[1];
-  const dz = a[2] - b[2];
-  return dx * dx + dy * dy + dz * dz;
-}
-
-/**
- * Chooses which entity a click at `point` (engine pixels) selects, per plan decision #4.
- *
- * Candidates are the entities that are `onScreen` with a non-null `screenRect` that contains the
- * point. With a `camera` translation, the tie-break is nearest AABB center to the camera (the front-
- * most under the current view); without one (query failed, no `Camera`, or an unreadable transform),
- * it falls back to the smallest screen-rect area (the tightest cover). Ties resolve to the first
- * candidate in the list (extract order), keeping the pick deterministic. Returns `null` on no hit.
- */
-export function chooseHit(
-  point: Point,
-  candidates: readonly EntityScreenBounds[],
-  camera: readonly [number, number, number] | null,
-): EntityId | null {
-  const hits = candidates.filter(
-    (c): c is EntityScreenBounds & { screenRect: Rect } =>
-      c.onScreen && c.screenRect !== null && pointInRect(point, c.screenRect),
-  );
-  if (hits.length === 0) {
-    return null;
-  }
-  const rank =
-    camera !== null
-      ? (c: EntityScreenBounds & { screenRect: Rect }) => distanceSq(c.worldCenter, camera)
-      : (c: EntityScreenBounds & { screenRect: Rect }) => rectArea(c.screenRect);
-  // Reduce keeping the first on ties (strict `<` only replaces on a smaller key).
-  const best = hits.reduce((acc, c) => (rank(c) < rank(acc) ? c : acc));
-  return best.entity;
-}
-
 /** Whether the box holds the point, faces included. */
 function holds(box: EntityScreenBounds['worldAabb'], p: readonly [number, number, number]): boolean {
   return p.every((v, i) => v >= box.min[i] && v <= box.max[i]);
@@ -208,21 +170,24 @@ function sameEntity(a: EntityId, b: EntityId): boolean {
 /**
  * The entity this click takes out of `ranked`: the one after the last pick when the click is at the
  * same spot, over the same candidates, with that pick still `selected`; otherwise the first.
+ * `clicks` is the event's click count: a double-click's later clicks keep the last pick, whether or
+ * not its selection has arrived.
  */
 export function cyclePick(
   previous: PickState | null,
   point: Point,
   ranked: readonly EntityId[],
   selected: EntityId | null,
+  clicks = 1,
 ): { readonly hit: EntityId | null; readonly state: PickState | null } {
   if (ranked.length === 0) return { hit: null, state: null };
-  const again =
+  const here =
     previous !== null &&
-    selected !== null &&
-    sameEntity(previous.ranked[previous.index], selected) &&
     Math.hypot(point.x - previous.point.x, point.y - previous.point.y) <= PICK_CYCLE_PIXELS &&
     previous.ranked.length === ranked.length &&
     previous.ranked.every((e, i) => sameEntity(e, ranked[i]));
+  if (here && clicks > 1) return { hit: previous.ranked[previous.index], state: previous };
+  const again = here && selected !== null && sameEntity(previous.ranked[previous.index], selected);
   const index = again ? (previous.index + 1) % ranked.length : 0;
   return { hit: ranked[index], state: { point, ranked, index } };
 }
@@ -327,27 +292,4 @@ export function parseEntityBounds(body: unknown): EntityScreenBounds[] | null {
     });
   }
   return out;
-}
-
-/**
- * Reads the camera translation out of a `query.entities` body (`filter: ['Camera'], include:
- * ['Transform']`): the first match's `Transform.translation` that carries no `RenderView`, or `null` when the body is the wrong
- * shape, no camera matched, or the transform is unreadable — every one of which the caller treats as
- * "no depth key, fall back to smallest area".
- */
-export function cameraTranslation(body: unknown): [number, number, number] | null {
-  if (typeof body !== 'object' || body === null) return null;
-  const b = body as { kind?: unknown; entities?: unknown };
-  if (b.kind !== 'query_result' || !Array.isArray(b.entities)) return null;
-  for (const raw of b.entities) {
-    if (typeof raw !== 'object' || raw === null) continue;
-    const components = (raw as { components?: unknown }).components;
-    if (typeof components !== 'object' || components === null) continue;
-    if ('RenderView' in components) continue;
-    const transform = (components as { Transform?: unknown }).Transform;
-    if (typeof transform !== 'object' || transform === null) continue;
-    const translation = parseVec3((transform as { translation?: unknown }).translation);
-    if (translation !== null) return translation;
-  }
-  return null;
 }
