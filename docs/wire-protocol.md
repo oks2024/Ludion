@@ -44,7 +44,8 @@ record of a `base:` cannot be rebuilt (a restored world whose base changed since
 scene), a save that would flatten a derived scene or replace a base is `L3060`, and one that cannot read
 a file of the chain is `L1015`. A save onto a scene whose new text will not load is refused (`L3061`) and
 changes nothing; a destination that does not parse as a scene keeps its `L3058`, which then says that
-too and carries the `L3061`. `force: true` skips the changed-on-disk check (`L3058`), `L3060`, the
+too and carries the `L3061`. A broken data document of the project, or a document pass
+(`validate_docs`) that refuses the scene, refuses the same way, and the message says which. `force: true` skips the changed-on-disk check (`L3058`), `L3060`, the
 `L1015` of an unreadable base chain, and `L3061`; it never skips `L1267`, `L3059` or `L1852`. A save
 returns the checker's findings over what it wrote in `diagnostics`; they do not block the write, and
 where the text will not load the first one says so. A number that is not finite in a field that may

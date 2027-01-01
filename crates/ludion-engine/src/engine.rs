@@ -150,6 +150,36 @@ pub enum GiRebakeMode {
 /// keyframe.
 pub const KEYFRAME_INTERVAL: u64 = 300;
 
+/// Why a load of a scene text would fail.
+#[derive(Debug)]
+pub(crate) struct WouldNotLoad {
+    pub(crate) source: FaultSource,
+    /// The broken document, for [`FaultSource::Document`].
+    pub(crate) document: Option<String>,
+    pub(crate) faults: Vec<Diagnostic>,
+}
+
+impl WouldNotLoad {
+    fn text(faults: Vec<Diagnostic>) -> Self {
+        WouldNotLoad {
+            source: FaultSource::Text,
+            document: None,
+            faults,
+        }
+    }
+}
+
+/// What a load refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FaultSource {
+    /// The scene text, or a file it names.
+    Text,
+    /// A data document of the project, whatever the scene.
+    Document,
+    /// The document passes over the scene and the documents together.
+    DocumentChecks,
+}
+
 /// One registered game system: its name, its runnable body, and the metadata an editor
 /// Systems panel introspects — where the function is *defined* (`fn_path`) and where it was *wired*
 /// into the schedule (`registered_at`). Run in registration order; the [`Engine`] rebuilds a fresh
@@ -5152,6 +5182,11 @@ impl Engine {
         self.save_root().join(dir).join(format!("{name}.lrp"))
     }
 
+    /// How many edits have been applied to the world since the engine was built (`run.edits`).
+    pub(crate) fn world_edits(&self) -> u64 {
+        self.world_edits
+    }
+
     /// Whether the live loop should idle: the sim is paused and no replay is playing. A replay's own
     /// `sim.step`s leave the driver paused between ticks, so the loop must keep ticking through one;
     /// a paused playback keeps ticking too, so the controls hook runs each tick period.
@@ -8428,15 +8463,13 @@ impl Engine {
     }
 
     /// What a load of `text` at content-root path `key` would refuse it for: the load's own
-    /// judgement over the files on disk, `preload:` included, with what it builds thrown away. A
-    /// faulty data document of the project also fails a load and is not judged here, and a game's own
-    /// document passes (`validate_docs`) are not run, so one that refuses because of the scene's
-    /// entities is not foreseen.
-    pub(crate) fn would_load(&self, text: &str, key: &str) -> Result<(), Vec<Diagnostic>> {
+    /// judgement over the files on disk, `preload:`, the project's data documents and their passes
+    /// (`validate_docs`) included, with what it builds thrown away.
+    pub(crate) fn would_load(&self, text: &str, key: &str) -> Result<(), WouldNotLoad> {
         ludion_assets::forget_checked_folders();
         let root = &self.project_root;
         let mut reads = self.load_reads();
-        let built = instantiate_named_world(
+        let mut built = instantiate_named_world(
             text,
             key,
             &self.registry,
@@ -8444,10 +8477,50 @@ impl Engine {
             &mut |path| base_text(false, root, path),
             &mut |path| reads.resolve(path),
             false,
-        )?;
+        )
+        .map_err(WouldNotLoad::text)?;
+        if let Err(faults) =
+            self.prepare_docs_for(&mut built.world, &crate::docs::DocReloadLog::default())
+        {
+            // The stores alone, on an empty world, tell a broken document from a pass that refuses.
+            let unread = crate::docs::load_doc_stores(
+                root,
+                &self.doc_kinds,
+                self.game_doc_kinds,
+                &self.doc_texts,
+                Some(&self.save_dir()),
+                &mut World::new(),
+            )
+            .is_err();
+            return Err(WouldNotLoad {
+                document: unread.then(|| self.faulty_document(&faults)).flatten(),
+                source: if unread {
+                    FaultSource::Document
+                } else {
+                    FaultSource::DocumentChecks
+                },
+                faults,
+            });
+        }
         let physics = built.scene.physics.clone();
         self.prepare_prefab_library(&built.source, physics, self.driver.frame(), reads)
             .map(drop)
+            .map_err(WouldNotLoad::text)
+    }
+
+    /// The data document the first of `faults` from [`load_doc_stores`](crate::docs::load_doc_stores)
+    /// speaks of: each names its document's key, but not in a field of its own.
+    fn faulty_document(&self, faults: &[Diagnostic]) -> Option<String> {
+        let message = &faults.get(crate::commands::primary(faults))?.message;
+        crate::docs::content_root_yaml(&self.project_root, Some(&self.save_dir()))
+            .into_iter()
+            .map(|(key, _)| key)
+            .chain(self.doc_texts.keys().cloned())
+            .filter(|key| {
+                message.starts_with(&format!("{key}: "))
+                    || message.contains(&format!("data-doc `{key}`"))
+            })
+            .max_by_key(String::len)
     }
 
     /// [`Engine::record_of`] the file as it is on disk, only inside the project.
@@ -9251,6 +9324,8 @@ impl Engine {
                     })
                     .flatten(),
                 world: self.session.reported.world(),
+                edits: self.world_edits,
+                timeline: self.frame_timeline,
             });
         }
         if !readback {

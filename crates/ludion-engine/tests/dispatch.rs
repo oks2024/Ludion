@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::rng::{DeterministicRng, WorldSeed};
@@ -5074,6 +5075,154 @@ fn a_conflict_over_a_file_that_does_not_parse_says_the_new_text_will_not_load() 
     assert_eq!(on_disk(&engine, "level.yaml"), theirs);
 }
 
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Debug)]
+struct NoteDoc {
+    text: String,
+}
+
+const CHECKED: &str = "format: 1\nentities:\n  - name: anchor\n    components: {}\n  - name: mover\n    components: {}\n";
+
+/// A game whose document pass refuses a world that has `anchor` and no `mover`, over `level.yaml`
+/// and one note, and `mover`.
+fn over_checked_level() -> (Scratched<Engine>, EntityId) {
+    let root = temp_project();
+    std::fs::write(root.join("level.yaml"), CHECKED).unwrap();
+    std::fs::write(
+        root.join("note.yaml"),
+        "format: 1\nkind: note\ntext: hello\n",
+    )
+    .unwrap();
+    let mut engine = Engine::builder()
+        .doc_kind::<NoteDoc>("note")
+        .validate_docs(|world| {
+            let has = |name: &str| {
+                world.entities().any(|id| {
+                    world
+                        .get::<ludion_engine::Name>(id)
+                        .unwrap()
+                        .is_some_and(|held| held.0 == name)
+                })
+            };
+            let mut found = vec![Diagnostic::new(
+                code::DOC_SET_OVER_CAPACITY,
+                "one note more than the board shows",
+            )];
+            if has("anchor") && !has("mover") {
+                found.push(
+                    Diagnostic::new(code::DOC_REFERENCE_UNRESOLVED, "no entity is named `mover`")
+                        .with_path("note/note.yaml/text"),
+                );
+            }
+            found
+        })
+        .project_root(root.path())
+        .build()
+        .unwrap();
+    ok(&mut engine, load_cmd("level.yaml"));
+    let mover = engine
+        .world()
+        .entities()
+        .find(|&id| {
+            engine
+                .world()
+                .get::<ludion_engine::Name>(id)
+                .unwrap()
+                .is_some_and(|name| name.0 == "mover")
+        })
+        .expect("the mover");
+    (root.holding(engine), mover)
+}
+
+#[test]
+fn a_save_that_a_document_pass_would_refuse_is_refused_over_a_scene() {
+    let (mut engine, mover) = over_checked_level();
+    ok(
+        &mut engine,
+        Command::EntityDestroy(EntityDestroyParams { entity: mover }),
+    );
+    let hash = engine.world_hash().unwrap();
+    let warnings = engine.doc_validation_warnings().to_vec();
+    assert!(!warnings.is_empty());
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused.message.contains("document checks fail")
+            && refused.message.contains("note/note.yaml/text")
+            && !refused.message.contains("will not load"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        refused
+            .related
+            .iter()
+            .any(|d| d.code == code::DOC_REFERENCE_UNRESOLVED
+                && d.message == "no entity is named `mover`"),
+        "{refused:?}"
+    );
+    assert_eq!(on_disk(&engine, "level.yaml"), CHECKED);
+    assert_eq!(engine.world_hash().unwrap(), hash);
+    assert_eq!(engine.doc_validation_warnings(), warnings);
+
+    let finding = first_finding(&mut engine, "level.yaml", true);
+    assert!(
+        finding.message.contains("will not load")
+            && finding.message.contains("document checks fail"),
+        "{}",
+        finding.message
+    );
+    assert_ne!(on_disk(&engine, "level.yaml"), CHECKED);
+}
+
+#[test]
+fn a_save_under_a_broken_document_names_the_document() {
+    let (mut engine, _) = over_checked_level();
+    std::fs::write(
+        engine.project_root().join("note.yaml"),
+        "format: 1\nkind: note\ntxt: hello\n",
+    )
+    .unwrap();
+    let refused = dispatch(&mut engine, save_cmd("level.yaml", false)).unwrap_err();
+    assert_eq!(refused.code.as_str(), "L3061", "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains("the document `note.yaml` of the project is broken")
+            && !refused.message.contains("new text will not load"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(on_disk(&engine, "level.yaml"), CHECKED);
+    let finding = first_finding(&mut engine, "copy.yaml", false);
+    assert!(
+        finding
+            .message
+            .contains("the document `note.yaml` of the project is broken"),
+        "{}",
+        finding.message
+    );
+}
+
+#[test]
+fn a_forced_save_over_the_broken_document_does_not_call_it_broken() {
+    let (mut engine, _) = over_checked_level();
+    let theirs = "format: 1\nkind: note\ntext: [ {{{ \n";
+    std::fs::write(engine.project_root().join("level.yaml"), theirs).unwrap();
+    match ok(&mut engine, save_cmd("level.yaml", true)) {
+        ResponseBody::SceneSaved { diagnostics, .. } => assert!(
+            !diagnostics.iter().any(|d| d.message.contains("broken")),
+            "{diagnostics:?}"
+        ),
+        other => panic!("expected SceneSaved, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_save_that_passes_the_document_checks_is_written() {
+    let (mut engine, _) = over_checked_level();
+    ok(&mut engine, save_cmd("level.yaml", false));
+}
+
 #[test]
 fn findings_that_a_load_accepts_do_not_refuse_the_save() {
     let (mut engine, _, _) = over_level();
@@ -5082,29 +5231,6 @@ fn findings_that_a_load_accepts_do_not_refuse_the_save() {
     let rigid = spawn_with(&mut engine, "rigid", "Collider", RIGID_BOX());
     force_parent(&mut engine, rigid, parent);
     ok(&mut engine, save_cmd("level.yaml", false));
-    ok(&mut engine, save_cmd("level.yaml", false));
-}
-
-#[test]
-fn a_broken_data_document_does_not_refuse_the_save() {
-    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone)]
-    struct Weapon {
-        damage: f32,
-    }
-
-    let root = temp_project();
-    std::fs::write(root.join("level.yaml"), LEVEL).unwrap();
-    let mut engine = Engine::builder()
-        .project_root(root.path())
-        .doc_kind::<Weapon>("weapon")
-        .build()
-        .expect("boots");
-    let load = Command::SceneLoad(SceneLoadParams {
-        path: "level.yaml".into(),
-    });
-    ok(&mut engine, load);
-    let bad = "format: 1\nkind: weapon\ndamage: fast\n";
-    std::fs::write(root.join("bad.yaml"), bad).unwrap();
     ok(&mut engine, save_cmd("level.yaml", false));
 }
 

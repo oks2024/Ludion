@@ -4,11 +4,13 @@ import {
   DEFAULT_LLAMACPP,
   opencodeConfigJson,
   opencodePersonaPath,
+  opencodeVersionNotices,
   opencodePersonaText,
   resolveLlamaSettings,
   validateLlamaSettings,
 } from './opencode';
 import permitted from './allowedCommands.json';
+import type { EngineTools } from './pty';
 import { mcpConfigJson, systemPromptText } from './spawnConfig';
 
 const llama = {
@@ -31,6 +33,7 @@ const base = {
   personaPath: 'D:/Repos/Ludion/games/vigil/.ludion/opencode-persona-level-designer.md',
   llama,
   windows: false,
+  version: '1.19.6',
   cols: 80,
   rows: 24,
 };
@@ -82,28 +85,70 @@ describe('opencodeConfigJson', () => {
     expect(permission.bash).toEqual({ '*': 'ask' });
   });
 
-  it('asks for the same four tools as the claude spawn, after the wildcard that allows the rest', () => {
-    const { permission } = JSON.parse(opencodeConfigJson(base));
+  /** The rules for single tools that are not `allow`, in the order written. */
+  const restricted = (tools: EngineTools): [string, string][] => {
+    const { permission } = JSON.parse(opencodeConfigJson({ ...base, tools }));
     const keys = Object.keys(permission);
-    const asked = keys.filter((key) => key.startsWith('ludion_') && permission[key] === 'ask');
-    expect(asked).toEqual(
-      ['scene_load', 'engine_restore', 'engine_shutdown', 'scene_save'].map((tool) => `ludion_${tool}`),
-    );
     expect(permission['ludion_*']).toBe('allow');
-    for (const key of asked) {
-      expect(keys.indexOf(key)).toBeGreaterThan(keys.indexOf('ludion_*'));
+    return keys
+      .filter((key) => key.startsWith('ludion_') && key !== 'ludion_*')
+      .map((key) => {
+        expect(keys.indexOf(key)).toBeGreaterThan(keys.indexOf('ludion_*'));
+        return [key.slice('ludion_'.length), permission[key] as string];
+      });
+  };
+
+  // opencode remembers an "always" for the project, so a rule that must hold is `deny`.
+  it('refuses the forced save, and asks for the other tools the claude spawn asks for', () => {
+    expect(restricted(base.tools)).toEqual([
+      ['scene_load', 'ask'],
+      ['engine_restore', 'ask'],
+      ['engine_shutdown', 'ask'],
+      ['scene_save_force', 'deny'],
+    ]);
+  });
+
+  it('refuses every save when ludion-mcp is an earlier one, whose scene_save takes force', () => {
+    for (const mcpError of ['boom', undefined]) {
+      const rules = Object.fromEntries(restricted({ ...base.tools, mcpError } as EngineTools));
+      expect(rules.scene_save).toBe('deny');
+      expect(rules.scene_save_force).toBe('deny');
+      expect(rules.scene_load).toBe('ask');
     }
   });
 });
 
 describe('opencodePersonaText', () => {
-  const input = { personaText: '# Persona', view: 'v', projectDir: '/p', scenePath: '', url: 'ws://h:1' };
+  const input = {
+    personaText: '# Persona',
+    view: 'v',
+    projectDir: '/p',
+    scenePath: '',
+    url: 'ws://h:1',
+    tools: base.tools,
+  };
 
   it('adds to the shared prompt that the tools come before the shell', () => {
     const text = opencodePersonaText(input);
     expect(text.startsWith(systemPromptText(input))).toBe(true);
     expect(text).toContain('Every shell command asks');
     expect(systemPromptText(input)).not.toContain('Every shell command asks');
+  });
+
+  it('says that a forced save is refused, and that the human can save', () => {
+    const text = opencodePersonaText(input);
+    expect(text).toContain('A forced save is refused');
+    expect(text).toContain('save from the editor');
+    expect(text).not.toContain('did not build');
+  });
+
+  it('says that every save is refused when ludion-mcp did not build', () => {
+    for (const mcpError of ['boom', undefined]) {
+      const tools = { ...base.tools, mcpError } as EngineTools;
+      const text = opencodePersonaText({ ...input, tools });
+      expect(text).toContain('Saving a scene is refused in this terminal because `ludion-mcp` did not build');
+      expect(text).toContain('open a new terminal');
+    }
   });
 
   it('names only tools that run unasked', () => {
@@ -116,7 +161,7 @@ describe('opencodePersonaText', () => {
 });
 
 describe('buildOpencodeSpawnConfig', () => {
-  it('spawns opencode with no argv and the config riding in env', () => {
+  it('spawns opencode 1 with no argv and the config riding in env', () => {
     const opts = buildOpencodeSpawnConfig(base);
     expect(opts.id).toBe('level-designer-abc');
     expect(opts.program).toBe('opencode');
@@ -136,6 +181,34 @@ describe('buildOpencodeSpawnConfig', () => {
     const opts = buildOpencodeSpawnConfig({ ...base, windows: true });
     expect(opts.program).toBe('cmd.exe');
     expect(opts.args).toEqual(['/c', 'opencode']);
+  });
+
+  it.each([
+    ['1.19.6', []],
+    ['opencode v2.0.24', ['--standalone']],
+    ['opencode v2.7.0', ['--standalone']],
+    ['3.0.0', ['--standalone']],
+    ['0.15.31', ['--standalone']],
+    [null, ['--standalone']],
+    ['garbage', ['--standalone']],
+  ])('gives opencode %s the flags %j, on both systems', (version, flags) => {
+    expect(buildOpencodeSpawnConfig({ ...base, version }).args).toEqual(flags);
+    expect(buildOpencodeSpawnConfig({ ...base, version, windows: true }).args).toEqual(['/c', 'opencode', ...flags]);
+  });
+});
+
+describe('opencodeVersionNotices', () => {
+  it.each(['1.19.6', 'opencode v2.0.24', '0.15.31', '3.0.0'])('says nothing for %s', (version) => {
+    expect(opencodeVersionNotices(version)).toEqual([]);
+  });
+
+  it.each([null, 'garbage'])('says that the version of %s could not be read', (version) => {
+    const [notice, ...more] = opencodeVersionNotices(version);
+    expect(more).toEqual([]);
+    expect(notice.line).toBe(
+      'The version of `opencode` could not be read. It is started with a private server, which opencode 1 refuses; if it does not start, install opencode 2.',
+    );
+    expect(notice.report).toContain(version ?? 'no answer');
   });
 });
 

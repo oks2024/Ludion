@@ -86,6 +86,19 @@ impl Session {
         Ok(())
     }
 
+    /// The `run` object of `engine.describe`; `None` from an engine that does not report it.
+    ///
+    /// # Errors
+    /// As [`Session::call`].
+    pub(crate) fn run_object(&mut self) -> Result<Option<serde_json::Value>, Diagnostic> {
+        Ok(match self.call(Command::EngineDescribe)?.body {
+            ludion_protocol::ResponseBody::EngineDescription { mut description } => {
+                description.get_mut("run").map(serde_json::Value::take)
+            }
+            _ => None,
+        })
+    }
+
     /// Reconnecting status probe: the server hello, a `sim.hash` (its current frame + WorldHash) and
     /// the `run` object of `engine.describe`.
     ///
@@ -93,12 +106,7 @@ impl Session {
     /// `L3009` if the engine is unreachable; any diagnostic `sim.hash` or `engine.describe` reports.
     pub(crate) fn status(&mut self) -> Result<Status, Diagnostic> {
         let ok = self.call(Command::SimHash)?;
-        let run = match self.call(Command::EngineDescribe)?.body {
-            ludion_protocol::ResponseBody::EngineDescription { mut description } => {
-                description.get_mut("run").map(serde_json::Value::take)
-            }
-            _ => None,
-        };
+        let run = self.run_object()?;
         let client = self.client.as_ref().expect("call left a client connected");
         let hello = client.server_hello();
         let hash = match &ok.body {

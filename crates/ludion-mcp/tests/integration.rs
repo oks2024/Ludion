@@ -193,7 +193,7 @@ fn mcp_drives_a_served_engine_end_to_end() {
     // Schema-pending methods (valid on the wire, outside the typed schema) get no tool either.
     assert_eq!(
         tools.len(),
-        ludion_protocol::Command::METHODS.len() + 1
+        ludion_protocol::Command::METHODS.len() + 2
             - 2
             - ludion_protocol::Command::SCHEMA_PENDING.len()
     );
@@ -254,4 +254,60 @@ fn mcp_drives_a_served_engine_end_to_end() {
     let _ = serve.kill();
     let _ = serve.wait();
     drop(_serve_stdout);
+}
+
+/// A copy of the sprites scene and its textures that this test may overwrite.
+fn scratch_scene() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("forced-save");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("assets")).expect("create the scratch project");
+    let gallery = gallery_scene();
+    let source = gallery.parent().expect("the gallery folder");
+    for file in ["sprites.yaml", "assets/checker.png", "assets/brick.png"] {
+        std::fs::copy(source.join(file), dir.join(file)).expect("copy into the scratch project");
+    }
+    dir.join("sprites.yaml")
+}
+
+#[test]
+fn only_the_forced_save_replaces_a_file_that_changed_on_disk() {
+    let scene = scratch_scene();
+    let (mut serve, url, _serve_stdout) = spawn_serve(&scene);
+    let mut mcp = Mcp::spawn(&url);
+    let save = json!({ "path": "sprites.yaml" });
+    let running = "the game is running: this saved the world as it is now, \
+                   with everything the game has moved";
+
+    let paused = mcp.call_tool(1, "scene_save", save.clone());
+    assert_eq!(paused["isError"], json!(false), "{paused}");
+    assert_eq!(
+        paused["content"].as_array().map(Vec::len),
+        Some(1),
+        "{paused}"
+    );
+
+    let mut changed = std::fs::read_to_string(&scene).expect("read the saved scene");
+    changed.push_str("# changed outside the session\n");
+    std::fs::write(&scene, &changed).expect("change the scene on disk");
+
+    let refused = mcp.call_tool(2, "scene_save", save.clone());
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    assert!(refused.to_string().contains("L3058"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&scene).unwrap(), changed);
+
+    let forced = mcp.call_tool(3, "scene_save_force", save.clone());
+    assert_eq!(forced["isError"], json!(false), "{forced}");
+    assert_ne!(std::fs::read_to_string(&scene).unwrap(), changed);
+
+    let resumed = mcp.call_tool(4, "sim_resume", json!({}));
+    assert_eq!(resumed["isError"], json!(false), "{resumed}");
+    for (id, name) in [(5, "scene_save"), (6, "scene_save_force")] {
+        let saved = mcp.call_tool(id, name, save.clone());
+        assert_eq!(saved["isError"], json!(false), "{saved}");
+        assert_eq!(saved["content"][1]["text"], json!(running), "{saved}");
+    }
+
+    drop(mcp);
+    let _ = serve.kill();
+    let _ = serve.wait();
 }

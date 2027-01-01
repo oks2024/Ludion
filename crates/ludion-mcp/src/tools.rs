@@ -1,10 +1,11 @@
 //! The MCP tool catalog, derived at runtime from the protocol schema.
 //!
 //! There is one MCP tool per Ludion protocol method — except [`EXCLUDED_METHODS`] and
-//! `Command::SCHEMA_PENDING` (valid on the wire, outside the typed schema this catalog reads) — plus one
-//! synthetic [`ludion_status`](STATUS_TOOL) convenience. The catalog is built from
-//! [`ludion_protocol::schema::protocol_schema`] — the same canonical document the `schema_hash`
-//! handshake hashes — so a method added to the protocol appears as a tool automatically and the two
+//! `Command::SCHEMA_PENDING` (valid on the wire, outside the typed schema this catalog reads), and
+//! `scene.save`, which has two: [`FORCE_SAVE_TOOL`] is its `force` form, so a client can give the
+//! two risks different permission rules — plus one synthetic [`ludion_status`](STATUS_TOOL)
+//! convenience. The catalog is built from [`ludion_protocol::schema::protocol_schema`] — the same
+//! canonical document the `schema_hash` handshake hashes — so a method added to the protocol appears as a tool automatically and the two
 //! can never drift. Nothing here is hand-maintained per command.
 //!
 //! MCP tool names must match `^[a-zA-Z0-9_-]+$`, but protocol method names are dotted
@@ -18,6 +19,9 @@ use serde_json::{Map, Value, json};
 
 /// The synthetic connection-status tool's name (not a protocol method).
 pub(crate) const STATUS_TOOL: &str = "ludion_status";
+
+/// The tool that is `scene.save` with `force: true`.
+pub(crate) const FORCE_SAVE_TOOL: &str = "scene_save_force";
 
 /// Protocol methods that get no MCP tool.
 ///
@@ -54,6 +58,8 @@ pub(crate) enum ToolAction {
         /// Whether the method takes parameters (a `params` key on the wire).
         has_params: bool,
     },
+    /// Send `scene.save` with `force: true`.
+    ForcedSave,
     /// Report connection state and the server hello (the synthetic `ludion_status` tool).
     Status,
 }
@@ -77,7 +83,7 @@ pub(crate) fn sanitize(method: &str) -> String {
 /// Builds the full tool catalog from the live protocol schema.
 ///
 /// One tool per `Command` variant (in declaration order), skipping [`EXCLUDED_METHODS`], then the
-/// synthetic `ludion_status` tool.
+/// forced save and the synthetic `ludion_status` tool.
 pub(crate) fn catalog() -> Vec<ToolSpec> {
     let schema = ludion_protocol::schema::protocol_schema();
     let command = &schema["command"];
@@ -90,7 +96,7 @@ pub(crate) fn catalog() -> Vec<ToolSpec> {
         .as_array()
         .expect("the Command schema is a `oneOf` over its variants");
 
-    let mut tools = Vec::with_capacity(variants.len() + 1);
+    let mut tools = Vec::with_capacity(variants.len() + 2);
     for variant in variants {
         let method = variant["properties"]["method"]["const"]
             .as_str()
@@ -150,6 +156,9 @@ pub(crate) fn catalog() -> Vec<ToolSpec> {
         });
     }
 
+    let forced_save = split_forced_save(&mut tools);
+    tools.push(forced_save);
+
     tools.push(ToolSpec {
         name: STATUS_TOOL.to_string(),
         description: "Report the ludion-mcp adapter's connection state and the engine's hello \
@@ -164,6 +173,32 @@ pub(crate) fn catalog() -> Vec<ToolSpec> {
     });
 
     tools
+}
+
+/// Takes `force` out of the `scene_save` tool and returns the tool that always sends it.
+fn split_forced_save(tools: &mut [ToolSpec]) -> ToolSpec {
+    let save = tools
+        .iter_mut()
+        .find(|t| t.name == "scene_save")
+        .expect("the protocol has `scene.save`");
+    save.input_schema["properties"]
+        .as_object_mut()
+        .and_then(|properties| properties.remove("force"))
+        .expect("`scene.save` has a `force` parameter");
+    save.description.push_str(
+        " It writes the world as it is now, with whatever a running game has moved. It never \
+         replaces a scene with text that does not open, nor a file that changed on disk; \
+         `scene_save_force` does.",
+    );
+    ToolSpec {
+        name: FORCE_SAVE_TOOL.to_string(),
+        description: "`scene.save` with `force`: replaces the file even if it changed on disk or \
+                      the new text will not open. It writes the world as it is now, with whatever \
+                      a running game has moved."
+            .to_string(),
+        input_schema: save.input_schema.clone(),
+        action: ToolAction::ForcedSave,
+    }
 }
 
 /// An empty-object JSON Schema — the inputSchema for parameterless tools.
@@ -224,16 +259,34 @@ mod tests {
         let tools = catalog();
         assert_eq!(
             tools.len(),
-            ludion_protocol::Command::METHODS.len() + 1
+            ludion_protocol::Command::METHODS.len() + 2
                 - EXCLUDED_METHODS.len()
                 - ludion_protocol::Command::SCHEMA_PENDING.len(),
-            "one tool per protocol method except EXCLUDED_METHODS and SCHEMA_PENDING, plus ludion_status",
+            "one tool per protocol method except EXCLUDED_METHODS and SCHEMA_PENDING, plus the forced \
+             save and ludion_status",
         );
     }
 
-    /// The editor's terminal gives each tool its own permission rule, from three lists. A new tool
-    /// has to be placed in one: `allowed` runs unasked, `asked` asks until the human says not to,
-    /// `alwaysAsked` asks every time.
+    #[test]
+    fn only_the_forced_save_tool_can_force() {
+        let tools = catalog();
+        let tool = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name} tool"))
+        };
+        let save = tool("scene_save");
+        let forced = tool("scene_save_force");
+        assert!(save.input_schema["properties"]["path"].is_object());
+        assert!(save.input_schema["properties"].get("force").is_none());
+        assert_eq!(save.input_schema["additionalProperties"], json!(false));
+        assert_eq!(forced.input_schema, save.input_schema);
+        assert_refs_resolve(&forced.name, &forced.input_schema);
+    }
+
+    /// The editor's terminal gives each tool its own permission rule, from two lists. A new tool
+    /// has to be placed in one: `allowed` runs unasked, `alwaysAsked` asks every time.
     #[test]
     fn every_tool_is_in_exactly_one_of_the_editors_lists() {
         let path = concat!(
@@ -242,7 +295,7 @@ mod tests {
         );
         let text = std::fs::read_to_string(path).expect("the editor's list");
         let lists: Value = serde_json::from_str(&text).expect("JSON");
-        let mut listed: Vec<&str> = ["allowed", "asked", "alwaysAsked"]
+        let mut listed: Vec<&str> = ["allowed", "alwaysAsked"]
             .iter()
             .flat_map(|list| lists["tools"][list].as_array().expect("a list of tools"))
             .map(|name| name.as_str().expect("a tool name"))
@@ -284,10 +337,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("no tool for method {method}"));
             // Every tool advertises an object inputSchema.
             assert_eq!(tool.input_schema["type"], json!("object"), "{method}");
-            match &tool.action {
-                ToolAction::Protocol { method: m, .. } => assert_eq!(m, method),
-                ToolAction::Status => panic!("{method} mapped to the status action"),
-            }
+            let ToolAction::Protocol { method: m, .. } = &tool.action else {
+                panic!("{method} has no plain protocol action");
+            };
+            assert_eq!(m, method);
         }
     }
 

@@ -110,7 +110,7 @@ writes every change into the recording.
 | `entity.destroy`, `entity.reparent`, `component.remove`, `prefab.despawn`, `prefab.unpack` | the world | no | no | no |
 | `entity.spawn`, `component.set`, `prefab.spawn`, `prefab.revert`, `map.spawn` | the world and the files the values name | the terrain store, for a terrain | no | no |
 | `sequence.play`, `sequence.seek`, `sequence.skip` | a sequence document | no | no | no |
-| `scene.save` | the world and the file it replaces | the scene file; with `force`, even a good scene by one that does not open | no | no |
+| `scene.save` | the world and the file it replaces | the scene file; with `force`, even a good scene by one that does not open (the MCP adapter offers `force` only as its own tool, `scene_save_force`) | no | no |
 | `prefab.create`, `prefab.apply` | the world and prefab files | the prefab file: `create` replaces a prefab already at its path, `apply` can remove parts | no | no |
 | `asset.reload` | the changed file | the terrain store, for a terrain | no | no |
 | `scene.load` | a scene file and its files | the terrain store | no | in a game |

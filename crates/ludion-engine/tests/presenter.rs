@@ -13,8 +13,12 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{Registry, World};
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
-use ludion_engine::{Engine, TickObserver};
-use ludion_protocol::Command;
+use ludion_engine::{CheckpointConfig, Engine, Name, TickObserver};
+use ludion_protocol::command::{
+    CheckpointNameParams, ComponentSetParams, QueryEntitiesParams, RenderViewParams,
+    SequencePlayParams, SequenceSeekParams,
+};
+use ludion_protocol::{Command, ResponseBody};
 use ludion_renderer::{PresentBackend, PresentOutcome, PresentPacket, ProbeResolve};
 use ludion_sim::WorldHash;
 
@@ -194,10 +198,11 @@ fn run(engine: Engine) -> Live {
 }
 
 impl Live {
-    fn send(&self, command: Command) {
+    fn send(&self, command: Command) -> Result<(), Diagnostic> {
         let (stamped, reply) = StampedCommand::new(command);
         self.intake.send(stamped).unwrap();
-        let _ = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+        let answer = reply.recv_timeout(Duration::from_secs(5)).unwrap();
+        answer.map(drop)
     }
 
     fn stop(self) {
@@ -270,10 +275,10 @@ fn a_rebased_deadline_is_stamped() {
     let live = run(engine);
     let rendered = || counts.stamps.lock().unwrap().len();
     until("steady packets", || rendered() >= 5);
-    live.send(Command::SimPause);
+    live.send(Command::SimPause).unwrap();
     thread::sleep(Duration::from_millis(200));
     let paused_at = rendered();
-    live.send(Command::SimResume);
+    live.send(Command::SimResume).unwrap();
     until("a packet after resume", || rendered() > paused_at + 3);
     live.stop();
     let stamps = counts.stamps.lock().unwrap();
@@ -462,7 +467,8 @@ fn late_latch_leaves_the_world_hash_unchanged() {
                         "delta_bits": [counts.to_bits(), 1.0_f32.to_bits()],
                     }),
                 },
-            ));
+            ))
+            .unwrap();
         }
         until("50 recorded frames", || seen.lock().unwrap().len() >= 50);
         live.stop();
@@ -615,7 +621,8 @@ fn late_latch_and_convergence_leave_the_world_hash_unchanged_with_live_projectil
                         "delta_bits": [counts.to_bits(), 1.0_f32.to_bits()],
                     }),
                 },
-            ));
+            ))
+            .unwrap();
         }
         until("50 recorded frames", || seen.lock().unwrap().len() >= 50);
         live.stop();
@@ -637,4 +644,133 @@ fn late_latch_and_convergence_leave_the_world_hash_unchanged_with_live_projectil
             assert_eq!(on[frame].0, other[frame].0, "frame {frame} diverged");
         }
     }
+}
+
+/// Waits for `n` more presents, by when the presenter has taken whatever was published before.
+fn presents(counts: &Counts, n: u64) {
+    let from = counts.presents.load(Ordering::Relaxed);
+    until("more presents", || {
+        counts.presents.load(Ordering::Relaxed) >= from + n
+    });
+}
+
+#[test]
+fn a_paused_window_draws_again_after_an_edit_and_only_then() {
+    let (mut engine, counts) = attach(
+        Engine::builder()
+            .checkpoints(CheckpointConfig { max_slots: 1 })
+            .build()
+            .unwrap(),
+        CUBE_SCENE,
+        Some((Duration::from_millis(1), false)),
+    );
+    let cube = engine
+        .world_mut()
+        .query_ids::<(&Name,)>()
+        .find(|(_, (name,))| name.0 == "cube")
+        .map(|(id, _)| id)
+        .unwrap();
+    let live = run(engine);
+    let done = |command| live.send(command).expect("the command succeeds");
+    let renders = || counts.renders.load(Ordering::Relaxed);
+    let x = || counts.poses.lock().unwrap().last().unwrap().1;
+    let set = |x: f32| {
+        Command::ComponentSet(ComponentSetParams {
+            entity: cube,
+            component: "Transform".into(),
+            value: serde_json::json!({ "translation": [x, 0.0, 0.0] }),
+        })
+    };
+    let slot = || CheckpointNameParams { name: "a".into() };
+
+    until("a first image", || renders() >= 1);
+    done(Command::SimPause);
+    presents(&counts, 5);
+    let at_rest = renders();
+    let old = x();
+
+    done(Command::CheckpointCapture(slot()));
+    done(set(old + 5.0));
+    until("the set is drawn", || renders() > at_rest);
+    presents(&counts, 5);
+    assert_eq!((renders(), x()), (at_rest + 1, old + 5.0));
+
+    done(Command::CheckpointRestore(slot()));
+    until("the restore is drawn", || renders() > at_rest + 1);
+    presents(&counts, 5);
+    assert_eq!((renders(), x()), (at_rest + 2, old));
+
+    let refused = Command::ComponentSet(ComponentSetParams {
+        entity: cube,
+        component: "NoSuchComponent".into(),
+        value: serde_json::json!({}),
+    });
+    assert!(live.send(refused).is_err());
+    done(Command::QueryEntities(QueryEntitiesParams::default()));
+    done(Command::RenderView(RenderViewParams::default()));
+    presents(&counts, 5);
+    assert_eq!(renders(), at_rest + 2, "nothing was edited");
+    live.stop();
+}
+
+const HOLD: &str = "format: 1
+kind: sequence
+roles:
+  - cube
+length_ticks: 40
+clock: game
+tracks:
+  event:
+    - at: 35
+      name: done
+";
+
+/// A seek rewinds to the same frame each time and is no edit: only the timeline says that the
+/// picture is not the edited one.
+#[test]
+fn a_paused_window_draws_a_second_seek_to_one_tick() {
+    let (mut engine, counts) = attach(
+        Engine::builder()
+            .sequences()
+            .doc_text("sequences/hold.yaml", HOLD)
+            .build()
+            .unwrap(),
+        CUBE_SCENE,
+        Some((Duration::from_millis(1), false)),
+    );
+    let cube = engine
+        .world_mut()
+        .query_ids::<(&Name,)>()
+        .find(|(_, (name,))| name.0 == "cube")
+        .map(|(id, _)| id)
+        .unwrap();
+    let play = Command::SequencePlay(SequencePlayParams {
+        sequence: "sequences/hold.yaml".into(),
+        bindings: BTreeMap::from([("cube".to_string(), cube)]),
+    });
+    let ResponseBody::Sequence { player, .. } = engine.execute(play).unwrap().body else {
+        panic!("a sequence reply");
+    };
+    let live = run(engine);
+    let done = |command| live.send(command).expect("the command succeeds");
+    let renders = || counts.renders.load(Ordering::Relaxed);
+    let x = || counts.poses.lock().unwrap().last().unwrap().1;
+    let seek = || Command::SequenceSeek(SequenceSeekParams { player, tick: 3 });
+
+    until("a first image", || renders() >= 1);
+    done(Command::SimPause);
+    done(seek());
+    presents(&counts, 5);
+    let old = x();
+    done(Command::ComponentSet(ComponentSetParams {
+        entity: cube,
+        component: "Transform".into(),
+        value: serde_json::json!({ "translation": [old + 5.0, 0.0, 0.0] }),
+    }));
+    until("the set is drawn", || x() == old + 5.0);
+    let edited = renders();
+    done(seek());
+    presents(&counts, 5);
+    assert_eq!((renders(), x()), (edited + 1, old));
+    live.stop();
 }

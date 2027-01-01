@@ -104,7 +104,28 @@ pub struct PresentPacket {
     pub camera_latch: Option<Arc<dyn CameraLatch>>,
     /// Counts the worlds the host has loaded: a failure reported in one is news again in the next.
     pub world: u64,
+    /// How many edits the host had applied when the scene was extracted.
+    pub edits: u64,
+    /// The host's frame timeline: a load or restore starts a new one, and its frame indices may
+    /// repeat those of the last.
+    pub timeline: u64,
 }
+
+impl PresentPacket {
+    /// Which image this packet draws: a paused host's edit changes it without a tick, and a restore
+    /// can return to a frame index with other contents.
+    fn image(&self) -> Image {
+        (self.world, self.timeline, self.frame, self.edits)
+    }
+
+    /// Whether the frame indices of the two packets count in one run.
+    fn same_run(&self, other: &PresentPacket) -> bool {
+        (self.world, self.timeline) == (other.world, other.timeline)
+    }
+}
+
+/// A [`PresentPacket`]'s world, timeline, frame and edit count.
+type Image = (u64, u64, FrameIndex, u64);
 
 /// What the presenter sends back to the sim thread.
 #[derive(Debug)]
@@ -292,9 +313,8 @@ fn run_loop(
     }
     let mut current: Option<PresentPacket> = None;
     let mut prev_blend: Option<(Arc<RenderScene>, Arc<BlendData>)> = None;
-    // The last drawn world and frame, and whether it was drawn at alpha 1 (a settled image needs no
-    // redraw).
-    let mut drawn: Option<(u64, FrameIndex, bool)> = None;
+    // The last drawn image, and whether it was drawn at alpha 1 (a settled image needs no redraw).
+    let mut drawn: Option<(Image, bool)> = None;
     // The extra look the last drawn image carried; a settled frame redraws when it changes.
     let mut drawn_extra: Option<[f32; 2]> = None;
     let mut dead = false;
@@ -331,11 +351,13 @@ fn run_loop(
         }
         let mut new_tick = false;
         if let Some(packet) = packet
-            && current
-                .as_ref()
-                .is_none_or(|c| (c.world, c.frame) != (packet.world, packet.frame))
+            && current.as_ref().is_none_or(|c| c.image() != packet.image())
         {
-            if let (Some(trace), Some(tick)) = (trace.as_mut(), packet.tick) {
+            // A repaint of an edit is not a second tick.
+            let ticked = current
+                .as_ref()
+                .is_none_or(|c| !c.same_run(&packet) || c.frame != packet.frame);
+            if let (Some(trace), Some(tick), true) = (trace.as_mut(), packet.tick, ticked) {
                 trace.note_tick(packet.frame, tick);
             }
             prev_blend = blend_source(current.as_ref(), &packet, covers_from);
@@ -360,7 +382,7 @@ fn run_loop(
             };
             let settled = blending.is_none();
             let extra = latch_extra(look.map(LookMotion::load), cur);
-            if !(settled && drawn == Some((cur.world, cur.frame, true)) && extra == drawn_extra) {
+            if !(settled && drawn == Some((cur.image(), true)) && extra == drawn_extra) {
                 let scene = blending.map(|(prev_scene, prev, next, alpha)| {
                     Arc::new(blend(prev_scene, prev, &cur.scene, next, alpha))
                 });
@@ -381,7 +403,7 @@ fn run_loop(
                 };
                 match result {
                     Ok(()) => {
-                        drawn = Some((cur.world, cur.frame, settled));
+                        drawn = Some((cur.image(), settled));
                         drawn_extra = extra;
                         blended_now = !settled;
                         // Every render consumes the pending arrival, latched or not, so a later
@@ -428,7 +450,7 @@ fn run_loop(
                 }
             }
             Ok(PresentOutcome::Presented) => {
-                if let (Some(trace), Some((_, frame, _))) = (trace.as_mut(), drawn) {
+                if let (Some(trace), Some(((_, _, frame, _), _))) = (trace.as_mut(), drawn) {
                     let now = Instant::now();
                     if latched_now {
                         trace.note_latched(latch_oldest, now);
@@ -451,8 +473,8 @@ fn run_loop(
 
 /// Folds the blend cuts of `replaced` — a packet the presenter never took — into `packet`, the
 /// next one published, and returns the first tick whose cuts `packet` now carries (`covers_from` is
-/// `replaced`'s own). A gap in frame numbers means a tick was never published, and another world
-/// shares no entities: either restarts the chain.
+/// `replaced`'s own). A gap in frame numbers means a tick was never published, and another world or
+/// timeline does not continue this one: either restarts the chain.
 /// A replaced packet without blend data, or a re-based one, forces a snap.
 fn merge_replaced(
     replaced: PresentPacket,
@@ -466,7 +488,7 @@ fn merge_replaced(
     {
         tick.input = Some(tick.input.map_or(older, |own| own.min(older)));
     }
-    if replaced.world != packet.world || replaced.frame.0 + 1 != packet.frame.0 {
+    if !replaced.same_run(packet) || replaced.frame.0 + 1 != packet.frame.0 {
         return packet.frame;
     }
     let rebased = replaced.tick.is_some_and(|tick| tick.rebased);
@@ -512,7 +534,7 @@ fn latched_scene(
 }
 
 /// The previous tick's scene and blend data when `next` can blend toward it: both ticks are of one
-/// world and carry data, every tick between them reached the presenter as a merged cut set
+/// world and timeline and carry data, every tick between them reached the presenter as a merged cut set
 /// (`covers_from`) and `next` was not a re-based tick.
 fn blend_source(
     current: Option<&PresentPacket>,
@@ -521,7 +543,7 @@ fn blend_source(
 ) -> Option<(Arc<RenderScene>, Arc<BlendData>)> {
     let current = current?;
     next.blend.as_ref()?;
-    let contiguous = current.world == next.world && current.frame.0 + 1 == covers_from.0;
+    let contiguous = current.same_run(next) && current.frame.0 + 1 == covers_from.0;
     let rebased = next.tick.is_some_and(|tick| tick.rebased);
     (contiguous && !rebased)
         .then(|| current.blend.clone().map(|d| (current.scene.clone(), d)))
@@ -909,6 +931,8 @@ mod tests {
             blend: None,
             camera_latch: None,
             world: 0,
+            edits: 0,
+            timeline: 0,
         }
     }
 
@@ -1358,6 +1382,81 @@ mod tests {
         assert_eq!(log.lock().unwrap().renders, [0, 0]);
         drop(gate_tx);
         drop(presenter);
+    }
+
+    /// A paused host edits its world without a tick, so the frame index stays.
+    #[test]
+    fn an_edit_of_the_same_frame_is_rendered_once() {
+        let (presenter, log, gate_tx) = spawn_fake();
+        let edited = |edits| PresentPacket { edits, ..packet(0) };
+        presenter.publish(edited(0));
+        until("the first image rendered", || {
+            log.lock().unwrap().renders.len() == 1
+        });
+        presenter.publish(edited(1));
+        for _ in 0..3 {
+            gate_tx.send(()).unwrap();
+        }
+        until("the edit rendered", || {
+            log.lock().unwrap().renders.len() == 2
+        });
+        // Idle for a while, then the same edit again: the image is settled.
+        std::thread::sleep(IDLE_WAIT * 3);
+        presenter.publish(edited(1));
+        for _ in 0..5 {
+            gate_tx.send(()).unwrap();
+        }
+        until("repeat presents", || log.lock().unwrap().presents >= 6);
+        assert_eq!(log.lock().unwrap().renders, [0, 0]);
+        drop(gate_tx);
+        drop(presenter);
+    }
+
+    /// A restore brings back an earlier frame index with other contents, and counts as no edit.
+    #[test]
+    fn the_same_frame_of_another_timeline_is_rendered_once() {
+        let (presenter, log, gate_tx) = spawn_fake();
+        let run = |timeline| PresentPacket {
+            timeline,
+            ..packet(0)
+        };
+        presenter.publish(run(0));
+        until("the first timeline rendered", || {
+            log.lock().unwrap().renders.len() == 1
+        });
+        presenter.publish(run(1));
+        for _ in 0..3 {
+            gate_tx.send(()).unwrap();
+        }
+        until("the second timeline rendered", || {
+            log.lock().unwrap().renders.len() == 2
+        });
+        // Idle for a while, then the same image again: it is settled.
+        std::thread::sleep(IDLE_WAIT * 3);
+        presenter.publish(run(1));
+        for _ in 0..5 {
+            gate_tx.send(()).unwrap();
+        }
+        until("repeat presents", || log.lock().unwrap().presents >= 6);
+        assert_eq!(log.lock().unwrap().renders, [0, 0]);
+        drop(gate_tx);
+        drop(presenter);
+    }
+
+    #[test]
+    fn two_timelines_never_blend_or_merge_their_cuts() {
+        let now = Instant::now();
+        let old = pair(1, now, &[KEY_B]);
+        let other = PresentPacket {
+            timeline: 1,
+            ..pair(2, now, &[])
+        };
+        assert!(blend_source(Some(&old), &other, FrameIndex(2)).is_none());
+
+        let mut next = other;
+        let covers = merge_replaced(old, &mut next, FrameIndex(1));
+        assert_eq!(covers, FrameIndex(2), "the chain restarts");
+        assert!(next.blend.unwrap().snaps.is_empty(), "no cut crosses");
     }
 
     #[test]

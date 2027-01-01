@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::commands::collapse;
-use crate::engine::{Engine, base_key};
+use crate::engine::{Engine, FaultSource, WouldNotLoad, base_key};
 use crate::save_set::{NumberFind, Unsaveable};
 
 /// Joins a client-supplied `path` onto the content root, refusing anything that is not a plain path
@@ -173,31 +173,73 @@ fn in_words(
     what
 }
 
-/// The refusal of a save that would replace a scene with text that will not load. `faults` are the
-/// load's findings over the text emitted from `scene`; `held` are the refusals the save would
+/// What a load would fail on, when that is not the saved text by itself.
+fn culprit(unloadable: &WouldNotLoad) -> Option<String> {
+    match unloadable.source {
+        FaultSource::Text => None,
+        FaultSource::Document => {
+            let document = unloadable.document.as_ref().map_or_else(
+                || "a document".to_owned(),
+                |d| format!("the document `{d}`"),
+            );
+            Some(format!(
+                "{document} of the project is broken, so no scene opens. The scene itself was not \
+                 judged"
+            ))
+        }
+        FaultSource::DocumentChecks => {
+            Some("with this scene, the project's document checks fail".to_owned())
+        }
+    }
+}
+
+/// One fault of the load of the text emitted from `scene`, as a sentence.
+fn fault_in_words(
+    engine: &Engine,
+    finds: &[NumberFind],
+    scene: &ludion_scene::Scene,
+    source: FaultSource,
+    fault: &Diagnostic,
+) -> String {
+    match (source, fault.path.as_deref()) {
+        (FaultSource::Text, _) => in_words(engine, finds, scene, fault),
+        (FaultSource::DocumentChecks, Some(path)) => format!("{path}: {}", fault.message),
+        _ => fault.message.clone(),
+    }
+}
+
+/// The refusal of a save that would replace a scene with text that will not load. `unloadable` holds
+/// the load's findings over the text emitted from `scene`; `held` are the refusals the save would
 /// otherwise have made, each with its sentence, so that `force` is not given blind.
 fn unloadable_refusal(
     engine: &Engine,
     finds: &[NumberFind],
     path: &str,
     scene: &ludion_scene::Scene,
-    faults: &[Diagnostic],
+    unloadable: &WouldNotLoad,
     held: Vec<(String, Diagnostic)>,
 ) -> Diagnostic {
+    let faults = &unloadable.faults;
     let at = crate::commands::primary(faults);
-    let mut message = format!("`{path}` was not saved: the new text will not load");
+    let why = culprit(unloadable).unwrap_or_else(|| "the new text will not load".to_owned());
+    let mut message = format!("`{path}` was not saved: {why}");
     let mut help = String::new();
     if let Some(first) = faults.get(at) {
-        let what = in_words(engine, finds, scene, first);
+        let what = fault_in_words(engine, finds, scene, unloadable.source, first);
         message = format!("{message}. {what}");
         help = first
             .help
             .as_ref()
             .map_or_else(String::new, |h| format!("{h}; "));
     }
+    help.push_str(match unloadable.source {
+        FaultSource::Text => "repair it",
+        FaultSource::Document => "repair that document",
+        FaultSource::DocumentChecks => "repair what it names, in the scene or in the document,",
+    });
     help.push_str(
-        "repair it and save again; to keep the work now, save under a new name, or pass \
-         `force: true` to replace the file anyway (also skips the changed-on-disk check)",
+        " and save again; to keep the work now, save under a new name, or pass `force: true` to \
+         replace the file anyway (also skips the changed-on-disk check)",
     );
     if !held.is_empty() {
         help.push_str("; `force: true` also overwrites that");
@@ -245,9 +287,9 @@ fn unloadable_refusal(
 /// naming whichever of them also applies. A destination that does not parse as a scene keeps its
 /// `L3058`, which then says the new text will not load and carries the `L3061`. Checker findings over
 /// the written text ride the response and never block the write: refusing would strand live work.
-/// When a load would refuse text that is written all the same (a new path, or `force`), the first
-/// finding says it will not load; a faulty data document of the project also fails a load, but is not
-/// in this text and is not judged here.
+/// A load also fails on a broken data document of the project and on a document pass that refuses the
+/// scene; both refuse the save the same way, and say which of them it is. When a load would refuse text
+/// that is written all the same (a new path, or `force`), the first finding says it will not load.
 pub(crate) fn save(
     engine: &mut Engine,
     params: SceneSaveParams,
@@ -319,10 +361,10 @@ pub(crate) fn save(
             }
         }
     }
-    let faults = engine.would_load(&yaml, &params.path).err();
+    let mut unloadable = engine.would_load(&yaml, &params.path).err();
     if !params.force
         && scene_stands
-        && let Some(faults) = &faults
+        && let Some(unloadable) = &unloadable
     {
         let held = lost
             .map(|refusal| (refusal.message.clone(), refusal))
@@ -333,7 +375,7 @@ pub(crate) fn save(
             &unsaveable.finds,
             &params.path,
             &scene,
-            faults,
+            unloadable,
             held.collect(),
         ));
     }
@@ -343,35 +385,29 @@ pub(crate) fn save(
     if let Some((_, mut refusal)) = conflict {
         // A destination that does not parse is no scene to protect, so this is the answer; the
         // caller who goes on to force it still has to hear what would be written.
-        if let Some(faults) = &faults
-            && let Some(first) = faults.get(crate::commands::primary(faults))
+        if let Some(unloadable) = &unloadable
+            && let Some(first) = unloadable
+                .faults
+                .get(crate::commands::primary(&unloadable.faults))
         {
-            let what = in_words(engine, &unsaveable.finds, &scene, first);
-            refusal.message = format!(
-                "{}. The new text will not load either. {what}",
-                refusal.message
+            let what = fault_in_words(engine, &unsaveable.finds, &scene, unloadable.source, first);
+            let why = culprit(unloadable).map_or_else(
+                || "The new text will not load either".to_owned(),
+                |why| format!("A load would fail too: {why}"),
             );
+            refusal.message = format!("{}. {why}. {what}", refusal.message);
             refusal.related.push(unloadable_refusal(
                 engine,
                 &unsaveable.finds,
                 &params.path,
                 &scene,
-                faults,
+                unloadable,
                 Vec::new(),
             ));
         }
         return Err(refusal);
     }
     let (_, mut diagnostics) = check_document(engine, &yaml, &params.path);
-    if let Some(mut first) = faults.into_iter().flatten().find(|d| d.severity.is_error()) {
-        diagnostics.retain(|d| (d.code, &d.path) != (first.code, &first.path));
-        let what = in_words(engine, &unsaveable.finds, &scene, &first);
-        first.message = format!(
-            "`{}` will not load until this is repaired: {what}",
-            params.path
-        );
-        diagnostics.insert(0, first);
-    }
     if !params.force {
         let now = read_destination(&resolved)?;
         if changed_under_save(existing.as_deref(), now.as_deref(), yaml.as_bytes()) {
@@ -386,6 +422,29 @@ pub(crate) fn save(
         .map_err(|error| link_refusal(&params.path, &error))?;
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
+    // A broken document that was this very file is replaced: the text is judged again.
+    if unloadable
+        .as_ref()
+        .and_then(|u| u.document.as_ref())
+        .is_some_and(|d| engine.project_root().join(d) == resolved)
+    {
+        unloadable = engine.would_load(&yaml, &params.path).err();
+    }
+    if let Some(unloadable) = &unloadable
+        && let Some(first) = unloadable.faults.iter().find(|d| d.severity.is_error())
+    {
+        let mut first = first.clone();
+        diagnostics.retain(|d| (d.code, &d.path) != (first.code, &first.path));
+        let what = fault_in_words(engine, &unsaveable.finds, &scene, unloadable.source, &first);
+        first.message = match culprit(unloadable) {
+            Some(why) => format!("`{}` will not load: {why}. {what}", params.path),
+            None => format!(
+                "`{}` will not load until this is repaired: {what}",
+                params.path
+            ),
+        };
+        diagnostics.insert(0, first);
+    }
     diagnostics.extend(crate::save_set::lost_numbers(&scene, &unsaveable.finds));
     diagnostics.extend(crate::save_set::unsaveable_instances(
         engine.world(),

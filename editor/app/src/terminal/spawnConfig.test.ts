@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import permitted from './allowedCommands.json';
+import type { EngineTools } from './pty';
 import { buildSpawnConfig, mcpConfigJson, settingsJson, systemPromptText, toolsNotices } from './spawnConfig';
 
 const base = {
@@ -36,34 +37,41 @@ describe('mcpConfigJson', () => {
 
 describe('toolsNotices', () => {
   it('says nothing when both programs built', () => {
-    expect(toolsNotices(base.tools)).toEqual([]);
+    expect(toolsNotices(base.tools, 'claude')).toEqual([]);
   });
 
   it('says which ludion the terminal has, with the compiler text, when its build failed', () => {
-    const [earlier] = toolsNotices({ ...base.tools, ludionError: 'boom' });
+    const [earlier] = toolsNotices({ ...base.tools, ludionError: 'boom' }, 'claude');
     expect(earlier.line).toContain('uses the earlier `ludion`.');
     expect(earlier.report).toBe('boom');
-    const [none] = toolsNotices({ ...base.tools, ludionError: 'boom', ludionPresent: false });
+    const [none] = toolsNotices({ ...base.tools, ludionError: 'boom', ludionPresent: false }, 'claude');
     expect(none.line).toContain('has no `ludion`');
   });
 
   it('has one line for each program that failed, each naming the earlier one', () => {
-    const notices = toolsNotices({ ...base.tools, mcpError: 'a', ludionError: 'b' });
+    const notices = toolsNotices({ ...base.tools, mcpError: 'a', ludionError: 'b' }, 'claude');
     expect(notices.map((n) => n.report)).toEqual(['a', 'b']);
     expect(notices[0].line).toContain('earlier `ludion-mcp`');
     expect(notices[1].line).toContain('earlier `ludion`.');
+  });
+
+  it('says what a save does when ludion-mcp is an earlier one', () => {
+    const line = (agent: 'claude' | 'opencode') => toolsNotices({ ...base.tools, mcpError: 'a' }, agent)[0].line;
+    expect(line('claude')).toContain('Saving a scene asks here.');
+    expect(line('opencode')).toContain('Saving a scene is refused here');
+    expect(line('opencode')).not.toContain('asks here');
   });
 });
 
 describe('settingsJson', () => {
   it('wires the relay as a command statusline', () => {
-    const s = JSON.parse(settingsJson('C:/a b/relay.mjs'));
+    const s = JSON.parse(settingsJson('C:/a b/relay.mjs', base.tools));
     expect(s.statusLine.type).toBe('command');
     expect(s.statusLine.command).toBe('node "C:/a b/relay.mjs"');
   });
 
   it('allows the reading commands and the tools one by one, never the whole server', () => {
-    const allow: string[] = JSON.parse(settingsJson('r.mjs')).permissions.allow;
+    const allow: string[] = JSON.parse(settingsJson('r.mjs', base.tools)).permissions.allow;
     expect(allow).not.toContain('mcp__ludion');
     expect(allow.filter((rule) => rule.startsWith('Bash('))).toEqual(
       permitted.commands.map((command) => `Bash(ludion ${command} *)`),
@@ -75,7 +83,7 @@ describe('settingsJson', () => {
   });
 
   it('allows no command that writes, sends or starts something', () => {
-    const allow = JSON.parse(settingsJson('r.mjs')).permissions.allow.join('\n');
+    const allow = JSON.parse(settingsJson('r.mjs', base.tools)).permissions.allow.join('\n');
     const writers = ['dev', 'gen', 'render', 'replay', 'sim-hash', 'voxel apply', 'new', 'sync'];
     // For a scene with a terrain these two bake it and store the result in the project.
     // `render` is allowed in one form, which writes its own picture and temporary files.
@@ -89,29 +97,52 @@ describe('settingsJson', () => {
     expect(allow).not.toContain('Bash(ludion:*)');
   });
 
-  it('keeps scene.load, engine.restore and engine.shutdown on ask — the calls the human must see', () => {
-    const permissions = JSON.parse(settingsJson('r.mjs')).permissions;
+  it('keeps the forced save, scene.load, engine.restore and engine.shutdown on ask', () => {
+    const permissions = JSON.parse(settingsJson('r.mjs', base.tools)).permissions;
     expect(permissions.ask).toEqual([
+      'mcp__ludion__scene_save_force',
       'mcp__ludion__scene_load',
       'mcp__ludion__engine_restore',
       'mcp__ludion__engine_shutdown',
     ]);
     // Unset on purpose: everything in neither list still prompts.
     expect(permissions.defaultMode).toBeUndefined();
+    expect(permissions.allow).not.toContain('mcp__ludion__scene_save_force');
   });
 
-  it('leaves scene.save to the ordinary prompt, which can be told not to ask again', () => {
-    const { allow, ask } = JSON.parse(settingsJson('r.mjs')).permissions;
-    expect(permitted.tools.asked).toEqual(['scene_save']);
-    for (const tool of permitted.tools.asked) {
-      expect([...allow, ...ask]).not.toContain(`mcp__ludion__${tool}`);
-    }
-  });
-
-  it('runs the two prefab writes unasked', () => {
-    const { allow } = JSON.parse(settingsJson('r.mjs')).permissions;
+  it('runs the three project writes unasked', () => {
+    const { allow } = JSON.parse(settingsJson('r.mjs', base.tools)).permissions;
+    expect(allow).toContain('mcp__ludion__scene_save');
     expect(allow).toContain('mcp__ludion__prefab_create');
     expect(allow).toContain('mcp__ludion__prefab_apply');
+  });
+});
+
+describe('an earlier ludion-mcp, whose scene_save takes force', () => {
+  const unbuilt: [string, Partial<EngineTools>][] = [
+    ['did not build', { mcpError: 'boom' }],
+    ['has no report of its build', { mcpError: undefined }],
+  ];
+  for (const [what, change] of unbuilt) {
+    it(`asks before a save when the program ${what}`, () => {
+      const tools = { ...base.tools, ...change } as EngineTools;
+      const { allow, ask } = JSON.parse(settingsJson('r.mjs', tools)).permissions;
+      expect(allow).not.toContain('mcp__ludion__scene_save');
+      expect(ask).toContain('mcp__ludion__scene_save');
+      expect(ask).toContain('mcp__ludion__scene_save_force');
+      expect(allow).toContain('mcp__ludion__prefab_apply');
+    });
+  }
+
+  it('saves unasked when the program built', () => {
+    const { allow, ask } = JSON.parse(settingsJson('r.mjs', base.tools)).permissions;
+    expect(allow).toContain('mcp__ludion__scene_save');
+    expect(ask).not.toContain('mcp__ludion__scene_save');
+  });
+
+  it('is what the spawn gets', () => {
+    const args = buildSpawnConfig({ ...base, tools: { ...base.tools, mcpError: 'boom' } }).args;
+    expect(JSON.parse(args[7]).permissions.ask).toContain('mcp__ludion__scene_save');
   });
 });
 

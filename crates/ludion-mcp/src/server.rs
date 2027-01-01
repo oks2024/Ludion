@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::jsonrpc::{self, error_code};
 use crate::session::{Session, Status};
-use crate::tools::{ToolAction, ToolSpec, catalog};
+use crate::tools::{FORCE_SAVE_TOOL, ToolAction, ToolSpec, catalog};
 use ludion_protocol::ResponseBody;
 
 /// MCP protocol versions this adapter understands. The newest is offered by default; a client's
@@ -244,6 +244,10 @@ impl McpServer {
                 log(&format!("tools/call {name} (status)"));
                 self.status_result()
             }
+            ToolAction::ForcedSave => self.save_scene(&name, true, arguments),
+            ToolAction::Protocol { method, .. } if method == "scene.save" => {
+                self.save_scene(&name, false, arguments)
+            }
             ToolAction::Protocol { method, has_params } => {
                 let method = method.clone();
                 let has_params = *has_params;
@@ -251,6 +255,51 @@ impl McpServer {
             }
         };
         Ok(result)
+    }
+
+    /// Either save tool: `scene.save`, with `force` set by the tool's name and never by an
+    /// argument.
+    fn save_scene(&mut self, name: &str, forced: bool, mut arguments: Value) -> Value {
+        // The params decode from a sequence too, which would set `force` by position.
+        let Some(object) = arguments.as_object_mut() else {
+            log(&format!(
+                "tools/call {name} -> arguments that are not an object"
+            ));
+            return tool_error(format!("`{name}` takes an object with `path`"));
+        };
+        if object.contains_key("force") {
+            log(&format!("tools/call {name} -> refused a `force` argument"));
+            return tool_error(if forced {
+                format!("`{name}` takes `path` alone and always forces; send no `force`")
+            } else {
+                format!(
+                    "`{name}` takes no `force`; to replace the file anyway call `{FORCE_SAVE_TOOL}` \
+                     with the same `path`, which the editor's terminals ask the human about, or refuse"
+                )
+            });
+        }
+        if forced {
+            object.insert("force".to_string(), Value::Bool(true));
+        }
+        let mut result = self.call_protocol(name, "scene.save", true, arguments);
+        // A save that succeeded stays one when the describe fails. A game paused in the middle of
+        // Play reads as `paused`, so only a running one is told apart.
+        if result["isError"] == false
+            && self
+                .session
+                .run_object()
+                .ok()
+                .flatten()
+                .is_some_and(|run| run["state"] == "running")
+            && let Some(content) = result["content"].as_array_mut()
+        {
+            content.push(json!({
+                "type": "text",
+                "text": "the game is running: this saved the world as it is now, with everything \
+                         the game has moved",
+            }));
+        }
+        result
     }
 
     /// Builds and sends a protocol command, turning the response into MCP tool content.
@@ -598,6 +647,47 @@ mod tests {
     }
 
     #[test]
+    fn neither_save_tool_takes_force_and_nothing_is_sent() {
+        for name in ["scene_save", "scene_save_force"] {
+            for force in ["true", "false"] {
+                // Port 1 has no engine: a call that was sent would say "not connected".
+                let call = tool_call(name, &format!(r#"{{"path":"a.yaml","force":{force}}}"#));
+                let mut output = Vec::new();
+                McpServer::new("ws://127.0.0.1:1".to_string())
+                    .run(Cursor::new(call), &mut output)
+                    .unwrap();
+                let out: Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(out["result"]["isError"], json!(true), "{out}");
+                let text = out["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(
+                    text.contains("scene_save_force") && text.contains("`force`"),
+                    "{text}"
+                );
+                assert!(!text.contains("L3009"), "{text}");
+            }
+        }
+    }
+
+    /// serde reads a sequence as a struct's fields in order, so `["a.yaml", true]` is a forced save.
+    #[test]
+    fn neither_save_tool_reads_arguments_that_are_not_an_object() {
+        for name in ["scene_save", "scene_save_force"] {
+            for arguments in [r#"["a.yaml",true]"#, r#""a.yaml""#, "7"] {
+                // Port 1 has no engine: a call that was sent would say "not connected".
+                let call = tool_call(name, arguments);
+                let mut output = Vec::new();
+                McpServer::new("ws://127.0.0.1:1".to_string())
+                    .run(Cursor::new(call), &mut output)
+                    .unwrap();
+                let out: Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(out["result"]["isError"], json!(true), "{out}");
+                let text = out["result"]["content"][0]["text"].as_str().unwrap();
+                assert!(text.contains("takes an object with `path`"), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn null_arguments_are_read_as_absent() {
         let out = drive(&[&tool_call("sim_step", "null")]);
         assert_eq!(out[0]["result"]["isError"], json!(true));
@@ -680,7 +770,7 @@ mod tests {
         let tools = out[0]["result"]["tools"].as_array().expect("tools array");
         assert_eq!(
             tools.len(),
-            ludion_protocol::Command::METHODS.len() + 1
+            ludion_protocol::Command::METHODS.len() + 2
                 - crate::tools::EXCLUDED_METHODS.len()
                 - ludion_protocol::Command::SCHEMA_PENDING.len(),
         );

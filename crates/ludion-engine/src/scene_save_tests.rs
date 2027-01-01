@@ -54,7 +54,7 @@ fn unloadable(engine: &Engine, name: &str) -> Option<String> {
         Ok(text) => text,
         Err(d) => return Some(format!("save: {} {}", d.code, d.message)),
     };
-    let faults = engine.would_load(&text, name).err()?;
+    let faults = engine.would_load(&text, name).err()?.faults;
     let fault = faults.get(crate::commands::primary(&faults))?;
     Some(format!("load: {} {}", fault.code, fault.message))
 }

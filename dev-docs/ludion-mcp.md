@@ -45,7 +45,9 @@ surfaces verbatim).
   from `protocol_schema()` (the same document `schema_hash` hashes), so a method added to `Command`
   becomes a tool automatically and the two cannot drift. A tool's `inputSchema` is the method's
   `params` schema with the schema's `$defs` embedded so internal `$ref`s resolve; a parameterless
-  method gets an empty-object schema.
+  method gets an empty-object schema. The one exception is `scene.save`, which has two tools:
+  `scene_save` without `force`, and `scene_save_force`, which always sends it. Permission rules match
+  tool names, not arguments, so each risk needs its own name. Neither takes a `force` argument.
 - **The tool name is the dotted method with `.` → `_`.** MCP names must match `^[a-zA-Z0-9_-]+$`. The
   mapping is lossy (`sim_set_speed` could have come from `sim.set.speed`), so the reverse lookup is by
   stored method string, never by un-sanitizing the name.

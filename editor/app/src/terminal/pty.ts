@@ -74,6 +74,11 @@ export function ptySpawn(opts: PtySpawnOpts): Promise<void> {
   return invoke('pty_spawn', { opts });
 }
 
+/** What `opencode --version` says in a terminal with `binDir` first on its `PATH`, or null. */
+export function opencodeVersion(binDir: string): Promise<string | null> {
+  return invoke('opencode_version', { binDir });
+}
+
 export function ptyWrite(id: string, data: string): Promise<void> {
   return invoke('pty_write', { id, data });
 }

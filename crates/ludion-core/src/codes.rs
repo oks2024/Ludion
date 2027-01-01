@@ -16168,9 +16168,11 @@ over it, and also skips the changed-on-disk check. For a plain scene, use anothe
         title: "scene save would replace a scene with one that will not load",
         explanation: "\
 `scene.save` built the text it was about to write the way a load builds it, reading the bases,
-prefabs and collider meshes it names from disk, and the load would refuse it. A scene already stands
-at the destination, so nothing was written. The message names the first fault; the rest are
-`related`. A broken file the scene names counts too: the saved scene would not open.
+prefabs, collider meshes and data documents from disk and running the game's document passes
+(`validate_docs`), and the load would refuse it. A scene already stands at the destination, so
+nothing was written. The message names the first fault; the rest are `related`. It also says when
+the fault is not the new text's alone: a broken data document, under which no scene opens, or a
+document check that fails with this scene. A broken file the scene names counts too.
 
 Fix: repair what the message names and save again. To keep the work now, save under a new name, or
 pass `force: true` to replace the file anyway. `force` also skips the changed-on-disk check (`L3058`)

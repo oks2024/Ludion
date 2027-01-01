@@ -48,6 +48,20 @@ export function mcpConfigJson(url: string, mcpPath: string): string {
   });
 }
 
+/** The `ludion-mcp` tools that run unasked and those that ask, for the programs a terminal has. An
+ *  earlier `ludion-mcp` takes a `force` argument on `scene_save`, so only a built one saves
+ *  unasked. */
+export function toolPermissions(tools: EngineTools): { allowed: string[]; asked: string[] } {
+  const { allowed, alwaysAsked } = permitted.tools;
+  if (tools.mcpError === null) {
+    return { allowed, asked: alwaysAsked };
+  }
+  return {
+    allowed: allowed.filter((tool) => tool !== 'scene_save'),
+    asked: [...alwaysAsked, 'scene_save'],
+  };
+}
+
 /** The per-spawn settings, injected inline via `--settings` (merged over the machine's own
  *  settings, so nothing here touches the human's config).
  *
@@ -57,14 +71,15 @@ export function mcpConfigJson(url: string, mcpPath: string): string {
  *  Permissions come from `allowedCommands.json`, shared with the opencode spawn. Without asking run
  *  the `ludion` commands that only read, `render --scratch`, which writes one picture below
  *  `.ludion/scratch/render/` and temporary files it removes, the protocol tools that write no project file, and
- *  `prefab.create` and `prefab.apply`, which write a prefab file that the engine keeps inside the project. The
- *  `alwaysAsked` tools stay on `ask`: `scene.load` can wipe unsaved human *and* agent edits,
- *  `engine.restore` replaces the world under the human's edits, and `engine.shutdown` kills the
- *  shared live session their viewport is attached to. The `asked` tool, `scene.save`, is in
- *  neither list: it can be told (`force`) to replace a good scene with one that does not open, and an
- *  `ask` rule would outrank the "don't ask again" the human gives in the prompt.
+ *  `prefab.create`, `prefab.apply` and `scene.save`, which write a file that the engine keeps inside
+ *  the project; the save tool cannot force, and where it can (`toolPermissions`) it asks. The
+ *  `alwaysAsked` tools stay on `ask`: the forced save
+ *  can replace a good scene with one that does not open, `scene.load` can wipe unsaved human *and*
+ *  agent edits, `engine.restore` replaces the world under the human's edits, and `engine.shutdown`
+ *  kills the shared live session their viewport is attached to.
  *  `defaultMode` is deliberately unset: everything else prompts. */
-export function settingsJson(relayScript: string): string {
+export function settingsJson(relayScript: string, tools: EngineTools): string {
+  const { allowed, asked } = toolPermissions(tools);
   return JSON.stringify({
     statusLine: {
       type: 'command',
@@ -73,10 +88,11 @@ export function settingsJson(relayScript: string): string {
     },
     permissions: {
       allow: [
-        ...permitted.tools.allowed.map((tool) => `mcp__ludion__${tool}`),
+        ...allowed.map((tool) => `mcp__ludion__${tool}`),
         ...permitted.commands.map((command) => `Bash(ludion ${command} *)`),
       ],
-      ask: permitted.tools.alwaysAsked.map((tool) => `mcp__ludion__${tool}`),
+      // `ask` outranks a "don't ask again" the human gave earlier.
+      ask: asked.map((tool) => `mcp__ludion__${tool}`),
     },
   });
 }
@@ -87,12 +103,16 @@ export interface ToolsNotice {
   readonly report: string;
 }
 
-/** One notice for each engine program that did not build. */
-export function toolsNotices(tools: EngineTools): ToolsNotice[] {
+/** One notice for each engine program that did not build, for a terminal running `agent`. */
+export function toolsNotices(tools: EngineTools, agent: 'claude' | 'opencode'): ToolsNotice[] {
   const notices: ToolsNotice[] = [];
   if (tools.mcpError !== null) {
+    const saving =
+      agent === 'claude'
+        ? 'Saving a scene asks here.'
+        : 'Saving a scene is refused here: build `ludion-mcp` and open a new terminal; until then save from the editor.';
     notices.push({
-      line: '`ludion-mcp` did not build: this terminal uses the earlier `ludion-mcp`.',
+      line: `\`ludion-mcp\` did not build: this terminal uses the earlier \`ludion-mcp\`. ${saving}`,
       report: tools.mcpError,
     });
   }
@@ -143,7 +163,7 @@ export function buildSpawnConfig(input: SpawnConfigInput): PtySpawnOpts {
     '--mcp-config',
     mcpConfigJson(input.url, input.tools.mcpPath),
     '--settings',
-    settingsJson(input.relayScript),
+    settingsJson(input.relayScript, input.tools),
   ];
   return {
     id: input.termId,

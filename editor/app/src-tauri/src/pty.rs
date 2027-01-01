@@ -24,6 +24,8 @@ use base64::Engine as _;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
+use crate::children::HostChildren;
+use crate::stage::AppStages;
 use crate::trust::Trust;
 
 /// Waiter poll cadence: how often the waiter thread checks for child exit / a kill
@@ -324,6 +326,53 @@ fn put_first_on_path(cmd: &mut CommandBuilder, dir: &str) -> Result<(), PtyError
     Ok(())
 }
 
+/// How long `opencode --version` may take.
+const VERSION_ALLOWANCE: Duration = Duration::from_secs(10);
+
+/// What `opencode --version` says in a terminal that has `bin_dir` first on its `PATH`; `None` if
+/// it cannot be run, fails or is not done by `deadline`.
+fn version_of(
+    children: &HostChildren,
+    mut cmd: CommandBuilder,
+    bin_dir: &str,
+    deadline: Duration,
+) -> Option<String> {
+    let program = cmd.get_argv()[0].to_str()?.to_string();
+    let args: &[&str] = if cfg!(windows) {
+        &["/c", "opencode", "--version"]
+    } else {
+        &["--version"]
+    };
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    start_as(&mut cmd, &program, &args, Some(bin_dir)).ok()?;
+
+    let argv = cmd.get_argv();
+    let mut command = std::process::Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .env_clear()
+        .envs(cmd.iter_full_env_as_str())
+        // Not the project: opencode may read the settings of the folder it starts in.
+        .current_dir(bin_dir);
+    let output = children.run(command, deadline).ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.code == Some(0) && !text.is_empty()).then_some(text)
+}
+
+/// Give `cmd` its arguments and settle which file it starts, with `path_first` ahead on `PATH`.
+fn start_as(
+    cmd: &mut CommandBuilder,
+    program: &str,
+    args: &[String],
+    path_first: Option<&str>,
+) -> Result<(), PtyError> {
+    cmd.args(args);
+    if let Some(first) = path_first {
+        put_first_on_path(cmd, first)?;
+    }
+    pin_program(cmd, program, args)
+}
+
 /// Receives the raw output/exit stream of every session. Cloned into each
 /// reader thread, so it must be cheap to clone and `Send`.
 pub trait PtyEventSink: Clone + Send + 'static {
@@ -465,18 +514,19 @@ impl<S: PtyEventSink> PtyRegistry<S> {
         }
         check_cmdline(&opts.program, &opts.args)?;
 
-        cmd.args(&opts.args);
         if !opts.cwd.is_empty() {
             cmd.cwd(&opts.cwd);
         }
         opts.env.for_each(|k, v| {
             cmd.env(k, v);
         });
-        if let Some(first) = &opts.path_first {
-            put_first_on_path(&mut cmd, first)?;
-        }
         // Before the pseudoconsole: a refusal must not leave one to close.
-        pin_program(&mut cmd, &opts.program, &opts.args)?;
+        start_as(
+            &mut cmd,
+            &opts.program,
+            &opts.args,
+            opts.path_first.as_deref(),
+        )?;
 
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -745,6 +795,14 @@ pub async fn pty_write(
     data: String,
 ) -> Result<(), String> {
     state.write(&id, &data).map_err(|e| e.to_string())
+}
+
+/// [`version_of`] for the `opencode` a terminal with `bin_dir` as its `path_first` would start.
+#[tauri::command(async)]
+pub fn opencode_version(state: tauri::State<'_, AppStages>, bin_dir: String) -> Option<String> {
+    let program = if cfg!(windows) { "cmd.exe" } else { "opencode" };
+    let cmd = editor_command(program);
+    version_of(&state.children, cmd, &bin_dir, VERSION_ALLOWANCE)
 }
 
 #[tauri::command]
@@ -1649,6 +1707,84 @@ mod tests {
         };
         spawn_guarded(&reg, opts).unwrap();
         assert!(run_to_the_end(&reg, &rx, "env"), "the program did not exit");
+    }
+
+    /// An `opencode` for the version question: on unix the shell script `unix`, on Windows the batch
+    /// file lines `windows`.
+    fn fake_opencode(dir: &Path, unix: &str, windows: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        if cfg!(windows) {
+            let text = format!("@echo off\r\n{windows}\r\n");
+            std::fs::write(dir.join("opencode.cmd"), text).unwrap();
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = dir.join("opencode");
+            std::fs::write(&file, format!("#!/bin/sh\n{unix}\n")).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// Ask for the version with `bin_dir` first and `path` behind it, so that no `opencode` of the
+    /// machine is reached.
+    fn asked_version(bin_dir: &Path, path: &OsStr, deadline: Duration) -> Option<String> {
+        let program = if cfg!(windows) { "cmd.exe" } else { "opencode" };
+        let mut base = editor_command(program);
+        base.env("PATH", path);
+        version_of(
+            &HostChildren::default(),
+            base,
+            &bin_dir.to_string_lossy(),
+            deadline,
+        )
+    }
+
+    #[test]
+    fn the_version_is_what_the_terminals_opencode_says() {
+        let t = Lookup::new("version");
+        fake_opencode(
+            &t.bin,
+            "[ \"$1\" = --version ] && echo 'opencode v2.0.24'",
+            "if \"%1\"==\"--version\" echo opencode v2.0.24",
+        );
+        let behind = t.base.join("behind");
+        fake_opencode(&behind, "echo 1.0.0", "echo 1.0.0");
+        let path = std::env::join_paths([behind, PathBuf::from(system_path())]).unwrap();
+        let said = asked_version(&t.bin, &path, Duration::from_secs(20));
+        assert_eq!(said.as_deref(), Some("opencode v2.0.24"));
+    }
+
+    #[test]
+    fn an_opencode_that_fails_has_no_version() {
+        let t = Lookup::new("version-failure");
+        fake_opencode(&t.bin, "echo 1.19.6\nexit 1", "echo 1.19.6\r\nexit /b 1");
+        let path = OsString::from(system_path());
+        assert_eq!(asked_version(&t.bin, &path, Duration::from_secs(20)), None);
+    }
+
+    #[test]
+    fn an_opencode_that_hangs_has_no_version() {
+        let t = Lookup::new("version-hang");
+        fake_opencode(
+            &t.bin,
+            "echo 1.19.6\nsleep 30",
+            "echo 1.19.6\r\nping -n 30 127.0.0.1 >nul",
+        );
+        let path = OsString::from(system_path());
+        let started = Instant::now();
+        assert_eq!(asked_version(&t.bin, &path, Duration::from_secs(1)), None);
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    /// The question runs in the engine's folder, so a relative entry would find what is below it.
+    #[test]
+    fn the_version_is_not_asked_through_a_relative_path_entry() {
+        let t = Lookup::new("version-relative");
+        fake_opencode(&t.bin.join("tools"), "echo 1.0.0", "echo 1.0.0");
+        let path = std::env::join_paths(["tools".into(), PathBuf::from(system_path())]).unwrap();
+        assert_eq!(asked_version(&t.bin, &path, Duration::from_secs(20)), None);
     }
 
     #[test]

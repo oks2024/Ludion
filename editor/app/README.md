@@ -50,14 +50,21 @@ A terminal runs `claude` or `opencode` in the project's folder, with the engine'
 `ludion-mcp` first on its `PATH`. Programs are looked up in `PATH` alone: relative `PATH` entries are
 dropped, and nothing is started from the project folder by name.
 
-What the agent does without asking: the protocol tools that write no project file, `prefab.create`
-and `prefab.apply`, which write a prefab file inside the project (`create` replaces a prefab already at
-its path, `apply` can remove parts), and, with
-`claude` only, the `ludion` commands that only read (all in `src/terminal/allowedCommands.json`).
-Everything else asks, `scene.save` too: it can be told to replace a good scene with one that does not
-open. In opencode every `ludion` command asks. Its "always" answer for one `ludion`
-command allows all of them until opencode is closed. A project's own opencode settings and plugins
-still apply: open an opencode terminal only in a project you trust.
+What the agent does without asking: the protocol tools that write no project file; `prefab.create`,
+`prefab.apply` and `scene.save`, which write a file inside the project (`create` replaces a prefab
+already at its path, `apply` can remove parts, and a save writes the world as it is, your unsaved
+edits too); and, with `claude` only, the `ludion` commands that only read (all in
+`src/terminal/allowedCommands.json`). Everything else asks. A save never replaces a scene with text
+that does not open, nor a file that changed on disk. The forced save, `scene_save_force`, does: it
+asks every time in Claude Code and is refused in opencode. For the other tools that ask, opencode
+remembers an "always" for the project. When `ludion-mcp` does not build, the terminal uses the
+earlier one, whose `scene_save` can force: a save then asks in Claude Code and is refused in
+opencode, until the program builds and you open a new terminal. In opencode every `ludion` command
+asks. Its "always" answer for one `ludion` command allows all of them until opencode is closed. A
+project's own opencode settings and plugins still apply: open an opencode terminal only in a project
+you trust. opencode runs with a private server, so that the rules are this terminal's own (opencode 2
+is started with `--standalone`), but an agent defined in your own opencode settings can still allow
+the forced save.
 
 ### The question before a project runs
 

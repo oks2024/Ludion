@@ -462,6 +462,42 @@ fn a_prefab_write_stays_in_the_project_from_another_root() {
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
 }
 
+/// As [`a_prefab_write_stays_in_the_project_from_another_root`], for a scene save, forced or not.
+#[test]
+fn a_scene_save_stays_in_the_project_from_another_root() {
+    let (dir, project, elsewhere) = tree("save-other-root");
+    write(&elsewhere, "there.yaml", "outside\n");
+    let scenes = project.join("scenes");
+    std::fs::create_dir_all(&scenes).unwrap();
+    let mut links = Links::default();
+    links.dir(&scenes.join("out"), &elsewhere);
+    let alias = dir.join("alias");
+    links.dir(&alias, &project);
+
+    for root in [scenes.clone(), alias.join("scenes"), alias.clone()] {
+        let mut engine = engine(&root);
+        let link_out = if root == alias { "scenes/out" } else { "out" };
+        let absolute = elsewhere.join("new.yaml");
+        for path in [
+            absolute.to_string_lossy().into_owned(),
+            "../new.yaml".to_owned(),
+            format!("{link_out}/new.yaml"),
+            format!("{link_out}/there.yaml"),
+        ] {
+            for force in [false, true] {
+                let found = save(&mut engine, &path, force).unwrap_err();
+                assert_eq!(
+                    found.code,
+                    code::WIRE_PATH_OUTSIDE_ROOT,
+                    "{root:?} {path} force {force}: {found}"
+                );
+            }
+        }
+    }
+    assert_eq!(read(&elsewhere, "there.yaml"), "outside\n");
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+}
+
 fn suspend(world: &mut World, _ctx: &SystemCtx) {
     if let Some(run) = world.resource_mut::<RunSave>() {
         run.suspend();

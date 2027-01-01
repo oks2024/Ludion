@@ -10,6 +10,7 @@ import { isTauri } from '../shell/tauri';
 import {
   editorPaths,
   engineTools,
+  opencodeVersion,
   readEditorFile,
   writeEditorFile,
   type EditorPaths,
@@ -35,6 +36,7 @@ import {
 import {
   buildOpencodeSpawnConfig,
   opencodePersonaText,
+  opencodeVersionNotices,
   DEFAULT_LLAMACPP,
   opencodePersonaPath,
   resolveLlamaSettings,
@@ -260,6 +262,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
         }
         const id = nextTermId(viewId);
         let opts: PtySpawnOpts;
+        let notices = toolsNotices(tools, modelKind(modelId));
         if (modelKind(modelId) === 'opencode') {
           // opencode takes no system-prompt flag, so the persona rides a file its config lists under
           // `instructions`. One file per view, rewritten on every spawn — a restart therefore picks
@@ -269,12 +272,15 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
           try {
             await writeEditorFile(
               personaPath,
-              opencodePersonaText({ personaText, view: viewId, projectDir: targetDir, scenePath, url }),
+              opencodePersonaText({ personaText, view: viewId, projectDir: targetDir, scenePath, url, tools }),
             );
           } catch (e) {
             throw new Error(`persona write failed: ${String(e)}`, { cause: e });
           }
+          const version = await opencodeVersion(tools.binDir).catch(() => null);
+          notices = [...notices, ...opencodeVersionNotices(version)];
           opts = buildOpencodeSpawnConfig({
+            version,
             termId: id,
             url,
             projectDir: targetDir,
@@ -313,7 +319,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
             opts,
             projectDir: targetDir,
             projectName: targetName,
-            toolsNotices: toolsNotices(tools),
+            toolsNotices: notices,
             replaceId,
           });
         try {

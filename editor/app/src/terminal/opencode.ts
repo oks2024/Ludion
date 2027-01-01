@@ -4,9 +4,8 @@
 // text (via `systemPromptText`, shared with the claude spawn) and writes it to
 // `opencodePersonaPath`, this module only deals in paths/config.
 
-import permitted from './allowedCommands.json';
 import type { EngineTools, PtySpawnOpts } from './pty';
-import { systemPromptText } from './spawnConfig';
+import { systemPromptText, toolPermissions, type ToolsNotice } from './spawnConfig';
 
 export interface LlamaCppSettings {
   readonly baseUrl: string;
@@ -79,12 +78,22 @@ export function opencodePersonaPath(projectDir: string, viewId: string): string 
 const OPENCODE_UNASKED: readonly string[] = [];
 
 /** The persona file opencode reads: what both agents are told, then what holds for opencode alone. */
-export function opencodePersonaText(input: Parameters<typeof systemPromptText>[0]): string {
+export function opencodePersonaText(
+  input: Parameters<typeof systemPromptText>[0] & { readonly tools: EngineTools },
+): string {
+  const saving =
+    input.tools.mcpError === null
+      ? 'A forced save is refused in this terminal: tell the human why the save was refused, and they can save from the editor.'
+      : 'Saving a scene is refused in this terminal because `ludion-mcp` did not build: tell the human to build it and open a new terminal; until then they save from the editor.';
   return `${systemPromptText(input)}
 
 ## Tools before the shell
 
-Every shell command asks the human here, \`ludion\` ones included, so reach for your \`ludion\` tools first: \`ludion_scene_check\` validates a scene file and \`ludion_render_dump_graph\` gives the render graph. What has no tool, such as \`ludion docs\` and \`ludion explain\`, is a shell command.`;
+Every shell command asks the human here, \`ludion\` ones included, so reach for your \`ludion\` tools first: \`ludion_scene_check\` validates a scene file and \`ludion_render_dump_graph\` gives the render graph. What has no tool, such as \`ludion docs\` and \`ludion explain\`, is a shell command.
+
+## Saving
+
+${saving}`;
 }
 
 /** The opencode config, injected inline via `OPENCODE_CONFIG_CONTENT`.
@@ -102,8 +111,11 @@ Every shell command asks the human here, \`ludion\` ones included, so reach for 
  *  Permission block: opencode's default agent allows everything (`"*": "allow"`) and user config
  *  merges on top of that, so ask-by-default has to be spelled out here. opencode names MCP tools
  *  `<server>_<tool>` (ludion-mcp emits dot-free names, so `scene.load` → `ludion_scene_load`). The
- *  asked tools are `allowedCommands.json`'s, shared with the claude spawn. Key order is
- *  load-bearing — last matching key wins — so they sit after `ludion_*`. */
+ *  tools that ask are those of the claude spawn (`toolPermissions`); `scene.save` runs unasked like
+ *  the two prefab writes. A save that can force is `deny`, not `ask`: opencode remembers an
+ *  "always" for the project. That is the forced save, and with an earlier `ludion-mcp` also
+ *  `scene_save`, which takes `force` there. Key order is load-bearing — last matching key wins —
+ *  so they sit after `ludion_*`. */
 export function opencodeConfigJson(input: {
   url: string;
   tools: EngineTools;
@@ -113,6 +125,8 @@ export function opencodeConfigJson(input: {
   const { url, tools, personaPath, llama } = input;
   const model = `llama.cpp/${llama.modelId}`;
   const output = Math.min(16384, Math.floor(llama.contextTokens / 2));
+  const { asked } = toolPermissions(tools);
+  const saves = ['scene_save_force', 'scene_save'];
   return JSON.stringify({
     $schema: 'https://opencode.ai/config.json',
     model,
@@ -145,11 +159,36 @@ export function opencodeConfigJson(input: {
       webfetch: 'ask',
       bash: Object.fromEntries([['*', 'ask'], ...OPENCODE_UNASKED.map((command) => [`ludion ${command} *`, 'allow'])]),
       'ludion_*': 'allow',
-      ...Object.fromEntries(
-        [...permitted.tools.alwaysAsked, ...permitted.tools.asked].map((tool) => [`ludion_${tool}`, 'ask']),
-      ),
+      ...Object.fromEntries(asked.filter((tool) => !saves.includes(tool)).map((tool) => [`ludion_${tool}`, 'ask'])),
+      ludion_scene_save_force: 'deny',
+      ...(asked.includes('scene_save') ? { ludion_scene_save: 'deny' } : {}),
     },
   });
+}
+
+/** The major version in what `opencode --version` said (`1.19.6`, `opencode v2.0.24`), or null. */
+function opencodeMajor(version: string | null): number | null {
+  const found = /^(?:opencode\s+)?v?(\d+)\.\d+\.\d+/m.exec(version ?? '');
+  return found === null ? null : Number(found[1]);
+}
+
+/** opencode 2 shares one background service between its terminals, which keeps the config of the
+ *  terminal that started it: `--standalone` gives this one a private server, with its own rules.
+ *  opencode 1 runs its server inside itself and refuses the flag. An unreadable version gets it: an
+ *  opencode that does not know it does not start, and says why. */
+function opencodeFlags(version: string | null): readonly string[] {
+  return opencodeMajor(version) === 1 ? [] : ['--standalone'];
+}
+
+/** What a terminal says when the version of its opencode could not be read. */
+export function opencodeVersionNotices(version: string | null): ToolsNotice[] {
+  if (opencodeMajor(version) !== null) return [];
+  return [
+    {
+      line: 'The version of `opencode` could not be read. It is started with a private server, which opencode 1 refuses; if it does not start, install opencode 2.',
+      report: `\`opencode --version\` said: ${version ?? 'no answer'}`,
+    },
+  ];
 }
 
 export interface OpencodeSpawnInput {
@@ -163,22 +202,25 @@ export interface OpencodeSpawnInput {
    *  CreateProcessW can neither exec a shell script (error 193) nor a batch file directly — batch
    *  files must go through `cmd.exe /c`, which then resolves `opencode.cmd` via PATHEXT itself. */
   readonly windows: boolean;
+  /** What `opencode --version` said, or null. */
+  readonly version: string | null;
   readonly cols: number;
   readonly rows: number;
 }
 
 /** Model/mcp/permissions all ride in `OPENCODE_CONFIG_CONTENT` — opencode's top-priority config
  *  tier, so nothing is written to the human's own opencode config on disk. opencode itself gets no
- *  flags or positional prompt as a result, which leaves the first user turn to the designer, and
- *  keeps the spawn clear of Windows's command-line length limit.
+ *  positional prompt, which leaves the first user turn to the designer, and no flag but
+ *  [`opencodeFlags`], which keeps the spawn clear of Windows's command-line length limit.
  *  `OPENCODE_DISABLE_MODELS_FETCH` is deliberately not set:
  *  a config-defined provider doesn't need the models.dev catalog, and the fetch degrades
  *  gracefully offline. */
 export function buildOpencodeSpawnConfig(input: OpencodeSpawnInput): PtySpawnOpts {
+  const flags = opencodeFlags(input.version);
   return {
     id: input.termId,
     program: input.windows ? 'cmd.exe' : 'opencode',
-    args: input.windows ? ['/c', 'opencode'] : [],
+    args: input.windows ? ['/c', 'opencode', ...flags] : [...flags],
     cwd: input.projectDir,
     env: [
       ['OPENCODE_CONFIG_CONTENT', opencodeConfigJson(input)],

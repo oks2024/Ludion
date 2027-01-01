@@ -995,11 +995,12 @@ struct EgressState {
     /// once, while a poll or a queued input (applied at the next tick, which advances the frame index
     /// on its own) submits nothing.
     frame_dirty: bool,
-    /// The timeline and frame index last blitted into an attached window (`None` before any, and on
-    /// every headless host). A frame is presented at most once: the window is redrawn when either
-    /// moves (a load starts a new timeline at frame 0), never on the wire client's schedule — the
-    /// present shares no slot with the stream and waits on nothing.
-    last_presented: Option<(u64, FrameIndex)>,
+    /// The timeline, frame index and edit count last blitted into an attached window (`None`
+    /// before any, and on every headless host). The window is redrawn when the timeline or the
+    /// frame moves (a load starts a new timeline at frame 0), or, while paused, the edit count;
+    /// never on the wire client's schedule — the present shares no slot with the stream and waits
+    /// on nothing.
+    last_presented: Option<(u64, FrameIndex, u64)>,
     /// Set once a render reports no GPU adapter (`L2003`), a lost device (`L2011`), a stalled GPU
     /// (`L2013`) or a dead window surface (`L2007`); suppresses further render attempts until a new
     /// frame subscription opens, so a dead GPU is not re-extracted every pass.
@@ -1080,9 +1081,18 @@ struct FrameSinkRequest {
     handover: bool,
 }
 
-/// Whether the window already shows `frame` of the run `timeline` ([`Engine::frame_timeline`]).
-fn presented_already(last: Option<(u64, FrameIndex)>, timeline: u64, frame: FrameIndex) -> bool {
-    last == Some((timeline, frame))
+/// Whether the window already shows `now`: a run's timeline ([`Engine::frame_timeline`]), a frame
+/// of it and the count of edits applied to the world. The count is looked at only while `paused`: a
+/// running game's next tick draws the edit, and a second image of one frame would break the
+/// presenter's blend.
+fn presented_already(
+    last: Option<(u64, FrameIndex, u64)>,
+    now: (u64, FrameIndex, u64),
+    paused: bool,
+) -> bool {
+    last.is_some_and(|(timeline, frame, edits)| {
+        (timeline, frame) == (now.0, now.1) && (!paused || edits == now.2)
+    })
 }
 
 /// The last tick's stamp, unless a load or restore has started another run since it was taken.
@@ -1231,7 +1241,11 @@ fn emit_egress(
         // with no room to deliver, we neither submit nor collect for the stream — the in-flight
         // readbacks wait in the ring.
         room: channels.is_some_and(|channels| !channels.frames.is_full()),
-        presented_already: presented_already(state.last_presented, engine.frame_timeline(), frame),
+        presented_already: presented_already(
+            state.last_presented,
+            (engine.frame_timeline(), frame, engine.world_edits()),
+            engine.pacing_paused(),
+        ),
     });
 
     if plan.discard {
@@ -1247,7 +1261,8 @@ fn emit_egress(
                         state.last_submitted = Some(frame);
                     }
                     if sinks.handover {
-                        state.last_presented = Some((engine.frame_timeline(), frame));
+                        state.last_presented =
+                            Some((engine.frame_timeline(), frame, engine.world_edits()));
                     }
                     if plan.drain {
                         // The pass carried no readback of its own (it was the window's), so the
@@ -1498,11 +1513,24 @@ mod tests {
 
     #[test]
     fn a_frame_of_another_timeline_is_not_presented_already() {
-        let shown = Some((1, FrameIndex::new(0)));
-        assert!(presented_already(shown, 1, FrameIndex::new(0)));
-        assert!(!presented_already(shown, 2, FrameIndex::new(0)));
-        assert!(!presented_already(shown, 1, FrameIndex::new(1)));
-        assert!(!presented_already(None, 1, FrameIndex::new(0)));
+        let shown = Some((1, FrameIndex::new(0), 0));
+        let already = |last, timeline, frame| {
+            presented_already(last, (timeline, FrameIndex::new(frame), 0), true)
+        };
+        assert!(already(shown, 1, 0));
+        assert!(!already(shown, 2, 0));
+        assert!(!already(shown, 1, 1));
+        assert!(!already(None, 1, 0));
+    }
+
+    #[test]
+    fn an_edit_is_drawn_only_while_paused() {
+        let shown = Some((1, FrameIndex::new(0), 3));
+        let now = |edits| (1, FrameIndex::new(0), edits);
+        assert!(!presented_already(shown, now(4), true));
+        // A running game's next tick draws it.
+        assert!(presented_already(shown, now(4), false));
+        assert!(presented_already(shown, now(3), true));
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub fn run() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            pty::opencode_version,
             pty::write_editor_context,
             pty::read_editor_file,
             pty::stat_editor_file,

@@ -27,12 +27,13 @@ the crate at large is `ludion devdocs ludion-engine`.
   presenter over a `Gpu::share` of it, and returns the `PresentSize` handle the window thread writes
   resizes into. `render_frame(frame, readback, handover, tick)` extracts once, then feeds the stream
   ring (sim-side render), the presenter (a latest-wins `Arc<RenderScene>` packet), or both; a
-  handover-only frame creates no sim renderer or ring. The presenter is host state exactly as `renderer` and `stream_ring` are — never hashed,
+  handover-only frame creates no sim renderer or ring. A paused window draws again when the timeline,
+  the frame or the engine's edit count (`run.edits`) moves, so a wire edit shows without a tick. The presenter is host state exactly as `renderer` and `stream_ring` are — never hashed,
   snapshotted or serialized — and a host without one takes exactly the calls it always did, which is
   what keeps goldens, screenshots and the frame stream byte-identical.
 - **The presenter blends per refresh when packets carry `BlendData`** (`EngineBuilder::present_interpolation`; off
   collects none and draws once per frame). `alpha = (now − tick.at) / period`, clamped, never extrapolated. A packet
-  blends only toward the directly preceding frame's data: another world, a skipped frame index, a `rebased` stamp or
+  blends only toward the directly preceding frame's data: another world or timeline, a skipped frame index, a `rebased` stamp or
   missing data snaps to the newer scene (a skipped packet lost its `PresentCuts`). `Instant::now` stays inside
   `run_loop`.
 - **Two ticks may have different render origins** (`RenderScene::origin`). `blend` works in the newer scene's space, and previous positions are read only through `PrevTick` (`ludion-renderer/src/prev_tick.rs`), whose accessors subtract the move; a new position read from the previous tick is a new accessor there.
