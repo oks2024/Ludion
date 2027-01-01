@@ -2,11 +2,17 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Command, ResponseBody } from '@ludion/protocol';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { ProtocolClient } from '../../protocol/client';
 import { EmitterEditor } from './EmitterEditor';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mounted: (() => void)[] = [];
+
+afterEach(() => {
+  for (const unmount of mounted.splice(0)) unmount();
+});
 
 /** A paused stage, at ×0.5 unless told, whose `engine.describe` answers when `describe` resolves. */
 async function mount(describe: Promise<void> = Promise.resolve(), engineSpeed = 0.5) {
@@ -22,11 +28,12 @@ async function mount(describe: Promise<void> = Promise.resolve(), engineSpeed = 
   };
   const host = document.createElement('div');
   const root = createRoot(host);
+  mounted.push(() => act(() => root.unmount()));
   const client = { call } as unknown as ProtocolClient;
   await act(async () => root.render(<EmitterEditor client={client} projectDir="" onStatusNote={() => {}} />));
   const button = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === label);
   const speed = () => host.querySelector<HTMLSelectElement>('select.fx-select')!;
-  return { button, speed, unmount: () => act(() => root.unmount()) };
+  return { button, speed };
 }
 
 describe('the Effects time strip', () => {
@@ -34,7 +41,6 @@ describe('the Effects time strip', () => {
     const view = await mount();
     expect(view.button('Resume')).toBeDefined();
     expect(view.speed().value).toBe('0.5');
-    view.unmount();
   });
 
   it('keeps a press made before the engine answered, and takes the rest from the answer', async () => {
@@ -47,13 +53,11 @@ describe('the Effects time strip', () => {
     await act(async () => answer());
     expect(view.speed().value).toBe('2');
     expect(view.button('Resume')).toBeDefined();
-    view.unmount();
   });
 
   it('shows a speed the strip does not offer', async () => {
     const view = await mount(Promise.resolve(), 3);
     expect(view.speed().value).toBe('3');
     expect([...view.speed().options].map((o) => o.value)).toEqual(['0.25', '0.5', '1', '2', '3']);
-    view.unmount();
   });
 });

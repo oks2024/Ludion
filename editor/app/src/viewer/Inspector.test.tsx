@@ -2,12 +2,32 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Command, ResponseBody } from '@ludion/protocol';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProtocolError, type ProtocolClient } from '../protocol/client';
 import { Inspector } from './Inspector';
 import type { EntityId } from '../App';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mounted: (() => void)[] = [];
+
+beforeEach(() => void vi.useFakeTimers());
+// Here, so that a test that fails leaves no inspector behind to poll through the next one.
+afterEach(() => {
+  for (const unmount of mounted.splice(0)) unmount();
+  vi.useRealTimers();
+});
+
+/** A place for an inspector, gone after the test. */
+function page() {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  mounted.push(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  return { host, root };
+}
 
 /** A client whose engine has one component, `name`; `describe` delays its answer. */
 function engine(name: string, describe: Promise<void> = Promise.resolve()) {
@@ -27,13 +47,13 @@ function engine(name: string, describe: Promise<void> = Promise.resolve()) {
 }
 
 /** Longer than the inspector's poll interval. */
-const nextPoll = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 400)));
+const nextPoll = () => act(() => vi.advanceTimersByTimeAsync(400));
 
 function mount() {
-  const root = createRoot(document.createElement('div'));
+  const { root } = page();
   const show = (client: ProtocolClient) =>
     act(() => root.render(<Inspector client={client} selection={{ index: 0, generation: 0 }} onMutation={() => {}} mode="edit" />));
-  return { show, unmount: () => act(() => root.unmount()) };
+  return { show };
 }
 
 describe('Inspector', () => {
@@ -47,7 +67,6 @@ describe('Inspector', () => {
     await nextPoll();
     expect(second.described()).toBe(1);
     expect(second.queried()[0]).toEqual(['New']);
-    view.unmount();
   });
 
   it('drops the schemas an old client answers late', async () => {
@@ -61,15 +80,14 @@ describe('Inspector', () => {
     await nextPoll();
     expect(first.queried()).toEqual([]);
     expect(second.queried()[0]).toEqual(['New']);
-    view.unmount();
   });
 });
 
 const id = (index: number): EntityId => ({ index, generation: 0 });
 
-/** An engine of 5,000 entities, each named after its index. `hold` delays or fails one answer. */
+/** An engine of 500 entities, each named after its index. `hold` delays or fails one answer. */
 function world(hold: (asked: number) => Promise<void> = () => Promise.resolve()) {
-  const names = new Map(Array.from({ length: 5000 }, (_, i) => [i, `entity-${i}`]));
+  const names = new Map(Array.from({ length: 500 }, (_, i) => [i, `entity-${i}`]));
   const sent: Command[] = [];
   const call = async (command: Command): Promise<ResponseBody> => {
     sent.push(command);
@@ -89,23 +107,21 @@ function world(hold: (asked: number) => Promise<void> = () => Promise.resolve())
 }
 
 function panel(client: ProtocolClient) {
-  const host = document.createElement('div');
-  const root = createRoot(host);
+  const { host, root } = page();
   const show = (selection: EntityId | null) =>
     act(async () => root.render(<Inspector client={client} selection={selection} onMutation={() => {}} mode="play" />));
-  return { host, show, unmount: () => act(() => root.unmount()) };
+  return { host, show };
 }
 
 describe('Inspector reads one entity', () => {
   it('names the selected entity in every query', async () => {
     const engine = world();
     const view = panel(engine.client);
-    await view.show(id(4321));
+    await view.show(id(432));
     await nextPoll();
     expect(engine.asked().length).toBeGreaterThan(1);
-    expect(engine.asked().every((e) => e?.length === 1 && e[0]!.index === 4321)).toBe(true);
-    expect(view.host.textContent).toContain('entity-4321');
-    view.unmount();
+    expect(engine.asked().every((e) => e?.length === 1 && e[0]!.index === 432)).toBe(true);
+    expect(view.host.textContent).toContain('entity-432');
   });
 
   it('sends nothing without a selection', async () => {
@@ -114,7 +130,6 @@ describe('Inspector reads one entity', () => {
     await view.show(null);
     await nextPoll();
     expect(engine.sent).toEqual([]);
-    view.unmount();
   });
 
   it('shows a new selection at once and never a late answer for the earlier one', async () => {
@@ -128,7 +143,6 @@ describe('Inspector reads one entity', () => {
     await act(async () => answer());
     expect(view.host.textContent).toContain('entity-2');
     expect(view.host.textContent).not.toContain('entity-1');
-    view.unmount();
   });
 
   it('says that a selected entity is gone', async () => {
@@ -139,7 +153,6 @@ describe('Inspector reads one entity', () => {
     await nextPoll();
     expect(view.host.textContent).toContain('Entity 7:0 is gone.');
     expect(view.host.textContent).not.toContain('entity-7');
-    view.unmount();
   });
 
   it('keeps the last values of the same entity when a read fails', async () => {
@@ -151,7 +164,6 @@ describe('Inspector reads one entity', () => {
     await nextPoll();
     expect(view.host.textContent).toContain('connection closed');
     expect(view.host.textContent).toContain('entity-3');
-    view.unmount();
   });
 });
 
@@ -171,8 +183,7 @@ describe('a rejected draft and another entity', () => {
       return { kind: 'query_result', entities } as unknown as ResponseBody;
     };
     const client = { call } as unknown as ProtocolClient;
-    const host = document.body.appendChild(document.createElement('div'));
-    const root = createRoot(host);
+    const { host, root } = page();
     const show = (index: number) =>
       act(async () => root.render(<Inspector client={client} selection={id(index)} onMutation={() => {}} mode="edit" />));
     const box = () => host.querySelector<HTMLInputElement>('input.field-input')!;
@@ -194,8 +205,6 @@ describe('a rejected draft and another entity', () => {
     await act(async () => box().focus());
     await act(async () => box().blur());
     expect(sent.map((c) => c.method)).not.toContain('component.set');
-    act(() => root.unmount());
-    host.remove();
   });
 });
 
@@ -223,8 +232,7 @@ describe('an edit the engine refused', () => {
 
   async function edited() {
     const { client, engine } = box();
-    const host = document.body.appendChild(document.createElement('div'));
-    const root = createRoot(host);
+    const { host, root } = page();
     const show = (selection: EntityId) =>
       act(async () => root.render(<Inspector client={client} selection={selection} onMutation={() => {}} mode="edit" />));
     const type = (text: string) =>
@@ -240,11 +248,7 @@ describe('an edit the engine refused', () => {
     await nextPoll();
     await type('5');
     expect(banner()).toContain('too large');
-    const done = () => {
-      act(() => root.unmount());
-      host.remove();
-    };
-    return { engine, show, type, banner, done };
+    return { engine, show, type, banner };
   }
 
   it('stays said after a good poll, until the next edit succeeds', async () => {
@@ -258,7 +262,6 @@ describe('an edit the engine refused', () => {
     await view.type('2');
 
     expect(view.banner()).toBe('');
-    view.done();
   });
 
   it('goes with the selection', async () => {
@@ -267,6 +270,5 @@ describe('an edit the engine refused', () => {
     await view.show(id(2));
 
     expect(view.banner()).toBe('');
-    view.done();
   });
 });

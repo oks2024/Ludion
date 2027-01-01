@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProtocolClient } from '../../protocol/client';
 import { PatternEditor } from './PatternEditor';
 
@@ -37,10 +37,17 @@ vi.mock('../systems/useSyncedFile', () => {
 vi.mock('./yamlDoc', async (original) => ({ ...(await original<object>()), docValue: () => ({}) }));
 vi.mock('./DocForm', () => ({ DocForm: () => <input data-probe="" /> }));
 
+const mounted: (() => void)[] = [];
+
+afterEach(() => {
+  for (const unmount of mounted.splice(0)) unmount();
+});
+
 describe('PatternEditor', () => {
   it('gives another document a form of its own, so that no draft crosses over', async () => {
     const host = document.createElement('div');
     const root = createRoot(host);
+    mounted.push(() => act(() => root.unmount()));
     const client = { call: async () => ({ kind: 'ok' }) } as unknown as ProtocolClient;
     await act(async () =>
       root.render(
@@ -61,6 +68,5 @@ describe('PatternEditor', () => {
     await pick(2);
 
     expect(probe().value).toBe('');
-    act(() => root.unmount());
   });
 });
