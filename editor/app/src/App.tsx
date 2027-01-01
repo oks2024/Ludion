@@ -44,6 +44,8 @@ import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './sh
 import { createPlaySession, type PlaySession, type SaveTarget } from './shell/playSession';
 import { INITIAL_SESSION, isDirty, noticeText, reduceSession, type SessionEvent } from './shell/session';
 import { unsavedList } from './shell/unsaved';
+import { settleWrites, type Settled } from './shell/settleWrites';
+import { leaveField, notValid, rejectedField } from './viewer/rejectedFields';
 import { DocumentGate } from './shell/documentGate';
 import { openFiles, type KeptText } from './editor/systems/openFiles';
 import { listSessions } from './terminal/sessions';
@@ -1292,6 +1294,16 @@ export default function App() {
     [mode, handleEditGroup],
   );
 
+  /** The refusal of a save beside a field whose text is not valid, said and gone to; null without one. */
+  const refusedByField = useCallback((): SaveResult | null => {
+    const rejected = rejectedField();
+    if (rejected === null) return null;
+    rejected.element.focus();
+    const reason = notValid('Not saved', rejected.name);
+    setSessionError({ code: null, message: reason, help: null });
+    return { kind: 'refused', reason };
+  }, []);
+
   // The one save, shared by every way of asking for it.
   // `target` is handed in by a way out that has just gone back from Play, before this render.
   const saveScene = useCallback(
@@ -1300,6 +1312,9 @@ export default function App() {
       if (active === null) {
         return { kind: 'refused', reason: null };
       }
+      // With a `target` the way out has just come back from Play, where no form was mounted.
+      const refusal = target === undefined ? refusedByField() : null;
+      if (refusal !== null) return refusal;
       const epoch = sceneEpochRef.current;
       let sentId: number | null = null;
       const path = target?.savePath ?? savePath;
@@ -1365,10 +1380,15 @@ export default function App() {
       }
       return result;
     },
-    [saver, savePath, sceneRoot, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene, play],
+    [saver, savePath, sceneRoot, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene, play, refusedByField],
   );
   const saveSceneRef = useRef(saveScene);
   saveSceneRef.current = saveScene;
+
+  const settle = useCallback(async (): Promise<Settled> => {
+    const active = clientRef.current;
+    return active === null ? 'unanswered' : settleWrites(active, () => clientRef.current);
+  }, []);
 
   // The question every way out asks (`shell/leave.ts`), rebuilt each render so that it reads the
   // present scene, path and client.
@@ -1405,11 +1425,23 @@ export default function App() {
     },
     inPlay: play.held,
     choose,
-    save: (playedAccepted) =>
-      play.exitSave((target) =>
+    save: async (playedAccepted) => {
+      // Asked before a way back from Play too: a paused Play can hold a form with such a text.
+      return refusedByField() ?? play.exitSave((target) =>
         saveSceneRef.current({ playedAccepted, playedFrame: exitFrameRef.current }, target),
-      ),
+      );
+    },
     report: (message) => setSessionError({ code: null, message, help: null }),
+    leaveField: () => leaveField('scene'),
+    settle,
+    refusals: () => (clientRef.current === null ? 0 : gateFor(clientRef.current).refusals()),
+    pending: () => clientRef.current !== null && gateFor(clientRef.current).pending(),
+    rejectedField: () => {
+      const rejected = rejectedField();
+      if (rejected === null) return null;
+      const { element, name } = rejected;
+      return { element, name, text: (element as HTMLInputElement).value, focus: () => element.focus() };
+    },
   };
   const leaveDepsRef = useRef(leaveDeps);
   leaveDepsRef.current = leaveDeps;
@@ -1428,6 +1460,11 @@ export default function App() {
       choose: (request) => leaveDepsRef.current.choose(request),
       save: (playedAccepted) => leaveDepsRef.current.save(playedAccepted),
       report: (message) => leaveDepsRef.current.report(message),
+      leaveField: () => leaveDepsRef.current.leaveField(),
+      settle: () => leaveDepsRef.current.settle(),
+      refusals: () => leaveDepsRef.current.refusals(),
+      pending: () => leaveDepsRef.current.pending(),
+      rejectedField: () => leaveDepsRef.current.rejectedField(),
     }),
   );
   leaveRef.current = leave;
@@ -1740,9 +1777,11 @@ export default function App() {
             saveTitle={saveTitle}
             conflict={saveConflict}
             onSave={(force) => void saveScene({ force })}
+            onSettle={settle}
             onReload={() => void reloadScene()}
             canUndo={historyRef.current.canUndo}
             canRedo={historyRef.current.canRedo}
+            historyCut={historyRef.current.isCut}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onError={setSessionError}
@@ -1900,6 +1939,7 @@ export default function App() {
         ) : activeView === 'lighter' ? (
           <LighterView
             client={session.client}
+            sceneEpoch={sceneEpochRef.current}
             mode={mode}
             selection={selection}
             onSelect={setSelection}
@@ -1925,6 +1965,7 @@ export default function App() {
         ) : activeView === 'art-director' ? (
           <ArtDirectorView
             client={session.client}
+            sceneEpoch={sceneEpochRef.current}
             mode={mode}
             selection={selection}
             onSelect={setSelection}

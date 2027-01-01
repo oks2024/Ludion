@@ -42,6 +42,11 @@ describe('leaving a document whose write always fails', () => {
         asked.push(request.message);
         return 'cancel';
       },
+      leaveField: () => 'none',
+      settle: async () => 'settled',
+      refusals: () => 0,
+      pending: () => false,
+      rejectedField: () => null,
     } as Partial<LeaveDeps> as LeaveDeps);
 
     expect(await leave('view')).toBe(false);

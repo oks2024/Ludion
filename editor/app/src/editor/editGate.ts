@@ -7,7 +7,7 @@
 // until the world is replaced (ids with generations never come back within one world).
 
 import type { Command } from '@ludion/protocol';
-import type { FullResponse } from '../protocol/client';
+import { ProtocolError, type FullResponse } from '../protocol/client';
 import { type EntityRefIndex, remapRefsAt } from './entityRefs';
 import type { CallFn, EntityId, Remap } from './undo';
 
@@ -27,6 +27,11 @@ export interface EditGate {
   step<T extends { readonly remaps: readonly Remap[]; readonly refs: EntityRefIndex }>(
     run: (raw: CallFn, send: GateClient['callFull']) => Promise<T>,
   ): Promise<T | null>;
+  /** How many edits the engine has refused: those of a step's own commands and of a save are not
+   *  counted. */
+  refusals(): number;
+  /** Whether an edit, a save being none, is sent and not answered, or waits to be sent. */
+  pending(): boolean;
   /** Every remap of this world, oldest first. */
   remaps(): readonly Remap[];
 }
@@ -41,6 +46,9 @@ export function isMutation(method: string): boolean {
     (method.startsWith('prefab.') && method !== 'prefab.overrides')
   );
 }
+
+/** A mutation that changes what a save would write. A save has words of its own when it is refused. */
+const isEdit = (method: string): boolean => method !== 'scene.save' && isMutation(method);
 
 /** Commands that advance the sim: one that overtook a held save would put played ticks in the file. */
 const TICKS = new Set(['sim.resume', 'sim.step', 'sequence.seek']);
@@ -108,6 +116,9 @@ function createGate(send: GateClient['callFull'], epoch: () => number, loaded: (
   let world = epoch();
   let remaps: Remap[] = [];
   let refs: EntityRefIndex = new Map();
+  let refused = 0;
+  /** Edits sent and not answered. */
+  let unanswered = 0;
   /** Bumped by a `scene.load` that landed, ahead of the event that moves `epoch`. */
   let loads = 0;
 
@@ -123,6 +134,8 @@ function createGate(send: GateClient['callFull'], epoch: () => number, loaded: (
   const forward: GateClient['callFull'] = (command, onRequestId) => {
     current();
     const reply = send(rewrite(command, remaps, refs), onRequestId);
+    const edit = isEdit(command.method);
+    if (edit) unanswered += 1;
     const settled: Promise<unknown> = reply
       .then(
         () => {
@@ -133,9 +146,14 @@ function createGate(send: GateClient['callFull'], epoch: () => number, loaded: (
             loaded();
           }
         },
-        () => {},
+        (error: unknown) => {
+          if (error instanceof ProtocolError && edit) refused += 1;
+        },
       )
-      .finally(() => inflight.delete(settled));
+      .finally(() => {
+        inflight.delete(settled);
+        if (edit) unanswered -= 1;
+      });
     inflight.add(settled);
     return reply;
   };
@@ -203,6 +221,8 @@ function createGate(send: GateClient['callFull'], epoch: () => number, loaded: (
         if (!busy) void pump();
       });
     },
+    refusals: () => refused,
+    pending: () => unanswered > 0 || queue.some((item) => item.kind === 'send' && isEdit(item.command.method)),
     remaps() {
       current();
       return remaps;

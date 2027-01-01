@@ -143,6 +143,11 @@ beforeEach(async () => {
   projectStore.setState({ storedDir: 'C:/game' })
   documents = createDocuments([createNoteKind({ io }), broken])
   leave = createLeave({
+    leaveField: () => 'none',
+    settle: async () => 'settled',
+    pending: () => false,
+    refusals: () => 0,
+    rejectedField: () => null,
     flush: async () => {},
     session: () => INITIAL_SESSION,
     entries: () => unsavedList.entries(),

@@ -192,6 +192,11 @@ describe('documents', () => {
     const asked: string[] = []
     const ask = async ({ title }: { title: string }) => (asked.push(title), 'discard')
     const leave = createLeave({
+      leaveField: () => 'none',
+      settle: async () => 'settled',
+      pending: () => false,
+      refusals: () => 0,
+      rejectedField: () => null,
       flush: async () => {},
       session: () => INITIAL_SESSION,
       entries: () => unsaved.entries(),

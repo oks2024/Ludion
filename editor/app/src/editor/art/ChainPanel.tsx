@@ -23,6 +23,7 @@ import { useMemo, type ReactNode } from 'react';
 import { DiagnosticBanner } from '../../viewer/DiagnosticBanner';
 import type { DiagnosticView } from '../../viewer/diagnostic';
 import { FieldWidget, type FieldCommit } from '../../viewer/FieldWidgets';
+import { entityKey } from '../../viewer/Inspector';
 import { deriveFields, valueAtPath, type FieldDescriptor } from '../../viewer/inspect-fields';
 import {
   effectFields,
@@ -43,6 +44,8 @@ import type { MaterializationTarget } from './target';
 export type ChainRowId = EffectId | 'other';
 
 export interface ChainPanelProps {
+  /** Moves when the world or the connection is replaced. */
+  readonly sceneEpoch: number;
   /** `PostProcess`'s JSON Schema from `engine.describe`, or `null` before it arrives. */
   readonly schema: unknown;
   /** One state per effect, already in pinned pipeline order. */
@@ -67,7 +70,6 @@ export interface ChainPanelProps {
   readonly onCommit: FieldCommit;
   readonly error: DiagnosticView | null;
   readonly onDismissError: () => void;
-  readonly onError: (diagnostic: DiagnosticView) => void;
 }
 
 /** What a row's state chip says, per `EffectReason`. The two blocked chips are the whole reason this
@@ -105,11 +107,14 @@ function compareHint(state: EffectState): string {
 }
 
 export function ChainPanel(props: ChainPanelProps) {
-  const { schema, values, buckets, open, onOpen, onCommit, onError } = props;
+  const { schema, values, buckets, open, onOpen, onCommit } = props;
 
   // The Inspector's derivation, unchanged: schema in, one descriptor per field out. Fed the
   // *effective* values so an unauthored scene still shows the numbers it renders through.
   const fields = useMemo(() => (schema === null ? [] : deriveFields(schema, values)), [schema, values]);
+
+  // A field's typed text belongs to one entity of one world: another of either mounts new fields.
+  const scope = `${props.sceneEpoch}:${props.target === null ? '' : entityKey(props.target.entity)}`;
 
   // Rows own their fields by name, so the flat descriptor list is indexed by its top-level key once.
   const byKey = useMemo(() => {
@@ -135,12 +140,11 @@ export function ChainPanel(props: ChainPanelProps) {
         {names.flatMap((name) =>
           (byKey.get(name) ?? []).map((field, index) => (
             <FieldLine
-              key={`${name}:${index}`}
+              key={`${scope}:${name}:${index}`}
               field={field}
               value={valueAtPath(values, field.path)}
               authored={props.authoredFields.has(name)}
               commit={onCommit}
-              onError={onError}
             />
           )),
         )}
@@ -286,13 +290,11 @@ function FieldLine({
   value,
   authored,
   commit,
-  onError,
 }: {
   readonly field: FieldDescriptor;
   readonly value: unknown;
   readonly authored: boolean;
   readonly commit: FieldCommit;
-  readonly onError: (diagnostic: DiagnosticView) => void;
 }) {
   const blockKind = field.kind === 'json';
   const classes = ['ad-field', 'field'];
@@ -307,7 +309,7 @@ function FieldLine({
     <div className={classes.join(' ')}>
       {field.label !== '' && <span className="field-label">{field.label}</span>}
       {grade === null ? (
-        <FieldWidget field={field} value={value} commit={commit} onError={onError} />
+        <FieldWidget field={field} value={value} commit={commit} />
       ) : (
         <GradeBandControl
           band={grade.band}

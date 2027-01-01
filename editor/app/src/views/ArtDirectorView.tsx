@@ -108,6 +108,8 @@ import { ChainPanel, type ChainRowId } from '../editor/art/ChainPanel';
 import { VerticalSplit } from './VerticalSplit';
 
 export interface ArtDirectorViewProps {
+  /** Moves when the world or the connection is replaced. */
+  readonly sceneEpoch: number;
   readonly client: ProtocolClient;
   readonly mode: EditorMode;
   readonly selection: EntityId | null;
@@ -544,6 +546,7 @@ export function ArtDirectorView(props: ArtDirectorViewProps) {
       {/* Left column: the chain. */}
       <div className="col col-side">
         <ChainPanel
+          sceneEpoch={props.sceneEpoch}
           schema={schema}
           effects={effects}
           disagreements={disagreements}
@@ -560,7 +563,6 @@ export function ArtDirectorView(props: ArtDirectorViewProps) {
           onCommit={commitField}
           error={error}
           onDismissError={() => setError(null)}
-          onError={setError}
         />
       </div>
 

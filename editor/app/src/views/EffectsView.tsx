@@ -207,7 +207,8 @@ export function EffectsView(props: EffectsViewProps) {
   );
 
   return (
-    <div className="main-row">
+    // Its fields edit the effects stage, whose patterns are files of their own.
+    <div className="main-row" data-own-engine>
       {/* Left column: the emitter editor, or why there isn't one yet. */}
       <div className="col col-side">
         {client === null ? (

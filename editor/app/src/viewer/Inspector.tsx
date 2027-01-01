@@ -69,7 +69,9 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
   const describingRef = useRef<{ client: ProtocolClient; schemas: Promise<Record<string, unknown> | null> } | null>(null);
   // The last answer and what it was asked for: one for another entity or client is never shown.
   const [answer, setAnswer] = useState<{ client: ProtocolClient; key: string; match: EntityMatch | null } | null>(null);
-  const [error, setError] = useState<DiagnosticView | null>(null);
+  // Apart, so that a good read does not take away what an edit was refused for.
+  const [pollError, setPollError] = useState<DiagnosticView | null>(null);
+  const [editError, setEditError] = useState<DiagnosticView | null>(null);
   const selectedKey = selection === null ? null : entityKey(selection);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
@@ -78,7 +80,10 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
   // the commit callback's dependency chain.
   const onMutationRef = useRef(onMutation);
   onMutationRef.current = onMutation;
-  const report = useCallback((r: MutationReport) => onMutationRef.current(r), []);
+  const report = useCallback((r: MutationReport) => {
+    setEditError(null);
+    onMutationRef.current(r);
+  }, []);
 
   // Null when another client took over while this one was answering. Reads that overlap share one
   // `engine.describe`.
@@ -118,10 +123,10 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
       });
       if (body.kind === 'query_result' && !stale()) {
         setAnswer({ client, key, match: body.entities.find((e) => entityKey(e.entity) === key) ?? null });
-        setError(null);
+        setPollError(null);
       }
     } catch (err) {
-      if (!stale()) setError(toDiagnostic(err));
+      if (!stale()) setPollError(toDiagnostic(err));
     }
   }, [client, ensureSchemas]);
 
@@ -136,6 +141,8 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
     void poll();
   }, [client, selectedKey, poll]);
 
+  useEffect(() => setEditError(null), [client, selectedKey]);
+
   // Undefined until the engine has answered; null when it has no such entity.
   const match = answer !== null && answer.client === client && answer.key === selectedKey ? answer.match : undefined;
 
@@ -146,7 +153,13 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
         <span className="count">{selectedKey === null ? 'no selection' : `#${selectedKey}`}</span>
       </div>
 
-      <DiagnosticBanner diagnostic={error} onDismiss={() => setError(null)} />
+      <DiagnosticBanner
+        diagnostic={editError ?? pollError}
+        onDismiss={() => {
+          setEditError(null);
+          setPollError(null);
+        }}
+      />
 
       <div className="insp-scroll">
         {selectedKey === null ? (
@@ -174,7 +187,7 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
                 components={match.components ?? {}}
                 schemas={componentSchemas}
                 onReport={report}
-                onError={setError}
+                onError={setEditError}
               />
             ) : (
               <ComponentValues match={match} />
@@ -297,7 +310,6 @@ export function ComponentForm({
               field={field}
               current={valueAtPath(effective, field.path)}
               commit={commit}
-              onError={onError}
             />
           ))}
         </div>
@@ -313,17 +325,15 @@ export function FieldRow({
   field,
   current,
   commit,
-  onError,
 }: {
   readonly field: FieldDescriptor;
   readonly current: unknown;
   readonly commit: FieldCommit;
-  readonly onError: (diagnostic: DiagnosticView) => void;
 }) {
   return (
     <div className={field.kind === 'json' ? 'field field-block' : 'field'}>
       {field.label !== '' && <span className="field-label">{field.label}</span>}
-      <FieldWidget field={field} value={current} commit={commit} onError={onError} />
+      <FieldWidget field={field} value={current} commit={commit} />
     </div>
   );
 }

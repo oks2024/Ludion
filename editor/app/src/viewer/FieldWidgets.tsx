@@ -15,8 +15,14 @@
 //   - Enter (single-line) or blur commits; Escape reverts and sends nothing. Escape sets a `reverting`
 //     ref *before* blurring, because the draft state update has not flushed when the synchronous blur
 //     fires;
-//   - leaving the field always re-syncs the draft to `text`, which is what restores the displayed
-//     value after a rejected or reverted edit without a second code path;
+//   - only a draft that differs from the text it was last synced to is committed: a box nobody typed in
+//     sends nothing, even when the value has changed underneath it;
+//   - a draft that cannot be read as a value stays in the box, marked `aria-invalid` with the reason
+//     below it, and nothing is sent; typing takes the reason away, Escape restores the value;
+//   - leaving the field otherwise re-syncs the draft to `text`, which is what restores the displayed
+//     value after a reverted or unchanged edit without a second code path;
+//   - the element carries `data-commits-on-blur`, by which Ctrl+S knows to commit it before saving, and
+//     `data-field`, its name in the words of a save that is refused beside it (`rejectedFields.ts`);
 //   - a commit that would not change the value is not sent. The comparison is per kind and is
 //     deliberately semantic, not textual: `1.00` over a `1.0` and a reformatted JSON object are both
 //     no-ops, and sending them would put an entry on the undo stack and dirty the scene for an edit
@@ -46,7 +52,6 @@
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { parseWire, stringifyWire } from '../protocol/wireJson';
-import type { DiagnosticView } from './diagnostic';
 import { parseNumberDraft, type FieldDescriptor, type FieldPath, type FieldRange, type VariantOption } from './inspect-fields';
 import { niceStep, SliderDrag, widen, type SliderInstruction } from './slider';
 import type { CommitCadence } from './useComponentCommit';
@@ -169,12 +174,10 @@ export function FieldWidget({
   field,
   value,
   commit,
-  onError,
 }: {
   readonly field: FieldDescriptor;
   readonly value: unknown;
   readonly commit: FieldCommit;
-  readonly onError: (diagnostic: DiagnosticView) => void;
 }): ReactNode {
   switch (field.kind) {
     case 'number':
@@ -191,6 +194,7 @@ export function FieldWidget({
       }
       return (
         <DraftInput
+          name={fieldName(field.path)}
           className="field-input"
           inputMode={field.integer ? 'numeric' : 'decimal'}
           text={numText(value)}
@@ -212,6 +216,7 @@ export function FieldWidget({
     case 'string':
       return (
         <DraftInput
+          name={fieldName(field.path)}
           className="field-input"
           text={strText(value)}
           onCommit={(draft) => {
@@ -262,6 +267,7 @@ export function FieldWidget({
                 />
               ) : (
                 <DraftInput
+                  name={fieldName([...field.path, i])}
                   className="field-input"
                   inputMode={field.integer ? 'numeric' : 'decimal'}
                   text={numText(element)}
@@ -285,10 +291,11 @@ export function FieldWidget({
       );
     }
     case 'json':
-      // The fallback for anything the schema doesn't cleanly widget. Invalid JSON reports a diagnostic
-      // and reverts; valid JSON that only reformats the value sends nothing.
+      // The fallback for anything the schema doesn't cleanly widget. Invalid JSON stays in the box;
+      // valid JSON that only reformats the value sends nothing.
       return (
         <DraftInput
+          name={fieldName(field.path)}
           className="field-json"
           multiline
           text={jsonText(value)}
@@ -297,17 +304,11 @@ export function FieldWidget({
             try {
               parsed = parseWire(draft);
             } catch (err) {
-              onError({
-                code: null,
-                message: `invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
-                help: null,
-              });
-              return;
+              return `invalid JSON: ${err instanceof Error ? err.message : String(err)}`;
             }
-            if (jsonText(parsed) === jsonText(value)) {
-              return;
+            if (jsonText(parsed) !== jsonText(value)) {
+              commit(field.path, parsed);
             }
-            commit(field.path, parsed);
           }}
         />
       );
@@ -359,6 +360,7 @@ function VariantInput({
       </select>
       {activeObjectOption !== undefined && (
         <DraftInput
+          name={fieldName(field.path)}
           className="field-input"
           text={strText((value as Record<string, unknown>)[activeObjectOption.property])}
           onCommit={(draft) =>
@@ -455,13 +457,16 @@ export function RangeInput({
       />
       {typing ? (
         <DraftInput
+          name={label}
           className="field-input field-readout num"
           autoFocus
           inputMode={integer ? 'numeric' : 'decimal'}
           text={numText(shown)}
-          onCommit={(draft) => commitNumber(draft, integer, false, value, (n) => {
-            if (typeof n === 'number') send(n);
-          })}
+          onCommit={(draft) =>
+            commitNumber(draft, integer, false, value, (n) => {
+              if (typeof n === 'number') send(n);
+            })
+          }
           onDone={() => setTyping(false)}
         />
       ) : (
@@ -479,10 +484,11 @@ export function RangeInput({
 }
 
 /** The one text-backed input — single-line or multiline — implementing the draft-and-commit contract
- *  at the top of this file. `onCommit` receives the raw draft and decides whether it is worth sending;
- *  it is called only when the draft differs from the displayed text. `onDone` fires whichever way the
- *  edit ended, so a caller that swapped a readout into this input can swap it back. */
+ *  at the top of this file. `onCommit` receives the raw draft and decides whether it is worth sending,
+ *  or returns why it cannot be read. `onDone` fires when the edit ends, except on a rejected draft, so a
+ *  caller that swapped a readout into this input can swap it back. */
 function DraftInput({
+  name,
   text,
   className,
   multiline = false,
@@ -491,96 +497,136 @@ function DraftInput({
   onCommit,
   onDone,
 }: {
+  readonly name: string;
   readonly text: string;
   readonly className: string;
   readonly multiline?: boolean;
   readonly autoFocus?: boolean;
   readonly inputMode?: 'numeric' | 'decimal';
-  readonly onCommit: (draft: string) => void;
+  readonly onCommit: (draft: string) => string | void;
   readonly onDone?: () => void;
 }) {
   const [draft, setDraft] = useState(text);
   const [editing, setEditing] = useState(false);
+  /** Why the draft cannot be read, while it stands in the box. */
+  const [problem, setProblem] = useState<string | null>(null);
   const reverting = useRef(false);
+  /** The last commit ended in a rejection: what is typed after it is sent even if it is the text the
+   *  box began with. */
+  const corrected = useRef(false);
+  /** The text the draft was last taken from. */
+  const synced = useRef(text);
 
-  // Also fires when `editing` falls to false, which is what re-syncs the draft after a rejected,
-  // reverted, or unchanged edit.
+  // Also fires when `editing` falls to false, which is what re-syncs the draft after a reverted or
+  // unchanged edit.
   useEffect(() => {
-    if (!editing) {
+    if (!editing && problem === null) {
+      synced.current = text;
       setDraft(text);
     }
-  }, [text, editing]);
+  }, [text, editing, problem]);
 
   const commit = (): void => {
     setEditing(false);
     const reverted = reverting.current;
     reverting.current = false;
-    if (!reverted && draft !== text) {
-      onCommit(draft);
+    const send = !reverted && (corrected.current || draft !== synced.current);
+    const rejected = send ? (onCommit(draft) ?? null) : null;
+    corrected.current = rejected !== null;
+    setProblem(rejected);
+    if (rejected === null) {
+      onDone?.();
     }
-    onDone?.();
   };
+  const edit = (next: string): void => {
+    setProblem(null);
+    setDraft(next);
+  };
+  const reason = problem !== null && (
+    <span className="field-problem" role="alert">
+      {problem}
+    </span>
+  );
 
   const shared = {
     className,
     spellCheck: false,
     autoFocus,
     value: draft,
+    'data-commits-on-blur': true,
+    'data-field': name,
+    'aria-invalid': problem === null ? undefined : true,
     onFocus: () => setEditing(true),
     onBlur: commit,
   };
 
   if (multiline) {
     return (
-      <textarea
+      <>
+        <textarea
+          {...shared}
+          rows={Math.min(10, Math.max(2, draft.split('\n').length))}
+          onChange={(event) => edit(event.target.value)}
+          onKeyDown={(event) => {
+            // Multiline: Enter inserts a newline, so only blur (or Escape) ends the edit.
+            if (event.key === 'Escape') {
+              reverting.current = true;
+              event.currentTarget.blur();
+            }
+          }}
+        />
+        {reason}
+      </>
+    );
+  }
+  return (
+    <>
+      <input
         {...shared}
-        rows={Math.min(10, Math.max(2, draft.split('\n').length))}
-        onChange={(event) => setDraft(event.target.value)}
+        type="text"
+        inputMode={inputMode}
+        onChange={(event) => edit(event.target.value)}
         onKeyDown={(event) => {
-          // Multiline: Enter inserts a newline, so only blur (or Escape) ends the edit.
-          if (event.key === 'Escape') {
+          if (event.key === 'Enter') {
+            event.currentTarget.blur();
+          } else if (event.key === 'Escape') {
             reverting.current = true;
             event.currentTarget.blur();
           }
         }}
       />
-    );
-  }
-  return (
-    <input
-      {...shared}
-      type="text"
-      inputMode={inputMode}
-      onChange={(event) => setDraft(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.currentTarget.blur();
-        } else if (event.key === 'Escape') {
-          reverting.current = true;
-          event.currentTarget.blur();
-        }
-      }}
-    />
+      {reason}
+    </>
   );
 }
 
-/** Sends `draft` as a number, or sends nothing: an empty, non-finite, or (for an integer field)
- *  fractional draft is rejected, and a draft that parses to the value already there is a no-op. */
+/** `shape.radius`, `translation[0]`. */
+function fieldName(path: FieldPath): string {
+  return path.reduce<string>(
+    (name, key) => (typeof key === 'number' ? `${name}[${key}]` : name === '' ? key : `${name}.${key}`),
+    '',
+  );
+}
+
+/** Sends `draft` as a number, or returns why it is none: empty, non-finite, or (for an integer field)
+ *  fractional. A draft that parses to the value already there sends nothing. */
 function commitNumber(
   draft: string,
   integer: boolean,
   wide: boolean,
   current: unknown,
   send: (value: number | bigint) => void,
-): void {
+): string | void {
   const n = parseNumberDraft(draft, integer, wide);
   if (n === null) {
-    return;
+    if (draft.trim() === '') return 'A number is needed.';
+    if (integer) return 'A whole number is needed.';
+    const point = draft.includes(',') ? ' Use a point, as in 1.5.' : '';
+    return `Not a number: "${draft}".${point}`;
   }
-  if (n === current) {
-    return;
+  if (n !== current) {
+    send(n);
   }
-  send(n);
 }
 
 function numText(value: unknown): string {

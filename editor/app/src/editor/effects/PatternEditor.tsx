@@ -446,7 +446,8 @@ export function PatternEditor(props: PatternEditorProps) {
             : 'Choose a pattern document to edit.'}
         </p>
       ) : (
-        <DocForm nodes={nodes} value={value} onEdit={applyEdit} onError={onError} />
+        // Keyed, so that a rejected draft does not show on the next document.
+        <DocForm key={openKey} nodes={nodes} value={value} onEdit={applyEdit} />
       )}
     </div>
   );

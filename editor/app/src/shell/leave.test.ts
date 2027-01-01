@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DraftStore } from '../editor/systems/drafts';
 import type { ChoiceRequest } from './choice';
-import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './leave';
+import { createCloseHandler, createLeave, type Exit, type LeaveDeps, type RejectedText } from './leave';
+import type { Settled } from './settleWrites';
+import type { FieldLeft } from '../viewer/rejectedFields';
 import { INITIAL_SESSION, reduceSession, type SessionEvent } from './session';
 import { sceneChangeOutcome } from './sceneChange';
 import { pickScene } from './sceneList';
@@ -30,6 +32,11 @@ function rig(answers: (string | null)[] = []) {
     entries: () => unsaved.entries(),
     closes: (entry: UnsavedEntry) => entry.key.startsWith('file:open'),
     terminals: () => ['claude 1'],
+    leaveField: (): FieldLeft => 'none',
+    settle: vi.fn(async (): Promise<Settled> => 'settled'),
+    refusals: (): number => 0,
+    pending: (): boolean => false,
+    rejectedField: (): RejectedText | null => null,
     canSave: (): boolean => true,
     scene: (): number => 0,
     probePlayed: async (): Promise<boolean> => false,
@@ -113,6 +120,23 @@ describe('confirmLeave', () => {
       expect(await createLeave(deps)('close')).toBe(false);
     }
   });
+
+  it.each(['close', 'switch', 'scene'] as const)(
+    'a refused save leaves Discard and Cancel of %s, and the question can be asked again',
+    async (exit) => {
+      const { deps, asked, dispatch } = rig(['save', 'cancel', 'discard']);
+      deps.save = vi.fn(async () => ({ kind: 'refused', reason: 'Not saved: a field' }) as SaveResult);
+      dispatch({ type: 'edit' });
+      const leave = createLeave(deps);
+
+      expect(await leave(exit)).toBe(false);
+      expect(await leave(exit)).toBe(false);
+      expect(await leave(exit)).toBe(true);
+
+      expect(deps.save).toHaveBeenCalledTimes(1);
+      expect(asked.map(ids)).toEqual(Array(3).fill(['save', 'discard', 'cancel']));
+    },
+  );
 
   it('an edit that lands during the save is asked about again', async () => {
     const { deps, asked, dispatch } = rig(['save', 'cancel']);
@@ -522,5 +546,234 @@ describe('a way out during Play', () => {
       'held.yaml has unsaved changes. Disconnecting during Play gives up the way back to them.',
     );
     expect(ids(asked[0])).toEqual(['save', 'discard', 'cancel']);
+  });
+});
+
+const NOT_ANSWERED = 'Not saved: the engine has not answered the last edit.';
+const REFUSED = 'Not saved: the engine refused the last edit.';
+
+describe('a way out while a field is being edited', () => {
+  const LEAVES = ['close', 'switch', 'restart', 'scene', 'disconnect'] as const;
+
+  /** A rig with the focus in a field; leaving it sends its text, which `ends` so. */
+  function typing(answers: string[], ends: Settled = 'settled') {
+    const r = rig(answers);
+    let refused = 0;
+    let focused = true;
+    r.deps.refusals = () => refused;
+    r.deps.leaveField = () => {
+      if (!focused) return 'none';
+      focused = false;
+      return 'left';
+    };
+    let sent = false;
+    r.deps.settle = vi.fn(async (): Promise<Settled> => {
+      if (sent) return 'settled';
+      sent = true;
+      if (ends === 'settled') r.dispatch({ type: 'edit' });
+      if (ends === 'refused') refused += 1;
+      return ends;
+    });
+    return { ...r, leave: createLeave(r.deps) };
+  }
+
+  it.each(LEAVES)('%s: asks once the edit is counted, and Discard leaves', async (exit) => {
+    const { leave, asked, deps } = typing(['discard']);
+
+    expect(await leave(exit)).toBe(true);
+
+    expect(asked).toHaveLength(1);
+    expect(asked[0].message).toContain('level.yaml');
+    expect(deps.save).not.toHaveBeenCalled();
+  });
+
+  it('neither waits nor asks without such a field', async () => {
+    const { deps, asked } = rig();
+
+    expect(await createLeave(deps)('close')).toBe(true);
+
+    expect(deps.settle).not.toHaveBeenCalled();
+    expect(asked).toEqual([]);
+  });
+
+  describe('with an edit on its way and no field', () => {
+    /** As after a press that took the focus: nothing to leave, and an edit not yet answered. */
+    function sending(ends: Settled) {
+      const r = typing([ 'discard' ], ends);
+      r.deps.leaveField = () => 'none';
+      let pending = true;
+      r.deps.pending = () => pending;
+      const settle = r.deps.settle;
+      r.deps.settle = vi.fn(async () => ((pending = false), settle()));
+      return r;
+    }
+
+    it('asks once the edit is counted', async () => {
+      const { leave, asked, deps } = sending('settled');
+
+      expect(await leave('disconnect')).toBe(true);
+
+      expect(deps.settle).toHaveBeenCalledTimes(1);
+      expect(asked).toHaveLength(1);
+    });
+
+    it('stays once when it is refused in a clean scene', async () => {
+      const { leave, asked, reported } = sending('refused');
+
+      expect(await leave('close')).toBe(false);
+      expect(reported).toEqual(['The engine refused the last edit.']);
+      expect(await leave('close')).toBe(true);
+
+      expect(asked).toEqual([]);
+    });
+
+    it('a change of view does not wait', async () => {
+      const { leave, deps } = sending('settled');
+
+      expect(await leave('view')).toBe(true);
+
+      expect(deps.settle).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not wait for a text that is not valid', async () => {
+    const { deps, dispatch } = rig(['discard']);
+    deps.leaveField = () => 'marked';
+    dispatch({ type: 'edit' });
+
+    expect(await createLeave(deps)('close')).toBe(true);
+
+    expect(deps.settle).not.toHaveBeenCalled();
+  });
+
+  it('asks about a clean scene when the edit was not answered, and does not wait for it again', async () => {
+    const { leave, asked, deps, reported } = typing(['save'], 'unanswered');
+
+    expect(await leave('close')).toBe(false);
+
+    expect(asked).toHaveLength(1);
+    expect(reported).toEqual([NOT_ANSWERED]);
+    expect(deps.settle).toHaveBeenCalledTimes(1);
+    expect(deps.save).not.toHaveBeenCalled();
+  });
+
+  it('is left by Discard when the edit was not answered, with no second wait or question', async () => {
+    const { leave, asked, deps } = typing(['discard'], 'unanswered');
+
+    expect(await leave('close')).toBe(true);
+
+    expect(asked).toHaveLength(1);
+    expect(deps.settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays once on a refused edit in a clean scene, and then goes', async () => {
+    const { leave, asked, reported } = typing([], 'refused');
+
+    expect(await leave('close')).toBe(false);
+    expect(reported).toEqual(['The engine refused the last edit.']);
+    expect(await leave('close')).toBe(true);
+
+    expect(asked).toEqual([]);
+  });
+
+  it('asks about an unsaved scene after a refused edit: Save stays, the next Save goes through', async () => {
+    const { leave, asked, deps, reported, dispatch } = typing(['save', 'cancel', 'save'], 'refused');
+    dispatch({ type: 'edit' });
+
+    expect(await leave('close')).toBe(false);
+    expect(reported).toEqual([REFUSED]);
+    expect(deps.save).not.toHaveBeenCalled();
+    expect(await leave('close')).toBe(false);
+    expect(await leave('close')).toBe(true);
+
+    expect(asked).toHaveLength(3);
+    expect(deps.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('is left by Discard after a refused edit', async () => {
+    const { leave, dispatch } = typing(['discard'], 'refused');
+    dispatch({ type: 'edit' });
+
+    expect(await leave('close')).toBe(true);
+  });
+
+  it('does not save when a write is refused while the question is open', async () => {
+    const { deps, dispatch, reported } = rig(['save']);
+    let refused = 0;
+    deps.refusals = () => refused;
+    const choose = deps.choose;
+    deps.choose = async (request) => ((refused = 1), choose(request));
+    dispatch({ type: 'edit' });
+
+    expect(await createLeave(deps)('close')).toBe(false);
+
+    expect(reported).toEqual([REFUSED]);
+    expect(deps.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps the way out shut while the edit is waited for', async () => {
+    const { deps, dispatch, asked } = rig(['cancel']);
+    let answer = (_: Settled): void => {};
+    deps.leaveField = () => 'left';
+    deps.settle = vi.fn(() => new Promise<Settled>((resolve) => (answer = resolve)));
+    const leave = createLeave(deps);
+
+    const first = leave('close');
+    deps.leaveField = () => 'none';
+    expect(await leave('close')).toBe(false);
+    dispatch({ type: 'edit' });
+    answer('settled');
+
+    expect(await first).toBe(false);
+    expect(asked).toHaveLength(1);
+  });
+
+  it('a change of view leaves the field alone', async () => {
+    const { leave, deps } = typing([]);
+
+    expect(await leave('view')).toBe(true);
+
+    expect(deps.settle).not.toHaveBeenCalled();
+  });
+});
+
+describe('a way out of a clean scene beside a text that is not valid', () => {
+  function marked() {
+    const r = rig(['discard']);
+    const field = { element: {}, name: 'intensity', text: '1,5', focus: vi.fn() };
+    r.deps.rejectedField = () => field;
+    return { ...r, field, leave: createLeave(r.deps) };
+  }
+  const WORDS = '`intensity` holds something that is not valid. Correct it, or try again to leave without it.';
+
+  it('stays once, says which field and goes to it, then goes', async () => {
+    const { leave, field, reported, asked } = marked();
+
+    expect(await leave('close')).toBe(false);
+    expect(reported).toEqual([WORDS]);
+    expect(field.focus).toHaveBeenCalledTimes(1);
+    expect(await leave('close')).toBe(true);
+
+    expect(asked).toEqual([]);
+    expect(await leave('close')).toBe(false);
+  });
+
+  it('stays again when the text has changed', async () => {
+    const { leave, field } = marked();
+    expect(await leave('close')).toBe(false);
+
+    field.text = '1,6';
+
+    expect(await leave('close')).toBe(false);
+    expect(await leave('close')).toBe(true);
+  });
+
+  it('asks as always when the scene is unsaved, and Discard leaves', async () => {
+    const { leave, dispatch, asked } = marked();
+    dispatch({ type: 'edit' });
+
+    expect(await leave('close')).toBe(true);
+
+    expect(asked).toHaveLength(1);
   });
 });

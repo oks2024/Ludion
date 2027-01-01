@@ -216,7 +216,6 @@ export function EmitterPanel(props: EmitterPanelProps) {
                 field={field}
                 current={valueAtPath(value, field.path)}
                 commit={props.commit}
-                onError={onError}
               />
             ))}
           </div>

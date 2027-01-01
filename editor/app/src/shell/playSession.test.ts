@@ -680,6 +680,11 @@ function leaving(answers: (string | null)[], r: ReturnType<typeof rig>) {
       return answers.shift() ?? 'cancel';
     },
     save: () => r.play.exitSave(save),
+    leaveField: () => 'none',
+    settle: async () => 'settled',
+    refusals: () => 0,
+    pending: () => false,
+    rejectedField: () => null,
     report: () => {},
   };
   return { leave: createLeave(deps), save, asked };

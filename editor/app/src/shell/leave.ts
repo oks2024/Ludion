@@ -4,13 +4,32 @@
 
 import type { ChoiceButton, ChoiceRequest } from './choice';
 import { isDirty, type KeptMark, type SessionState } from './session';
+import type { FieldLeft } from '../viewer/rejectedFields';
+import type { Settled } from './settleWrites';
 import type { SaveResult } from './sceneSave';
 import type { UnsavedEntry } from './unsaved';
 
 /** `view` is another view, or another document in this one. */
 export type Exit = 'close' | 'switch' | 'restart' | 'scene' | 'disconnect' | 'view';
 
+export interface RejectedText {
+  readonly element: object;
+  readonly name: string;
+  readonly text: string;
+  readonly focus: () => void;
+}
+
 export interface LeaveDeps {
+  /** Leaves a field of the scene that has the focus, which sends its text. */
+  readonly leaveField: () => FieldLeft;
+  /** The wait of Ctrl+S for the writes sent so far. */
+  readonly settle: () => Promise<Settled>;
+  /** Whether an edit is on its way: a press outside a field has already left it. */
+  readonly pending: () => boolean;
+  /** The gate's count of refused edits. */
+  readonly refusals: () => number;
+  /** A field of the page that holds a text that is not valid. */
+  readonly rejectedField: () => RejectedText | null;
   /** Writes out the open documents, so that only what cannot be written is listed. */
   readonly flush: () => Promise<void>;
   readonly session: () => SessionState;
@@ -66,6 +85,11 @@ function stopsGame(exit: Exit): boolean {
   return exit === 'close' || exit === 'switch' || exit === 'restart';
 }
 
+const NOT_SAVED: Partial<Record<Settled, string>> = {
+  refused: 'Not saved: the engine refused the last edit.',
+  unanswered: 'Not saved: the engine has not answered the last edit.',
+};
+
 const sceneName = (path: string): string => (path === '' ? 'the scene' : path);
 
 function question(
@@ -116,9 +140,13 @@ function playedWithin(probe: Promise<boolean>): Promise<boolean> {
 export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
   let latest = 0;
   let asking = false;
+  let waiting = false;
+  /** The text the last way out stayed for, which the next one leaves behind. */
+  let stayed: { readonly element: object; readonly text: string } | null = null;
 
   return async function confirmLeave(exit) {
-    if (asking) {
+    // A second way out during the wait would find the scene clean.
+    if (asking || waiting) {
       return false;
     }
     // A request made while nothing is being asked replaces one stuck on a save that never answers.
@@ -130,6 +158,32 @@ export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
       }
     }
     const run = ++latest;
+    let refusalsAt = deps.refusals();
+    // How the edit of a field that was still being typed in ended.
+    let ended: Settled = 'settled';
+    // The scene stays loaded behind a change of view.
+    if (exit !== 'view') {
+      const left = deps.leaveField();
+      if (left === 'left' || deps.pending()) {
+        waiting = true;
+        ended = await deps.settle().finally(() => (waiting = false));
+      }
+      const before = stayed;
+      stayed = null;
+      if (!isDirty(deps.session()) && ended !== 'unanswered') {
+        if (ended === 'refused') {
+          deps.report('The engine refused the last edit.');
+          return false;
+        }
+        const rejected = deps.rejectedField();
+        if (rejected !== null && (before?.element !== rejected.element || before.text !== rejected.text)) {
+          stayed = { element: rejected.element, text: rejected.text };
+          rejected.focus();
+          deps.report(`\`${rejected.name}\` holds something that is not valid. Correct it, or try again to leave without it.`);
+          return false;
+        }
+      }
+    }
     await deps.flush();
 
     // What an answer has covered; anything newer is asked about again.
@@ -141,8 +195,9 @@ export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
         return false;
       }
       const state = deps.session();
-      // The scene stays loaded behind a change of view.
-      const scene = exit !== 'view' && isDirty(state) && state.edits > edits ? sceneName(state.savePath) : null;
+      // An edit that was not answered may be in the scene all the same.
+      const unsaved = (isDirty(state) && state.edits > edits) || (ended === 'unanswered' && edits < 0);
+      const scene = exit !== 'view' && unsaved ? sceneName(state.savePath) : null;
       const kept = stopsGame(exit) ? state.kept.filter((k) => !keptDone.has(k)) : [];
       const entries = deps.entries().filter((e) => loses(exit, e, deps.closes) && !entriesDone.has(e));
       if (scene === null && kept.length === 0 && entries.length === 0) {
@@ -166,6 +221,13 @@ export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
         asking = false;
       }
       if (answer === 'save') {
+        // An edit that was waited for in vain is not waited for again.
+        const now = ended === 'unanswered' ? ended : await deps.settle();
+        const failed = NOT_SAVED[now] ?? (deps.refusals() > refusalsAt || ended === 'refused' ? NOT_SAVED.refused : undefined);
+        if (failed !== undefined) {
+          deps.report(failed);
+          return false;
+        }
         if (deps.scene() !== epoch) {
           deps.report(REPLACED);
           return false;
@@ -174,6 +236,8 @@ export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
         if (result.kind !== 'saved') {
           return false;
         }
+        ended = 'settled';
+        refusalsAt = deps.refusals();
         continue;
       }
       if (answer !== 'discard') {
@@ -190,6 +254,7 @@ export function createLeave(deps: LeaveDeps): (exit: Exit) => Promise<boolean> {
       }
       kept.forEach((mark) => keptDone.add(mark));
       edits = asked;
+      refusalsAt = deps.refusals();
     }
   };
 }

@@ -7,16 +7,21 @@
 // Play is a trial and Edit goes back from it (Plan/phase-6-editing.md decision #6); both buttons only
 // ask App's play session (`playSession.ts`). Save writes the served scene to `savePath` (the
 // path the `scene.changed` event prefilled; disabled for a `generated_from:` scene, naming its
-// generator) through App's one guarded save (`sceneSave.ts`); it also binds Ctrl+S. The run controls (step/speed/hash)
+// generator) through App's one guarded save (`sceneSave.ts`); it also binds Ctrl+S. Every save, and
+// Play, first commits a focused field that commits when left, and stops at a text that is not valid. The run controls (step/speed/hash)
 // the old panel exposed have no home in this design and were retired — the Edit/Play toggle preserves
 // the pause/resume semantics that mattered for editing.
 
-import { useEffect } from 'react';
+import { useEffect, useRef, type MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import type { ServerHello } from '@ludion/protocol';
 import type { EditorMode } from '../App';
+import { HISTORY_CUT } from '../editor/undo';
 import type { DiagnosticView } from '../viewer/diagnostic';
 import { isTextEditingTarget } from '../viewer/keymap';
+import { leaveField, notValid, rejectedField } from '../viewer/rejectedFields';
 import { ScenePicker } from './ScenePicker';
+import type { Settled } from './settleWrites';
 
 interface SessionStripProps {
   readonly hello: ServerHello;
@@ -42,14 +47,26 @@ interface SessionStripProps {
   readonly conflict: boolean;
   /** `force` overwrites a file that changed on disk. */
   readonly onSave: (force: boolean) => void;
+  /** Whether the edits sent so far are answered, so that a save now holds them. */
+  readonly onSettle: () => Promise<Settled>;
   readonly onReload: () => void;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  /** The history has dropped its oldest steps. */
+  readonly historyCut: boolean;
   readonly onUndo: () => void;
   readonly onRedo: () => void;
   /** Surfaces a scene picker failure in App's banner row (latest-wins; null clears). */
   readonly onError: (diagnostic: DiagnosticView | null) => void;
 }
+
+const notSaved = (why: string): DiagnosticView => ({ code: null, message: `Not saved: ${why}`, help: null });
+
+const UNSAVED_BECAUSE: Record<Exclude<Settled, 'settled'>, string> = {
+  refused: 'the engine refused the last edit.',
+  unanswered: 'the engine has not answered the last edit.',
+  replaced: 'the scene was replaced meanwhile.',
+};
 
 export function SessionStrip({
   hello,
@@ -68,29 +85,81 @@ export function SessionStrip({
   saveTitle,
   conflict,
   onSave,
+  onSettle,
   onReload,
   canUndo,
   canRedo,
+  historyCut,
   onUndo,
   onRedo,
   onError,
 }: SessionStripProps) {
-  // Ctrl+S saves (any mode, whenever a path is known) — never while a text field is focused, so the
-  // browser's own save-page shortcut is only overridden when the editor is the intended target.
+  // The save after a wait is the one of the latest render: the scene it saves is the present one.
+  const latest = useRef({ onSave, onSettle, onError });
+  latest.current = { onSave, onSettle, onError };
+  /** Counts the presses of Save, so that only the latest one saves. */
+  const presses = useRef(0);
+  const waiting = useRef(false);
+
+  /** Whether a field holds text that is not valid; if one does, says so and goes to it. */
+  const blocked = (refused: 'Not saved' | 'Not played'): boolean => {
+    const rejected = rejectedField();
+    if (rejected === null) return false;
+    // A field that cannot take the focus is found by its name in the words.
+    rejected.element.focus();
+    latest.current.onError({ code: null, message: notValid(refused, rejected.name), help: null });
+    return true;
+  };
+  const save = async (force: boolean): Promise<void> => {
+    leaveField();
+    const press = ++presses.current;
+    waiting.current = false;
+    if (blocked('Not saved')) return;
+    waiting.current = true;
+    const settled = await latest.current.onSettle();
+    if (press !== presses.current) return;
+    waiting.current = false;
+    if (settled === 'settled') latest.current.onSave(force);
+    else latest.current.onError(notSaved(UNSAVED_BECAUSE[settled]));
+  };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const play = (): void => {
+    leaveField();
+    if (!blocked('Not played')) onPlay();
+  };
+  // A press would take the focus out of the field before the click, and the answer to its write
+  // could come in between.
+  const keepFocus = (event: MouseEvent): void => {
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && field.dataset.commitsOnBlur !== undefined) event.preventDefault();
+  };
+
+  // Ctrl+S saves (any mode, whenever a path is known). In a field that commits when left, it commits
+  // and then saves; in any other text field it is left alone, for the terminals and code editors.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') {
         return;
       }
-      if (isTextEditingTarget(event.target)) {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.dataset.commitsOnBlur !== undefined) {
+        event.preventDefault();
+        // A view with an engine of its own: applying the field is all there is to save.
+        if (target.closest('[data-own-engine]') !== null) flushSync(() => target.blur());
+        else void saveRef.current(false);
+        return;
+      }
+      if (isTextEditingTarget(target)) {
         return;
       }
       event.preventDefault();
-      onSave(false);
+      // The save being waited for covers this press.
+      if (!waiting.current) void saveRef.current(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onSave]);
+  }, []);
 
   const schemaShort = hello.schema_hash.slice(0, 7);
 
@@ -109,7 +178,8 @@ export function SessionStrip({
           <button
             type="button"
             className={mode === 'play' ? 'active' : undefined}
-            onClick={onPlay}
+            onMouseDown={keepFocus}
+            onClick={play}
           >
             Play
           </button>
@@ -120,7 +190,8 @@ export function SessionStrip({
           className="btn"
           disabled={!canSave}
           title={saveTitle}
-          onClick={() => onSave(false)}
+          onMouseDown={keepFocus}
+          onClick={() => void save(false)}
         >
           {dirty && <span className="dirty-dot" title="unsaved changes" />}
           <span className="label">Save</span>
@@ -136,7 +207,7 @@ export function SessionStrip({
         />
 
         <div className="btn-group" role="group" aria-label="History">
-          <button type="button" className="btn" title="Undo" disabled={mode !== 'edit' || !canUndo} onClick={onUndo}>
+          <button type="button" className="btn" title={historyCut && !canUndo ? HISTORY_CUT : 'Undo'} disabled={mode !== 'edit' || !canUndo} onClick={onUndo}>
             <span className="label">Undo</span>
             <span className="kc">Ctrl+Z</span>
           </button>
@@ -166,7 +237,7 @@ export function SessionStrip({
           <button type="button" className="icon-btn" onClick={onReload}>
             Reload
           </button>
-          <button type="button" className="icon-btn" onClick={() => onSave(true)}>
+          <button type="button" className="icon-btn" onMouseDown={keepFocus} onClick={() => void save(true)}>
             Keep mine
           </button>
         </div>

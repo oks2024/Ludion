@@ -1353,6 +1353,26 @@ button.project-name:hover {
   border-color: var(--accent);
 }
 
+/* A draft that cannot be read stays in its box; the reason takes a line of its own below it. */
+.field-input[aria-invalid='true'],
+.field-json[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+:has(> .field-problem) {
+  flex-wrap: wrap;
+}
+
+.field-problem {
+  width: 100%;
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.field-problem::before {
+  content: '⚠ ';
+}
+
 /* A numeric field whose schema declares a range: one row, track then readout. */
 .field-slider {
   display: flex;

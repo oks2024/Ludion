@@ -258,6 +258,11 @@ async function editorOn(temp: string) {
     inPlay: play.held,
     choose,
     save: (playedAccepted) => play.exitSave((target) => saveScene(target, playedAccepted)),
+    leaveField: () => 'none',
+    settle: async () => 'settled',
+    refusals: () => 0,
+    pending: () => false,
+    rejectedField: () => null,
     report: (message) => void banners.push(message),
   });
 

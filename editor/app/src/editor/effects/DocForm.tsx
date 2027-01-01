@@ -12,7 +12,6 @@
 // testable without rendering anything.
 
 import { useCallback, useState, type ReactNode } from 'react';
-import type { DiagnosticView } from '../../viewer/diagnostic';
 import type { FieldCommit } from '../../viewer/FieldWidgets';
 import { valueAtPath, type FieldPath } from '../../viewer/inspect-fields';
 import { FieldRow } from '../../viewer/Inspector';
@@ -24,7 +23,6 @@ export interface DocFormProps {
   /** The document value the tree was derived from — what each row displays. */
   readonly value: unknown;
   readonly onEdit: (edit: DocEdit) => void;
-  readonly onError: (diagnostic: DiagnosticView) => void;
 }
 
 /** A path as a stable React key. */
@@ -32,7 +30,7 @@ function pathKey(path: FieldPath): string {
   return path.join('.');
 }
 
-export function DocForm({ nodes, value, onEdit, onError }: DocFormProps) {
+export function DocForm({ nodes, value, onEdit }: DocFormProps) {
   const commit: FieldCommit = useCallback(
     (path, next, cadence) => onEdit({ op: 'set', path, value: next, cadence }),
     [onEdit],
@@ -47,7 +45,6 @@ export function DocForm({ nodes, value, onEdit, onError }: DocFormProps) {
             field={node.field}
             current={valueAtPath(value, node.field.path)}
             commit={commit}
-            onError={onError}
           />
         );
 

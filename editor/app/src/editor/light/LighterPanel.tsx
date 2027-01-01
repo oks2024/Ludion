@@ -81,6 +81,8 @@ import {
 export type GiHold = 'gi' | 'bounce';
 
 export interface LighterPanelProps {
+  /** Moves when the world or the connection is replaced. */
+  readonly sceneEpoch: number;
   readonly client: ProtocolClient;
   /** The registry's component schemas from `engine.describe`, or `null` before they arrive. */
   readonly schemas: Readonly<Record<string, unknown>> | null;
@@ -116,9 +118,9 @@ export interface LighterPanelProps {
   readonly selectionDynamic: boolean;
   readonly onToggleDynamic: (entity: EntityId, dynamic: boolean) => void;
   readonly onReport: (report: MutationReport) => void;
+  readonly onError: (diagnostic: DiagnosticView) => void;
   readonly error: DiagnosticView | null;
   readonly onDismissError: () => void;
-  readonly onError: (diagnostic: DiagnosticView) => void;
   /** The layer file behind each inherited card; omitted for a plain scene. */
   readonly locks?: LighterLocks;
   /** Per-row provenance for the lights list. */
@@ -234,6 +236,10 @@ export function LighterPanel(props: LighterPanelProps) {
     return map;
   }, [schemas, effective]);
 
+  // A field's typed text belongs to one entity of one world: another of either mounts new fields.
+  const scopeOf = (entity: EntityId | null): string => `${props.sceneEpoch}:${entity === null ? '' : entityKey(entity)}`;
+  const giScope = scopeOf(target?.entity ?? null);
+
   const state = giState(gi);
   const chip = CHIP[state];
 
@@ -300,7 +306,7 @@ export function LighterPanel(props: LighterPanelProps) {
             {GI_FIELD_ORDER.map((row) =>
               row.name === 'probe_spacing' || row.name === 'cell_size' ? (
                 <StepRow
-                  key={row.name}
+                  key={`${giScope}:${row.name}`}
                   name={row.name}
                   label={row.label}
                   badge={COST_BADGE[row.cost]}
@@ -312,13 +318,12 @@ export function LighterPanel(props: LighterPanelProps) {
                 />
               ) : (
                 <SliderRow
-                  key={row.name}
+                  key={`${giScope}:${row.name}`}
                   label={row.label}
                   field={byName.get(row.name)}
                   value={effective[row.name]}
                   authored={authored}
                   commit={onCommit}
-                  onError={onError}
                   compare={compareFor(row.name, gi)}
                   holding={props.holding}
                   onHoldStart={props.onHoldStart}
@@ -363,7 +368,7 @@ export function LighterPanel(props: LighterPanelProps) {
                 </>
               ) : (
                 <ComponentForm
-                  key={`${entityKey(props.sun)}:${DIRECTIONAL_LIGHT}`}
+                  key={`${scopeOf(props.sun)}:${DIRECTIONAL_LIGHT}`}
                   client={props.client}
                   entity={props.sun}
                   name={DIRECTIONAL_LIGHT}
@@ -434,7 +439,7 @@ export function LighterPanel(props: LighterPanelProps) {
           ) : props.selection !== null && props.pointLight !== null ? (
             <>
               <ComponentForm
-                key={`${entityKey(props.selection)}:${POINT_LIGHT}`}
+                key={`${scopeOf(props.selection)}:${POINT_LIGHT}`}
                 client={props.client}
                 entity={props.selection}
                 name={POINT_LIGHT}
@@ -460,7 +465,7 @@ export function LighterPanel(props: LighterPanelProps) {
           ) : props.selection !== null && props.spotLight !== null ? (
             <>
               <ComponentForm
-                key={`${entityKey(props.selection)}:${SPOT_LIGHT}`}
+                key={`${scopeOf(props.selection)}:${SPOT_LIGHT}`}
                 client={props.client}
                 entity={props.selection}
                 name={SPOT_LIGHT}
@@ -595,7 +600,6 @@ function SliderRow({
   value,
   authored,
   commit,
-  onError,
   compare,
   holding,
   onHoldStart,
@@ -607,7 +611,6 @@ function SliderRow({
   readonly value: number;
   readonly authored: boolean;
   readonly commit: FieldCommit;
-  readonly onError: (diagnostic: DiagnosticView) => void;
   readonly compare: GiHold | null;
   readonly holding: GiHold | null;
   readonly onHoldStart: (hold: GiHold) => void;
@@ -624,7 +627,7 @@ function SliderRow({
       {field === undefined ? (
         <span className="lt-hint">waiting for the component schema…</span>
       ) : (
-        <FieldWidget field={field} value={value} commit={commit} onError={onError} />
+        <FieldWidget field={field} value={value} commit={commit} />
       )}
       {compare !== null && (
         <button

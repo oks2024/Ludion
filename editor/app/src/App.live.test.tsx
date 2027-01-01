@@ -302,17 +302,21 @@ async function editor() {
 
   const save = async (): Promise<void> => press('.sessionbar', 'Save');
 
-  /** Selects the ball in the tree and types its x in the inspector. */
-  const move = async (x: number): Promise<void> => {
+  /** Selects the ball in the tree and gives the inspector's box of its translation on `axis`. */
+  const field = async (axis = 0): Promise<HTMLInputElement> => {
     const ball = await until('the tree row', () =>
       all<HTMLButtonElement>('.tree-row').find((r) => r.querySelector('.name')?.textContent === 'ball'),
     );
     await act(async () => ball.click());
-    const input = await until('the translation field', () =>
+    return until('the translation field', () =>
       all('.inspector .card')
         .find((card) => card.querySelector('.card-title')?.textContent === 'Transform')
-        ?.querySelectorAll<HTMLInputElement>('.field input.field-input')[0],
+        ?.querySelectorAll<HTMLInputElement>('.field input.field-input')[axis],
     );
+  };
+  /** Types the ball's x in the inspector and leaves the box. */
+  const move = async (x: number): Promise<void> => {
+    const input = await field();
     await type(input, String(x));
     await act(async () => input.blur());
     await until('the edit in the engine', async () => (await at())[0] === x);
@@ -364,6 +368,7 @@ async function editor() {
     events,
     connect,
     save,
+    field,
     move,
     play,
     edit,
@@ -375,6 +380,9 @@ async function editor() {
     barrier,
   };
 }
+
+const ctrlS = (target: Element): Promise<void> =>
+  act(async () => void target.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true })));
 
 /** Nothing more comes from a game that is gone once every socket to it has closed. */
 async function silent(): Promise<void> {
@@ -637,5 +645,177 @@ describe.skipIf(unavailable !== null)('the mounted editor', { timeout: SLOW_MS }
     expect(app.saved('ball', other)).toBeUndefined();
     expect(app.text()).toBe(before);
     expect(app.events.some((e) => e.kind === 'restore')).toBe(false);
+  });
+
+  it('saves what was typed in a field on Ctrl+S, and leaves no unsaved mark', async () => {
+    const app = await editor();
+    const input = await app.field();
+    await type(input, '2.5');
+
+    await ctrlS(input);
+
+    await until('the save', () => app.saves().length === 1);
+    await until('no unsaved mark', () => !dirty());
+    await app.barrier();
+    expect(app.saved()).toEqual([2.5, 50, 0]);
+    expect(dirty()).toBe(false);
+  });
+
+  it('neither sends nor saves a rejected field on Ctrl+S', async () => {
+    const app = await editor();
+    const before = app.text();
+    const input = await app.field();
+    await type(input, '1,5');
+
+    await ctrlS(input);
+
+    await until('the reason', () => banners().includes('Not saved: `translation[0]` holds something that is not valid.'));
+    await app.barrier();
+    expect(app.saves()).toEqual([]);
+    expect(app.text()).toBe(before);
+    expect((await app.at())[0]).toBe(0);
+    expect(input.value).toBe('1,5');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('saves the present value on Ctrl+S in a box nobody typed in', async () => {
+    const app = await editor();
+    const input = await app.field();
+    const height = await app.field(1);
+    await act(async () => input.focus());
+    const ball = (await app.entity('ball'))!.entity;
+    await app.send(componentSet(ball, 'Transform', { translation: [7, 51, 0] }));
+    // The box with the focus keeps its text, so the other one says that the inspector has read it.
+    await until('the inspector to read the change', () => height.value === '51');
+
+    await ctrlS(input);
+
+    await until('the save', () => app.saves().length === 1);
+    await until('the present value in the box', () => input.value === '7');
+    await app.barrier();
+    expect(app.saved()).toEqual([7, 51, 0]);
+    expect(await app.at()).toEqual([7, 51, 0]);
+  });
+
+  it('does not save on Ctrl+S after a value the engine refused', async () => {
+    const app = await editor();
+    await app.move(3);
+    const before = app.text();
+    // Past what an `f32` holds, which only the engine knows.
+    const input = await app.field();
+    await type(input, '1e39');
+
+    await ctrlS(input);
+
+    await until('the reason', () => banners().includes('Not saved: the engine refused the last edit.'));
+    await app.barrier();
+    expect(app.saves()).toEqual([]);
+    expect(app.text()).toBe(before);
+    expect(dirty()).toBe(true);
+  });
+
+  it('does not save from the button beside a text that is not valid', async () => {
+    const app = await editor();
+    await app.move(3);
+    const before = app.text();
+    const input = await app.field();
+    await type(input, '1,5');
+    await act(async () => input.blur());
+
+    await app.save();
+
+    await until('the reason', () => banners().includes('Not saved: `translation[0]` holds something that is not valid.'));
+    await app.barrier();
+    expect(app.saves()).toEqual([]);
+    expect(app.text()).toBe(before);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('closes on Discard beside a text that is not valid, and on Save says why it does not', async () => {
+    const app = await editor();
+    await app.move(3);
+    const before = app.text();
+    const input = await app.field();
+    await type(input, '1,5');
+    await act(async () => input.blur());
+
+    const first = app.close();
+    await until('the question', () => question().includes('Close the editor?'));
+    await answer('Save');
+    await first.decided();
+    expect(first.event.preventDefault).toHaveBeenCalledOnce();
+    expect(banners()).toContain('Not saved: `translation[0]` holds something that is not valid.');
+
+    const second = app.close();
+    await until('the question again', () => question().includes('Close the editor?'));
+    await answer('Cancel');
+    await second.decided();
+    expect(second.event.preventDefault).toHaveBeenCalledOnce();
+
+    const third = app.close();
+    await until('the question once more', () => question().includes('Close the editor?'));
+    await answer('Discard');
+    await third.decided();
+
+    expect(third.event.preventDefault).not.toHaveBeenCalled();
+    await app.barrier();
+    expect(app.saves()).toEqual([]);
+    expect(app.text()).toBe(before);
+  });
+
+  it('does not save a way out of a paused Play beside a text that is not valid', async () => {
+    const app = await editor();
+    await app.move(3);
+    await app.play();
+    await app.send({ method: 'sim.pause' });
+    await until('Play to be held', () => banners().includes('Paused during Play') || document.body.textContent!.includes('Paused during Play'));
+    const before = app.text();
+    const input = await app.field();
+    await type(input, '1,5');
+    await act(async () => input.blur());
+
+    const { event, decided } = app.close();
+    await until('the question', () => question().includes('Close the editor?'));
+    await answer('Save');
+    await decided();
+
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(banners()).toContain('holds something that is not valid');
+    await app.barrier();
+    expect(app.saves()).toEqual([]);
+    expect(app.text()).toBe(before);
+  });
+
+  it('asks about a value typed and not left when a clean scene is closed, and Save writes it', async () => {
+    const app = await editor();
+    const input = await app.field();
+    await type(input, '2.5');
+
+    const { event, decided } = app.close();
+    await until('the question', () => question().includes('Close the editor?'));
+    await answer('Save');
+    await decided();
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(app.saved()).toEqual([2.5, 50, 0]);
+  });
+
+  it('does not save on closing after a value the engine refused', async () => {
+    const app = await editor();
+    await app.move(3);
+    const before = app.text();
+    const input = await app.field();
+    await type(input, '1e39');
+
+    const { event, decided } = app.close();
+    await until('the question', () => question().includes('Close the editor?'));
+    await answer('Save');
+    await decided();
+
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(banners()).toContain('Not saved: the engine refused the last edit.');
+    await app.barrier();
+    expect(app.saves()).toEqual([]);
+    expect(app.text()).toBe(before);
   });
 });

@@ -98,6 +98,8 @@ import {
 } from '../editor/light/lights';
 
 export interface LighterViewProps {
+  /** Moves when the world or the connection is replaced. */
+  readonly sceneEpoch: number;
   readonly client: ProtocolClient;
   readonly mode: EditorMode;
   readonly selection: EntityId | null;
@@ -600,6 +602,7 @@ export function LighterView(props: LighterViewProps) {
       {/* Left column: the lighting panel. */}
       <div className="col col-side">
         <LighterPanel
+          sceneEpoch={props.sceneEpoch}
           client={client}
           schemas={schemas}
           target={target}
@@ -627,9 +630,9 @@ export function LighterView(props: LighterViewProps) {
           selectionDynamic={valueFor(dynamic, selection) !== null}
           onToggleDynamic={toggleDynamic}
           onReport={onReport}
+          onError={setError}
           error={error}
           onDismissError={() => setError(null)}
-          onError={setError}
         />
       </div>
 

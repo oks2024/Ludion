@@ -241,6 +241,36 @@ describe('edit gate', () => {
   });
 });
 
+describe('an edit on its way', () => {
+  it('is pending from the send to the answer, held behind a step too, and a save is none', async () => {
+    const w = world();
+    const pending = () => gateFor(w.client).pending();
+    void w.client.call({ method: 'scene.save', params: {} } as Command);
+    void w.client.call({ method: 'query.entities', params: {} } as unknown as Command);
+    expect(pending()).toBe(false);
+    await w.drain();
+
+    const sent = editRig(w, 7);
+    expect(pending()).toBe(true);
+    await w.drain();
+    await sent;
+    expect(pending()).toBe(false);
+
+    let release = () => {};
+    const step = gateFor(w.client).step(async () => {
+      await new Promise<void>((done) => (release = done));
+      return { remaps: [], refs: REFS };
+    });
+    const held = editRig(w, 8);
+    expect(pending()).toBe(true);
+    await w.tick();
+    release();
+    await w.drain();
+    await Promise.all([step, held]);
+    expect(pending()).toBe(false);
+  });
+});
+
 describe('an undo around a scene load', () => {
   const load = (w: ReturnType<typeof world>, path = 'other.yaml') =>
     w.client.call({ method: 'scene.load', params: { path } });
