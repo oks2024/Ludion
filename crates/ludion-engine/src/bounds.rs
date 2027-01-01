@@ -154,7 +154,7 @@ pub(crate) fn compute(
         vertex_boxes: StableMap::new(),
     };
 
-    let visibility = FrameVisibility::of(world, &ids);
+    let visibility = FrameVisibility::of(world);
     let mut entities = Vec::new();
     for &id in ids.iter() {
         // Union the world AABB of every renderable this entity carries (usually exactly one).

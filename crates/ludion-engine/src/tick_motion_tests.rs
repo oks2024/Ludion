@@ -36,7 +36,7 @@ fn from_json<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
 /// The reference: every mesh carrier of the world, posed from scratch.
 fn walk(world: &World, origin: Vec3) -> Poses {
     let ids = EntityList::of(world);
-    let visibility = FrameVisibility::of(world, &ids);
+    let visibility = FrameVisibility::of(world);
     let sockets = world.component_count::<ParentJoint>() != 0;
     let types = [
         std::any::TypeId::of::<Mesh>(),

@@ -237,7 +237,7 @@ mod tests {
 
     fn extract(world: &World, sun: Option<&SunData>) -> (Vec<SkyBodyData>, Vec<Diagnostic>) {
         let ids = EntityList::of(world);
-        let visibility = FrameVisibility::of(world, &ids);
+        let visibility = FrameVisibility::of(world);
         let mut degraded = Vec::new();
         let bodies = extract_sky_bodies(world, &ids, &visibility, sun, &mut degraded);
         (bodies, degraded.into_iter().map(|(_, d)| d).collect())

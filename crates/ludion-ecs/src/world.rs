@@ -17,6 +17,7 @@
 
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::Copied;
 use std::sync::{Mutex, PoisonError};
 
 use ludion_core::codes::code;
@@ -742,7 +743,7 @@ impl World {
         let keys: Vec<u32> = types
             .iter()
             .filter_map(|t| self.storages.get(t))
-            .flat_map(|s| s.entity_indices())
+            .flat_map(|s| s.entity_indices().iter().copied())
             .collect();
         self.journal.watch(TypeId::of::<K>(), types, &keys);
     }
@@ -1195,19 +1196,18 @@ impl World {
     /// assert_eq!(world.entity_indices_with(TypeId::of::<u32>()).count(), 0);
     /// let _ = a;
     /// ```
-    pub fn entity_indices_with(&self, type_id: TypeId) -> Box<dyn Iterator<Item = u32> + '_> {
-        match self.storages.get(&type_id) {
-            Some(storage) if self.phase == Phase::Sim => Box::new(
-                storage
-                    .entity_indices()
-                    .take_while(|&index| index < PRESENTATION_BASE),
-            ),
+    pub fn entity_indices_with(&self, type_id: TypeId) -> Copied<std::slice::Iter<'_, u32>> {
+        let mut keys: &[u32] = match self.storages.get(&type_id) {
             Some(storage) => storage.entity_indices(),
             None => {
                 self.panic_if_lifted(type_id);
-                Box::new(std::iter::empty())
+                &[]
             }
+        };
+        if self.phase == Phase::Sim {
+            keys = &keys[..keys.partition_point(|&index| index < PRESENTATION_BASE)];
         }
+        keys.iter().copied()
     }
 
     /// The `(TypeId, Rust type name)` of every component type holding at least one row, in

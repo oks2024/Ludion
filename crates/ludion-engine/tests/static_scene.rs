@@ -4,13 +4,13 @@
 //! (`Engine::set_static_scene(false)`) after every kind of edit, and none of it needs a GPU.
 
 use ludion_components::{
-    Animation, AnimationLayer, AnimationLayers, Mesh, MeshSource, Name, PrefabInstance, Static,
-    Transform,
+    Animation, AnimationLayer, AnimationLayers, Fade, Mesh, MeshSource, Name, PrefabInstance,
+    Static, Transform, Visibility,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::DiagnosticCode;
 use ludion_core::ids::EntityId;
-use ludion_ecs::Parent;
+use ludion_ecs::{Component, Parent, World};
 use ludion_engine::extract_observer::{ExtractObserver, ExtractPhase, WalkCounts};
 use ludion_engine::{Diagnostics, Engine};
 use ludion_protocol::Command;
@@ -898,11 +898,14 @@ impl ExtractObserver for Recorder {
 
 /// The walk counters of a quiet extract: three dynamic cubes and `statics` held cubes, the first
 /// extract being the full feed.
-fn walk_counts(statics: usize) -> WalkCounts {
+fn walk_counts(statics: usize, components: &str) -> WalkCounts {
     let mut entities: Vec<String> = (0..3)
         .map(|i| dynamic(&format!("d{i}"), -10.0 - 2.0 * i as f32, "cube"))
         .collect();
-    entities.extend((0..statics).map(|i| marked(&format!("s{i}"), 2.0 * i as f32, "cube")));
+    let marked_with = format!("      Static: {{}}\n{components}");
+    entities.extend(
+        (0..statics).map(|i| entity(&format!("s{i}"), 2.0 * i as f32, "cube", &marked_with)),
+    );
     let mut engine = engine_for(&entities);
     extract(&mut engine);
     extract(&mut engine);
@@ -917,7 +920,7 @@ fn walk_counts(statics: usize) -> WalkCounts {
 #[test]
 fn a_quiet_frame_re_places_no_static() {
     for n in [0usize, 1000] {
-        let counts = walk_counts(n);
+        let counts = walk_counts(n, "");
         assert_eq!(
             counts.statics_reclassified, 0,
             "{n} statics: none re-placed"
@@ -1022,12 +1025,15 @@ entities:
 
 #[test]
 fn extract_walks_do_not_grow_with_unchanged_statics() {
-    let none = walk_counts(0).entities_walked;
-    let many = walk_counts(1000).entities_walked;
-    assert_eq!(
-        many, none,
-        "entities_walked with 1000 unchanged statics ({many}) vs with none ({none})"
-    );
+    let none = walk_counts(0, "").entities_walked;
+    for components in ["", "      Visibility:\n        cast_shadows: false\n"] {
+        let many = walk_counts(1000, components).entities_walked;
+        assert_eq!(
+            many, none,
+            "entities_walked with 1000 unchanged statics ({many}) vs with none ({none}), \
+             carrying {components:?}"
+        );
+    }
 }
 
 const TILEMAP: &str = "      Tilemap:
@@ -1130,4 +1136,320 @@ fn a_held_static_keeps_its_own_components() {
         1,
         "a held static still casts its drop shadow"
     );
+}
+
+fn insert<T: Component>(engine: &mut Engine, id: EntityId, component: T) {
+    engine.world_mut().insert(id, component).expect("inserts");
+}
+
+/// A `Static` cube at `x`, in the range `spawn` picks.
+fn spawn_static(world: &mut World, spawn: fn(&mut World) -> EntityId, x: f32) -> EntityId {
+    let id = spawn(world);
+    let transform = Transform {
+        translation: [x, 0.0, 0.0],
+        ..Transform::default()
+    };
+    world.insert(id, transform).expect("inserts");
+    let mesh = Mesh {
+        shape: MeshSource::Cube,
+        ..Mesh::default()
+    };
+    world.insert(id, mesh).expect("inserts");
+    world.insert(id, Static::default()).expect("inserts");
+    id
+}
+
+fn at_x(scene: &RenderScene, x: f32) -> &ludion_renderer::MeshInstance {
+    scene
+        .meshes
+        .iter()
+        .find(|m| m.model.w_axis.x == x)
+        .unwrap_or_else(|| panic!("an instance at {x}"))
+}
+
+const NO_SHADOW: Visibility = Visibility {
+    visible: true,
+    cast_shadows: false,
+};
+
+fn faded(fade: f32) -> Fade {
+    Fade {
+        fade,
+        ..Fade::default()
+    }
+}
+
+#[test]
+fn a_shadow_write_on_a_held_static_applies_the_next_frame() {
+    let mut engine = engine_for(&[marked("wall", 0.0, "cube")]);
+    let wall = named(&engine, "wall");
+    let plant = spawn_static(engine.world_mut(), World::spawn_presentation, 4.0);
+    on_equals_off(&mut engine);
+    for (id, x) in [(wall, 0.0), (plant, 4.0)] {
+        insert(&mut engine, id, NO_SHADOW);
+        let (scene, _) = on_equals_off(&mut engine);
+        assert!(!at_x(&scene, x).cast_shadows, "{x}: casts no shadow");
+        assert_eq!(scene.statics.count, 2, "{x}: still held");
+        engine
+            .world_mut()
+            .remove::<Visibility>(id)
+            .expect("removes");
+        let (scene, _) = on_equals_off(&mut engine);
+        assert!(at_x(&scene, x).cast_shadows, "{x}: casts again");
+    }
+}
+
+#[test]
+fn a_fade_write_on_a_held_static_or_its_parent_applies_the_next_frame() {
+    let mut engine = engine_for(&[marked("root", 0.0, "cube"), marked("base", 4.0, "cube")]);
+    let (root, base) = (named(&engine, "root"), named(&engine, "base"));
+    let child = spawn_static(engine.world_mut(), World::spawn, 2.0);
+    insert(&mut engine, child, Parent(base));
+    let (scene, _) = on_equals_off(&mut engine);
+    assert_eq!(scene.statics.count, 3);
+    assert_eq!(at_x(&scene, 6.0).fade, 1.0);
+
+    insert(&mut engine, root, faded(0.25));
+    let (scene, _) = on_equals_off(&mut engine);
+    assert_eq!(at_x(&scene, 0.0).fade, 0.25);
+
+    insert(&mut engine, base, faded(0.5));
+    let (scene, _) = on_equals_off(&mut engine);
+    assert_eq!(at_x(&scene, 6.0).fade, 0.5, "inherited from the parent");
+    assert_eq!(scene.statics.count, 3);
+}
+
+#[test]
+fn a_static_parents_visibility_write_hides_and_shows_its_held_child() {
+    for spawn in [World::spawn, World::spawn_presentation] {
+        let mut engine = engine_for(&[]);
+        let parent = spawn_static(engine.world_mut(), spawn, 4.0);
+        let child = spawn_static(engine.world_mut(), spawn, 2.0);
+        insert(&mut engine, child, Parent(parent));
+        let (scene, _) = on_equals_off(&mut engine);
+        assert_eq!(scene.statics.count, 2);
+        let hidden = Visibility {
+            visible: false,
+            ..Visibility::default()
+        };
+        insert(&mut engine, parent, hidden);
+        let (scene, _) = on_equals_off(&mut engine);
+        assert!(!drawn_at(&scene, 6.0), "the child is hidden");
+        assert!(scene.meshes.is_empty());
+        insert(&mut engine, parent, Visibility::default());
+        let (scene, _) = on_equals_off(&mut engine);
+        assert!(drawn_at(&scene, 6.0), "and comes back");
+    }
+}
+
+/// One quad of `half` size as a `kind: mesh` document; `lod` names its one coarser level.
+fn quad(half: f32, lod: Option<&str>) -> String {
+    let mut doc = String::from("format: 1\nkind: mesh\nname: quad\npositions:\n");
+    for [x, z] in [[-half, half], [half, half], [-half, -half], [half, -half]] {
+        doc.push_str(&format!("  - {x:?}\n  - 0.0\n  - {z:?}\n"));
+    }
+    doc.push_str("normals:\n");
+    doc.push_str(&"  - 0.0\n  - 1.0\n  - 0.0\n".repeat(4));
+    doc.push_str("uvs:\n");
+    doc.push_str(&"  - 0.0\n  - 0.0\n".repeat(4));
+    if let Some(mesh) = lod {
+        doc.push_str(&format!("lods:\n  - mesh: {mesh}\n    screen_size: 0.3\n"));
+    }
+    doc.push_str("indices:\n  - 0\n  - 1\n  - 3\n  - 0\n  - 3\n  - 2\n");
+    doc
+}
+
+#[test]
+fn reloading_a_mesh_with_levels_re_places_a_static_that_carries_visibility() {
+    let root = ScratchDir::new("static-scene-lods");
+    let top = root.join("lod0.mesh.yaml");
+    std::fs::write(&top, quad(0.5, Some("lod1.mesh.yaml"))).unwrap();
+    std::fs::write(root.join("lod1.mesh.yaml"), quad(0.4, None)).unwrap();
+    let mut engine = Engine::builder()
+        .project_root(&*root)
+        .build()
+        .expect("boots");
+    let extra = "      Static: {}\n      Visibility:\n        cast_shadows: false\n";
+    let gem = entity("gem", 0.0, "\n          asset: lod0.mesh.yaml", extra);
+    engine
+        .load_inline_scene(&format!("{HEAD}{gem}"))
+        .expect("the scene loads");
+    let (before, _) = on_equals_off(&mut engine);
+    assert_eq!(before.statics.count, 1);
+
+    std::fs::write(&top, quad(0.9, Some("lod1.mesh.yaml"))).unwrap();
+    engine
+        .execute(Command::AssetReload(AssetReloadParams {
+            path: Some("lod0.mesh.yaml".into()),
+        }))
+        .expect("reloads");
+    let (after, _) = on_equals_off(&mut engine);
+    assert_ne!(
+        before.mesh_assets[0], after.mesh_assets[0],
+        "the new geometry is drawn"
+    );
+    assert!(!after.meshes[0].cast_shadows);
+}
+
+#[test]
+fn removing_and_adding_static_keeps_visibility_and_fade() {
+    let mut engine = engine_for(&[marked("wall", 0.0, "cube")]);
+    let wall = named(&engine, "wall");
+    insert(&mut engine, wall, NO_SHADOW);
+    insert(&mut engine, wall, faded(0.5));
+    on_equals_off(&mut engine);
+    for held in [0, 1] {
+        if held == 0 {
+            engine.world_mut().remove::<Static>(wall).expect("removes");
+        } else {
+            insert(&mut engine, wall, Static::default());
+        }
+        let (scene, _) = on_equals_off(&mut engine);
+        assert_eq!(scene.statics.count, held);
+        let instance = at_x(&scene, 0.0);
+        assert!(!instance.cast_shadows);
+        assert_eq!(instance.fade, 0.5);
+    }
+}
+
+/// A `Static` cube that is its own prefab root.
+fn spawn_plant(world: &mut World, spawn: fn(&mut World) -> EntityId, x: f32) -> EntityId {
+    let id = spawn_static(world, spawn, x);
+    let instance = PrefabInstance {
+        source: "hinge/model.prefab.yaml".into(),
+        part: "base".into(),
+        root: id,
+    };
+    world.insert(id, instance).expect("inserts");
+    id
+}
+
+/// Where the instances outside the static prefix stand.
+fn dynamic_xs(scene: &RenderScene) -> Vec<f32> {
+    scene
+        .meshes
+        .iter()
+        .skip(scene.statics.count)
+        .map(|m| m.model.w_axis.x)
+        .collect()
+}
+
+#[test]
+fn animating_one_of_many_prefab_roots_releases_that_one_only() {
+    let dir = hinge_project("plants");
+    for spawn in [World::spawn, World::spawn_presentation] {
+        let mut engine = Engine::builder()
+            .project_root(&*dir)
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(HEAD).expect("the scene loads");
+        let plants: Vec<EntityId> = (0..20)
+            .map(|i| spawn_plant(engine.world_mut(), spawn, 2.0 * i as f32))
+            .collect();
+        let (scene, _) = on_equals_off(&mut engine);
+        assert_eq!(scene.statics.count, 20);
+
+        let animation = Animation {
+            clip: "open".into(),
+            ..Animation::default()
+        };
+        insert(&mut engine, plants[7], animation);
+        let (scene, _) = on_equals_off(&mut engine);
+        assert_eq!(scene.statics.count, 19, "the animated root is released");
+        assert_eq!(dynamic_xs(&scene), [14.0]);
+
+        let layers = AnimationLayers {
+            layers: vec![AnimationLayer {
+                name: "arm".into(),
+                clip: "open".into(),
+                weight: 1.0,
+                ..AnimationLayer::default()
+            }],
+        };
+        insert(&mut engine, plants[12], layers);
+        let (scene, _) = on_equals_off(&mut engine);
+        assert_eq!(scene.statics.count, 18, "and the layered one");
+        assert_eq!(dynamic_xs(&scene), [14.0, 24.0]);
+        assert!(!reported(&engine, code::STATIC_INELIGIBLE).is_empty());
+    }
+}
+
+#[test]
+fn random_edits_to_still_roots_keep_kept_equal_to_rebuilt() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |below: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % below
+    };
+    let dir = hinge_project("random");
+    let mut engine = Engine::builder()
+        .project_root(&*dir)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(HEAD).expect("the scene loads");
+    let ranges: [fn(&mut World) -> EntityId; 2] = [World::spawn, World::spawn_presentation];
+    let mut ids: Vec<(EntityId, usize)> = Vec::new();
+    let mut x = 0.0;
+    for range in [0, 1] {
+        for i in 0..20 {
+            x += 2.0;
+            let world = engine.world_mut();
+            let id = if i % 3 == 0 {
+                spawn_plant(world, ranges[range], x)
+            } else {
+                spawn_static(world, ranges[range], x)
+            };
+            if i % 5 == 4 {
+                let parent = ids.last().expect("spawned").0;
+                insert(&mut engine, id, Parent(parent));
+            }
+            ids.push((id, range));
+        }
+        // Slot gaps.
+        for at in [ids.len() - 17, ids.len() - 9] {
+            let (gone, _) = ids.remove(at);
+            let _ = engine.world_mut().despawn(gone);
+        }
+    }
+    on_equals_off(&mut engine);
+    for _ in 0..60 {
+        for _ in 0..1 + next(4) {
+            let (id, range) = ids[next(ids.len())];
+            let world = engine.world_mut();
+            if !world.is_alive(id) {
+                continue;
+            }
+            match next(8) {
+                0 => {
+                    let visibility = Visibility {
+                        visible: next(3) != 0,
+                        cast_shadows: next(2) == 0,
+                    };
+                    world.insert(id, visibility).expect("inserts");
+                }
+                1 => drop(world.remove::<Visibility>(id)),
+                2 => drop(world.insert(id, faded(next(5) as f32 / 4.0))),
+                3 => drop(world.remove::<Fade>(id)),
+                4 if world.has::<Static>(id) => drop(world.remove::<Static>(id)),
+                4 => drop(world.insert(id, Static::default())),
+                5 => {
+                    let animation = Animation {
+                        clip: "open".into(),
+                        ..Animation::default()
+                    };
+                    world.insert(id, animation).expect("inserts");
+                }
+                6 => drop(world.remove::<Animation>(id)),
+                _ => {
+                    drop(world.despawn(id));
+                    x += 2.0;
+                    let fresh = spawn_static(world, ranges[range], x);
+                    ids.push((fresh, range));
+                }
+            }
+        }
+        on_equals_off(&mut engine);
+    }
 }

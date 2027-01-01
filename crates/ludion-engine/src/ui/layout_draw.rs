@@ -4,6 +4,7 @@
 //! Built lazily, once per extract or hit test, and only when the world holds a `UiLayout`; without
 //! one nothing here runs and every element takes the plain group path.
 
+use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ludion_components::ui::{
@@ -20,6 +21,7 @@ use super::hud::face_of;
 use super::layout::{UiLayoutResult, clean, lay_out};
 use super::{CANVAS_HEIGHT, canvas_width, measure_ui_list, ui_text_extent};
 use crate::components::{UiList, UiRect, UiText};
+use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 
 /// The frame a layout is measured under outside drawing: no camera, the authored 1080p canvas.
@@ -98,7 +100,16 @@ pub(crate) struct LayoutMemo {
 impl LayoutMemo {
     pub(crate) fn new(world: &World) -> Self {
         let mut children: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
-        for id in world.entities().chain(world.presentation_entities()) {
+        let carriers = EntityList::carriers_any(
+            world,
+            &[
+                TypeId::of::<UiRect>(),
+                TypeId::of::<UiText>(),
+                TypeId::of::<UiList>(),
+                TypeId::of::<UiGroup>(),
+            ],
+        );
+        for &id in carriers.iter() {
             let named = [
                 world.get::<UiRect>(id).ok().flatten().and_then(|c| c.group),
                 world.get::<UiText>(id).ok().flatten().and_then(|c| c.group),
@@ -309,5 +320,113 @@ impl LayoutMemo {
         let size = lay_out_group(world, id, layout, group.size, &children).size;
         self.sizes.insert(id, Some(size));
         Some(size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ludion_components::ui::UiSlot;
+    use ludion_core::rng::DeterministicRng;
+
+    use super::*;
+
+    fn random_world(rng: &mut DeterministicRng) -> World {
+        let mut world = World::new();
+        let groups: Vec<EntityId> = (0..3).map(|_| world.spawn()).collect();
+        let mut spawned = Vec::new();
+        for i in 0..200 {
+            let id = if i < 120 {
+                world.spawn()
+            } else {
+                world.spawn_presentation()
+            };
+            spawned.push(id);
+            let mut pick = || {
+                let at = rng.gen_range_u32(0..4) as usize;
+                groups.get(at).copied()
+            };
+            let (rect, text, list, group) = (pick(), pick(), pick(), pick());
+            if rng.gen_range_u32(0..5) == 0 {
+                let c = UiRect {
+                    group: rect,
+                    ..UiRect::default()
+                };
+                world.insert(id, c).unwrap();
+            }
+            if rng.gen_range_u32(0..5) == 0 {
+                let c = UiText {
+                    group: text,
+                    ..UiText::default()
+                };
+                world.insert(id, c).unwrap();
+            }
+            if rng.gen_range_u32(0..8) == 0 {
+                let c = UiList {
+                    group: list,
+                    ..UiList::default()
+                };
+                world.insert(id, c).unwrap();
+            }
+            if rng.gen_range_u32(0..8) == 0 {
+                let c = UiGroup {
+                    group,
+                    ..UiGroup::default()
+                };
+                world.insert(id, c).unwrap();
+            }
+            // Few distinct values, so ties are common.
+            if rng.gen_range_u32(0..3) == 0 {
+                let order = rng.gen_range_u32(0..3) as i32 - 1;
+                let slot = UiSlot {
+                    order,
+                    ..UiSlot::default()
+                };
+                world.insert(id, slot).unwrap();
+            }
+        }
+        for id in spawned {
+            if rng.gen_range_u32(0..10) == 0 {
+                world.despawn(id).unwrap();
+            }
+        }
+        world
+    }
+
+    /// The index as a walk of every live entity builds it.
+    fn walked(world: &World) -> BTreeMap<EntityId, Vec<EntityId>> {
+        let mut children: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+        for id in world.entities().chain(world.presentation_entities()) {
+            let named = [
+                world.get::<UiRect>(id).unwrap().and_then(|c| c.group),
+                world.get::<UiText>(id).unwrap().and_then(|c| c.group),
+                world.get::<UiList>(id).unwrap().and_then(|c| c.group),
+                world.get::<UiGroup>(id).unwrap().and_then(|c| c.group),
+            ];
+            for (i, group) in named.iter().enumerate() {
+                if let Some(group) = *group
+                    && !named[..i].contains(&Some(group))
+                {
+                    children.entry(group).or_default().push(id);
+                }
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by_key(|&id| {
+                let slot = world.get::<UiSlot>(id).unwrap();
+                (slot.map_or(0, |s| s.order), id)
+            });
+        }
+        children
+    }
+
+    #[test]
+    fn the_index_over_carriers_equals_the_walk_of_every_entity() {
+        let mut rng = DeterministicRng::new(23);
+        for _ in 0..40 {
+            let world = random_world(&mut rng);
+            let memo = LayoutMemo::new(&world);
+            assert!(!memo.children.is_empty());
+            assert_eq!(memo.children, walked(&world));
+        }
     }
 }

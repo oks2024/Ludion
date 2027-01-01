@@ -910,6 +910,23 @@ Three runs, 3,186 mesh instances, indicative only.
   viewmodel (this room has none). `sun_cascade_stats` is profile-only (its one non-test caller is
   `profile.rs`), not on the frame path.
 
+**Still roots on a quiet frame (2026-12-31, unpinned M5).** An external game's plants, one `Static` prefab per
+plant with levels of detail, still cost extract per root on a frame that wrote nothing: every `Visibility` carrier
+was resolved into sets, every prefab root was asked for an animation, the mesh slots were walked past the held
+ids and the world was listed twice. Shipped: visibility is resolved per entity asked, prefab roots are matched
+from the animated entities, `entity_indices_with` is a concrete slice iterator, held runs are skipped and the
+camera is found among its carriers. `still_roots_bench`, 50,000 roots, camera at rest, median extract in ms,
+before → after: levels 0.30, levels and `Visibility` 3.05, with `Fade` 3.03 and prefab roots with `Visibility` 3.64
+are all 0.03 to 0.08 after (no gain is claimed for `Fade` by itself), prefab roots 0.77 → 0.03 to 0.08, and far
+from the world origin with the render origin at rest 3.04 → 0.08. One unmarked cube field beside a single
+`Visibility` entity 6.36 → 6.48 (inside the noise); levels and `Visibility` with a small HUD and one parented mesh
+4.5 → 0.09 to 0.14. That last row needed a walk outside the static path (the HUD layout index now reads only the
+entities that can name a group) and a per-slot table that is a sparse set, not one filling every slot below a
+parented entity: that took the row from 0.2, at a cost of about 0.4 ms of 15.4 over 50,000 unmarked stills under
+still parents. Paging was also tried: lower on that row, a similar cost on the stills; the two were not run side
+by side. What still grows with the held roots is the one list of the world and the copy of the mesh slot
+column. Inline budget `STILL_ROOTS_BUDGET_MS = 0.3`; pinned figures are owed.
+
 **W3 shipped (rung 2b).** Mechanized: the ECS write journal, `Static`, `StaticScene`, the persistent static GPU
 buffers (decision 49) and the inline budget. Owed: pinned M4 / RTX 3090 figures, the pinned budget lines and the
 static-kit golden.

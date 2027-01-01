@@ -49,12 +49,13 @@ RTX 3090 with a Ryzen 9 5950X, release, 1080p unless said.
 | move frame with probes or a GI volume | no bake, no voxelisation, no extra cost |
 | move past an IK-held item inside a 24 m GI volume, 0.25 m cells | +3.4 ms (revoxelised) |
 | near the origin, extract of 10k static roots, before the arc and after | 0.062 → 0.074 ms |
-| choosing the origin, per extract | 0.0003 ms (lights) to 0.079 ms (50k entities) |
+| choosing the origin, per extract | 0.0003 ms (lights) to 0.079 ms (50k entities); camera found among its carriers, 0.0001 ms at 50k, or 0.036 ms for a presentation camera spawned after 50k presentation entities (unpinned M5) |
 
 The 10k half-parented move has a bar of 3.71 ms. Five runs gave a median of 3.91 ms (3.39–4.18),
 three later runs 3.42 ms (3.29–3.87): it sits at the bar, not clearly under it.
 
-The extra 0.012 ms near the origin is the stream camera being resolved once more per extract.
+The extra 0.012 ms near the origin was the stream camera being resolved once more per extract. Stale since
+2026-12-31: the camera is now found among its carriers (last row of the table).
 
 ## What waits
 

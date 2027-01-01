@@ -8,7 +8,6 @@
 
 mod tracked;
 
-use std::any::TypeId;
 use std::ops::Range;
 
 use ludion_core::ids::EntityId;
@@ -19,9 +18,11 @@ use ludion_renderer::{
     CameraMotion, MeshMotion, MotionData, ProjectileItem, RenderCamera, RenderScene,
 };
 
-use crate::components::{Camera, CameraOffset, MotionBlur, ParentJoint, PostProcess, Transform};
+use crate::components::{MotionBlur, ParentJoint, PostProcess, Transform};
 use crate::entity_list::EntityList;
-use crate::extract::{RenderPose, main_post, render_pose_with, resolve_camera, single_camera};
+use crate::extract::{
+    RenderPose, camera_carriers, main_post, render_pose_with, resolve_camera, single_camera,
+};
 use crate::hierarchy::WorldAffines;
 use crate::projectiles::Projectiles;
 
@@ -67,12 +68,6 @@ fn authored(world: &World) -> Option<MotionBlur> {
     let (_, post) = main_post(world, &EntityList::carriers::<PostProcess>(world))?;
     let blur = post.motion_blur;
     (blur.shutter > 0.0 && blur.max_streak > 0.0).then_some(blur)
-}
-
-/// What [`single_camera`], [`resolve_camera`] and the camera offset read.
-fn cameras(world: &World) -> EntityList {
-    let types = [TypeId::of::<Camera>(), TypeId::of::<CameraOffset>()];
-    EntityList::carriers_any(world, &types)
 }
 
 fn camera(world: &World, ids: &EntityList, origin: Vec3) -> Option<TickCamera> {
@@ -133,7 +128,7 @@ pub(crate) fn before_tick(world: &mut World) {
     // resolving a parented one costs as much as its slot is high.
     let last = state.resolved.take().and_then(|resolved| resolved.drawn);
     let last = last.filter(|_| state.kept.origin() == Vec3::ZERO && !edited(world, &state.kept));
-    let lists = cameras(world);
+    let lists = camera_carriers(world);
     let zero = last.or_else(|| camera(world, &lists, Vec3::ZERO));
     let origin = zero.as_ref().map_or(Vec3::ZERO, |(_, camera)| {
         crate::render_origin::next_origin(None, camera.position)
@@ -176,7 +171,7 @@ fn resolve(world: &mut World, state: &mut TickMotion, tick: u64) -> Resolved {
     moved.retain(|m| snaps.binary_search(&m.id).is_err());
     moved.sort_unstable_by_key(|m| m.id);
 
-    let ids = cameras(world);
+    let ids = camera_carriers(world);
     let drawn = camera(world, &ids, origin);
     let step = match (&state.camera_before, &drawn) {
         (Some((was, prev)), Some((entity, now))) if was == entity => {

@@ -66,7 +66,9 @@ and the image are unchanged.
 
 ## Static meshes
 A mesh marked `Static` (`ludion docs components`) is placed once and kept in persistent GPU buffers. It is
-re-placed only when it is written, despawned, loses `Static`, has an ancestor change or its asset reloads. It is
+re-placed only when it is written, despawned, loses `Static`, has an ancestor change or its asset reloads. A held
+static's `Visibility` and `Fade` are read when written, not every frame; the per-frame check for animated prefabs
+follows the animated entities, not the statics. It is
 culled, LOD-selected, shadowed and received by decals and drop shadows exactly like a dynamic mesh, and draws
 before the dynamics of its bucket, each in ascending `EntityId`. The image is byte-identical with the static scene
 on or off: `Engine::set_static_scene(false)` is a host setting, not on the wire and not a quality axis; tests and

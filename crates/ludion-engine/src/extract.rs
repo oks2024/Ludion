@@ -904,7 +904,7 @@ fn extract_inner(
             .collect(),
     );
     // The visibility of this frame, before the placement: a kept static bakes its own.
-    let visibility = FrameVisibility::of(world, &ids);
+    let visibility = FrameVisibility::of(world);
     // The statics are the prefix of the mesh lists; off, or one-shot, this is a fresh scene refreshed
     // in full, which is exactly what the kept one must equal.
     let mut fresh = StaticScene::default();
@@ -1863,12 +1863,12 @@ fn extract_inner(
     for mesh in &placed.meshes {
         // Hidden meshes stay in `placed` for the voxelizer (the static GI bake ignores `Visibility`)
         // but are never resolved, skinned or drawn.
-        if visibility.hidden(mesh.id) {
+        let (hidden, cast_shadows) = visibility.hidden_and_casts(mesh.id);
+        if hidden {
             continue;
         }
         let (mut fade, rim, medium) = inherit.resolve(world, mesh);
         fade.height_min -= origin.y;
-        let cast_shadows = visibility.casts(mesh.id);
         let rain_occluder = crate::rain::rain_occluder(world, mesh.id, cast_shadows);
         let mut character: Option<Arc<CharacterData>> = None;
         let shape = match mesh.source {
@@ -3459,7 +3459,10 @@ fn extract_terrain(
     }
     let origin = Vec3::from(render_pose(world, poses, id).translation());
     match asset.draw.clone().with_origin(origin) {
-        Ok(draw) => Some((id, draw.with_cast_shadows(visibility.casts(id)))),
+        Ok(draw) => Some((
+            id,
+            draw.with_cast_shadows(visibility.hidden_and_casts(id).1),
+        )),
         Err(error) => {
             errors.push(placed(crate::terrain_draw::refusal(source, &error)));
             None
@@ -7074,7 +7077,17 @@ pub(crate) fn stream_camera(
     view: Option<&ViewPose>,
     origin: Vec3,
 ) -> Result<RenderCamera, Diagnostic> {
-    resolve_camera(world, &EntityList::of(world), viewport, view, origin)
+    resolve_camera(world, &camera_carriers(world), viewport, view, origin).or_else(|_| {
+        // `L2101` points at the camera's position in the whole list, not among the carriers.
+        resolve_camera(world, &EntityList::of(world), viewport, view, origin)
+    })
+}
+
+/// The entities [`single_camera`], [`resolve_camera`] and the camera offset read, listed without
+/// walking the world.
+pub(crate) fn camera_carriers(world: &World) -> EntityList {
+    let types = [TypeId::of::<Camera>(), TypeId::of::<CameraOffset>()];
+    EntityList::carriers_any(world, &types)
 }
 
 /// The single camera's `(height, near, far)` when it is an orthographic one with `pixel_snap` on, or
@@ -9301,6 +9314,54 @@ mod tests {
     /// for `now`, and exactly what the three-argument [`extract`] passes.
     fn tick_zero() -> SimTime {
         SimTime::from_ticks(0, TickRate::DEFAULT)
+    }
+
+    #[test]
+    fn stream_camera_matches_the_camera_resolved_over_the_whole_list() {
+        fn check(world: &World) -> Result<RenderCamera, Diagnostic> {
+            let viewport = (320, 180);
+            let streamed = stream_camera(world, viewport, None, Vec3::ZERO);
+            let listed = resolve_camera(world, &EntityList::of(world), viewport, None, Vec3::ZERO);
+            assert_eq!(streamed, listed);
+            streamed
+        }
+        let at = |x: f32| Transform {
+            translation: [x, 1.0, 4.0],
+            ..Transform::default()
+        };
+
+        let mut world = World::new();
+        for _ in 0..3 {
+            let filler = world.spawn();
+            world.insert(filler, at(0.0)).unwrap();
+        }
+        let framing = check(&world).expect("the default framing");
+
+        let camera = world.spawn();
+        world.insert(camera, at(1.0)).unwrap();
+        world.insert(camera, Camera::default()).unwrap();
+        assert_ne!(check(&world).expect("a sim camera"), framing);
+        world.despawn(camera).unwrap();
+
+        let camera = world.spawn_presentation();
+        world.insert(camera, at(2.0)).unwrap();
+        world.insert(camera, Camera::default()).unwrap();
+        let plain = check(&world).expect("a presentation camera");
+        let offset = CameraOffset {
+            translation: [0.5, 0.0, 0.0],
+            ..CameraOffset::default()
+        };
+        world.insert(camera, offset).unwrap();
+        assert_ne!(check(&world).expect("an offset camera"), plain);
+
+        let second = world.spawn_presentation();
+        world.insert(second, Camera::default()).unwrap();
+        let ambiguous = check(&world).expect_err("two cameras");
+        // Its position in the whole list, past the three entities that are no cameras.
+        assert_eq!(
+            ambiguous.path.as_deref(),
+            Some("/entities/4/components/Camera")
+        );
     }
 
     /// A rig stepping by whole scales rests on exactly the height `pixel_snap` draws, at every

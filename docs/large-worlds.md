@@ -35,7 +35,11 @@ on an RTX 3090 with a Ryzen 9 5950X, release build, 1080p, median of five runs:
 | half under rotated parents | 0.29 | 3.9 | 24.7 |
 
 - Probes and GI volumes add nothing: a move bakes and voxelises nothing.
-- A quiet frame of 10,000 static roots extracts in the same time near and far (under 0.08 ms).
+- A quiet frame (no static written) costs the same with a camera at rest and a moving one, near the world origin
+  and far from it. Levels of detail, a resting `Visibility` or `Fade` and a prefab per root add nothing: on an
+  unpinned Apple M5 laptop, extract takes under 0.02 ms over 10,000 static roots and under 0.1 ms over 50,000.
+  A parented entity that is not `Static`, in a slot above them, adds about 0.02 ms at 10,000 and up to 0.1 ms at
+  50,000. The frame on which the origin moves adds the table above.
 
 ## Two players far apart
 

@@ -89,7 +89,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) world_poses: Option<&'a mut WorldAffines>,
     /// Whether the frame bakes GI or probes, so held placements must be in world space.
     pub(crate) needs_world: bool,
-    pub(crate) visibility: &'a FrameVisibility,
+    pub(crate) visibility: &'a FrameVisibility<'a>,
 }
 
 /// One placed mesh of a held entity.
@@ -175,6 +175,7 @@ pub(crate) struct StaticScene {
     hot: HotStatic,
     flat: Flat,
     asset_uses: Vec<AssetUse>,
+    /// Ascending by `root`, which [`stale_prefab_roots`](StaticScene::stale_prefab_roots) searches.
     prefab_uses: Vec<PrefabUse>,
     /// The GI voxelizer's resolved view of the held placements; built on demand, dropped on change.
     gi: Option<StaticGi>,
@@ -310,7 +311,7 @@ impl StaticScene {
                     todo.insert(id);
                 }
                 self.stale_assets(frame.assets, &mut todo);
-                self.stale_prefab_roots(world, &mut todo);
+                self.stale_prefab_roots(world, frame.ids, &mut todo);
             }
         }
         let mut changed = full;
@@ -449,11 +450,20 @@ impl StaticScene {
 
     /// Marks the users of every prefab root that now carries `Animation` or `AnimationLayers`: it
     /// poses their parts every frame, which no write to them journals. Loose entries are retried
-    /// anyway.
-    fn stale_prefab_roots(&self, world: &World, todo: &mut StableSet<EntityId>) {
-        for used in &self.prefab_uses {
-            if world.is_alive(used.root) && poses_parts(world, used.root) {
-                for &id in &used.users {
+    /// anyway. Asked from the animated side, so the cost does not follow the held roots.
+    fn stale_prefab_roots(&self, world: &World, ids: &EntityList, todo: &mut StableSet<EntityId>) {
+        if self.prefab_uses.is_empty() {
+            return;
+        }
+        let animated = ids
+            .with::<Animation>(world)
+            .chain(ids.with::<AnimationLayers>(world));
+        for (_, root) in animated {
+            let found = self
+                .prefab_uses
+                .binary_search_by_key(&root, |used| used.root);
+            if let Ok(at) = found {
+                for &id in &self.prefab_uses[at].users {
                     todo.insert(id);
                 }
             }
@@ -639,7 +649,7 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
         .as_deref_mut()
         .map(|poses| render_model(world, poses, id));
     let dynamic = world.has::<GiDynamic>(id);
-    let (hidden, casts) = (frame.visibility.hidden(id), frame.visibility.casts(id));
+    let (hidden, casts) = frame.visibility.hidden_and_casts(id);
     let mut sites = Vec::new();
     place_mesh_parts(
         mesh,

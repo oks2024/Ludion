@@ -12,7 +12,7 @@
 //! parent of a sim entity (`L1219`, the chain stops at the last valid entity) and more than
 //! [`MAX_HIERARCHY_DEPTH`] ancestors (`L1220`). A cycle or a too-deep chain makes the entity a root.
 
-use std::any::TypeId;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use ludion_core::codes::code;
@@ -27,7 +27,6 @@ use ludion_spatial::{Body, Collider, ParentPose};
 #[cfg(test)]
 use crate::components::{Fade, Mesh};
 use crate::components::{Transform, Visibility};
-use crate::entity_list::EntityList;
 use crate::instantiate::unstorable_field;
 
 /// The most ancestors a chain may have before the entity is treated as a root.
@@ -206,42 +205,36 @@ pub(crate) fn resolve_visibility(
     memo.resolve(world, id, own, join_visibility, Visibility::default())
 }
 
-/// The entities hidden by [`Visibility`] this frame, computed once so each extract pass asks a set
-/// instead of walking `Parent` chains. Empty, with no walk, when the world has no `Visibility`.
-/// `shadowless` holds the visible entities that cast no shadow; a hidden entity is in `hidden` only.
-pub(crate) struct FrameVisibility {
-    hidden: BTreeSet<EntityId>,
-    shadowless: BTreeSet<EntityId>,
+/// [`inherited_visibility`] for the passes of one extract, resolved for each entity asked. It keeps
+/// no answer between frames, so it cannot go stale.
+pub(crate) struct FrameVisibility<'w> {
+    world: &'w World,
+    /// Whether any entity carries `Visibility`; without one every answer is the default.
+    any: bool,
+    memo: RefCell<InheritMemo<Visibility>>,
 }
 
-impl FrameVisibility {
-    pub(crate) fn of(world: &World, ids: &EntityList) -> Self {
-        let mut hidden = BTreeSet::new();
-        let mut shadowless = BTreeSet::new();
-        if world.component_count::<Visibility>() != 0 {
-            let mut memo = InheritMemo::new();
-            // Only an entity with its own `Visibility` or a `Parent` can differ from the default.
-            for (_, id) in
-                ids.with_any(world, &[TypeId::of::<Visibility>(), TypeId::of::<Parent>()])
-            {
-                let seen = resolve_visibility(&mut memo, world, id);
-                if !seen.visible {
-                    hidden.insert(id);
-                } else if !seen.cast_shadows {
-                    shadowless.insert(id);
-                }
-            }
+impl<'w> FrameVisibility<'w> {
+    pub(crate) fn of(world: &'w World) -> Self {
+        Self {
+            world,
+            any: world.component_count::<Visibility>() != 0,
+            memo: RefCell::new(InheritMemo::new()),
         }
-        Self { hidden, shadowless }
     }
 
     pub(crate) fn hidden(&self, id: EntityId) -> bool {
-        self.hidden.contains(&id)
+        self.hidden_and_casts(id).0
     }
 
-    /// Whether `id` writes shadow maps: false when it, or an ancestor, sets `cast_shadows: false`.
-    pub(crate) fn casts(&self, id: EntityId) -> bool {
-        !self.shadowless.contains(&id)
+    /// Whether `id` is hidden, and whether it writes shadow maps: the latter is false when it is
+    /// visible and it, or an ancestor, sets `cast_shadows: false`, and true for a hidden entity.
+    pub(crate) fn hidden_and_casts(&self, id: EntityId) -> (bool, bool) {
+        if !self.any {
+            return (false, true);
+        }
+        let seen = resolve_visibility(&mut self.memo.borrow_mut(), self.world, id);
+        (!seen.visible, !seen.visible || seen.cast_shadows)
     }
 }
 
@@ -326,72 +319,105 @@ pub fn world_affine(world: &World, entity: EntityId) -> Option<Affine3> {
     acc
 }
 
-/// A value per entity slot, valid only for the generation it was stored under. Dense, so a lookup
-/// is an index; the sim and presentation ranges each get their own vector.
+/// A value per entity slot, valid only for the generation it was stored under. A sparse set, so a
+/// lookup is two indexes and storing a high slot writes four bytes, not a value, for each slot
+/// below it; the sim and presentation ranges each have their own.
 #[derive(Clone)]
 pub(crate) struct SlotTable<T: Copy> {
-    sim: Vec<Option<(u32, T)>>,
-    presentation: Vec<Option<(u32, T)>>,
+    sim: Range<T>,
+    presentation: Range<T>,
+}
+
+#[derive(Clone)]
+struct Range<T: Copy> {
+    /// Per slot: one more than the position of its entry, or 0 without one.
+    index: Vec<u32>,
+    /// `(slot, generation, value)`, packed, in no particular order.
+    entries: Vec<(u32, u32, T)>,
+}
+
+impl<T: Copy> Range<T> {
+    const fn new() -> Self {
+        Self {
+            index: Vec::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// The position of the entry in `slot`, of any generation.
+    fn position(&self, slot: u32) -> Option<usize> {
+        let stored = *self.index.get(slot as usize)?;
+        stored.checked_sub(1).map(|at| at as usize)
+    }
 }
 
 impl<T: Copy> SlotTable<T> {
     pub(crate) fn new() -> Self {
         Self {
-            sim: Vec::new(),
-            presentation: Vec::new(),
+            sim: Range::new(),
+            presentation: Range::new(),
         }
     }
 
     /// Forgets every value, keeping the allocations.
     pub(crate) fn clear(&mut self) {
-        self.sim.clear();
-        self.presentation.clear();
+        for range in [&mut self.sim, &mut self.presentation] {
+            range.index.clear();
+            range.entries.clear();
+        }
     }
 
     /// Drops the value of `id`; another generation's stays.
     pub(crate) fn remove(&mut self, id: EntityId) {
-        if self.get(id).is_some() {
-            let (slots, at) = self.slots_mut(id);
-            slots[at] = None;
+        let (range, slot) = self.range_mut(id);
+        let Some(at) = range.position(slot) else {
+            return;
+        };
+        if range.entries[at].1 != id.generation() {
+            return;
+        }
+        range.index[slot as usize] = 0;
+        range.entries.swap_remove(at);
+        if let Some(&(moved, ..)) = range.entries.get(at) {
+            range.index[moved as usize] = at as u32 + 1;
         }
     }
 
     pub(crate) fn get(&self, id: EntityId) -> Option<T> {
-        let (slots, at) = self.slots(id);
-        match slots.get(at) {
-            Some(Some((generation, value))) if *generation == id.generation() => Some(*value),
-            _ => None,
-        }
+        let (range, slot) = self.range(id);
+        let (_, generation, value) = range.entries[range.position(slot)?];
+        (generation == id.generation()).then_some(value)
     }
 
     pub(crate) fn set(&mut self, id: EntityId, value: T) {
         let generation = id.generation();
-        let (slots, at) = self.slots_mut(id);
-        if slots.len() <= at {
-            slots.resize(at + 1, None);
-        }
-        slots[at] = Some((generation, value));
-    }
-
-    fn slots(&self, id: EntityId) -> (&Vec<Option<(u32, T)>>, usize) {
-        if is_presentation(id) {
-            (
-                &self.presentation,
-                (id.index() - PRESENTATION_BASE) as usize,
-            )
-        } else {
-            (&self.sim, id.index() as usize)
+        let (range, slot) = self.range_mut(id);
+        let entry = (slot, generation, value);
+        match range.position(slot) {
+            Some(at) => range.entries[at] = entry,
+            None => {
+                if range.index.len() <= slot as usize {
+                    range.index.resize(slot as usize + 1, 0);
+                }
+                range.entries.push(entry);
+                range.index[slot as usize] = range.entries.len() as u32;
+            }
         }
     }
 
-    fn slots_mut(&mut self, id: EntityId) -> (&mut Vec<Option<(u32, T)>>, usize) {
+    fn range(&self, id: EntityId) -> (&Range<T>, u32) {
         if is_presentation(id) {
-            (
-                &mut self.presentation,
-                (id.index() - PRESENTATION_BASE) as usize,
-            )
+            (&self.presentation, id.index() - PRESENTATION_BASE)
         } else {
-            (&mut self.sim, id.index() as usize)
+            (&self.sim, id.index())
+        }
+    }
+
+    fn range_mut(&mut self, id: EntityId) -> (&mut Range<T>, u32) {
+        if is_presentation(id) {
+            (&mut self.presentation, id.index() - PRESENTATION_BASE)
+        } else {
+            (&mut self.sim, id.index())
         }
     }
 }
@@ -1187,6 +1213,7 @@ fn cycle_members(world: &World, start: EntityId) -> Vec<EntityId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity_list::EntityList;
 
     fn at(x: f32) -> Transform {
         Transform {
@@ -1317,7 +1344,7 @@ mod tests {
         hide(&mut world, a, false, true);
         let seen = inherited_visibility(&world, c);
         assert!(!seen.visible && !seen.cast_shadows);
-        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
+        let frame = FrameVisibility::of(&world);
         assert!(frame.hidden(a) && frame.hidden(b) && frame.hidden(c));
     }
 
@@ -1328,13 +1355,17 @@ mod tests {
         let child = spawn(&mut world, at(0.0), Some(root));
         let other = spawn(&mut world, at(0.0), None);
         hide(&mut world, root, true, false);
-        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
-        assert!(!frame.casts(root) && !frame.casts(child) && frame.casts(other));
+        let frame = FrameVisibility::of(&world);
+        let casts = |id| frame.hidden_and_casts(id).1;
+        assert!(!casts(root) && !casts(child) && casts(other));
         assert!(!frame.hidden(child));
         hide(&mut world, root, false, false);
-        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
+        let frame = FrameVisibility::of(&world);
         assert!(frame.hidden(child), "hidden wins");
-        assert!(frame.casts(child), "a hidden entity is not in `shadowless`");
+        assert!(
+            frame.hidden_and_casts(child).1,
+            "a hidden entity answers that it casts"
+        );
     }
 
     #[test]
@@ -1345,7 +1376,7 @@ mod tests {
         hide(&mut world, root, false, true);
         hide(&mut world, part, true, true);
         assert!(!inherited_visibility(&world, part).visible);
-        assert!(FrameVisibility::of(&world, &EntityList::of(&world)).hidden(part));
+        assert!(FrameVisibility::of(&world).hidden(part));
     }
 
     #[test]
@@ -1368,7 +1399,7 @@ mod tests {
         let a = spawn(&mut world, at(0.0), None);
         let b = spawn(&mut world, at(0.0), Some(a));
         assert_eq!(inherited_visibility(&world, b), Visibility::default());
-        assert!(!FrameVisibility::of(&world, &EntityList::of(&world)).hidden(b));
+        assert!(!FrameVisibility::of(&world).hidden(b));
     }
 
     #[test]
@@ -1531,7 +1562,7 @@ mod tests {
             }
             ids.push(id);
         }
-        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
+        let frame = FrameVisibility::of(&world);
         let viewmodel = crate::viewmodel::FrameViewmodel::of(&world, &EntityList::of(&world));
         let mut fade_memo = InheritMemo::<Option<Fade>>::new();
         let mut medium_memo = InheritMemo::<Option<f32>>::new();
@@ -1539,7 +1570,10 @@ mod tests {
         for &id in &ids {
             let seen = inherited_visibility(&world, id);
             assert_eq!(frame.hidden(id), !seen.visible);
-            assert_eq!(frame.casts(id), !seen.visible || seen.cast_shadows);
+            assert_eq!(
+                frame.hidden_and_casts(id).1,
+                !seen.visible || seen.cast_shadows
+            );
             assert_eq!(
                 viewmodel.contains(id),
                 inherits(&world, id, |e| world.has::<Viewmodel>(e))
@@ -2213,5 +2247,60 @@ mod tests {
             (cols[1][1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5,
             "{cols:?}"
         );
+    }
+
+    #[test]
+    fn a_slot_table_matches_a_map_of_slots() {
+        let mut rng = ludion_core::rng::DeterministicRng::new(5);
+        let mut table = SlotTable::<u32>::new();
+        let mut model = std::collections::BTreeMap::<u32, (u32, u32)>::new();
+        let mut ids = Vec::new();
+        for base in [0, PRESENTATION_BASE] {
+            for slot in [0, 1, 255, 256, 51_207] {
+                for generation in 0..3 {
+                    ids.push(EntityId::new(base + slot, generation));
+                }
+            }
+        }
+        for step in 0..20_000 {
+            let id = ids[rng.gen_range_u32(0..ids.len() as u32) as usize];
+            let held = |model: &std::collections::BTreeMap<u32, (u32, u32)>| {
+                let entry = model.get(&id.index());
+                entry
+                    .filter(|(generation, _)| *generation == id.generation())
+                    .map(|&(_, value)| value)
+            };
+            match rng.gen_range_u32(0..100) {
+                0..40 => {
+                    table.set(id, step);
+                    model.insert(id.index(), (id.generation(), step));
+                }
+                40..65 => {
+                    table.remove(id);
+                    if held(&model).is_some() {
+                        model.remove(&id.index());
+                    }
+                    // A new store right after a remove, where a moved entry would be overwritten.
+                    let next = ids[rng.gen_range_u32(0..ids.len() as u32) as usize];
+                    table.set(next, step);
+                    model.insert(next.index(), (next.generation(), step));
+                }
+                65 => {
+                    table.clear();
+                    model.clear();
+                }
+                _ => {}
+            }
+            assert_eq!(table.get(id), held(&model), "{id} at step {step}");
+            let held_entries = table.sim.entries.len() + table.presentation.entries.len();
+            assert_eq!(held_entries, model.len(), "step {step}");
+        }
+        for &id in &ids {
+            let entry = model.get(&id.index());
+            let expected = entry
+                .filter(|(generation, _)| *generation == id.generation())
+                .map(|&(_, value)| value);
+            assert_eq!(table.get(id), expected, "{id}");
+        }
     }
 }

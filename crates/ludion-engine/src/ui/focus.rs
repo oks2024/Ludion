@@ -25,6 +25,7 @@ use super::ui_list_window;
 use super::value::{UiValueChange, clamp_values, editable, step_target, value_control, value_step};
 use crate::components::{UiList, UiValue, UiValueStep};
 use crate::diagnostics::{is_latched, report};
+use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 
 /// What [`ui_focus_step`] returns for one tick.
@@ -464,14 +465,10 @@ fn report_phase(world: &mut World) {
 /// Every live panel with at least one item, in `(order, id)` order: the presentation panels for a
 /// presentation cursor, else the sim panels.
 pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) -> Vec<Panel> {
-    let entities: Vec<EntityId> = if presentation {
-        world.presentation_entities().collect()
-    } else {
-        world.entities().collect()
-    };
-    let mut ids: Vec<(i32, EntityId)> = entities
-        .into_iter()
-        .filter_map(|id| {
+    let mut ids: Vec<(i32, EntityId)> = EntityList::carriers::<UiFocusGroup>(world)
+        .iter()
+        .filter(|&&id| is_presentation(id) == presentation)
+        .filter_map(|&id| {
             let group = world.get::<UiFocusGroup>(id).ok().flatten()?;
             Some((group.order, id))
         })

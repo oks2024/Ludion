@@ -16,8 +16,7 @@ use ludion_ecs::{Parent, World};
 use ludion_renderer::{CameraBlend, CameraLatch, aspect_ratio};
 
 use crate::components::{Camera, CameraOffset, Projection};
-use crate::entity_list::EntityList;
-use crate::extract::{compose_camera, rotation_quat, single_camera};
+use crate::extract::{camera_carriers, compose_camera, rotation_quat, single_camera};
 
 struct RigLatch {
     rig: CameraRig,
@@ -77,7 +76,7 @@ pub(crate) fn collect(
     viewport: (u32, u32),
     origin: Vec3,
 ) -> Option<Arc<dyn CameraLatch>> {
-    let ids = EntityList::of(world);
+    let ids = camera_carriers(world);
     let key = single_camera(world, &ids).ok()??;
     if world.has::<Parent>(key) {
         return None;

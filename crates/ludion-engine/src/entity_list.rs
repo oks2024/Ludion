@@ -22,10 +22,7 @@ impl EntityList {
     /// Every live entity of `world`, ascending by slot (presentation slots sit above the sim's).
     pub(crate) fn of(world: &World) -> Self {
         Self {
-            ids: world
-                .entities()
-                .chain(world.presentation_entities())
-                .collect(),
+            ids: listed(world.entities().chain(world.presentation_entities())),
             walked: AtomicU32::new(0),
         }
     }
@@ -33,7 +30,7 @@ impl EntityList {
     /// The simulation's entities alone, ascending.
     pub(crate) fn sim(world: &World) -> Self {
         Self {
-            ids: world.entities().collect(),
+            ids: listed(world.entities()),
             walked: AtomicU32::new(0),
         }
     }
@@ -52,9 +49,11 @@ impl EntityList {
             .filter_map(|&slot| world.live_id_at(slot))
             .collect();
         if ids.len() < slots.len() {
+            let last = slots.last().copied().unwrap_or_default();
             ids.extend(
                 world
                     .presentation_entities()
+                    .take_while(|id| id.index() <= last)
                     .filter(|id| slots.binary_search(&id.index()).is_ok()),
             );
         }
@@ -104,7 +103,8 @@ impl EntityList {
     }
 
     /// [`with_any`](Self::with_any) minus `except` (ascending): an excepted entity is resolved,
-    /// then neither yielded nor counted.
+    /// then neither yielded nor counted. Every `except` entry must be live: runs of them are
+    /// skipped by slot alone.
     pub(crate) fn with_any_except(
         &self,
         world: &World,
@@ -119,6 +119,7 @@ impl EntityList {
     /// The ascending union of `places_mesh`'s carriers (minus `except`) and `others`' carriers,
     /// each entity once, flagged `true` when it came from `places_mesh`. An excepted entity that carries
     /// one of `others` is still yielded, flagged `false`. Counted once, by the merged length.
+    /// Every `except` entry must be live, as for [`with_any_except`](Self::with_any_except).
     pub(crate) fn with_any_split(
         &self,
         world: &World,
@@ -163,25 +164,86 @@ impl EntityList {
         types: &[TypeId],
         except: &[EntityId],
     ) -> Vec<(usize, EntityId)> {
-        // The slots ascend and so do the list's ids, so one forward cursor resolves every slot.
+        // The slots ascend and so do the list's ids and `except`, so forward cursors resolve every
+        // slot. A run that is consecutive integers in both slot lists is excepted as a whole and is
+        // jumped, so held entities cost next to nothing.
         let slots = slots_with_any(world, types);
-        let mut skip = except.iter().peekable();
-        let mut out = Vec::with_capacity(slots.len());
-        let mut cursor = 0;
-        for slot in slots {
-            while self.ids.get(cursor).is_some_and(|id| id.index() < slot) {
-                cursor += 1;
+        let mut out = Vec::with_capacity(slots.len().saturating_sub(except.len()));
+        let (mut next, mut skip, mut cursor) = (0, 0, 0);
+        while let Some(&slot) = slots.get(next) {
+            while except.get(skip).is_some_and(|held| held.index() < slot) {
+                skip += 1;
             }
+            if except.get(skip).is_some_and(|held| held.index() == slot) {
+                let run = shared_run(&slots[next..], &except[skip..]);
+                if run > 0 {
+                    debug_assert!([0, run].into_iter().all(|n| {
+                        let held = except[skip + n];
+                        self.resolve(held.index()).is_none_or(|(_, id)| id == held)
+                    }));
+                    next += run + 1;
+                    skip += run + 1;
+                    continue;
+                }
+            }
+            next += 1;
+            cursor = seek(&self.ids, cursor, slot);
             let Some(&id) = self.ids.get(cursor).filter(|id| id.index() == slot) else {
                 continue;
             };
-            while skip.next_if(|&&held| held < id).is_some() {}
-            if skip.peek() != Some(&&id) {
+            if except.get(skip) != Some(&id) {
                 out.push((cursor, id));
             }
         }
         out
     }
+}
+
+fn listed(live: impl Iterator<Item = EntityId>) -> Vec<EntityId> {
+    // Sized once from the upper bound, so a large world's list never regrows.
+    let mut ids = Vec::with_capacity(live.size_hint().1.unwrap_or(0));
+    live.for_each(|id| ids.push(id));
+    ids
+}
+
+/// The largest `n` for which `slots[..=n]` and `except[..=n]` are the same consecutive integers,
+/// both starting on the same slot. Both ascend strictly, so the property holds up to `n` and
+/// never after: grow by doubling, then narrow.
+fn shared_run(slots: &[u32], except: &[EntityId]) -> usize {
+    let start = slots[0];
+    let len = slots.len().min(except.len());
+    let consecutive =
+        |n: usize| slots[n] - start == n as u32 && except[n].index() - start == n as u32;
+    let (mut good, mut step) = (0, 1);
+    while good + step < len && consecutive(good + step) {
+        good += step;
+        step *= 2;
+    }
+    let mut bad = len.min(good + step);
+    while good + 1 < bad {
+        let mid = good + (bad - good) / 2;
+        if consecutive(mid) {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    good
+}
+
+/// The first position at or after `from` whose slot is at least `slot`. It gallops, so the cost
+/// follows the logarithm of the distance and the next element is the first one tried.
+fn seek(ids: &[EntityId], from: usize, slot: u32) -> usize {
+    if ids.get(from).is_none_or(|id| id.index() >= slot) {
+        return from;
+    }
+    let (mut below, mut step) = (from, 1);
+    while ids.get(below + step).is_some_and(|id| id.index() < slot) {
+        below += step;
+        step *= 2;
+    }
+    let end = ids.len().min(below + step);
+    below + 1 + ids[below + 1..end].partition_point(|id| id.index() < slot)
 }
 
 /// The slots carrying any of `types`, ascending: each column ascends, so the union is a linear
@@ -227,5 +289,114 @@ impl Deref for EntityList {
 
     fn deref(&self) -> &[EntityId] {
         &self.ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{Mesh, MeshGrid};
+    use ludion_core::rng::DeterministicRng;
+
+    /// How the random world's `except` list is drawn.
+    #[derive(Clone, Copy, Debug)]
+    enum Held {
+        None,
+        All,
+        /// All but one in the middle.
+        AllButOne,
+        Some(u32),
+    }
+
+    /// Carriers in both ranges with despawn gaps, mostly meshes so long runs occur.
+    fn random_world(rng: &mut DeterministicRng, mesh_odds: u32) -> (World, Vec<EntityId>) {
+        let mut world = World::new();
+        let mut spawned = Vec::new();
+        for i in 0..240 {
+            let id = if i < 160 {
+                world.spawn()
+            } else {
+                world.spawn_presentation()
+            };
+            if rng.gen_range_u32(0..100) < mesh_odds {
+                world.insert(id, Mesh::default()).unwrap();
+            }
+            if rng.gen_range_u32(0..12) == 0 {
+                world.insert(id, MeshGrid::default()).unwrap();
+            }
+            spawned.push(id);
+        }
+        for id in spawned {
+            if rng.gen_range_u32(0..40) == 0 {
+                world.despawn(id).unwrap();
+            }
+        }
+        let live = EntityList::of(&world).to_vec();
+        (world, live)
+    }
+
+    fn except_of(rng: &mut DeterministicRng, live: &[EntityId], held: Held) -> Vec<EntityId> {
+        let middle = live.len() / 2;
+        live.iter()
+            .enumerate()
+            .filter(|&(i, _)| match held {
+                Held::None => false,
+                Held::All => true,
+                Held::AllButOne => i != middle,
+                Held::Some(odds) => rng.gen_range_u32(0..100) < odds,
+            })
+            .map(|(_, &id)| id)
+            .collect()
+    }
+
+    fn assert_matches_naive(world: &World, except: &[EntityId]) {
+        let has_mesh = |id| world.has::<Mesh>(id);
+        let has_grid = |id| world.has::<MeshGrid>(id);
+        let types = [TypeId::of::<Mesh>(), TypeId::of::<MeshGrid>()];
+
+        let ids = EntityList::of(world);
+        let expected: Vec<(usize, EntityId)> = ids
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, id)| (has_mesh(id) || has_grid(id)) && !except.contains(&id))
+            .collect();
+        assert_eq!(ids.with_any_except(world, &types, except), expected);
+        assert_eq!(ids.walked() as usize, expected.len());
+
+        let ids = EntityList::of(world);
+        let expected: Vec<(usize, EntityId, bool)> = ids
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(position, id)| {
+                let placed = has_mesh(id) && !except.contains(&id);
+                (placed || has_grid(id)).then_some((position, id, placed))
+            })
+            .collect();
+        let split = ids.with_any_split(world, &types[..1], except, &types[1..]);
+        assert_eq!(split, expected);
+        assert_eq!(ids.walked() as usize, expected.len());
+    }
+
+    #[test]
+    fn skipping_held_runs_matches_a_naive_filter() {
+        let mut rng = DeterministicRng::new(17);
+        let kinds = [
+            Held::None,
+            Held::All,
+            Held::AllButOne,
+            Held::Some(50),
+            Held::Some(97),
+        ];
+        for round in 0..60 {
+            let mesh_odds = [100, 95, 60][round % 3];
+            let (world, live) = random_world(&mut rng, mesh_odds);
+            for held in kinds {
+                // `All` and the random draws also hold entities that carry no mesh.
+                let except = except_of(&mut rng, &live, held);
+                assert_matches_naive(&world, &except);
+            }
+        }
     }
 }

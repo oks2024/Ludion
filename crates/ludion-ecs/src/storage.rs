@@ -47,7 +47,7 @@ pub trait AnyStorage: Any + Send + Sync {
     /// Whether the storage holds a row for `entity_index`.
     fn has_row(&self, entity_index: u32) -> bool;
     /// The entity indices holding a row, in ascending order (the storage's iteration contract).
-    fn entity_indices(&self) -> Box<dyn Iterator<Item = u32> + '_>;
+    fn entity_indices(&self) -> &[u32];
     /// The Rust type name of the stored component, for diagnostics.
     fn type_name(&self) -> &'static str;
     /// Whether the storage holds no rows (it persists after its last row is removed).
@@ -249,8 +249,8 @@ impl<T: 'static + Send + Sync> AnyStorage for Storage<T> {
         self.contains(entity_index)
     }
 
-    fn entity_indices(&self) -> Box<dyn Iterator<Item = u32> + '_> {
-        Box::new(self.keys.iter().copied())
+    fn entity_indices(&self) -> &[u32] {
+        &self.keys
     }
 
     fn type_name(&self) -> &'static str {
