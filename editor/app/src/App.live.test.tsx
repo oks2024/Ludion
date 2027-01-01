@@ -20,6 +20,7 @@ import { openSubscription } from './protocol/subscription';
 import { normalizePath, PROJECT_DIR_KEY } from './shell/projectDir';
 import { parseRun } from './shell/runLabel';
 import type { StageStatus } from './shell/host';
+import { resetStores } from './workspace/store/resetStores';
 
 // The DOM is installed by hand. Vitest's `jsdom` environment would rewrite `import.meta.url` in
 // `liveEngine.ts` to an http address, and no socket opens under it: Node's `WebSocket` dispatches
@@ -230,6 +231,7 @@ async function editor() {
   host.close = null;
   localStorage.clear();
   localStorage.setItem(PROJECT_DIR_KEY, dir);
+  resetStores();
   const node = document.createElement('div');
   document.body.append(node);
   const root = createRoot(node);

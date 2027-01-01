@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { ResponseBody, ServerHello } from '@ludion/protocol';
 import { ProtocolClient } from './protocol/client';
 import { schemaMismatch } from './protocol/schemaCheck';
@@ -12,7 +12,7 @@ import type { MutationReport } from './viewer/useComponentCommit';
 import { DiagnosticBanner } from './viewer/DiagnosticBanner';
 import { logEventToDiagnostic, toDiagnostic, type DiagnosticView } from './viewer/diagnostic';
 import { gateClient, gateFor } from './editor/editGate';
-import { UndoHistory, executeRedo, executeUndo, type UndoEntry } from './editor/undo';
+import { executeRedo, executeUndo, type UndoEntry } from './editor/undo';
 import { createStepBanner, runUndoStep } from './editor/undoStep';
 import { HistoryClearings } from './viewer/historyClearings';
 import { mutationToEntries, mutationToEntry } from './editor/mutations';
@@ -89,6 +89,8 @@ import { createSceneSaver, probePlayed, type SaveOptions, type SaveResult } from
 import { generatorOf, saveGate, type GeneratorState } from './shell/sceneList';
 import { saveFindings } from './shell/saveResult';
 import { savedCopyNotice } from './shell/fullCopy';
+import { selectPrimary, selectionStore, useSelection } from './workspace/store/selection';
+import { undoStore, useUndo } from './workspace/store/undo';
 
 /** The editor's play/edit toggle (Plan/phase-6-editing.md design decision #6). Edit mode pausing the
  *  sim is an editor convention enforced here, not by the engine -- a running world stays editable
@@ -120,6 +122,11 @@ const GAME_STOPPED: StageStatus = {
  *  an undo/redo respawn remaps an id. */
 function sameEntity(a: EntityId, b: EntityId): boolean {
   return a.index === b.index && a.generation === b.generation;
+}
+
+/** The old views select one object or none. */
+function selectOne(id: EntityId | null): void {
+  selectionStore.getState().select(id === null ? [] : [id]);
 }
 
 /** The parent of a `/`-or-`\`-separated relative path, or `''` when it names no directory (a
@@ -280,9 +287,7 @@ export default function App() {
     modePressesRef.current += 1;
     labelWatchRef.current = pressedWatch(labelWatchRef.current);
   }, []);
-  const [selection, setSelection] = useState<EntityId | null>(null);
-  const selectionRef = useRef(selection);
-  selectionRef.current = selection;
+  const selection = useSelection(selectPrimary);
   // The human's placed 3D pointer (a virtual "here" marker, world coords) — an editor concept, not a
   // scene entity. The viewport places/refines it; App persists it for the status bar + context bridge.
   const [pointer, setPointer] = useState<readonly [number, number, number] | null>(null);
@@ -486,12 +491,12 @@ export default function App() {
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
   // Undo/redo history (Plan/phase-6-editing.md decision #2): a client-side stack fed by the inverse
-  // data each mutation's response carries. The `UndoHistory` mutates in place, so it lives in a ref;
-  // `bumpHistory` forces the re-render that keeps the toolbar's canUndo/canRedo in sync after a
-  // push/undo/redo/clear (the only mutations of the stack all go through this component).
-  const historyRef = useRef(new UndoHistory());
-  const historyClearings = useCallback(() => historyRef.current.clearings, []);
-  const [, bumpHistory] = useReducer((n: number) => n + 1, 0);
+  // data each mutation's response carries.
+  const canUndo = useUndo((state) => state.canUndo);
+  const canRedo = useUndo((state) => state.canRedo);
+  // Moves with the history, so that `isCut`, which has no mirror, is read again below.
+  useUndo((state) => state.undoLabel);
+  const historyClearings = useCallback(() => undoStore.getState().history.clearings, []);
   const [undoError, setUndoError] = useState<DiagnosticView | null>(null);
   // The most recent warn/error the engine pushed on the `log` channel — chiefly a render failure
   // (e.g. a missing texture, L1101), which otherwise leaves the viewport silently stuck at "waiting
@@ -545,7 +550,7 @@ export default function App() {
     // A fresh connection starts from a clean slate: play mode, nothing selected. The save path is
     // deliberately kept -- it's tied to a scene path on disk, not to the connection.
     changeMode('play');
-    setSelection(null);
+    selectOne(null);
     setPointer(null);
     setUndoError(null);
     setLogDiagnostic(null);
@@ -698,17 +703,13 @@ export default function App() {
   }, [dropSession]);
 
   // Our own load replaced the world the history describes; `scene.changed` may come later.
-  const forgetHistory = useCallback((): void => {
-    historyRef.current.clear();
-    bumpHistory();
-  }, []);
+  const forgetHistory = useCallback((): void => undoStore.getState().clear(), []);
 
   // The undo stack is meaningless across a connection boundary: a new engine (or a reconnect) hands
   // out its own entity ids, so drop the history whenever the client changes or goes away. Runs on
   // connect too, where it clears an already-empty stack — harmless.
   useEffect(() => {
-    historyRef.current.clear();
-    bumpHistory();
+    undoStore.getState().clear();
     const next = clientChanged(
       { start: startFrameRef.current, epoch: sceneEpochRef.current },
       compareHolds,
@@ -719,7 +720,7 @@ export default function App() {
     sceneEpochRef.current = next.epoch;
     setSaveConflict(false);
     contextComponentNamesRef.current = null;
-    historyRef.current.setEntityRefs(null);
+    undoStore.getState().history.setEntityRefs(null);
   }, [client, compareHolds]);
 
   // Context bridge (Plan/editor-views.md Slice #1, step 4): keep `<projectDir>/.ludion/editor-
@@ -939,9 +940,8 @@ export default function App() {
         sceneEpochRef.current += 1;
         compareHolds.clear();
         setSaveConflict(false);
-        historyRef.current.clear();
-        bumpHistory();
-        setSelection(null);
+        undoStore.getState().clear();
+        selectOne(null);
         // A replaced world may invalidate what the marker referenced; drop it with the selection.
         setPointer(null);
         setUndoError(null);
@@ -1028,17 +1028,16 @@ export default function App() {
         savePath: workRef.current.savePath,
         generator: generatorRef.current,
         startFrame: startFrameRef.current,
-        selection: selectionRef.current,
-        history: historyRef.current.capture(),
+        selection: selectPrimary(selectionStore.getState()),
+        history: undoStore.getState().capture(),
       }),
       putBack: (state) => {
         if (state.history === null) {
-          historyRef.current.clear();
+          undoStore.getState().clear();
         } else {
-          historyRef.current.put(state.history);
+          undoStore.getState().put(state.history);
         }
-        bumpHistory();
-        setSelection(state.selection);
+        selectOne(state.selection);
         startFrameRef.current = state.startFrame;
         setSaveConflict(false);
         setUndoError(null);
@@ -1105,7 +1104,7 @@ export default function App() {
   const followRemaps = useCallback((): void => {
     const active = clientRef.current;
     for (const { from, to } of active === null ? [] : gateFor(active).remaps()) {
-      historyRef.current.remap(from, to);
+      undoStore.getState().remap(from, to);
     }
   }, []);
 
@@ -1115,9 +1114,8 @@ export default function App() {
   const handleMutation = useCallback((report: MutationReport): void => {
     const entry = mutationToEntry(report);
     if (entry !== null) {
-      historyRef.current.push(entry);
+      undoStore.getState().push(entry);
       followRemaps();
-      bumpHistory();
     }
     dispatchWork({ type: 'edit' });
   }, [dispatchWork, followRemaps]);
@@ -1131,9 +1129,8 @@ export default function App() {
       entries.push(...mutationToEntries(record));
     }
     if (entries.length > 0) {
-      historyRef.current.pushGroup(entries);
+      undoStore.getState().pushGroup(entries);
       followRemaps();
-      bumpHistory();
     }
     dispatchWork({ type: 'edit' });
   }, [dispatchWork, followRemaps]);
@@ -1153,7 +1150,7 @@ export default function App() {
         return;
       }
       if (result.newEntity !== undefined) {
-        setSelection(result.newEntity);
+        selectOne(result.newEntity);
         setUndoError(null);
       }
     },
@@ -1190,19 +1187,20 @@ export default function App() {
     (): Promise<void> =>
       editLock.run(async () => {
         const active = clientRef.current;
-        if (active === null || selection === null || !canEditSelection(sceneBase, [selection])) {
+        const source = selectPrimary(selectionStore.getState());
+        if (active === null || source === null || !canEditSelection(sceneBase, [source])) {
           return;
         }
         if (!(await fieldLanded(active))) {
           return;
         }
-        const result = await duplicateEntity(selection, (cmd) => active.call(cmd));
+        const result = await duplicateEntity(source, (cmd) => active.call(cmd));
         // The whole copy is one undo step.
         if (result.records.length > 0) {
           handleMutationGroup(result.records);
         }
         if (result.newEntity !== undefined) {
-          setSelection(result.newEntity);
+          selectOne(result.newEntity);
         }
         if (result.error !== undefined) {
           setUndoError(toDiagnostic(result.error));
@@ -1210,7 +1208,7 @@ export default function App() {
           setUndoError(result.notes.length === 0 ? null : { code: null, message: result.notes.join(' '), help: null });
         }
       }),
-    [selection, sceneBase, handleMutationGroup, fieldLanded, editLock],
+    [sceneBase, handleMutationGroup, fieldLanded, editLock],
   );
 
   // Destroy reports its whole cascade through the group path. On success clear the selection (only if
@@ -1220,7 +1218,7 @@ export default function App() {
     (): Promise<void> =>
       editLock.run(async () => {
         const active = clientRef.current;
-        const victim = selection;
+        const victim = selectPrimary(selectionStore.getState());
         if (active === null || victim === null || !canEditSelection(sceneBase, [victim])) {
           return;
         }
@@ -1235,27 +1233,26 @@ export default function App() {
           setUndoError(toDiagnostic(result.error));
         } else {
           setUndoError(null);
-          setSelection((current) => (current !== null && sameEntity(current, victim) ? null : current));
+          const current = selectPrimary(selectionStore.getState());
+          if (current !== null && sameEntity(current, victim)) selectOne(null);
         }
       }),
-    [selection, sceneBase, handleMutationGroup, fieldLanded, editLock],
+    [sceneBase, handleMutationGroup, fieldLanded, editLock],
   );
 
   // A gizmo drag reports its ONE undo entry here (decision #7) — deliberately NOT through
   // `handleMutation`: the drag's throttled preview `component.set`s bypass the undo stack entirely, and
   // only this collapsed value-at-mousedown → value-at-release pair is recorded.
   const handleEditEntry = useCallback((entry: UndoEntry): void => {
-    historyRef.current.push(entry);
+    undoStore.getState().push(entry);
     followRemaps();
-    bumpHistory();
     dispatchWork({ type: 'edit' });
   }, [dispatchWork, followRemaps]);
 
   // A hierarchy reparent reports its whole undo group (reparent + exact local Transform) as ONE step.
   const handleEditGroup = useCallback((entries: UndoEntry[]): void => {
-    historyRef.current.pushGroup(entries);
+    undoStore.getState().pushGroup(entries);
     followRemaps();
-    bumpHistory();
     dispatchWork({ type: 'edit' });
   }, [dispatchWork, followRemaps]);
 
@@ -1277,8 +1274,13 @@ export default function App() {
       let reported = false;
       try {
         await gateFor(active).step(async (raw) => {
-          const report = await runUndoStep(historyRef.current, step, raw);
-          bumpHistory();
+          let report: Awaited<ReturnType<typeof runUndoStep>>;
+          try {
+            report = await runUndoStep(undoStore.getState().history, step, raw);
+          } finally {
+            // The step changes the history in place.
+            undoStore.getState().sync();
+          }
           reported = true;
           const banner = stepBanner.finished(report.stepped ? report.diagnostic : undefined);
           if (banner !== undefined) {
@@ -1291,7 +1293,7 @@ export default function App() {
             compareHolds.remap(report.remaps, report.refs);
             // A group step can respawn several entities; follow the selection through each substitution.
             for (const { from, to } of report.remaps) {
-              setSelection((current) => (current !== null && sameEntity(current, from) ? to : current));
+              selectionStore.getState().remap(from, to);
             }
           }
           return report;
@@ -1327,7 +1329,7 @@ export default function App() {
         }
         const { entries, first } = await placePrefab(relPath, at, (cmd) => active.call(cmd));
         handleEditGroup(entries);
-        setSelection(first);
+        selectOne(first);
         setUndoError(null);
       } catch (err) {
         setUndoError(toDiagnostic(err));
@@ -1830,9 +1832,9 @@ export default function App() {
             onSave={(force) => void editLock.idle().then(() => saveSceneRef.current({ force }))}
             onSettle={settle}
             onReload={() => void reloadScene()}
-            canUndo={!editing && historyRef.current.canUndo}
-            canRedo={!editing && historyRef.current.canRedo}
-            historyCut={historyRef.current.isCut}
+            canUndo={!editing && canUndo}
+            canRedo={!editing && canRedo}
+            historyCut={undoStore.getState().history.isCut}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onError={setSessionError}
@@ -1954,7 +1956,7 @@ export default function App() {
             client={session.client}
             mode={mode}
             selection={selection}
-            onSelect={setSelection}
+            onSelect={selectOne}
             onMutation={handleMutation}
             onEntityCount={setEntityCount}
             onPollFrame={handlePollFrame}
@@ -1995,7 +1997,7 @@ export default function App() {
             sceneEpoch={sceneEpochRef.current}
             mode={mode}
             selection={selection}
-            onSelect={setSelection}
+            onSelect={selectOne}
             onMutation={handleMutation}
             sceneName={sceneName}
             onLighterContext={setLighterContext}
@@ -2021,7 +2023,7 @@ export default function App() {
             sceneEpoch={sceneEpochRef.current}
             mode={mode}
             selection={selection}
-            onSelect={setSelection}
+            onSelect={selectOne}
             onMutation={handleMutation}
             sceneName={sceneName}
             onArtContext={setArtContext}
@@ -2049,7 +2051,7 @@ export default function App() {
                 client={session.client}
                 mode={mode}
                 selection={selection}
-                onSelect={setSelection}
+                onSelect={selectOne}
                 onEditGroup={handleEditGroup}
                 onEntityCount={setEntityCount}
                 onPollFrame={handlePollFrame}
@@ -2080,7 +2082,7 @@ export default function App() {
                 client={session.client}
                 mode={mode}
                 selection={selection}
-                onSelect={setSelection}
+                onSelect={selectOne}
                 onEditEntry={handleEditEntry}
                 onDirty={handleDirty}
                 connection={connection}
