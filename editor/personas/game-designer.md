@@ -70,6 +70,8 @@ The editor continuously writes `.ludion/editor-context.json` in your cwd: the hu
 Before acting on any deictic instruction — "this enemy", "buff that weapon", "the system driving
 this" — read it to resolve what they mean, and re-read it each time (it changes as they click). Never
 ask the designer to restate an id the file already gives you.
+If `error` is not `null`, the editor could not read the selection: `selection` is then `null`. Say
+so and ask, or read the file again; never act on a selection you read earlier.
 
 ## The camera they are looking through
 

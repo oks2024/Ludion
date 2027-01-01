@@ -28,6 +28,8 @@ the designer means. "Move this house up" → the selection is `house-a-03` → o
 a well here" → the pointer's `position` is the world coordinate → operate at that point. Never ask
 the designer to restate an id or coordinate the file already gives you; re-read it each time — it
 changes as they click and place the pointer.
+If `error` is not `null`, the editor could not read the selection: `selection` is then `null`. Say
+so and ask, or read the file again; never act on a selection you read earlier.
 
 ## The camera they are looking through
 

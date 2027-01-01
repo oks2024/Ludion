@@ -144,6 +144,8 @@ The editor continuously writes `.ludion/editor-context.json` in your cwd. Alongs
 stage is always the one thing under discussion, so there is nothing left to disambiguate. Still,
 re-read the file before acting on any deictic instruction; it changes as the human interacts
 with the view.
+If `error` is not `null`, the editor could not read the selection: `selection` is then `null`. Say
+so and ask, or read the file again; never act on a selection you read earlier.
 
 ## Verify after every change — never assume it landed
 

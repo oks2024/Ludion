@@ -3,6 +3,8 @@
 // persona reads it to resolve deictic instructions: selection resolves "this/that" ("move this
 // house"), pointer resolves "here" ("put a well here").
 
+import { stringifyWire } from '../protocol/wireJson';
+
 export interface ContextSelection {
   readonly id: { readonly index: number; readonly generation: number };
   readonly components: Readonly<Record<string, unknown>> | null;
@@ -111,18 +113,21 @@ export interface EditorContext {
   /** The viewport's camera, or `null` when no viewport is reporting one (a view with no frame
    *  stream at all). */
   readonly camera: ContextCamera | null;
+  /** Why the selection is missing from this file, or `null`. Always written. */
+  readonly error: string | null;
 }
 
-/** `pointer`, `voxel`, `artDirector`, `lighter` and `camera` are optional on input (defaulting to
- *  `null`) so a caller that tracks none of them keeps compiling; the written context always carries
- *  all five fields. */
+/** `pointer`, `voxel`, `artDirector`, `lighter`, `camera` and `error` are optional on input
+ *  (defaulting to `null`) so a caller that tracks none of them keeps compiling; the written context
+ *  always carries all of them. */
 export function buildEditorContext(
-  input: Omit<EditorContext, 'pointer' | 'voxel' | 'artDirector' | 'lighter' | 'camera'> & {
+  input: Omit<EditorContext, 'pointer' | 'voxel' | 'artDirector' | 'lighter' | 'camera' | 'error'> & {
     readonly pointer?: ContextPointer | null;
     readonly voxel?: ContextVoxel | null;
     readonly artDirector?: ContextArtDirector | null;
     readonly lighter?: ContextLighter | null;
     readonly camera?: ContextCamera | null;
+    readonly error?: string | null;
   },
 ): EditorContext {
   return {
@@ -134,7 +139,29 @@ export function buildEditorContext(
     artDirector: input.artDirector ?? null,
     lighter: input.lighter ?? null,
     camera: input.camera ?? null,
+    error: input.error ?? null,
   };
+}
+
+/** The context file's text. A selection that cannot be read is left out and `error` says why:
+ *  an agent must not act on an older one. */
+export async function contextText(
+  input: Parameters<typeof buildEditorContext>[0],
+  readSelection: () => Promise<ContextSelection | null>,
+): Promise<string> {
+  try {
+    const selection = await readSelection();
+    return stringifyWire(buildEditorContext({ ...input, selection }), 2);
+  } catch (err) {
+    const error = `The selection could not be read: ${err instanceof Error ? err.message : String(err)}`;
+    try {
+      return stringifyWire(buildEditorContext({ ...input, selection: null, error }), 2);
+    } catch {
+      // One of the other blocks is what cannot be written out.
+      const { view, scenePath } = input;
+      return stringifyWire(buildEditorContext({ view, scenePath, selection: null, error }), 2);
+    }
+  }
 }
 
 /** The statusline sink path for a terminal, under the project's git+lore-ignored `.ludion/` dir.

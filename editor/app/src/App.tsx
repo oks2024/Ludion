@@ -57,7 +57,7 @@ import { StageSlotCard } from './editor/voxel/StageSlotCard';
 import { join } from './editor/voxel/stage';
 import { editorPaths, projectInfo, writeEditorContext, type ProjectInfo } from './terminal/pty';
 import {
-  buildEditorContext,
+  contextText,
   type ContextArtDirector,
   type ContextCamera,
   type ContextLighter,
@@ -713,6 +713,9 @@ export default function App() {
     historyRef.current.setEntityRefs(null);
   }, [client, compareHolds]);
 
+  /** The project whose failed context write was already said. */
+  const contextWriteToldRef = useRef<string | null>(null);
+
   // Context bridge (Plan/editor-views.md Slice #1, step 4): keep `<projectDir>/.ludion/editor-
   // context.json` current so a persona resolves "here/this" against the human's live selection. It
   // writes on selection identity / scene-path / voxel-block change (debounced, atomic host write),
@@ -729,44 +732,50 @@ export default function App() {
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
-        try {
-          let selectionOut: ContextSelection | null = null;
-          if (client !== null && selection !== null) {
-            if (contextComponentNamesRef.current === null) {
-              const desc = await client.call({ method: 'engine.describe' });
-              contextComponentNamesRef.current =
-                desc.kind === 'engine_description' && typeof desc.description === 'object'
-                  ? Object.keys((desc.description as { components?: Record<string, unknown> }).components ?? {})
-                  : [];
-            }
-            const body = await client.call({
-              method: 'query.entities',
-              params: { filter: [], include: contextComponentNamesRef.current, entities: [{ ...selection }] },
-            });
-            const match =
-              body.kind === 'query_result'
-                ? body.entities.find(
-                    (e) => e.entity.index === selection.index && e.entity.generation === selection.generation,
-                  )
-                : undefined;
-            selectionOut = { id: selection, components: match?.components ?? null };
+        const input = {
+          view: activeView,
+          scenePath: savePath,
+          selection: null,
+          pointer: pointer === null ? null : { position: pointer },
+          voxel: voxelContext,
+          artDirector: artContext,
+          lighter: lighterContext,
+          camera: cameraContext,
+        };
+        const text = await contextText(input, async (): Promise<ContextSelection | null> => {
+          if (client === null || selection === null) {
+            return null;
           }
-          if (cancelled) {
-            return;
+          if (contextComponentNamesRef.current === null) {
+            const desc = await client.call({ method: 'engine.describe' });
+            contextComponentNamesRef.current =
+              desc.kind === 'engine_description' && typeof desc.description === 'object'
+                ? Object.keys((desc.description as { components?: Record<string, unknown> }).components ?? {})
+                : [];
           }
-          const context = buildEditorContext({
-            view: activeView,
-            scenePath: savePath,
-            selection: selectionOut,
-            pointer: pointer === null ? null : { position: pointer },
-            voxel: voxelContext,
-            artDirector: artContext,
-            lighter: lighterContext,
-            camera: cameraContext,
+          const body = await client.call({
+            method: 'query.entities',
+            params: { filter: [], include: contextComponentNamesRef.current, entities: [{ ...selection }] },
           });
-          await writeEditorContext(projectDir, JSON.stringify(context, null, 2));
-        } catch {
-          // Best effort: a failed describe/query/write just leaves the last context file in place.
+          const match =
+            body.kind === 'query_result'
+              ? body.entities.find(
+                  (e) => e.entity.index === selection.index && e.entity.generation === selection.generation,
+                )
+              : undefined;
+          return { id: selection, components: match?.components ?? null };
+        });
+        if (cancelled) {
+          return;
+        }
+        try {
+          await writeEditorContext(projectDir, text);
+        } catch (err) {
+          // The file on disk is now stale, which no reader of it can tell.
+          if (contextWriteToldRef.current !== projectDir) {
+            contextWriteToldRef.current = projectDir;
+            setStatusNote(`The terminals' context file could not be written: ${err instanceof Error ? err.message : String(err)}`);
+          }
         }
       })();
     }, 200);

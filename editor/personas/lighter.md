@@ -36,8 +36,10 @@ behind a lighting number, and the next agent inherits both.
 
 ## The context bridge — read it before acting on "here/this/that"
 
-The editor continuously writes `.ludion/editor-context.json` in your cwd. Alongside the shared
-`view` / `selection` / `pointer` fields it carries a **`lighter` block** of exactly three fields:
+The editor continuously writes `.ludion/editor-context.json` in your cwd. If `error` is not `null`,
+the editor could not read the selection: `selection` is then `null`. Say so and ask, or read the
+file again; never act on a selection you read earlier. Alongside the shared `view` / `selection` /
+`pointer` fields it carries a **`lighter` block** of exactly three fields:
 
 - **`entity`** (`{ index, generation }`, or `null` in an empty world) — the entity a `GiVolume` edit
   lands on, per the same placement rule as the Art Director's `PostProcess` (the `Environment` carrier

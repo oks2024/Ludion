@@ -148,6 +148,8 @@ The editor continuously writes `.ludion/editor-context.json` in your cwd. Alongs
 active rig, and the camera pose. Read it before acting on any deictic instruction — "make this
 darker", "the face I'm looking at", "this one's too tall" — and re-read it each time; it changes as
 they click and orbit. Never ask for a path the file already gives you.
+If `error` is not `null`, the editor could not read the selection: `selection` is then `null`. Say
+so and ask, or read the file again; never act on a selection you read earlier.
 
 When the staged model is an assembly, the block also carries an **`assembly` sub-block**: its own
 path, the parts-panel selection (name and file, or `null`), the staged clip (`null` at rest), and —

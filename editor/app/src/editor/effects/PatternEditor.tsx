@@ -35,6 +35,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ResponseBody } from '@ludion/protocol';
 import type { ProtocolClient } from '../../protocol/client';
 import { componentSet, entityRef } from '../../protocol/commands';
+import { stringifyWire } from '../../protocol/wireJson';
 import { listEditorDir } from '../../shell/host';
 import { readEditorFile, writeEditorFile } from '../../terminal/pty';
 import { diagnosticText, toDiagnostic, type DiagnosticView } from '../../viewer/diagnostic';
@@ -90,7 +91,7 @@ function reloadNote(body: ResponseBody): string {
   if (reply.kind === 'assets_reloaded' && Array.isArray(reply.paths)) {
     return reply.paths.length === 0 ? 'saved — nothing reloaded' : `saved and reloaded ${reply.paths.join(', ')}`;
   }
-  return `saved — ${JSON.stringify(body)}`;
+  return `saved — ${stringifyWire(body)}`;
 }
 
 /** The two horizontal components of a translation the target fields move. The stage's visible plane

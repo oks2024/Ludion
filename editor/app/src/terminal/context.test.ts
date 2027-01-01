@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildEditorContext, statusSinkPath } from './context';
+import { buildEditorContext, contextText, statusSinkPath } from './context';
 
 describe('buildEditorContext', () => {
   it('normalizes an empty scene path to null and passes selection through', () => {
@@ -265,6 +265,57 @@ describe('the lighter block', () => {
   it('defaults the camera to null for a caller that reports none', () => {
     const ctx = buildEditorContext({ view: 'generation', scenePath: null, selection: null });
     expect(ctx.camera).toBeNull();
+  });
+});
+
+describe('contextText', () => {
+  const input = {
+    view: 'voxel-artist',
+    scenePath: 'model-stage',
+    selection: null,
+    voxel: { modelPath: 'a.voxel.yaml', rig: 'neutral' as const, cameraPose: null },
+  };
+  const id = { index: 12, generation: 0 };
+
+  it('writes a u64 above 2^53 with its exact digits', async () => {
+    const text = await contextText(input, async () => ({ id, components: { Seeded: { seed: 9007199254740993n } } }));
+    expect(text).toContain('"seed": 9007199254740993');
+    expect(text).toContain('"error": null');
+  });
+
+  it('leaves out a selection it cannot read, says why and keeps the other blocks', async () => {
+    const text = await contextText(input, async () => {
+      throw new Error('connection closed');
+    });
+    const written = JSON.parse(text);
+    expect(written.selection).toBeNull();
+    expect(written.voxel.modelPath).toBe('a.voxel.yaml');
+    expect(written.error).toBe('The selection could not be read: connection closed');
+  });
+
+  it('leaves out a selection it cannot write out', async () => {
+    const components = {
+      get broken(): unknown {
+        throw new Error('no value');
+      },
+    };
+    const written = JSON.parse(await contextText(input, async () => ({ id, components })));
+    expect(written.selection).toBeNull();
+    expect(written.voxel.modelPath).toBe('a.voxel.yaml');
+    expect(written.error).toContain('no value');
+  });
+
+  it('keeps view and scene when another block cannot be written out', async () => {
+    const voxel = {
+      modelPath: 'a.voxel.yaml',
+      rig: 'neutral' as const,
+      get cameraPose(): null {
+        throw new Error('no pose');
+      },
+    };
+    const written = JSON.parse(await contextText({ ...input, voxel }, async () => null));
+    expect(written).toMatchObject({ view: 'voxel-artist', scenePath: 'model-stage', selection: null, voxel: null });
+    expect(written.error).toContain('no pose');
   });
 });
 
