@@ -131,7 +131,7 @@ fn strip_defaults(value: Value) -> Value {
 pub(crate) fn component_hashes(registry: &Registry) -> ComponentHashes {
     let mut hashes = ComponentHashes::default();
     for info in registry.iter() {
-        let schema = strip_defaults(schema::strip_prose(info.schema().clone()));
+        let schema = strip_defaults(schema::strip_inert(info.schema().clone()));
         let side = if ENGINE_COMPONENTS.get(info.name()) == Some(&info.type_id()) {
             &mut hashes.engine
         } else {
@@ -224,7 +224,7 @@ pub(crate) fn game_schema_hash(registry: &Registry, doc_kinds: &[DocKind]) -> Wi
         .iter()
         .map(|dk| json!({ "kind": dk.kind, "singleton": dk.singleton, "schema": dk.schema }))
         .collect();
-    schema::canonical_hash(&schema::strip_prose(
+    schema::canonical_hash(&schema::strip_inert(
         json!({ "components": components, "docs": docs }),
     ))
 }
@@ -1091,6 +1091,33 @@ mod tests {
         mana: u32,
     }
 
+    /// `Plain` with every field information key, on the type and on the field.
+    #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+    #[schemars(extend(
+        "x-unit" = "m",
+        "x-asset-kind" = "sprite",
+        "x-values" = ["a"],
+        "x-group" = "Body",
+        "x-engine-written" = true
+    ))]
+    struct Annotated {
+        #[schemars(extend(
+            "x-unit" = "m",
+            "x-asset-kind" = "sprite",
+            "x-values" = ["a"],
+            "x-group" = "Body",
+            "x-engine-written" = true
+        ))]
+        hp: u32,
+    }
+
+    /// `Plain` with a range, which bounds what an editor may write.
+    #[derive(Serialize, Deserialize, JsonSchema, Clone)]
+    struct Ranged {
+        #[schemars(extend("x-ui-range" = [0, 10]))]
+        hp: u32,
+    }
+
     fn hash_with<T: ludion_ecs::Component + Clone>() -> WireHash {
         let mut registry = Registry::new();
         registry.register::<T>("Gear").unwrap();
@@ -1101,6 +1128,84 @@ mod tests {
     fn the_schema_hash_moves_on_a_field_but_not_on_prose() {
         assert_eq!(hash_with::<Plain>(), hash_with::<Prose>());
         assert_ne!(hash_with::<Plain>(), hash_with::<Wider>());
+    }
+
+    #[test]
+    fn field_information_moves_no_save_hash() {
+        assert_eq!(hash_with::<Plain>(), hash_with::<Annotated>());
+        assert_eq!(gear_hash::<Plain>(), gear_hash::<Annotated>());
+        assert_ne!(hash_with::<Plain>(), hash_with::<Ranged>());
+    }
+
+    /// Calls `visit` on every object node of `schema` that is itself a schema: name maps are
+    /// entered by value, and instance data and extension values not at all.
+    fn each_schema_node(
+        schema: &mut Value,
+        visit: &mut impl FnMut(&mut serde_json::Map<String, Value>),
+    ) {
+        match schema {
+            Value::Object(map) => {
+                for (key, value) in map.iter_mut() {
+                    match key.as_str() {
+                        "default" | "examples" | "const" | "enum" => {}
+                        key if key.starts_with("x-") => {}
+                        "properties" | "$defs" | "definitions" | "patternProperties"
+                        | "dependentSchemas" => {
+                            if let Value::Object(names) = value {
+                                names
+                                    .values_mut()
+                                    .for_each(|named| each_schema_node(named, visit));
+                            }
+                        }
+                        _ => each_schema_node(value, visit),
+                    }
+                }
+                visit(map);
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|item| each_schema_node(item, visit)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn field_information_moves_no_registered_component() {
+        const SHAPE_KEYS: [&str; 4] = [
+            "x-ui-range",
+            "x-asset-path",
+            "x-entity-ref",
+            "x-entity-ref-collection",
+        ];
+        let stripped = |schema: Value| schema::canonical_hash(&schema::strip_inert(schema));
+        let engine = crate::Engine::new();
+        for info in engine.registry().iter() {
+            let mut annotated = info.schema().clone();
+            each_schema_node(&mut annotated, &mut |node| {
+                for key in node.keys().filter(|key| key.starts_with("x-")) {
+                    assert!(
+                        schema::FIELD_INFO_KEYS.contains(&key.as_str())
+                            || SHAPE_KEYS.contains(&key.as_str()),
+                        "`{}` carries `{key}`: a new key refuses players' saves unless it is \
+                         listed in FIELD_INFO_KEYS",
+                        info.name()
+                    );
+                }
+                // An empty schema is not annotated: with keys alone it reads as `true`.
+                if !node.is_empty() {
+                    for key in schema::FIELD_INFO_KEYS {
+                        node.insert(key.to_string(), json!("info"));
+                    }
+                }
+            });
+            assert_ne!(&annotated, info.schema(), "{}", info.name());
+            assert_eq!(
+                stripped(annotated),
+                stripped(info.schema().clone()),
+                "{}",
+                info.name()
+            );
+        }
     }
 
     #[test]

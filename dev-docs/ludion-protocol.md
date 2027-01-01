@@ -107,6 +107,7 @@ not just in CI. The committed snapshot (`tests/protocol_schema.snapshot.json` +
 `EXPECTED_SCHEMA_HASH` in `tests/schema_snapshot.rs`) makes any wire-type change a deliberate,
 reviewed re-bless. The policy for that re-bless — the additive-rev checklist, what forces a v2, and
 why there is only one live version — is `protocol-evolution`.
+Replay headers record a narrower hash, `replay_schema_hash()`: the commands in `Command::REPLAYED` alone, without prose or the `FIELD_INFO_KEYS` that only tell an editor how to show a field.
 
 ## Verify
 

@@ -493,7 +493,7 @@ impl Command {
     ];
 
     /// Methods valid on the wire but outside the typed schema, the TS types and the MCP tools.
-    /// An owner-approved re-record round folds them into the schema and empties this list.
+    /// A schema bless folds them into the schema and empties this list.
     ///
     /// # Example
     /// ```
@@ -501,6 +501,41 @@ impl Command {
     /// assert!(Command::SCHEMA_PENDING.iter().all(|m| Command::METHODS.contains(m)));
     /// ```
     pub const SCHEMA_PENDING: &'static [&'static str] = &["terrain.sample"];
+
+    /// Methods a replay may hold as a command record, in enum order. The replay hashes cover the
+    /// schema of these alone.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_protocol::Command;
+    /// assert!(Command::REPLAYED.contains(&"component.set"));
+    /// assert!(!Command::REPLAYED.contains(&"query.entities"));
+    /// ```
+    pub const REPLAYED: &'static [&'static str] = &[
+        "scene.load",
+        "entity.spawn",
+        "entity.destroy",
+        "entity.reparent",
+        "prefab.spawn",
+        "prefab.revert",
+        "prefab.unpack",
+        "map.spawn",
+        "prefab.despawn",
+        "component.set",
+        "component.remove",
+        "sim.pause",
+        "sim.resume",
+        "sim.step",
+        "sim.set_speed",
+        "render.size",
+        "engine.restore",
+        "checkpoint.capture",
+        "checkpoint.restore",
+        "checkpoint.discard",
+        "sequence.play",
+        "sequence.seek",
+        "sequence.skip",
+    ];
 }
 
 /// Parameters for `terrain.sample`.

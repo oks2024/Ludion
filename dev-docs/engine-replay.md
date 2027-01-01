@@ -54,7 +54,7 @@ panic), as seek targets for `ReplayReader::seek`. The closing keyframe is why `v
 checks a session's end, not only its last interval boundary.
 
 **Replay.** `replay_hashes(bytes, project_root)` rejects a mismatched protocol version, an absent or stale replay content hash and a stale
-description-stripped schema hash (all `L3010`; `compatibility` in `replay_compat.rs` is the gate), loads the header's scene into a fresh engine, reseeds,
+recorded-command schema hash (all `L3010`; `compatibility` in `replay_compat.rs` is the gate, and both hashes cover only the commands a replay may hold), loads the header's scene into a fresh engine, reseeds,
 reconstructs the command list from the delta records (keyframes kept as inert actions — a linear replay
 replays, it does not seek), and feeds it to `drive_actions`, after installing the scene-switch text map (always, even empty, so a replay never reads a switch target off disk), which decomposes each `sim.step` into single ticks so
 the returned `(FrameIndex, WorldHash)` trace samples every tick boundary. Live session and replay run
@@ -139,7 +139,7 @@ refuse every committed corpus file on each game component edit, whereas a player
 would diverge silently. The gate (`replay_compat::check_game`, `L1404`) runs in `prepare_replay` right after the
 game engine is built, so `L3010` (engine) comes first and `L1404` (game) second, covering every replay entry. An
 absent field passes. `Engine::game_identity()` lets a replay menu compare a file's `header().game` without
-replaying it.
+replaying it. The identity and the save stamp drop `schema::FIELD_INFO_KEYS` with the prose, so annotating a field refuses no saved run.
 
 ## Comparing two recordings
 

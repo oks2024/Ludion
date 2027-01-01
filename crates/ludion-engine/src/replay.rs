@@ -1970,11 +1970,15 @@ mod scan_refusal_tests {
                 "no sample for {method}"
             );
         }
+        let mut accepted = Vec::new();
         for command in samples {
             let method = command.method();
             let recorded = record_kind(&command) == Some(RecordKind::Command);
             match scan(&command) {
-                Ok(_) => assert!(recorded || method == "scene.load", "{method} was accepted"),
+                Ok(_) => {
+                    assert!(recorded || method == "scene.load", "{method} was accepted");
+                    accepted.push(method);
+                }
                 Err(error) => {
                     assert!(!recorded && method != "scene.load", "{method}: {error}");
                     assert_eq!(error.code, code::REPLAY_FORMAT);
@@ -1985,6 +1989,14 @@ mod scan_refusal_tests {
                     assert!(error.help.is_some(), "{error}");
                 }
             }
+        }
+        // The replay hashes cover `REPLAYED`, so it is exactly what a replay may hold.
+        for method in Command::METHODS {
+            assert_eq!(
+                Command::REPLAYED.contains(method),
+                accepted.contains(method),
+                "{method}"
+            );
         }
     }
 

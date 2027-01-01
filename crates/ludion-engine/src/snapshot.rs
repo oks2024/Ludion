@@ -2431,7 +2431,7 @@ mod surface_schema_tests {
     /// replay; the field must stay a plain list of names.
     #[test]
     fn the_snapshot_schema_spells_projectile_ignore_layers_inline() {
-        let schema = ludion_protocol::schema::strip_prose(super::snapshot_schema()).to_string();
+        let schema = ludion_protocol::schema::strip_inert(super::snapshot_schema()).to_string();
         assert!(schema.contains("ignore_layers"), "{schema}");
         assert!(!schema.contains("LayerSet"), "{schema}");
     }

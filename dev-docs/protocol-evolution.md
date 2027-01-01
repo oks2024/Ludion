@@ -68,8 +68,7 @@ even though the wire itself flips atomically at the bump.
 Adding a `Command` variant is the parity gate: a variant with no handler in `ludion-engine`'s
 exhaustive dispatch match is a **compile error**, and a variant missing its `Command::METHODS` entry
 (in enum-declaration order) makes the envelope parser reject the otherwise-valid method as `L3002`.
-Get the code compiling and the parity test green first, then run the re-bless in this order — **the
-replay re-record is last for a reason**:
+Get the code compiling and the parity test green first, then run the re-bless in this order:
 
 1. **Change the wire types** — add the variant plus its param struct, the `Command::METHODS` entry in
    enum-declaration order, the dispatch handler, and any new `ResponseBody`/`Event` shape.
@@ -83,23 +82,28 @@ replay re-record is last for a reason**:
    snapshot into `protocol.d.ts` and the schema hash the editor compares at connect
    (`editor/app/src/protocol/schemaHash.ts`); CI byte-compares each regenerated file against the
    committed one.
-5. **Re-record the `run.lrp` replays last.** A replay's `ReplayHeader` pins two hashes **at record
-   time** (see "Two hashes" below), so any committed session recording must be re-recorded *after*
-   they are final — do it first and it bakes in the old hashes and the replay gate refuses it.
+5. **Re-record the `.lrp` replays only if a replay hash moved**, and last: a replay's `ReplayHeader`
+   pins two hashes at record time (see "Two hashes" below). A new reply, event or method
+   that no replay holds (not in `Command::REPLAYED`) moves neither. A new recorded command still makes
+   every committed recording refuse.
 
-This is one reviewed, atomic commit touching all five surfaces together (`command.rs`,
-`protocol_schema.snapshot.json`, `schema_snapshot.rs`, `protocol.d.ts`, `games/*/run.lrp`) — verified
-against the two Phase 6 additive revs, which each changed exactly that set.
+This is one reviewed, atomic commit touching the surfaces together (`command.rs`,
+`protocol_schema.snapshot.json`, `schema_snapshot.rs`, `protocol.d.ts`). A re-record is needed only
+when a recorded command (`Command::REPLAYED`), the record, the input event or the snapshot document
+changes.
 
 **Two hashes.** `schema::schema_hash()` (handshake, `engine.describe`, the editor's `schemaHash.ts`,
 the snapshot test) covers everything a generated client sees, prose included: a `///` edit on a
 `Command` variant or param still fails the snapshot test until you re-bless. A replay header records
-different hashes: `schema::replay_schema_hash()` (the same schema with `description`/`title` stripped)
-and `replay_content_hash` (`ludion_engine::replay_content_hash()`: the record schema, the input events
-and the snapshot document, prose stripped). So editing existing prose re-pins the wire snapshot but
-never the `.lrp` corpus; a *first* doc comment on a unit variant of a string enum moves its schema
-from `enum` to `oneOf`, which does re-record; a new param, command, response field or snapshot
-field moves the replay hashes and re-records. A stale hash, an absent content hash or another `protocol_version` refuses with `L3010`.
+different hashes: `schema::replay_schema_hash()` (the schema of the commands in `Command::REPLAYED`
+alone) and `replay_content_hash` (`ludion_engine::replay_content_hash()`: the record schema with its
+commands narrowed the same way, the input events and the snapshot document). Both drop
+`description`/`title` and `schema::FIELD_INFO_KEYS`. So a new reply, event, unrecorded parameter or
+method that no replay holds (not in `Command::REPLAYED`) never touches the `.lrp` corpus. A new
+recorded command still makes every committed recording refuse; a new parameter of a recorded command,
+a record field or a snapshot field re-records, and so does a *first* doc comment on a unit variant of
+a string enum, which moves its schema from `enum` to `oneOf`. A stale hash, an absent content hash or
+another `protocol_version` refuses with `L3010`.
 
 ## Verify
 
@@ -125,11 +129,10 @@ skipped) fails CI rather than shipping a lie.
 - **The re-bless is a two-file commit** (`protocol_schema.snapshot.json` + the hand-edited
   `EXPECTED_SCHEMA_HASH`); the bless writes only the first. Forgetting the hand-edit leaves the snapshot
   and the constant disagreeing — caught by the snapshot test, never shipped.
-- **Replay recordings are hash-stamped, so they re-record last** whenever a schema (not only prose)
-  moved. Editing a doc comment does not touch them (except a first doc comment on a unit variant of a
-  string enum, which changes the schema's shape). A session `.lrp` that predates the current hashes is
-  refused; a header with no content hash is reported as old-format, not as a
-  determinism failure.
+- **Replay recordings are hash-stamped.** They re-record, last, only when a recorded command, the
+  record, the input event or the snapshot document changes. A session `.lrp` that predates the current
+  hashes is refused; a header with no content hash is reported as old-format, not as a determinism
+  failure.
 - **A v2 is not a bigger additive rev.** Renames/removals/semantic changes do not go through this
   checklist — they bump `PROTOCOL_VERSION`, and that is a deliberate project decision, not a routine
   re-bless.

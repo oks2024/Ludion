@@ -137,8 +137,9 @@ pub struct ReplayHeader {
     pub engine_version: String,
     /// The protocol version in force during recording.
     pub protocol_version: u32,
-    /// The description-stripped schema hash at record time ([`replay_schema_hash`](crate::schema::replay_schema_hash)); a
-    /// replayer compares it to its own to detect drift. Doc-comment edits do not move it.
+    /// The hash of the recorded commands' schema at record time
+    /// ([`replay_schema_hash`](crate::schema::replay_schema_hash)); a replayer compares it to its own
+    /// to detect drift. Only a change to a command a replay may hold moves it.
     pub schema_hash: WireHash,
     /// Where the initial world comes from.
     pub scene: SceneRef,

@@ -50,11 +50,13 @@ fn schema_matches_committed_snapshot() {
 }
 
 /// The committed replay schema hash (16 hex digits).
-const EXPECTED_REPLAY_SCHEMA_HASH: &str = "2ac1d3a0bf3117bf";
+const EXPECTED_REPLAY_SCHEMA_HASH: &str = "3bb690b45ebb35ca";
 
-/// Every committed `.lrp` is stamped with this hash and refused with `L3010` once it moves, so it
-/// moves only in an owner-approved re-record round. A wire field that must ship before that round
-/// stays outside the typed schema with `#[schemars(skip)]` (`Plan/game-time-scale.md` decision 9).
+/// It covers the commands a replay may hold. Every committed `.lrp` is refused with `L3010` once it
+/// moves, so it moves only in an owner-approved re-record round; a new reply, event or method that no
+/// replay holds (not in `Command::REPLAYED`) does not move it. A new recorded command still makes
+/// every committed recording refuse. A parameter of a recorded command that must ship before that round stays outside the typed
+/// schema with `#[schemars(skip)]` (`Plan/game-time-scale.md` decision 9).
 #[test]
 fn replay_schema_hash_is_pinned() {
     let hash = schema::replay_schema_hash().to_string();
