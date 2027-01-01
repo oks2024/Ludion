@@ -1,5 +1,6 @@
 mod children;
 mod confine;
+mod data_dir;
 mod engine_build;
 mod files;
 // `gen` is a reserved keyword in Rust 2024, so the module spells out what it drives.
@@ -13,7 +14,7 @@ mod wire;
 
 use std::time::Duration;
 
-use tauri::Manager as _;
+use tauri::{Manager as _, WebviewWindowBuilder};
 
 /// How long app exit waits for the terminals' pseudoconsoles to close. Bounded: a hang on the way
 /// out would be worse than the leak it prevents.
@@ -24,6 +25,13 @@ const CHILD_EXIT_GRACE: Duration = Duration::from_secs(5);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let data = match data_dir::DataDir::from_env() {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("The editor cannot start. {error}");
+            std::process::exit(1);
+        }
+    };
     let mut builder = tauri::Builder::default();
     // Only macOS: elsewhere a menu would add a menu bar to the window.
     if cfg!(target_os = "macos") {
@@ -31,23 +39,23 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
+                app.handle().plugin(data.log_plugin().build())?;
             }
             app.manage(pty::registry(app.handle().clone()));
             app.manage(generation::GenTickets::default());
             let stages = stage::stages(app.handle().clone(), pty::repo_root()?);
             app.manage(trust::Trust::new(
-                app.path().app_config_dir().ok(),
+                data.config(app),
                 stages.repo_root.clone(),
                 stages.children.clone(),
             ));
             app.manage(stages);
+            // Last: the window can call a command only once its state is managed.
+            let window = &app.config().app.windows[0];
+            data.window(WebviewWindowBuilder::from_config(app.handle(), window)?)
+                .build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
