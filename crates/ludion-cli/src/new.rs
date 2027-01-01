@@ -8,6 +8,9 @@
 //! `ludion new --refresh-guide`, run inside a project, rewrites only its `LUDION-GUIDE.md` with the
 //! running CLI's guide; `ludion docs` warns (`L0036`) when the two differ.
 //!
+//! Under `--json` both print one object on stdout instead of text (see [`run`] and
+//! [`refresh_guide`]); a failure has the same keys, all `null`.
+//!
 //! Templates are embedded from `crates/ludion-cli/templates/` via `include_str!`, with a dumb
 //! `{{name}}` / `{{name_ident}}` / `{{…_dep}}` substitution (no template engine). The guide has a
 //! **single source of truth** — `docs/engine-guide.md` — embedded directly here (frontmatter
@@ -32,6 +35,10 @@ use ludion_core::codes::code::{self, NEW_TARGET_IN_WORKSPACE};
 use ludion_core::diagnostics::Diagnostic;
 
 use ludion_engine::manifest::is_plain_name_char;
+use ludion_gen::run::display_path;
+use serde_json::{Value, json};
+
+use crate::diagnostic::Reporter;
 
 /// One generated file: its path relative to the project root and its template body.
 struct TemplateFile {
@@ -45,6 +52,9 @@ struct TemplateFile {
 /// make cargo treat `templates/` as a nested package root and drop the whole tree from the
 /// published tarball.
 const CARGO_TEMPLATE: &str = include_str!("../templates/Cargo.toml.tpl");
+
+/// The scene `templates/ludion.toml` names as `default_scene`.
+const DEFAULT_SCENE: &str = "scenes/main.yaml";
 
 /// The embedded templates, one per generated file (the guide is handled separately).
 const TEMPLATES: &[TemplateFile] = &[
@@ -133,38 +143,88 @@ const WRAPPER: TemplateFile = TemplateFile {
 /// no repo-root `docs/`, is self-contained.
 const ENGINE_GUIDE: &str = include_str!("../embedded-docs/engine-guide.md");
 
-/// Runs `ludion new <name>`: scaffolds a standalone game project at `./<name>`.
+/// What a successful `new` made.
+struct Scaffold {
+    project_dir: PathBuf,
+    /// Relative paths of the files written.
+    written: Vec<&'static str>,
+    /// Whether the project runs the engine from a checkout, through the Node wrapper.
+    checkout: bool,
+    engine_root: PathBuf,
+}
+
+/// Runs `ludion new <name> [--json]`: scaffolds a standalone game project at `./<name>`.
 ///
-/// Prints the created file tree on stdout and a next-steps block. Returns a non-zero exit on a bad
-/// name, a target inside the engine workspace's member globs (`L0011`), an existing target, or a
-/// filesystem error.
-pub fn run(name: &str) -> ExitCode {
-    if let Err(diagnostic) = validate_name(name) {
+/// Prints the created file tree on stdout and a next-steps block, or under `--json`
+/// `{ok, name, dir, default_scene, files, engine, diagnostics}` with `engine` `"checkout"` or
+/// `"installed"`. Returns a non-zero exit on a bad name, a target inside the engine workspace's
+/// member globs (`L0011`), an existing target, a failed engine link or a filesystem error.
+pub fn run(name: &str, json: bool) -> ExitCode {
+    let made = match scaffold(name) {
+        Ok(made) => made,
+        Err(diagnostic) => {
+            let none = json!({
+                "name": Value::Null,
+                "dir": Value::Null,
+                "default_scene": Value::Null,
+                "files": Value::Null,
+                "engine": Value::Null,
+            });
+            return fail(json, &diagnostic, none);
+        }
+    };
+    if !json {
+        print_summary(
+            name,
+            &made.project_dir,
+            &made.written,
+            made.checkout,
+            &made.engine_root,
+        );
+    }
+    let mut files = made.written;
+    files.sort_unstable();
+    let dir = std::path::absolute(&made.project_dir).unwrap_or(made.project_dir);
+    Reporter::new(json).finish(
+        true,
+        json!({
+            "name": name,
+            "dir": display_path(&dir),
+            "default_scene": DEFAULT_SCENE,
+            "files": files,
+            "engine": if made.checkout { "checkout" } else { "installed" },
+        }),
+    )
+}
+
+/// Ends a verb on its one error: under `--json` with the object too.
+fn fail(json: bool, diagnostic: &Diagnostic, none: Value) -> ExitCode {
+    if !json {
         eprintln!("{diagnostic}");
         return ExitCode::FAILURE;
     }
+    let mut out = Reporter::new(json);
+    out.print(diagnostic);
+    out.finish(false, none)
+}
 
-    let cwd = match std::env::current_dir() {
-        Ok(cwd) => cwd,
-        Err(err) => {
-            eprintln!(
-                "{}",
-                Diagnostic::new(
-                    code::SCENE_IO,
-                    format!("could not read the current directory: {err}")
-                )
-                .with_help("run `ludion new` from a directory that still exists and is readable")
-            );
-            return ExitCode::FAILURE;
-        }
-    };
+fn scaffold(name: &str) -> Result<Scaffold, Diagnostic> {
+    validate_name(name)?;
+
+    let cwd = std::env::current_dir().map_err(|err| {
+        Diagnostic::new(
+            code::SCENE_IO,
+            format!("could not read the current directory: {err}"),
+        )
+        .with_help("run `ludion new` from a directory that still exists and is readable")
+    })?;
     let project_dir = cwd.join(name);
 
     // Resolve to an absolute path (lexically — the target need not exist yet) for the workspace guard.
     let target_abs = std::path::absolute(&project_dir).unwrap_or_else(|_| project_dir.clone());
     let engine_root = engine_workspace_root();
     if let Some(member_glob) = member_glob_containing(&target_abs, &engine_root) {
-        let diagnostic = Diagnostic::new(
+        return Err(Diagnostic::new(
             NEW_TARGET_IN_WORKSPACE,
             format!(
                 "refusing to scaffold `{}` inside the engine workspace's `{member_glob}/*` member \
@@ -176,22 +236,18 @@ pub fn run(name: &str) -> ExitCode {
             "create the project outside the engine checkout (a sibling directory, or anywhere not \
              under the engine's `crates/` or `games/`); it links `.ludion/engine` to this engine, \
              so it still builds from anywhere. See `ludion explain L0011`",
-        );
-        eprintln!("{diagnostic}");
-        return ExitCode::FAILURE;
+        ));
     }
 
     if project_dir.exists() {
-        let diagnostic = Diagnostic::new(
+        return Err(Diagnostic::new(
             code::CREATE_TARGET_EXISTS,
             format!("`{}` already exists", project_dir.display()),
         )
         .with_help(
             "choose a name whose directory does not exist yet; `ludion new` never writes into an \
              existing directory",
-        );
-        eprintln!("{diagnostic}");
-        return ExitCode::FAILURE;
+        ));
     }
 
     let name_ident = name.replace('-', "_");
@@ -218,44 +274,33 @@ pub fn run(name: &str) -> ExitCode {
     };
 
     // Write every templated file, then the guide.
-    let mut written: Vec<&str> = Vec::new();
+    let mut written: Vec<&'static str> = Vec::new();
     for template in TEMPLATES {
-        if let Err(err) = write_file(&project_dir, template.rel_path, &substitute(template.body)) {
-            eprintln!("{}", output_failed(err));
-            return ExitCode::FAILURE;
-        }
+        write_file(&project_dir, template.rel_path, &substitute(template.body))
+            .map_err(output_failed)?;
         written.push(template.rel_path);
     }
     // An empty `goldens/` so the first bless (`LUDION_BLESS=1 LUDION_BLESS_ANY_ADAPTER=1 cargo
     // test`, through `tests/golden.rs`) has a home to write into.
-    if let Err(err) = std::fs::create_dir_all(project_dir.join("goldens")) {
-        eprintln!(
-            "{}",
-            output_failed(format!("could not create `goldens/`: {err}"))
-        );
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = write_file(&project_dir, "LUDION-GUIDE.md", &guide_body()) {
-        eprintln!("{}", output_failed(err));
-        return ExitCode::FAILURE;
-    }
+    std::fs::create_dir_all(project_dir.join("goldens"))
+        .map_err(|err| output_failed(format!("could not create `goldens/`: {err}")))?;
+    write_file(&project_dir, "LUDION-GUIDE.md", &guide_body()).map_err(output_failed)?;
     written.push("LUDION-GUIDE.md");
     // An installed CLI is already on the PATH; only a checkout needs a way to build one.
     let wrapper = !installed_mode(&engine_root);
     if wrapper {
-        if let Err(err) = write_file(&project_dir, WRAPPER.rel_path, &substitute(WRAPPER.body)) {
-            eprintln!("{}", output_failed(err));
-            return ExitCode::FAILURE;
-        }
+        write_file(&project_dir, WRAPPER.rel_path, &substitute(WRAPPER.body))
+            .map_err(output_failed)?;
         written.push(WRAPPER.rel_path);
-        if let Err(diagnostic) = link_engine(&project_dir, &engine_root) {
-            eprintln!("{diagnostic}");
-            return ExitCode::FAILURE;
-        }
+        link_engine(&project_dir, &engine_root)?;
     }
 
-    print_summary(name, &project_dir, &written, wrapper, &engine_root);
-    ExitCode::SUCCESS
+    Ok(Scaffold {
+        project_dir,
+        written,
+        checkout: wrapper,
+        engine_root,
+    })
 }
 
 /// Creates the project's `.ludion/engine` link by running its wrapper's `link-engine` verb (Node owns
@@ -511,53 +556,58 @@ pub(crate) fn stale_guide_warning(cwd: &Path) -> Option<Diagnostic> {
     )
 }
 
-/// Runs `ludion new --refresh-guide`: rewrites the current project's `LUDION-GUIDE.md` with this
-/// CLI's engine guide and touches nothing else.
-pub fn refresh_guide() -> ExitCode {
-    let cwd = match std::env::current_dir() {
-        Ok(cwd) => cwd,
-        Err(err) => {
-            eprintln!(
-                "{}",
-                Diagnostic::new(
-                    code::OUTPUT_IO,
-                    format!("could not read the current directory: {err}")
-                )
-                .with_help(
-                    "run `ludion new --refresh-guide` from a directory that still exists and is \
-                     readable"
-                )
-            );
-            return ExitCode::FAILURE;
+/// Runs `ludion new --refresh-guide [--json]`: rewrites the current project's `LUDION-GUIDE.md`
+/// with this CLI's engine guide and touches nothing else. Under `--json` prints
+/// `{ok, dir, files, diagnostics}`: `dir` the project, `files` what was rewritten (empty when the
+/// guide was already current).
+pub fn refresh_guide(json: bool) -> ExitCode {
+    let (root, guide, rewritten) = match rewrite_guide() {
+        Ok(done) => done,
+        Err(diagnostic) => {
+            let none = json!({ "dir": Value::Null, "files": Value::Null });
+            return fail(json, &diagnostic, none);
         }
     };
-    let Some((root, guide)) = guide_path(&cwd) else {
-        eprintln!(
-            "{}",
-            Diagnostic::new(
-                code::MANIFEST_INVALID,
-                format!(
-                    "no `ludion.toml` in `{}` or any parent — `--refresh-guide` rewrites a \
-                     project's `LUDION-GUIDE.md`",
-                    cwd.display()
-                ),
-            )
-            .with_help("run it from inside a project `ludion new` scaffolded")
-        );
-        return ExitCode::FAILURE;
-    };
+    if !json {
+        if rewritten {
+            println!("refreshed `{}`", guide.display());
+        } else {
+            println!("`{}` is already this CLI's engine guide", guide.display());
+        }
+    }
+    let files: &[&str] = if rewritten { &["LUDION-GUIDE.md"] } else { &[] };
+    Reporter::new(json).finish(true, json!({ "dir": display_path(&root), "files": files }))
+}
+
+/// The project above the current directory, its guide, and whether the guide had to be rewritten.
+fn rewrite_guide() -> Result<(PathBuf, PathBuf, bool), Diagnostic> {
+    let cwd = std::env::current_dir().map_err(|err| {
+        Diagnostic::new(
+            code::OUTPUT_IO,
+            format!("could not read the current directory: {err}"),
+        )
+        .with_help(
+            "run `ludion new --refresh-guide` from a directory that still exists and is readable",
+        )
+    })?;
+    let (root, guide) = guide_path(&cwd).ok_or_else(|| {
+        Diagnostic::new(
+            code::MANIFEST_INVALID,
+            format!(
+                "no `ludion.toml` in `{}` or any parent — `--refresh-guide` rewrites a project's \
+                 `LUDION-GUIDE.md`",
+                cwd.display()
+            ),
+        )
+        .with_help("run it from inside a project `ludion new` scaffolded")
+    })?;
     let body = guide_body();
     let current = std::fs::read_to_string(&guide).ok();
     if current.is_some_and(|text| text.replace("\r\n", "\n") == body) {
-        println!("`{}` is already this CLI's engine guide", guide.display());
-        return ExitCode::SUCCESS;
+        return Ok((root, guide, false));
     }
-    if let Err(err) = write_file(&root, "LUDION-GUIDE.md", &body) {
-        eprintln!("{}", output_failed(err));
-        return ExitCode::FAILURE;
-    }
-    println!("refreshed `{}`", guide.display());
-    ExitCode::SUCCESS
+    write_file(&root, "LUDION-GUIDE.md", &body).map_err(output_failed)?;
+    Ok((root, guide, true))
 }
 
 /// Strips the three-line docs frontmatter (`---` / `description: …` / `---`) from the guide, leaving

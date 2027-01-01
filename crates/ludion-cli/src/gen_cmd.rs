@@ -21,51 +21,7 @@ use ludion_gen::run::display_path;
 use ludion_scene::{GenerationDocument, InputValue, Origin, ScalarValue};
 use serde_json::{Map, Value, json};
 
-use crate::diagnostic;
-
-/// What one verb has said so far: the diagnostics it rendered to stderr, in order, which
-/// [`Reporter::finish`] puts in the `--json` object.
-struct Reporter {
-    json: bool,
-    diagnostics: Vec<Diagnostic>,
-}
-
-impl Reporter {
-    fn new(json: bool) -> Self {
-        Reporter {
-            json,
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn print(&mut self, diagnostic: &Diagnostic) {
-        diagnostic::print(diagnostic);
-        self.diagnostics.push(diagnostic.clone());
-    }
-
-    fn print_all(&mut self, diagnostics: &[Diagnostic]) {
-        for diagnostic in diagnostics {
-            self.print(diagnostic);
-        }
-    }
-
-    /// Ends the verb: under `--json`, prints the one object (`fields` between `ok` and
-    /// `diagnostics`); the exit code is success exactly when `ok`.
-    fn finish(self, ok: bool, fields: Value) -> ExitCode {
-        if self.json {
-            print_json(&Value::Object(diagnostic::json_envelope(
-                ok,
-                fields,
-                &self.diagnostics,
-            )));
-        }
-        if ok {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
-    }
-}
+use crate::diagnostic::Reporter;
 
 // --- gen nodes --------------------------------------------------------------------------------
 
@@ -1061,14 +1017,6 @@ fn origin_json(origin: &Origin) -> Value {
 }
 
 // --- shared -----------------------------------------------------------------------------------
-
-/// Prints one JSON object on stdout, compact on one line with a trailing newline — the one `--json`
-/// rendering every `gen` verb shares.
-fn print_json(value: &Value) {
-    let mut text = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-    text.push('\n');
-    print!("{text}");
-}
 
 #[cfg(test)]
 mod tests {

@@ -1137,6 +1137,11 @@ enum Command {
         /// nothing else; `ludion docs` warns `L0036` when they differ.
         #[arg(long, conflicts_with = "name")]
         refresh_guide: bool,
+        /// Print exactly one JSON object on stdout, on success and on failure: `{ok, name, dir,
+        /// default_scene, files, engine, diagnostics}`, or `{ok, dir, files, diagnostics}` with
+        /// `--refresh-guide`.
+        #[arg(long)]
+        json: bool,
     },
     /// Export the game: an Xcode project folder for iOS, or a Windows player. The iOS folder holds
     /// the embedded host template, the game as a static library, and the default scene's directory
@@ -2443,11 +2448,14 @@ fn knob_free(cli: &Cli) -> Option<std::process::ExitCode> {
         } => image_stats::run(images, *json, check.as_deref()),
         Command::New {
             refresh_guide: true,
+            json,
             ..
-        } => new::refresh_guide(),
+        } => new::refresh_guide(*json),
         Command::New {
-            name: Some(name), ..
-        } => new::run(name),
+            name: Some(name),
+            json,
+            ..
+        } => new::run(name, *json),
         Command::New { name: None, .. } => {
             unreachable!("clap requires a name without --refresh-guide")
         }

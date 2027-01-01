@@ -638,6 +638,91 @@ fn a_stale_guide_warns_until_refreshed() {
     assert!(String::from_utf8_lossy(&outside.stderr).contains("error[L0023]"));
 }
 
+/// Runs `ludion <args> --json` in `dir`: the exit status and the one object stdout holds.
+fn run_json(dir: &Path, args: &[&str]) -> (std::process::ExitStatus, serde_json::Value) {
+    let args: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+    let output = run_in(dir, &args);
+    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
+    assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+    let object = serde_json::from_str(&stdout).expect("one JSON object");
+    (output.status, object)
+}
+
+#[test]
+fn new_json_describes_the_project_it_made() {
+    let (base, _lock) = common::stable_scratch("new_json");
+    let (status, object) = run_json(&base, &["new", "json-game"]);
+    assert!(status.success(), "{object}");
+    assert_eq!(object["ok"], true);
+    assert_eq!(object["name"], "json-game");
+    assert_eq!(object["engine"], "checkout");
+    assert_eq!(object["diagnostics"], serde_json::json!([]));
+
+    let dir = object["dir"].as_str().expect("dir");
+    assert!(Path::new(dir).is_absolute() && !dir.contains('\\'), "{dir}");
+    let proj = base.join("json-game");
+    assert_eq!(
+        fs::canonicalize(dir).unwrap(),
+        fs::canonicalize(&proj).unwrap()
+    );
+    let scene = object["default_scene"].as_str().expect("default_scene");
+    let manifest = fs::read_to_string(proj.join("ludion.toml")).unwrap();
+    assert!(manifest.contains(&format!("default_scene = \"{scene}\"")));
+    let files = object["files"].as_array().expect("files");
+    assert!(files.iter().any(|file| file == scene), "{object}");
+    for file in files {
+        assert!(proj.join(file.as_str().unwrap()).is_file(), "{file}");
+    }
+}
+
+#[test]
+fn new_json_failures_keep_the_keys_and_carry_the_code() {
+    let (base, _lock) = common::stable_scratch("new_json_refused");
+    fs::create_dir_all(base.join("taken")).unwrap();
+    for (name, code) in [("taken", "L0030"), ("2048", "L0035")] {
+        let (status, object) = run_json(&base, &["new", name]);
+        assert!(!status.success(), "{name}");
+        assert_eq!(object["ok"], false, "{name}");
+        assert_eq!(object["diagnostics"][0]["code"], code, "{object}");
+        for key in ["name", "dir", "default_scene", "files", "engine"] {
+            assert_eq!(object.get(key), Some(&serde_json::Value::Null), "{key}");
+        }
+    }
+}
+
+#[test]
+fn refresh_guide_json_lists_what_it_rewrote() {
+    let (base, _lock) = common::stable_scratch("refresh_json");
+    let made = run_in(&base, &["new", "guide-json"]);
+    assert!(made.status.success());
+    let stdout = String::from_utf8_lossy(&made.stdout);
+    assert!(
+        stdout.starts_with("created `") && stdout.contains("\nnext:\n"),
+        "{stdout}"
+    );
+    let proj = base.join("guide-json");
+    fs::write(proj.join("LUDION-GUIDE.md"), "old\n").unwrap();
+
+    for files in [
+        serde_json::json!(["LUDION-GUIDE.md"]),
+        serde_json::json!([]),
+    ] {
+        let (status, object) = run_json(&proj, &["new", "--refresh-guide"]);
+        assert!(status.success(), "{object}");
+        assert_eq!(object["files"], files);
+        assert_eq!(
+            fs::canonicalize(object["dir"].as_str().unwrap()).unwrap(),
+            fs::canonicalize(&proj).unwrap()
+        );
+    }
+
+    let (status, object) = run_json(&base, &["new", "--refresh-guide"]);
+    assert!(!status.success());
+    assert_eq!(object["diagnostics"][0]["code"], "L0023");
+    assert_eq!(object.get("dir"), Some(&serde_json::Value::Null));
+    assert_eq!(object.get("files"), Some(&serde_json::Value::Null));
+}
+
 /// An unknown component in a project's scene names the game's own `--check-scene`, once.
 #[test]
 fn check_scene_in_a_project_names_the_game_check() {

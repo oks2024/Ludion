@@ -27,6 +27,14 @@ description: What ludion new scaffolds: each file's job, the content root, and w
 | `.gitignore`, `.loreignore` | `target/`, `.ludion/` (also the engine link, below), `generation/runs/` and `scenes/save/` (the player's profile). Lore reads only `.loreignore`; the two hold the same rules. Add every `[[import]] to` root to both: `ludion sync` derives those trees and nothing else ignores them. |
 | `Cargo.toml` | A **standalone** crate (`[workspace]` with `exclude = [".ludion"]`); `ludion` is a path dep on the engine, relative through `.ludion/engine` (the engine link, below). The `wire` (the listener) and `window` (the `--window` in-process window) features are declared here and default on — the dev shape; `ludion export` builds with `--no-default-features` and starts through the lib's `ludion_game_start`. |
 
+`ludion new <name> --json` prints one object instead of the file tree, for a program to read:
+
+```
+{"ok":true,"name":"breakout","dir":"C:/games/breakout","default_scene":"scenes/main.yaml","files":[".gitignore","…"],"engine":"checkout","diagnostics":[]}
+```
+
+`engine` is `checkout` or `installed`. A failure exits nonzero with `ok: false`, the other fields `null` and the reason in `diagnostics`. `ludion new --refresh-guide --json` answers `{ok, dir, files, diagnostics}`.
+
 ## Getting the ludion CLI
 
 `node scripts/ludion.mjs <verb>` (for example `node scripts/ludion.mjs docs`) builds the CLI of the engine this project's path dependency names, into the project's own `target/ludion-cli` so it never shares or links against the engine checkout's `target/`. It always matches the engine the game builds against.

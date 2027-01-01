@@ -36,6 +36,50 @@ pub(crate) fn json_envelope(
     object
 }
 
+/// What one verb has said so far: the diagnostics it rendered to stderr, in order, which
+/// [`Reporter::finish`] puts in the `--json` object.
+pub(crate) struct Reporter {
+    json: bool,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Reporter {
+    pub(crate) fn new(json: bool) -> Self {
+        Reporter {
+            json,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    pub(crate) fn print(&mut self, diagnostic: &Diagnostic) {
+        print(diagnostic);
+        self.diagnostics.push(diagnostic.clone());
+    }
+
+    pub(crate) fn print_all(&mut self, diagnostics: &[Diagnostic]) {
+        for diagnostic in diagnostics {
+            self.print(diagnostic);
+        }
+    }
+
+    /// Ends the verb: under `--json`, prints the one object (`fields` between `ok` and
+    /// `diagnostics`) compact on one stdout line; the exit code is success exactly when `ok`.
+    pub(crate) fn finish(self, ok: bool, fields: serde_json::Value) -> ExitCode {
+        if self.json {
+            let object = serde_json::Value::Object(json_envelope(ok, fields, &self.diagnostics));
+            println!(
+                "{}",
+                serde_json::to_string(&object).unwrap_or_else(|_| "null".to_string())
+            );
+        }
+        if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Refuses to write, or to compare with what it would write, a file that a link takes out of the
 /// project it is spelled in. `instead` ends the help: what else the verb can be given.
 pub(crate) fn check_output(path: &Path, instead: &str) -> Result<(), Box<Diagnostic>> {
