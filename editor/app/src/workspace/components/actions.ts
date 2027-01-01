@@ -4,7 +4,7 @@ import type { EntityId } from '../../editor/undo'
 import { describeComponent } from './catalogue.ts'
 import { fitCollider } from './fitCollider.ts'
 import { conflictFor, missingFor, NEEDS, NEEDS_PHYSICS, PRECONDITIONS, type Precondition } from './needs.ts'
-import { findObject, objectsText, type ObjectFacts, type PlanContext, type Planned, type PlanOp } from './plan.ts'
+import { findObject, goneReason, objectsText, quoted, type ObjectFacts, type PlanContext, type Planned, type PlanOp } from './plan.ts'
 import { compose, localPose, type Pose } from './pose.ts'
 import { startValue, withChoice, type Choice } from './startValue.ts'
 import type { SceneSettings } from './wire.ts'
@@ -137,7 +137,7 @@ export function partsFor(
   component: string,
   own: unknown,
 ): Parts | { refused: string } {
-  const titleOf = (name: string) => describeComponent(name, ctx.schemas[name]).title
+  const titleOf = (name: string) => quoted(describeComponent(name, ctx.schemas[name]).title)
   const title = titleOf(component)
   const name = object.name ?? 'The object'
   const present = Object.keys(object.components)
@@ -205,11 +205,13 @@ export function planAdd(
   options: AddOptions = {},
 ): Planned {
   const title = describeComponent(component, ctx.schemas[component]).title
+  const gone = goneReason(ctx, targets)
+  if (gone !== undefined) return { refused: gone }
   const objects = targets.map((t) => findObject(ctx, t)).filter((o): o is ObjectFacts => o !== undefined)
   if (objects.length === 0) return { refused: 'Select an object first.' }
   const without = objects.filter((o) => o.components[component] === undefined)
   if (without.length === 0) {
-    return { refused: `${objectsText(ctx, targets)} already has ${title}; change it in the Inspector.` }
+    return { refused: `${objectsText(ctx, targets)} already has ${quoted(title)}; change it in the Inspector.` }
   }
 
   const start = startValue(component)
@@ -236,9 +238,9 @@ export function planAdd(
     for (const part of taken.parts) ops.push({ op: 'set', entity: object.entity, ...part })
   }
   if (without.length < objects.length) {
-    notes.add(`${objects.length - without.length} of them already had ${title} and were left as they were.`)
+    notes.add(`${objects.length - without.length} of them already had ${quoted(title)} and were left as they were.`)
   }
-  if (added.size > 0) notes.add(`Also added ${[...added].join(' and ')}, which ${title} needs.`)
+  if (added.size > 0) notes.add(`Also added ${[...added].join(' and ')}, which ${quoted(title)} needs.`)
 
   const scene = physics ? physicsFor(ctx) : {}
   if ('refused' in scene) return scene
@@ -257,16 +259,29 @@ export function planAddCollider(ctx: PlanContext, targets: readonly EntityId[]):
 }
 
 export function planRemove(ctx: PlanContext, component: string, targets: readonly EntityId[]): Planned {
-  const title = describeComponent(component, ctx.schemas[component]).title
+  const titleOf = (name: string) => describeComponent(name, ctx.schemas[name]).title
+  const title = titleOf(component)
+  const gone = goneReason(ctx, targets)
+  if (gone !== undefined) return { refused: gone }
   const having = targets
     .map((t) => findObject(ctx, t))
     .filter((o): o is ObjectFacts => o !== undefined && o.components[component] !== undefined)
-  if (having.length === 0) return { refused: `There is no ${title} to remove; select an object that has it.` }
+  if (having.length === 0) return { refused: `There is no ${quoted(title)} to remove; select an object that has it.` }
   const notes = new Set<string>()
   for (const object of having) {
     for (const other of Object.keys(object.components)) {
       if (NEEDS.get(other)?.some((n) => n.component === component)) {
-        notes.add(`${describeComponent(other, ctx.schemas[other]).title} will not work without it.`)
+        notes.add(`${quoted(titleOf(other))} will not work without it.`)
+      }
+    }
+    for (const user of ctx.objects) {
+      for (const name of Object.keys(user.components)) {
+        const condition = PRECONDITIONS.get(name)
+        if (condition === undefined || !condition.any.includes(component)) continue
+        if (holderOf(ctx, user, condition.on) !== object.components) continue
+        if (condition.any.some((c) => c !== component && object.components[c] !== undefined)) continue
+        const where = user === object ? '' : ` on ${user.name ?? 'another object'}`
+        notes.add(`${quoted(titleOf(name))}${where} will not work without it.`)
       }
     }
   }

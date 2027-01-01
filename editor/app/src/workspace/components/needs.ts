@@ -97,14 +97,14 @@ export interface Precondition {
 
 export const PRECONDITIONS: ReadonlyMap<string, Precondition> = new Map<string, Precondition>([
   // A Joint asks which two objects it links, so it cannot be added on the side.
-  ['JointMotor', { any: ['Joint'], on: 'self', hint: 'add a Joint first', source: 'docs physics-joints' }],
-  ['MotorLean', { any: ['ThrustMotor'], on: 'parent', hint: 'make it a child of an object with a Thrust motor first', source: 'L1795' }],
-  ['UiFocusable', { any: ['UiFocusGroup'], on: 'group', hint: 'put it inside a Menu panel first', source: 'L1625' }],
-  ['UiSlot', { any: ['UiLayout'], on: 'group', hint: 'put it inside a Screen layout first', source: 'docs ui-layout' }],
+  ['JointMotor', { any: ['Joint'], on: 'self', hint: 'add a "Joint" first', source: 'docs physics-joints' }],
+  ['MotorLean', { any: ['ThrustMotor'], on: 'parent', hint: 'make it a child of an object with a "Thrust motor" first', source: 'L1795' }],
+  ['UiFocusable', { any: ['UiFocusGroup'], on: 'group', hint: 'put it inside a "Menu panel" first', source: 'L1625' }],
+  ['UiSlot', { any: ['UiLayout'], on: 'group', hint: 'put it inside a "Screen layout" first', source: 'docs ui-layout' }],
   ['ParentJoint', { any: ['Mesh'], on: 'parent', hint: 'make it a child of a character model first', source: 'docs character-sockets' }],
-  ['Animation', { any: ['Mesh', 'Sprite', 'PrefabInstance'], on: 'self', hint: 'add a Mesh with a model, or a Sprite, first', source: 'docs sprite-animation' }],
-  ['AnimationLayers', { any: ['Mesh', 'PrefabInstance'], on: 'self', hint: 'add a Mesh with a character model first', source: 'docs animation-layers' }],
-  ['IkTargets', { any: ['Mesh', 'PrefabInstance'], on: 'self', hint: 'add a Mesh with a character model first', source: 'docs skinned-ik' }],
+  ['Animation', { any: ['Mesh', 'Sprite', 'PrefabInstance'], on: 'self', hint: 'add a "Mesh" with a model, or a "Sprite", first', source: 'docs sprite-animation' }],
+  ['AnimationLayers', { any: ['Mesh', 'PrefabInstance'], on: 'self', hint: 'add a "Mesh" with a character model first', source: 'docs animation-layers' }],
+  ['IkTargets', { any: ['Mesh', 'PrefabInstance'], on: 'self', hint: 'add a "Mesh" with a character model first', source: 'docs skinned-ik' }],
 ])
 
 /** What does nothing in a scene without a `physics:` block (a 3D or rigid Collider too). */

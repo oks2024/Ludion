@@ -53,7 +53,7 @@ describe('adding a component', () => {
   it('warns what stops working on removal', () => {
     const p = plan(planRemove(context([object(1, { Camera: {}, CameraRig: {} })]), 'Camera', [id(1)]))
     expect(p.ops).toEqual([{ op: 'remove', entity: id(1), component: 'Camera' }])
-    expect(p.notes[0]).toBe('Camera rig will not work without it.')
+    expect(p.notes[0]).toBe('"Camera rig" will not work without it.')
   })
 
   it('never sends settings over physics it has not read', () => {

@@ -103,7 +103,7 @@ describe('the clipboard', () => {
     const ctx = context([object(1, { Trail: { tip: id(9), base: null }, Game: {}, Mesh: {} }), object(9, {}, 'stick')])
     const p = plan(planPasteObjects(context([], { load: '2' }), copyObjects(ctx, [id(1)])!))
     expect(Object.keys(spawns(p)[0]!.components)).toEqual(['Name', 'Mesh'])
-    expect(p.notes.join(' ')).toMatch(/Trail pointed at stick.*left out.*no Game/)
+    expect(p.notes.join(' ')).toMatch(/"Trail" pointed at stick.*left out.*no "Game/)
   })
 
   it('checks a pasted component as Add would', () => {

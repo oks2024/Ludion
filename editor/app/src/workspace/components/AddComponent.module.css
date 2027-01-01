@@ -1,0 +1,145 @@
+.trigger {
+  justify-content: center;
+  width: 100%;
+}
+
+.popup {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 300px;
+  max-height: min(430px, var(--available-height));
+  overflow: hidden;
+  background: var(--overlay);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-menu);
+}
+
+.search {
+  flex: none;
+  margin: var(--space-3);
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.heading {
+  padding: var(--space-4) var(--space-4) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--text-size-xs);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 14px 1fr;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.active {
+  background: var(--hover);
+}
+
+.refused {
+  cursor: default;
+}
+
+.refused svg,
+.refused .title {
+  color: var(--text-3);
+}
+
+.title {
+  color: var(--text);
+}
+
+.sentence {
+  color: var(--text-2);
+  font-size: var(--text-size-sm);
+}
+
+.also {
+  margin-top: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--text-size-xs);
+}
+
+.none {
+  margin: 0;
+  padding: var(--space-5) var(--space-4);
+  color: var(--text-2);
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  overflow-y: auto;
+  padding: var(--space-5);
+}
+
+.pageTitle {
+  margin: 0;
+  font-size: var(--text-size);
+  color: var(--text);
+}
+
+.choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ask {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--text-size-sm);
+}
+
+.input {
+  box-sizing: border-box;
+  height: var(--control-h);
+  padding: 0 var(--space-4);
+  color: var(--text);
+  font: inherit;
+  background: var(--base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.input:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+.buttons {
+  display: flex;
+  justify-content: space-between;
+}
+
+.failure {
+  flex: none;
+  padding: var(--space-4) var(--space-5);
+  color: var(--danger-text);
+  font-size: var(--text-size-sm);
+  border-top: 1px solid var(--border);
+}
+
+.failure p {
+  margin: 0 0 var(--space-2);
+}
+
+.detail {
+  max-height: 90px;
+  margin: var(--space-2) 0 0;
+  overflow: auto;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}

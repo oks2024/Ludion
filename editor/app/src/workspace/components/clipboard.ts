@@ -14,7 +14,9 @@ import { conflictFor, missingFor, NEEDS_PHYSICS } from './needs.ts'
 import {
   entityKey,
   findObject,
+  goneReason,
   objectsText,
+  quoted,
   type Link,
   type ObjectFacts,
   type PlanContext,
@@ -128,17 +130,17 @@ function isId(value: unknown): value is EntityId {
 /** The clip in `text`, or why there is none; never throws. */
 export function readClip(text: string): Clip | { refused: string } {
   const foreign = { refused: 'There is nothing to paste; copy a component or an object first.' }
+  const broken = { refused: 'The copied text is damaged; copy it again.' }
   let data: unknown
   try {
     data = parseWire(text)
   } catch {
-    return foreign
+    return text.includes('"ludion-') ? broken : foreign
   }
   if (!isRecord(data) || (data.kind !== 'ludion-component' && data.kind !== 'ludion-objects')) return foreign
   if (data.version !== VERSION) {
     return { refused: 'This was copied from another version of the editor; copy it again here.' }
   }
-  const broken = { refused: 'The copied text is damaged; copy it again.' }
   if (typeof data.scene !== 'string') return broken
   if (data.kind === 'ludion-component') {
     return typeof data.component === 'string' && data.value !== undefined ? (data as unknown as Clip) : broken
@@ -287,7 +289,7 @@ function instanceIsWhole(ctx: PlanContext, clip: ObjectsClip, root: unknown): bo
 export function planPasteObjects(ctx: PlanContext, clip: ObjectsClip): Planned {
   const home = clip.scene === ctx.scene.id
   const keys = new Map(clip.objects.map((o, i) => [entityKey(o.id), `paste-${i}`]))
-  const titleOf = (name: string) => describeComponent(name, ctx.schemas[name]).title
+  const titleOf = (name: string) => quoted(describeComponent(name, ctx.schemas[name]).title)
   // What a fitted collider is measured against: the copies, not what stands in the scene.
   const copies: PlanContext = {
     ...ctx,
@@ -369,7 +371,7 @@ export function planPasteObjects(ctx: PlanContext, clip: ObjectsClip): Planned {
     }
     if (components.Collider !== undefined && components.Parent !== undefined) {
       const child = childCollider(components.Collider)
-      if (child === null) drop('Collider', 'A child cannot have a rigid body, so the Collider was left out.')
+      if (child === null) drop('Collider', 'A child cannot have a rigid body, so the "Collider" was left out.')
       else components.Collider = child
     }
     physics ||= Object.keys(components).some((n) => NEEDS_PHYSICS.has(n))
@@ -392,11 +394,14 @@ export function planPasteObjects(ctx: PlanContext, clip: ObjectsClip): Planned {
 
 /** Sets the copied component on each target, replacing what is there. */
 export function planPasteComponent(ctx: PlanContext, clip: ComponentClip, targets: readonly EntityId[]): Planned {
+  const gone = goneReason(ctx, targets)
+  if (gone !== undefined) return { refused: gone }
   const objects = targets.map((t) => findObject(ctx, t)).filter((o): o is ObjectFacts => o !== undefined)
   if (objects.length === 0) return { refused: 'Select the object to paste onto first.' }
   const title = describeComponent(clip.component, ctx.schemas[clip.component]).title
+  const named = quoted(title)
   if (ctx.schemas[clip.component] === undefined) {
-    return { refused: `This project has no ${title}, so it cannot be pasted here.` }
+    return { refused: `This project has no ${named}, so it cannot be pasted here.` }
   }
   const notes = new Set<string>()
   const lost: { path: Path; id: EntityId }[] = []
@@ -404,9 +409,9 @@ export function planPasteComponent(ctx: PlanContext, clip: ComponentClip, target
   const value = lost.length === 0 ? next : without(ctx.schemas[clip.component], next, lost.map((l) => l.path))
   if (value === undefined) {
     const name = clip.names?.[entityKey(lost[0]!.id)] ?? 'an object'
-    return { refused: `${title} points at ${name}, which is not here; add ${title} and choose the object.` }
+    return { refused: `${named} points at ${name}, which is not here; add ${named} and choose the object.` }
   }
-  if (lost.length > 0) notes.add(lostNote(clip, title, lost.map((l) => l.id), false))
+  if (lost.length > 0) notes.add(lostNote(clip, named, lost.map((l) => l.id), false))
 
   const ops: PlanOp[] = []
   let physics = false
@@ -415,7 +420,7 @@ export function planPasteComponent(ctx: PlanContext, clip: ComponentClip, target
     if ('refused' in taken) return taken
     physics ||= taken.physics
     taken.notes.forEach((n) => notes.add(n))
-    taken.added.forEach((a) => notes.add(`Also added ${a}, which ${title} needs.`))
+    taken.added.forEach((a) => notes.add(`Also added ${quoted(a)}, which ${named} needs.`))
     for (const part of taken.parts) ops.push({ op: 'set', entity: object.entity, ...part })
   }
   const scene = physics ? physicsFor(ctx) : {}

@@ -102,6 +102,18 @@ export function findObject(ctx: PlanContext, entity: EntityId): ObjectFacts | un
   return ctx.objects.find((o) => sameEntity(o.entity, entity))
 }
 
+/** Why a plan cannot reach `targets`: one of them is not in what was read. */
+export function goneReason(ctx: PlanContext, targets: readonly EntityId[]): string | undefined {
+  return targets.some((t) => findObject(ctx, t) === undefined)
+    ? 'The selected object is no longer in the scene. Select it again.'
+    : undefined
+}
+
+/** A component's title as it stands inside a sentence. */
+export function quoted(title: string): string {
+  return `"${title}"`
+}
+
 /** "crate-1", or "3 objects". */
 export function objectsText(ctx: PlanContext, entities: readonly EntityId[]): string {
   if (entities.length !== 1) return `${entities.length} objects`

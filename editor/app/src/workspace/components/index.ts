@@ -43,3 +43,8 @@ export {
   type SizeFacts,
 } from './plan.ts'
 export type { EditOp, SceneSettings } from './wire.ts'
+export { AddComponent, type AddComponentProps } from './AddComponent.tsx'
+export type { AssetChoiceProps, ObjectChoiceProps, ChoiceRenderers } from './ChoicePage.tsx'
+export { applyPlan, type Run } from './applyPlan.ts'
+export { componentMenu, type ComponentMenuInput } from './componentMenu.ts'
+export { componentCommands, type ComponentHost } from './componentCommands.ts'
