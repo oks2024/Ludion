@@ -374,3 +374,12 @@ With a scene of some thousand entities (or a generated map), in Level Designer v
 3. [ ] Scroll, then drag a row onto another: it moves under the row you released on.
 4. [ ] Select an entity and destroy it from a second client: the inspector says that it is gone.
 5. [ ] In Effects view, pause the stage with a second client, leave the view and come back: the strip says paused.
+
+## Small repairs
+1. [ ] Delete an entity that has children, Ctrl+Z, Save: `git diff` shows no change.
+2. [ ] Type a number in an inspector field and press Ctrl+S (Cmd+S) without leaving the field: the file holds it and the scene shows saved.
+3. [ ] Type `1,5` in a number field and leave it: the text stays, marked, with the reason below; Escape brings the value back.
+4. [ ] Select an entity, press the parent button and type part of another's name: pick it with the arrows and Enter. Open it again and press Escape: nothing changes.
+5. [ ] With two terminals open, Tab to the × of the tab that is not shown and press Enter: it closes, and the shown tab stays. The tabs look as before.
+6. [ ] Look through the dense panels (Performance, Lighter, Art Director, Voxel Artist, Effects): no text is cut off or overlaps at 11 px.
+7. [ ] On Windows, open an opencode terminal in a trusted project: it starts, and says nothing about the version.

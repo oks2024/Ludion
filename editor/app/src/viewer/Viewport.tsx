@@ -99,7 +99,7 @@ import type { ContextCamera } from '../terminal/context';
 import type { GizmoFrame, SnapSettings } from '../editor/gizmo/drag';
 import { resolvePlacement } from '../editor/pointer/placement';
 import { buildMarkerGizmo, MarkerDragController } from '../editor/pointer/markerDrag';
-import { type DragWrites, endHeldDrag, startDragWrites, writeDragEnd, writePreview } from './dragEnd';
+import { type DragWrites, endHeldDrag, startDragWrites, swallowClick, writeDragEnd, writePreview } from './dragEnd';
 import { HistoryClearings } from './historyClearings';
 import {
   cameraTranslation,
@@ -412,6 +412,7 @@ export function Viewport({
   const historyClearings = useContext(HistoryClearings);
   const dragWritesRef = useRef<DragWrites | null>(null);
   const suppressClickRef = useRef(false);
+  const secondPressRef = useRef(false);
 
   // --- 3D pointer (the "here" marker) — a virtual, non-entity gizmo the human places ------------
   // `armed`: the next viewport click places/replaces the marker instead of picking. `markerPosRef`
@@ -685,13 +686,8 @@ export function Viewport({
 
   const handleStageClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
-      // Nor is a second pointer's click while a drag is held.
-      if (draggingRef.current || draggingMarkerRef.current) {
-        return;
-      }
-      // A click that closed a gizmo drag isn't a pick — swallow it once (the flag is set at pointerdown).
-      if (suppressClickRef.current) {
-        suppressClickRef.current = false;
+      // A click that closes a gizmo drag is no pick, nor is a second pointer's, during it or after.
+      if (swallowClick(draggingRef.current || draggingMarkerRef.current, suppressClickRef, secondPressRef)) {
         return;
       }
       if (mode !== 'edit') {
@@ -1004,8 +1000,10 @@ export function Viewport({
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
       if (draggingRef.current || draggingMarkerRef.current) {
+        secondPressRef.current = true;
         return;
       }
+      secondPressRef.current = false;
       // The camera is offered the gesture first and answers whether it took it. It declines every
       // press that is not one of its own bindings — and all of them in `Game` and in play — so a
       // `false` leaves the rest of this handler exactly as it was before the camera existed.

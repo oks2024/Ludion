@@ -157,6 +157,9 @@ const BARRIER = 'barrier-';
 
 const pause = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
 
+/** Whether a press of `b` does anything. */
+const takesPress = (b: HTMLButtonElement): boolean => !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+
 /** Waits for a state of the page or of the engine. */
 async function until<T>(what: string, look: () => T | Promise<T>): Promise<NonNullable<T>> {
   const end = Date.now() + SLOW_MS / 2;
@@ -179,7 +182,7 @@ async function press(within: string, label: string): Promise<void> {
   // A click on a disabled button does nothing, so the wait is for one that takes it.
   const found = await until(`the button ${label}`, () => {
     const b = button(within, label);
-    return b?.disabled === false ? b : undefined;
+    return b !== undefined && takesPress(b) ? b : undefined;
   });
   await act(async () => found.click());
 }
@@ -547,6 +550,34 @@ describe.skipIf(unavailable !== null)('the mounted editor', { timeout: SLOW_MS }
     expect((await app.at())[1]).toBeLessThan(49);
     expect(question()).toBe('');
     expect(app.events.some((e) => e.kind === 'restore')).toBe(false);
+  });
+
+  it('marks Play and Edit while a press is unanswered, and then takes one Edit', async () => {
+    const app = await editor();
+    const client = clients().find((c) => c !== app.agent && c.isConnected)!;
+    const callFull = client.callFull.bind(client);
+    let release = (): void => {};
+    const held = new Promise<void>((done) => (release = done));
+    const spy = vi.spyOn(client, 'callFull').mockImplementation(async (command, onRequestId) => {
+      const reply = await callFull(command, onRequestId);
+      if (command.method === 'sim.resume') await held;
+      return reply;
+    });
+    cleanups.push(() => spy.mockRestore());
+    const marks = (): (string | null)[] =>
+      all('.segmented button').map((b) => b.getAttribute('aria-disabled'));
+
+    await press('.segmented', 'Play');
+    await until('the marks', () => marks().every((mark) => mark === 'true'));
+    await until('the fall', async () => (await app.at())[1]! < 49);
+    await act(async () => button('.segmented', 'Edit')!.click());
+    await app.barrier();
+    expect(await app.runState()).toBe('running');
+    expect(marks()).toEqual(['true', 'true']);
+
+    await act(async () => release());
+    await until('the marks to go', () => marks().every((mark) => mark === null));
+    await app.goBack();
   });
 
   it('goes back after the connection dropped and came back', async () => {

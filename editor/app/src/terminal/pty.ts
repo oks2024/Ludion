@@ -74,9 +74,10 @@ export function ptySpawn(opts: PtySpawnOpts): Promise<void> {
   return invoke('pty_spawn', { opts });
 }
 
-/** What `opencode --version` says in a terminal with `binDir` first on its `PATH`, or null. */
-export function opencodeVersion(binDir: string): Promise<string | null> {
-  return invoke('opencode_version', { binDir });
+/** What `opencode --version` says in a terminal opened in `projectDir` with `binDir` first on its
+ *  `PATH`, or null. Refused for a project that is not trusted to run. */
+export function opencodeVersion(binDir: string, projectDir: string): Promise<string | null> {
+  return invoke('opencode_version', { binDir, projectDir });
 }
 
 export function ptyWrite(id: string, data: string): Promise<void> {

@@ -27,7 +27,12 @@ describe('SessionStrip', () => {
     host.remove();
   });
 
-  const show = (mode: EditorMode, pausedInPlay: boolean, history: { historyCut?: boolean; canUndo?: boolean } = {}): void => {
+  const presses: string[] = [];
+  const show = (
+    mode: EditorMode,
+    pausedInPlay: boolean,
+    history: { historyCut?: boolean; canUndo?: boolean; changing?: boolean } = {},
+  ): void => {
     act(() =>
       root.render(
         <SessionStrip
@@ -39,8 +44,9 @@ describe('SessionStrip', () => {
           onLeaveScene={async () => true}
           mode={mode}
           pausedInPlay={pausedInPlay}
-          onPlay={nothing}
-          onEdit={nothing}
+          changing={history.changing ?? false}
+          onPlay={() => presses.push('play')}
+          onEdit={() => presses.push('edit')}
           dirty={false}
           savePath="level.yaml"
           canSave
@@ -61,6 +67,23 @@ describe('SessionStrip', () => {
   };
   const edit = (): HTMLButtonElement =>
     [...host.querySelectorAll('button')].find((button) => button.textContent === 'Edit')!;
+
+  it('marks Play and Edit while a change between them is under way, and takes no press', () => {
+    show('play', false, { changing: true });
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.segmented button')];
+    expect(buttons.map((b) => b.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+    // Not `disabled`: that would drop the focus, which the question of Edit gives back to its button.
+    expect(buttons.map((b) => b.disabled)).toEqual([false, false]);
+    act(() => buttons[0]!.focus());
+    for (const button of buttons) act(() => button.click());
+    expect(presses).toEqual([]);
+    expect(document.activeElement).toBe(buttons[0]);
+
+    show('play', false);
+    expect(buttons.map((b) => b.getAttribute('aria-disabled'))).toEqual([null, null]);
+    for (const button of buttons) act(() => button.click());
+    expect(presses).toEqual(['edit', 'play']);
+  });
 
   it('says that a paused game is still in Play, and does not show Edit pressed', () => {
     show('edit', true);
@@ -114,6 +137,7 @@ describe('saving and playing beside a field', () => {
             onLeaveScene={async () => true}
             mode="edit"
             pausedInPlay={false}
+            changing={false}
             onEdit={nothing}
             dirty={false}
             savePath="level.yaml"

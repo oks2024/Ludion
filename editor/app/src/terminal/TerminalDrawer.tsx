@@ -277,7 +277,7 @@ function TauriDrawer({ url, viewId, scenePath, projectDir, projectName, onOpenPr
           } catch (e) {
             throw new Error(`persona write failed: ${String(e)}`, { cause: e });
           }
-          const version = await opencodeVersion(tools.binDir).catch(() => null);
+          const version = await opencodeVersion(tools.binDir, targetDir).catch(() => null);
           notices = [...notices, ...opencodeVersionNotices(version)];
           opts = buildOpencodeSpawnConfig({
             version,
@@ -597,36 +597,41 @@ function TermTab({
   // Only the claude path feeds the statusline sink, so only its tabs have context/cache readouts.
   const hasTelemetry = modelKind(session.modelId) === 'claude';
   const fraction = contextFraction(session.status);
-  const closeSession = (event: React.MouseEvent): void => {
-    event.stopPropagation();
-    onClose();
-  };
+  // The close button stands beside the tab's, not in it: a button holds no other control.
   return (
-    <button type="button" className={`term-tab${active ? ' active' : ''}`} onClick={onSelect}>
-      <div className="tt-top">
-        <span className="tt-name">{session.label}</span>
-        <span className="tt-proj" title={session.projectDir}>
-          {session.projectName ?? session.projectDir.split('/').pop()}
-        </span>
-        <span className={`status-chip ${status}`}>
-          <span className="sdot" />
-          {status}
-        </span>
-        <span className="tt-close" title="Close terminal" onClick={closeSession}>
-          ×
-        </span>
-      </div>
-      {hasTelemetry && (
-        <div className="tt-bot">
-          <span className="ctx-track">
-            <span className="ctx-fill" style={{ width: `${(fraction ?? 0) * 100}%` }} />
+    <div className="term-tab-slot">
+      <button type="button" className={`term-tab${active ? ' active' : ''}`} onClick={onSelect}>
+        <div className="tt-top">
+          <span className="tt-name">{session.label}</span>
+          <span className="tt-proj" title={session.projectDir}>
+            {session.projectName ?? session.projectDir.split('/').pop()}
           </span>
-          <span className="ctx-num">{formatContextTokens(session.status)}</span>
-          <span className="cache-cd">
-            cache <span className="num">{formatCountdown(cacheCountdownMs(session.cache, now))}</span>
+          <span className={`status-chip ${status}`}>
+            <span className="sdot" />
+            {status}
           </span>
         </div>
-      )}
-    </button>
+        {hasTelemetry && (
+          <div className="tt-bot">
+            <span className="ctx-track">
+              <span className="ctx-fill" style={{ width: `${(fraction ?? 0) * 100}%` }} />
+            </span>
+            <span className="ctx-num">{formatContextTokens(session.status)}</span>
+            <span className="cache-cd">
+              cache <span className="num">{formatCountdown(cacheCountdownMs(session.cache, now))}</span>
+            </span>
+          </div>
+        )}
+      </button>
+      <button
+        type="button"
+        className="tt-close"
+        title="Close terminal"
+        aria-label={`Close terminal ${session.label}`}
+        onClick={onClose}
+      >
+        ×
+      </button>
+    </div>
   );
 }

@@ -191,6 +191,9 @@ describe('buildOpencodeSpawnConfig', () => {
     ['0.15.31', ['--standalone']],
     [null, ['--standalone']],
     ['garbage', ['--standalone']],
+    ['  v1.19.6-beta.2\n', []],
+    ['npm warn config 9.0.0 is deprecated\n1.19.6', ['--standalone']],
+    ['1.19.6\nsomething else', ['--standalone']],
   ])('gives opencode %s the flags %j, on both systems', (version, flags) => {
     expect(buildOpencodeSpawnConfig({ ...base, version }).args).toEqual(flags);
     expect(buildOpencodeSpawnConfig({ ...base, version, windows: true }).args).toEqual(['/c', 'opencode', ...flags]);
@@ -202,7 +205,7 @@ describe('opencodeVersionNotices', () => {
     expect(opencodeVersionNotices(version)).toEqual([]);
   });
 
-  it.each([null, 'garbage'])('says that the version of %s could not be read', (version) => {
+  it.each([null, 'garbage', 'warning: old cache\n1.19.6'])('says that the version of %s could not be read', (version) => {
     const [notice, ...more] = opencodeVersionNotices(version);
     expect(more).toEqual([]);
     expect(notice.line).toBe(

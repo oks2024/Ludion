@@ -166,9 +166,10 @@ export function opencodeConfigJson(input: {
   });
 }
 
-/** The major version in what `opencode --version` said (`1.19.6`, `opencode v2.0.24`), or null. */
+/** The major version in what `opencode --version` said (`1.19.6`, `opencode v2.0.24`), or null. Only
+ *  a text that is a version as a whole is believed: a warning may name another program's. */
 function opencodeMajor(version: string | null): number | null {
-  const found = /^(?:opencode\s+)?v?(\d+)\.\d+\.\d+/m.exec(version ?? '');
+  const found = /^(?:opencode\s+)?v?(\d+)\.\d+\.\d+(?:[-+]\S+)?$/.exec((version ?? '').trim());
   return found === null ? null : Number(found[1]);
 }
 

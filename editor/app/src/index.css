@@ -438,7 +438,7 @@ button.project-name:hover {
   background: var(--overlay);
   border-radius: var(--radius-sm);
   color: var(--text-3);
-  font-size: 10px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
@@ -598,6 +598,11 @@ button.project-name:hover {
   background: var(--overlay);
   color: var(--text);
   box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.segmented button[aria-disabled='true'] {
+  color: var(--text-3);
+  cursor: default;
 }
 
 .btn {
@@ -962,7 +967,7 @@ button.project-name:hover {
 .tree-row .flag.base {
   flex: 0 0 auto;
   color: var(--text-3);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .tree-root .base-chip {
@@ -1792,7 +1797,7 @@ button.project-name:hover {
 }
 
 .kit-tile span {
-  font-size: 10.5px;
+  font-size: 11px;
   text-align: center;
   line-height: 1.2;
 }
@@ -1829,6 +1834,19 @@ button.project-name:hover {
   cursor: pointer;
 }
 
+.term-tab-slot {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  position: relative;
+}
+
+/* Room for the close button, which stands over the tab's top row. */
+.term-tab-slot .tt-top {
+  padding-right: 17px;
+}
+
+.term-tab-slot:hover .term-tab:not(.active),
 .term-tab:hover:not(.active) {
   background: var(--overlay);
 }
@@ -1866,7 +1884,12 @@ button.project-name:hover {
 }
 
 .tt-close {
-  flex: 0 0 auto;
+  position: absolute;
+  top: 9px;
+  right: 11px;
+  border: none;
+  background: none;
+  cursor: pointer;
   color: var(--text-3);
   font-size: 13px;
   line-height: 1;
@@ -1932,13 +1955,13 @@ button.project-name:hover {
 
 .tt-bot .ctx-num {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-2);
   flex: 0 0 auto;
 }
 
 .tt-bot .cache-cd {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-3);
   flex: 0 0 auto;
 }
@@ -2193,7 +2216,7 @@ button.project-name:hover {
 
 .term-model .tm-sub {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
@@ -2563,7 +2586,7 @@ button.project-name:hover {
 .sys-divider {
   padding: 10px 12px 4px;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -2604,7 +2627,7 @@ button.project-name:hover {
   width: 2.5ch;
   text-align: right;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .sys-main {
@@ -2623,7 +2646,7 @@ button.project-name:hover {
 }
 
 .sys-fn {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -2641,7 +2664,7 @@ button.project-name:hover {
 
 .sys-chip {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   padding: 1px 5px;
   border-radius: 999px;
   background: var(--overlay);
@@ -2657,7 +2680,7 @@ button.project-name:hover {
 
 .sys-undeclared {
   flex: 0 0 auto;
-  font-size: 9.5px;
+  font-size: 11px;
   color: var(--text-3);
   font-style: italic;
 }
@@ -2887,7 +2910,7 @@ button.project-name:hover {
 
 .code-diag-sev {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -2912,7 +2935,7 @@ button.project-name:hover {
 
 .code-diag-loc {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-3);
 }
 
@@ -3052,7 +3075,7 @@ button.project-name:hover {
 .vx-diag-code {
   flex: 0 0 auto;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: var(--radius-sm);
@@ -3410,7 +3433,7 @@ button.project-name:hover {
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--border);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   color: transparent;
   cursor: crosshair;
 }
@@ -3489,7 +3512,7 @@ button.project-name:hover {
   max-width: 48%;
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3810,7 +3833,7 @@ button.project-name:hover {
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--text-2);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0.02em;
@@ -3841,7 +3864,7 @@ button.project-name:hover {
   flex: 0 0 auto;
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   cursor: help;
@@ -3858,7 +3881,7 @@ button.project-name:hover {
   border-radius: var(--radius-sm);
   color: var(--text-2);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   touch-action: none;
   user-select: none;
@@ -3935,7 +3958,7 @@ button.project-name:hover {
 .ad-default-tag {
   flex: 0 0 auto;
   color: var(--text-3);
-  font-size: 9.5px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   white-space: nowrap;
@@ -4086,7 +4109,7 @@ button.project-name:hover {
 .pf-group-note {
   margin-bottom: 4px;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 /* One entry: identity chip, name, track, value. The value is always visible, which is what lets the
@@ -4231,7 +4254,7 @@ button.project-name:hover {
   padding: 0 3px;
   background: var(--base);
   color: var(--text-3);
-  font-size: 10px;
+  font-size: 11px;
   pointer-events: none;
 }
 
@@ -4361,7 +4384,7 @@ button.project-name:hover {
   margin: 0;
   padding: 7px 12px 10px;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   text-wrap: pretty;
 }
@@ -4481,7 +4504,7 @@ button.project-name:hover {
    out of the row. */
 .lt-light .lt-chip {
   flex: 0 0 auto;
-  font-size: 9.5px;
+  font-size: 11px;
 }
 
 /* The materialize affordance. It is an ordinary undoable edit, so it is an ordinary button — nothing
@@ -4497,7 +4520,7 @@ button.project-name:hover {
 .lt-enable-note {
   min-width: 0;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .lt-fields {
@@ -4535,7 +4558,7 @@ button.project-name:hover {
 .lt-default-tag {
   flex: 0 0 auto;
   color: var(--text-3);
-  font-size: 9.5px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   white-space: nowrap;
@@ -4550,7 +4573,7 @@ button.project-name:hover {
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--text-2);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.5;
   letter-spacing: 0.02em;
@@ -4589,7 +4612,7 @@ button.project-name:hover {
   border-radius: var(--radius-sm);
   color: var(--text-2);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   touch-action: none;
   user-select: none;
@@ -4650,7 +4673,7 @@ button.project-name:hover {
   border-radius: var(--radius-sm);
   color: var(--text-2);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
 }
 
 .lt-step:hover:not(:disabled) {
@@ -4688,7 +4711,7 @@ button.project-name:hover {
 .lt-foot {
   margin: 10px 0 0;
   color: var(--text-3);
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   text-wrap: pretty;
 }
@@ -4774,7 +4797,7 @@ button.project-name:hover {
   flex: 0 0 auto;
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 /* --- centre column --- */

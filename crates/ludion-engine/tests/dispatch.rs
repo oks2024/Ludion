@@ -5217,6 +5217,24 @@ fn a_forced_save_over_the_broken_document_does_not_call_it_broken() {
     }
 }
 
+/// A link to a folder of the project is a second spelling of the files in it.
+#[cfg(unix)]
+#[test]
+fn a_forced_save_over_the_broken_document_by_another_spelling_does_not_call_it_broken() {
+    let (mut engine, _) = over_checked_level();
+    let theirs = "format: 1\nkind: note\ntext: [ {{{ \n";
+    let root = engine.project_root().to_path_buf();
+    std::fs::write(root.join("level.yaml"), theirs).unwrap();
+    std::os::unix::fs::symlink(".", root.join("same")).unwrap();
+    match ok(&mut engine, save_cmd("same/level.yaml", true)) {
+        ResponseBody::SceneSaved { diagnostics, .. } => assert!(
+            !diagnostics.iter().any(|d| d.message.contains("broken")),
+            "{diagnostics:?}"
+        ),
+        other => panic!("expected SceneSaved, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_save_that_passes_the_document_checks_is_written() {
     let (mut engine, _) = over_checked_level();

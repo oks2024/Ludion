@@ -1761,6 +1761,7 @@ export default function App() {
             onLeaveScene={() => confirmLeave('scene')}
             mode={mode}
             pausedInPlay={mode === 'edit' && play.held() && !play.busy()}
+            changing={play.busy()}
             onPlay={() => void play.play()}
             onEdit={() => void play.edit()}
             dirty={dirty}

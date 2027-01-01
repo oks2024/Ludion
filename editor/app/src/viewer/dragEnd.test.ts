@@ -9,7 +9,7 @@ import { MarkerDragController } from '../editor/pointer/markerDrag';
 import { type EntityId, type UndoEntry, UndoHistory, executeUndo } from '../editor/undo';
 import { runUndoStep } from '../editor/undoStep';
 import { type FullResponse, ProtocolClientError, ProtocolError } from '../protocol/client';
-import { endHeldDrag, startDragWrites, writeDragEnd, writePreview } from './dragEnd';
+import { endHeldDrag, startDragWrites, writeDragEnd, writePreview, swallowClick } from './dragEnd';
 
 const SIZE: Viewport = { width: 800, height: 600 };
 const CAM: Transform = { translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
@@ -221,5 +221,36 @@ describe('a drag that is over', () => {
     await tick();
     expect(sent).toEqual([]);
     expect(recorded).toEqual([]);
+  });
+});
+
+describe('a click on the stage', () => {
+  /** The stage's two notes, with a click as the browser raises it. */
+  const stage = () => {
+    const gesture = { current: false };
+    const second = { current: false };
+    return { gesture, second, click: (held = false) => swallowClick(held, gesture, second) };
+  };
+
+  it('of a second pointer lifted after the drag ended is no pick', () => {
+    const { gesture, second, click } = stage();
+    gesture.current = true; // the grab
+    second.current = true; // pressed while the drag was held
+    expect(click()).toBe(true); // the drag's own click
+    expect(click()).toBe(true); // the second pointer's
+    expect(click()).toBe(false);
+  });
+
+  it('of a second pointer lifted during the drag leaves nothing behind', () => {
+    const { gesture, second, click } = stage();
+    gesture.current = true;
+    second.current = true;
+    expect(click(true)).toBe(true);
+    expect(click()).toBe(true); // the drag's own
+    expect(click()).toBe(false);
+  });
+
+  it('is a pick when nothing stands against it', () => {
+    expect(stage().click()).toBe(false);
   });
 });

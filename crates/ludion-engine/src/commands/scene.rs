@@ -426,7 +426,7 @@ pub(crate) fn save(
     if unloadable
         .as_ref()
         .and_then(|u| u.document.as_ref())
-        .is_some_and(|d| engine.project_root().join(d) == resolved)
+        .is_some_and(|d| base_key(&engine.project_root().join(d)) == base_key(&resolved))
     {
         unloadable = engine.would_load(&yaml, &params.path).err();
     }

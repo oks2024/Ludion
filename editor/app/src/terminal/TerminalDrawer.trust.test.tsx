@@ -10,6 +10,9 @@ const host = vi.hoisted(() => ({
   ensureTrusted: vi.fn(),
   engineTools: vi.fn(),
   spawnSession: vi.fn(),
+  disposeSession: vi.fn(),
+  /** Labels of further tabs, after the one of `tab`. */
+  more: [] as string[],
 }));
 
 vi.mock('../shell/tauri', () => ({ isTauri: () => true }));
@@ -20,7 +23,7 @@ vi.mock('./pty', () => ({
   readEditorFile: async () => 'persona',
   writeEditorFile: async () => ({ mtimeMs: 1 }),
 }));
-// One tab, of another project than the current one.
+// One tab unless a test adds some, of another project than the current one.
 const tab = vi.hoisted(() => ({
   id: 'term-1',
   modelId: 'sonnet',
@@ -34,10 +37,14 @@ const tab = vi.hoisted(() => ({
   cache: {},
 }));
 vi.mock('./sessions', () => ({
-  listSessions: () => [{ ...tab, host: document.createElement('div') }],
+  listSessions: () =>
+    [tab, ...host.more.map((label) => ({ ...tab, id: label, label }))].map((of) => ({
+      ...of,
+      host: document.createElement('div'),
+    })),
   spawnSession: host.spawnSession,
   fitSession: () => {},
-  disposeSession: () => {},
+  disposeSession: host.disposeSession,
   nextTermId: () => 'term-2',
 }));
 
@@ -155,5 +162,25 @@ describe('a restart of a tab', () => {
     const element = await restart();
     act(() => dropRefusals('C:/theirs'));
     expect(element.textContent).toContain(AGENT_DECLINED);
+  });
+});
+
+describe('the close mark of a tab', () => {
+  it('is a button of its own beside the tab, and closes without selecting it', async () => {
+    host.more = ['Sonnet · 2'];
+    const { element } = await drawer();
+    const close = element.querySelector<HTMLButtonElement>('button[aria-label="Close terminal Sonnet · 1"]')!;
+    expect(close).not.toBeNull();
+    expect(close.parentElement!.closest('button')).toBeNull();
+    expect(element.querySelector('button button, button [role="button"]')).toBeNull();
+    act(() => close.focus());
+    expect(document.activeElement).toBe(close);
+    const active = () => element.querySelector('.term-tab.active .tt-name')!.textContent;
+    act(() => element.querySelectorAll<HTMLButtonElement>('button.term-tab')[1]!.click());
+    expect(active()).toBe('Sonnet · 2');
+    act(() => close.click());
+    expect(host.disposeSession).toHaveBeenCalledWith('term-1');
+    expect(active()).toBe('Sonnet · 2');
+    host.more = [];
   });
 });

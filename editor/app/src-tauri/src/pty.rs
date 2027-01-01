@@ -329,11 +329,12 @@ fn put_first_on_path(cmd: &mut CommandBuilder, dir: &str) -> Result<(), PtyError
 /// How long `opencode --version` may take.
 const VERSION_ALLOWANCE: Duration = Duration::from_secs(10);
 
-/// What `opencode --version` says in a terminal that has `bin_dir` first on its `PATH`; `None` if
-/// it cannot be run, fails or is not done by `deadline`.
+/// What `opencode --version` says in a terminal opened in `project_dir` that has `bin_dir` first on
+/// its `PATH`; `None` if it cannot be run, fails or is not done by `deadline`.
 fn version_of(
     children: &HostChildren,
     mut cmd: CommandBuilder,
+    project_dir: &str,
     bin_dir: &str,
     deadline: Duration,
 ) -> Option<String> {
@@ -352,8 +353,8 @@ fn version_of(
         .args(&argv[1..])
         .env_clear()
         .envs(cmd.iter_full_env_as_str())
-        // Not the project: opencode may read the settings of the folder it starts in.
-        .current_dir(bin_dir);
+        // Where the terminal starts it: a version manager may answer differently in another folder.
+        .current_dir(project_dir);
     let output = children.run(command, deadline).ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (output.code == Some(0) && !text.is_empty()).then_some(text)
@@ -797,12 +798,38 @@ pub async fn pty_write(
     state.write(&id, &data).map_err(|e| e.to_string())
 }
 
+/// [`version_of`] in a project whose code and agent settings the human said yes to: opencode may
+/// read the settings of the folder it starts in, and may be a program of that folder's choosing.
+fn version_in_trusted(
+    trust: &Trust,
+    children: &HostChildren,
+    cmd: CommandBuilder,
+    project_dir: &str,
+    bin_dir: &str,
+    deadline: Duration,
+) -> Result<Option<String>, String> {
+    trust.require_agent(project_dir)?;
+    Ok(version_of(children, cmd, project_dir, bin_dir, deadline))
+}
+
 /// [`version_of`] for the `opencode` a terminal with `bin_dir` as its `path_first` would start.
 #[tauri::command(async)]
-pub fn opencode_version(state: tauri::State<'_, AppStages>, bin_dir: String) -> Option<String> {
+pub fn opencode_version(
+    state: tauri::State<'_, AppStages>,
+    trust: tauri::State<'_, Trust>,
+    bin_dir: String,
+    project_dir: String,
+) -> Result<Option<String>, String> {
     let program = if cfg!(windows) { "cmd.exe" } else { "opencode" };
     let cmd = editor_command(program);
-    version_of(&state.children, cmd, &bin_dir, VERSION_ALLOWANCE)
+    version_in_trusted(
+        &trust,
+        &state.children,
+        cmd,
+        &project_dir,
+        &bin_dir,
+        VERSION_ALLOWANCE,
+    )
 }
 
 #[tauri::command]
@@ -1713,29 +1740,40 @@ mod tests {
     /// file lines `windows`.
     fn fake_opencode(dir: &Path, unix: &str, windows: &str) {
         std::fs::create_dir_all(dir).unwrap();
-        if cfg!(windows) {
-            let text = format!("@echo off\r\n{windows}\r\n");
-            std::fs::write(dir.join("opencode.cmd"), text).unwrap();
-            return;
-        }
+        let (name, text) = if cfg!(windows) {
+            ("opencode.cmd", format!("@echo off\r\n{windows}\r\n"))
+        } else {
+            ("opencode", format!("#!/bin/sh\n{unix}\n"))
+        };
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let file = dir.join("opencode");
-            std::fs::write(&file, format!("#!/bin/sh\n{unix}\n")).unwrap();
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
 
-    /// Ask for the version with `bin_dir` first and `path` behind it, so that no `opencode` of the
-    /// machine is reached.
-    fn asked_version(bin_dir: &Path, path: &OsStr, deadline: Duration) -> Option<String> {
+    /// The command the version question starts from, with `path` as its `PATH`, so that no
+    /// `opencode` of the machine is reached.
+    fn version_command(path: &OsStr) -> CommandBuilder {
         let program = if cfg!(windows) { "cmd.exe" } else { "opencode" };
         let mut base = editor_command(program);
         base.env("PATH", path);
+        base
+    }
+
+    /// Ask for the version in `project` with `bin_dir` first and `path` behind it.
+    fn asked_version(
+        project: &Path,
+        bin_dir: &Path,
+        path: &OsStr,
+        deadline: Duration,
+    ) -> Option<String> {
         version_of(
             &HostChildren::default(),
-            base,
+            version_command(path),
+            &project.to_string_lossy(),
             &bin_dir.to_string_lossy(),
             deadline,
         )
@@ -1752,7 +1790,7 @@ mod tests {
         let behind = t.base.join("behind");
         fake_opencode(&behind, "echo 1.0.0", "echo 1.0.0");
         let path = std::env::join_paths([behind, PathBuf::from(system_path())]).unwrap();
-        let said = asked_version(&t.bin, &path, Duration::from_secs(20));
+        let said = asked_version(&t.project, &t.bin, &path, Duration::from_secs(20));
         assert_eq!(said.as_deref(), Some("opencode v2.0.24"));
     }
 
@@ -1761,7 +1799,10 @@ mod tests {
         let t = Lookup::new("version-failure");
         fake_opencode(&t.bin, "echo 1.19.6\nexit 1", "echo 1.19.6\r\nexit /b 1");
         let path = OsString::from(system_path());
-        assert_eq!(asked_version(&t.bin, &path, Duration::from_secs(20)), None);
+        assert_eq!(
+            asked_version(&t.project, &t.bin, &path, Duration::from_secs(20)),
+            None
+        );
     }
 
     #[test]
@@ -1774,17 +1815,62 @@ mod tests {
         );
         let path = OsString::from(system_path());
         let started = Instant::now();
-        assert_eq!(asked_version(&t.bin, &path, Duration::from_secs(1)), None);
+        assert_eq!(
+            asked_version(&t.project, &t.bin, &path, Duration::from_secs(1)),
+            None
+        );
         assert!(started.elapsed() < Duration::from_secs(15));
     }
 
-    /// The question runs in the engine's folder, so a relative entry would find what is below it.
+    /// The question runs in the project's folder, so a relative entry would find what it holds.
     #[test]
     fn the_version_is_not_asked_through_a_relative_path_entry() {
         let t = Lookup::new("version-relative");
-        fake_opencode(&t.bin.join("tools"), "echo 1.0.0", "echo 1.0.0");
+        fake_opencode(&t.project.join("tools"), "echo 1.0.0", "echo 1.0.0");
         let path = std::env::join_paths(["tools".into(), PathBuf::from(system_path())]).unwrap();
-        assert_eq!(asked_version(&t.bin, &path, Duration::from_secs(20)), None);
+        assert_eq!(
+            asked_version(&t.project, &t.bin, &path, Duration::from_secs(20)),
+            None
+        );
+    }
+
+    /// A folder that is not trusted starts no process; a trusted one is where the question runs.
+    #[test]
+    fn the_version_is_asked_only_in_a_trusted_project_and_from_its_folder() {
+        use crate::trust::tests::{manifest, say_yes, scratch_trust};
+
+        let t = Lookup::new("version-trust");
+        manifest(&t.project);
+        // The folder it ran in gets a marker, and answers for itself.
+        fake_opencode(
+            &t.bin,
+            ": > ran.txt\ncat version.txt",
+            "type nul > ran.txt\r\ntype version.txt",
+        );
+        std::fs::write(t.project.join("version.txt"), "1.19.6\n").unwrap();
+        let path = OsString::from(system_path());
+        let trust = scratch_trust(&t.base);
+        let ask = |dir: &Path| {
+            let _fork = crate::children::tests::forking();
+            version_in_trusted(
+                &trust,
+                &HostChildren::default(),
+                version_command(&path),
+                &dir.to_string_lossy(),
+                &t.bin.to_string_lossy(),
+                Duration::from_secs(20),
+            )
+        };
+
+        for dir in [t.project.as_path(), Path::new("")] {
+            let err = ask(dir).unwrap_err();
+            assert!(err.contains("is not trusted to run"), "{err}");
+        }
+        assert!(!t.project.join("ran.txt").exists() && !t.bin.join("ran.txt").exists());
+
+        say_yes(&trust, &t.project);
+        assert_eq!(ask(&t.project).unwrap().as_deref(), Some("1.19.6"));
+        assert!(t.project.join("ran.txt").exists());
     }
 
     #[test]

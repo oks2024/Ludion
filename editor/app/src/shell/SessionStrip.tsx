@@ -36,6 +36,8 @@ interface SessionStripProps {
   readonly mode: EditorMode;
   /** The label is Edit, but Play's scene is still held: Edit has yet to go back to it. */
   readonly pausedInPlay: boolean;
+  /** A change between Play and Edit is under way, during which a press is ignored. */
+  readonly changing: boolean;
   readonly onPlay: () => void;
   readonly onEdit: () => void;
   readonly dirty: boolean;
@@ -77,6 +79,7 @@ export function SessionStrip({
   onLeaveScene,
   mode,
   pausedInPlay,
+  changing,
   onPlay,
   onEdit,
   dirty,
@@ -125,6 +128,7 @@ export function SessionStrip({
   const saveRef = useRef(save);
   saveRef.current = save;
   const play = (): void => {
+    if (changing) return;
     leaveField();
     if (!blocked('Not played')) onPlay();
   };
@@ -171,13 +175,18 @@ export function SessionStrip({
           <button
             type="button"
             className={mode === 'edit' && !pausedInPlay ? 'active' : undefined}
-            onClick={onEdit}
+            // Not `disabled`, which would drop the keyboard's focus.
+            aria-disabled={changing || undefined}
+            onClick={() => {
+              if (!changing) onEdit();
+            }}
           >
             Edit
           </button>
           <button
             type="button"
             className={mode === 'play' ? 'active' : undefined}
+            aria-disabled={changing || undefined}
             onMouseDown={keepFocus}
             onClick={play}
           >

@@ -26,6 +26,22 @@ export function endHeldDrag(gizmo: GizmoController, marker: MarkerDragController
   return { kind: 'entity', send, world, entry };
 }
 
+/**
+ * Whether a click on the stage is no pick, using up the one note it answers for. `gesture` is set by
+ * a press that takes the click for itself (a gizmo grab, a camera gesture), `second` by a press that
+ * is ignored because a drag is `held`: its pointer may be lifted only after the drag has ended.
+ */
+export function swallowClick(held: boolean, gesture: { current: boolean }, second: { current: boolean }): boolean {
+  if (held) {
+    second.current = false;
+    return true;
+  }
+  const note = gesture.current ? gesture : second;
+  const noted = note.current;
+  note.current = false;
+  return noted;
+}
+
 /** What one drag has put into the world: the last value whose write was answered. */
 export interface DragWrites {
   landed?: Transform;
