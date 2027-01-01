@@ -1,0 +1,116 @@
+.start {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  background: var(--base);
+  container-type: inline-size;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 24px;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.head h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 9px var(--space-5);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.removed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  background: var(--overlay);
+  overflow-wrap: anywhere;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  align-items: start;
+  gap: var(--space-5) var(--space-4);
+  /* The card's own padding lines the pictures up with the head. */
+  margin: 0 calc(-1 * var(--space-3));
+  padding: 0;
+  list-style: none;
+}
+
+.empty {
+  padding: 40px 0;
+}
+
+.opening {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.paste {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.paste input {
+  flex: 1;
+  min-width: 180px;
+  height: var(--control-h);
+  padding: 0 9px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.hint {
+  flex-basis: 100%;
+  color: var(--danger-text);
+}
+
+@container (max-width: 640px) {
+  .column {
+    padding: 16px 12px;
+  }
+
+  .head h1 {
+    flex-basis: 100%;
+  }
+}

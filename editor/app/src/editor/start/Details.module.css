@@ -1,0 +1,21 @@
+.details {
+  color: var(--text-2);
+  font-size: var(--text-size-sm);
+}
+
+.details summary {
+  width: fit-content;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.details summary:hover {
+  color: var(--text);
+}
+
+.details p {
+  margin: var(--space-2) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

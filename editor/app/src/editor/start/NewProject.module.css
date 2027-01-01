@@ -1,0 +1,57 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  margin-bottom: var(--space-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.field input {
+  height: var(--control-h);
+  padding: 0 9px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  background: var(--base);
+  color: var(--text);
+}
+
+.field input:read-only {
+  color: var(--text-3);
+}
+
+.place {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.result {
+  margin: 0;
+  font-size: var(--text-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.problem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  color: var(--text);
+}
+
+.problem strong {
+  color: var(--danger-text);
+}

@@ -1,0 +1,19 @@
+.note {
+  display: flex;
+  gap: var(--space-4);
+  padding: 9px var(--space-5);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+.icon {
+  display: flex;
+  flex: none;
+  padding-top: 1px;
+  color: var(--warn);
+}
+
+.sentence {
+  color: var(--text);
+}
