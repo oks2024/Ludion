@@ -90,6 +90,7 @@ pub mod formation;
 mod game_clock;
 mod ground_marker_clip;
 pub mod hierarchy;
+mod host_scenes;
 mod input_actions;
 mod input_bindings;
 mod instantiate;

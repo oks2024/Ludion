@@ -1,5 +1,6 @@
 //! Implementation of
-//! `ludion serve --scene <FILE> [--addr <ADDR>] [--record <FILE>] [--paused] [--window]`.
+//! `ludion serve --scene <FILE> [--content-root <DIR>] [--addr <ADDR>] [--record <FILE>] [--paused]
+//! [--window]`.
 //!
 //! Hosts a scene live over the wire protocol (`ludion-server`) so a human's viewer or an agent's
 //! protocol client can attach — the running example of the wire protocol
@@ -45,6 +46,7 @@ use crate::check_scene;
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     scene_path: &Path,
+    content_root: Option<&Path>,
     addr: &str,
     record_path: Option<&Path>,
     paused: bool,
@@ -63,7 +65,7 @@ pub fn run(
             return ExitCode::FAILURE;
         }
     };
-    let mut engine = match check_scene::load_engine(scene_path) {
+    let mut engine = match check_scene::load_engine_at(scene_path, content_root) {
         Ok(engine) => engine,
         Err(exit) => return exit,
     };

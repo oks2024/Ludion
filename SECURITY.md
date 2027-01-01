@@ -22,6 +22,8 @@ Ludion is pre-1.0. Only the latest `main` is supported.
   program; a game
   started with `cargo run` inside a project also takes variables its `.cargo/config.toml` sets, and
   that program is the project's own code anyway.
+- Only the `--content-root` start option of `serve` names a host's own scene folder: its `*.yaml`
+  scenes are listed when the host starts, and no client can write there.
 - The engine's wire server is unauthenticated. It binds `127.0.0.1:9411` by default; binding another
   address with `--addr` exposes it to that network.
 
@@ -60,7 +62,7 @@ The `ludion` program knows only the engine's own components. A game's own binary
 | `test` | the scenes of a folder and their goldens | actual pictures and reports under the folder's `target/`, the terrain store; the goldens with `--bless` | no | no |
 | `bake-probes` | a scene and its files | the probe store, the terrain store | no | no |
 | `profile` | a scene and its files; with `--attach`, the host's reply | the terrain store; report files with `--json` or `--perfetto` | only with `--attach`, to the address given | no |
-| `serve` | a scene and its files | the terrain and probe stores, a recording with `--record`, and whatever its clients ask (below) | opens a server on `--addr`, this machine only by default | no |
+| `serve` | a scene and its files; with `--content-root`, also the scenes beside the startup scene | the terrain and probe stores, a recording with `--record`, and whatever its clients ask (below) | opens a server on `--addr`, this machine only by default | no |
 | `dev` | the project | the build in `target/`, `.ludion/dev/`, a temporary copy of the game, and what the game writes | opens the game's server on `--addr`; Cargo may download dependencies | yes: builds and runs the game |
 | `export` | the project | the export folder, the build in `target/`, the terrain store; a zip with `--zip` | Cargo may download dependencies | yes: builds the game; the iOS targets run it to check and bake, and `--run` starts it in the simulator |
 | `sync` | the project's manifest, import sources and scenes | imported trees (and removes stale ones), cooked textures unless `--no-cook`, the probe and terrain stores, lock files | no | no |
@@ -105,7 +107,7 @@ writes every change into the recording.
 | `render.screenshot` | the world and its assets | the terrain and probe stores | no | no |
 | `terrain.sample` | the world's terrain | the terrain store | no | no |
 | `stream.subscribe` | the world and its assets | the terrain and probe stores | frames, to the subscriber, until it unsubscribes | no |
-| `scene.check` | a scene file and its files | no | no | no |
+| `scene.check` | a scene file and its files, or one of the host's own scenes under `serve --content-root` | no | no | no |
 | `prefab.overrides` | the world and prefab files | no | no | no |
 | `entity.destroy`, `entity.reparent`, `component.remove`, `prefab.despawn`, `prefab.unpack` | the world | no | no | no |
 | `entity.spawn`, `component.set`, `prefab.spawn`, `prefab.revert`, `map.spawn` | the world and the files the values name | the terrain store, for a terrain | no | no |
@@ -113,7 +115,7 @@ writes every change into the recording.
 | `scene.save` | the world and the file it replaces | the scene file; with `force`, even a good scene by one that does not open (the MCP adapter offers `force` only as its own tool, `scene_save_force`) | no | no |
 | `prefab.create`, `prefab.apply` | the world and prefab files | the prefab file: `create` replaces a prefab already at its path, `apply` can remove parts | no | no |
 | `asset.reload` | the changed file | the terrain store, for a terrain | no | no |
-| `scene.load` | a scene file and its files | the terrain store | no | in a game |
+| `scene.load` | a scene file and its files, or one of the host's own scenes under `serve --content-root` | the terrain store | no | in a game |
 | `sim.step`, `sim.resume` | the world | the terrain store, for a terrain | no | in a game |
 | `engine.snapshot` | the world | under `ludion dev`, a note of the open scene in `.ludion/dev/` | no | no |
 | `engine.restore`, `checkpoint.restore` | the snapshot and the files it names | the terrain store; in a game, the settings it keeps | no | in a game |

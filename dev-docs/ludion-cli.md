@@ -124,6 +124,8 @@ cargo run -p ludion-cli -- serve --scene crates/ludion-cli/tests/fixtures/good.y
   directory**, resolved absolute first, so a texture-backed scene streams identically from any cwd.
   Getting this wrong does not fail the load — it silently renders nothing for a `frames` subscriber
   (see `ludion devdocs ludion-engine` on `Engine::new()`'s `"."` default).
+  `serve --content-root <DIR>` roots a scene that lies outside its project there instead, and
+  `scene.load` still finds the scenes beside it by name (`EngineBuilder::load_scene_file_at`).
 - `ludion new` refuses to scaffold under the workspace's `crates/*`/`games/*` member globs (`L0011`)
   — that would make the project a member of two workspaces.
 - Blessing the import golden is a plain render, not an `import` flag: `ludion render --scene

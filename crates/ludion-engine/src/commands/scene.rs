@@ -21,6 +21,9 @@ use crate::save_set::{NumberFind, Unsaveable};
 pub(crate) fn resolve_in_root(engine: &Engine, path: &str) -> Result<PathBuf, Diagnostic> {
     // A load or a check starts here: a folder since replaced by a link is looked at again.
     ludion_assets::forget_checked_folders();
+    if let Some(file) = engine.host_scenes.as_ref().and_then(|host| host.file(path)) {
+        return file.map_err(|error| link_refusal(path, &error));
+    }
     let resolved = join_in_root(engine, path)?;
     ludion_assets::check_links(engine.project_root(), &resolved)
         .map_err(|error| link_refusal(path, &error))?;
@@ -31,6 +34,17 @@ pub(crate) fn resolve_in_root(engine: &Engine, path: &str) -> Result<PathBuf, Di
 /// the project, is not written.
 fn resolve_for_write(engine: &Engine, path: &str) -> Result<PathBuf, Diagnostic> {
     ludion_assets::forget_checked_folders();
+    if engine
+        .host_scenes
+        .as_ref()
+        .is_some_and(|host| host.holds(path))
+    {
+        return Err(Diagnostic::new(
+            code::WIRE_PATH_OUTSIDE_ROOT,
+            format!("scene path `{path}` is not written: that scene belongs to the host, not to the project"),
+        )
+        .with_help("save under another name"));
+    }
     let resolved = join_in_root(engine, path)?;
     ludion_assets::check_destination(engine.project_root(), &resolved)
         .map_err(|error| link_refusal(path, &error))?;

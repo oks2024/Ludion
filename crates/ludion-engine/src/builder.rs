@@ -61,6 +61,7 @@ use crate::audio::{AudioDistance, AudioPan, DuckRule};
 use crate::builtin_registry;
 use crate::docs::{DocKind, DocValidator};
 use crate::engine::{DEFAULT_RENDER_SIZE, Engine, SystemSpec};
+use crate::host_scenes::HostScenes;
 use crate::player_profile::{LockWait, ProfileKind};
 
 /// The `kind:` a game's projectile-pattern documents declare — the one engine kind registered as a
@@ -1834,32 +1835,113 @@ impl EngineBuilder {
     /// `L1015` if `scene_path` cannot be read, a registration [`Diagnostic`], or the collapsed
     /// `scene.load` diagnostic (a scene with several errors chains each through the diagnostic's
     /// `related` list).
-    pub fn load_scene_file(mut self, scene_path: &Path) -> Result<Engine, Diagnostic> {
-        let resolved = std::path::absolute(scene_path).unwrap_or_else(|_| scene_path.to_path_buf());
-        if let Err(error) = std::fs::metadata(&resolved) {
-            return Err(Diagnostic::new(
-                code::SCENE_IO,
-                format!("could not read scene `{}`: {error}", resolved.display()),
-            )
-            .with_help("check the path (relative to the current directory) and permissions"));
-        }
-        // The folder of the file is the content root below, so a link on the way to it is asked
-        // about here.
-        if let Err(error) = ludion_assets::check_typed(&resolved) {
-            return Err(Diagnostic::new(
-                code::CONTENT_PATH_OUTSIDE_ROOT,
-                format!("scene `{}` is not read: {error}", resolved.display()),
-            )
-            .with_help(ludion_assets::link_help(&error, "check the path")));
-        }
+    pub fn load_scene_file(self, scene_path: &Path) -> Result<Engine, Diagnostic> {
+        let resolved = readable_scene(scene_path)?;
         let project_root = resolved
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
+        self.boot_scene(&resolved, project_root, None)
+    }
+
+    /// [`load_scene_file`](Self::load_scene_file) for a scene that lies outside its project: the
+    /// engine's project root is `content_root`, and `scene.load` / `scene.check` also find the
+    /// `*.yaml` files that lie beside the scene at boot, by name. Such a name wins over a project
+    /// file of the same name, and no command writes to the scene's folder. A `content_root` that is
+    /// the scene's own folder changes nothing.
+    ///
+    /// ```
+    /// use ludion_engine::Engine;
+    ///
+    /// let dir = std::env::temp_dir().join(format!("ludion-doc-host-{}", std::process::id()));
+    /// let (stage, project) = (dir.join("stage"), dir.join("project/scenes"));
+    /// std::fs::create_dir_all(&stage)?;
+    /// std::fs::create_dir_all(&project)?;
+    /// std::fs::write(stage.join("stage.yaml"), "format: 1\nentities: []\n")?;
+    ///
+    /// let engine = Engine::builder()
+    ///     .load_scene_file_at(&stage.join("stage.yaml"), &project)
+    ///     .map_err(|diagnostic| diagnostic.to_string())?;
+    /// assert_eq!(engine.project_root(), project);
+    /// std::fs::remove_dir_all(&dir)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Those of [`load_scene_file`](Self::load_scene_file). Also `L1015` when `content_root` is not
+    /// a folder, when the scene is a link or not a `*.yaml` file, and when one of the scene's folder
+    /// and the project of `content_root` lies inside the other.
+    pub fn load_scene_file_at(
+        self,
+        scene_path: &Path,
+        content_root: &Path,
+    ) -> Result<Engine, Diagnostic> {
+        let resolved = readable_scene(scene_path)?;
+        let root = std::path::absolute(content_root).unwrap_or_else(|_| content_root.to_path_buf());
+        let refused = |why: String| {
+            Diagnostic::new(code::SCENE_IO, why)
+                .with_help("pass the folder of the project's `default_scene`")
+        };
+        if !std::fs::metadata(&root).is_ok_and(|entry| entry.is_dir()) {
+            return Err(refused(format!(
+                "content root `{}` is not a folder",
+                root.display()
+            )));
+        }
+        check_outside_links("content root", &root)?;
+        let real = |path: &Path| {
+            path.canonicalize()
+                .map_err(|error| refused(format!("could not read `{}`: {error}", path.display())))
+        };
+        let folder = real(resolved.parent().unwrap_or(Path::new(".")))?;
+        let real_root = real(&root)?;
+        if folder == real_root {
+            return self.load_scene_file(scene_path);
+        }
+        let project = match ludion_assets::project_root(&root) {
+            Some((project, _)) => real(&project)?,
+            None => real_root.clone(),
+        };
+        // Either way round, a save of an ordinary project path could land beside the host's scenes.
+        if folder.starts_with(&project) || real_root.starts_with(&folder) {
+            return Err(refused(format!(
+                "scene `{}` cannot be served against `{}`: its folder and that project overlap",
+                resolved.display(),
+                root.display()
+            )));
+        }
+        let host = HostScenes::list(folder).map_err(|error| {
+            refused(format!(
+                "could not list the folder of scene `{}`: {error}",
+                resolved.display()
+            ))
+        })?;
+        let name = resolved.file_name().and_then(|name| name.to_str());
+        if !name.is_some_and(|name| host.holds(name)) {
+            return Err(Diagnostic::new(
+                code::SCENE_IO,
+                format!(
+                    "scene `{}` is a link or not a `*.yaml` file",
+                    resolved.display()
+                ),
+            )
+            .with_help("pass the scene file itself, not a link to it"));
+        }
+        self.boot_scene(&resolved, root, Some(host))
+    }
+
+    fn boot_scene(
+        mut self,
+        resolved: &Path,
+        project_root: PathBuf,
+        host_scenes: Option<HostScenes>,
+    ) -> Result<Engine, Diagnostic> {
         self.project_root = project_root;
         let mut engine = self.build()?;
+        engine.host_scenes = host_scenes;
         engine.execute(Command::SceneLoad(SceneLoadParams {
-            // The project root is this file's directory, so the wire path is just its name.
+            // The project root is this file's directory, or the file is one of the host's scenes:
+            // either way the wire path is just its name.
             path: resolved
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -1867,6 +1949,32 @@ impl EngineBuilder {
         }))?;
         Ok(engine)
     }
+}
+
+/// `scene_path` made absolute, once it is known to be a file the engine may read.
+fn readable_scene(scene_path: &Path) -> Result<PathBuf, Diagnostic> {
+    let resolved = std::path::absolute(scene_path).unwrap_or_else(|_| scene_path.to_path_buf());
+    if let Err(error) = std::fs::metadata(&resolved) {
+        return Err(Diagnostic::new(
+            code::SCENE_IO,
+            format!("could not read scene `{}`: {error}", resolved.display()),
+        )
+        .with_help("check the path (relative to the current directory) and permissions"));
+    }
+    // The folder of the file is where its names are looked up, so a link on the way to it is asked
+    // about here.
+    check_outside_links("scene", &resolved)?;
+    Ok(resolved)
+}
+
+fn check_outside_links(what: &str, path: &Path) -> Result<(), Diagnostic> {
+    ludion_assets::check_typed(path).map_err(|error| {
+        Diagnostic::new(
+            code::CONTENT_PATH_OUTSIDE_ROOT,
+            format!("{what} `{}` is not read: {error}", path.display()),
+        )
+        .with_help(ludion_assets::link_help(&error, "check the path"))
+    })
 }
 
 /// Verifies every declared query names registered components, resolving each element's `TypeId`
@@ -2588,6 +2696,95 @@ damage: 60.0
             .unwrap();
         assert_eq!(engine.project_root(), root);
         assert_eq!(engine.save_root(), save);
+    }
+
+    fn scene_of(entities: usize) -> String {
+        if entities == 0 {
+            return "format: 1\nentities: []\n".to_owned();
+        }
+        let each: String = (0..entities).map(|i| format!("  - name: e{i}\n")).collect();
+        format!("format: 1\nentities:\n{each}")
+    }
+
+    /// A project (`ludion.toml`, `scenes/`, `art/`) and a folder outside it with `a.yaml` and
+    /// `b.yaml`.
+    fn staged(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = fresh_dir(tag);
+        let (project, stage) = (dir.join("project"), dir.join("stage"));
+        for folder in [project.join("scenes"), project.join("art"), stage.clone()] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(project.join("ludion.toml"), "name = \"p\"\n").unwrap();
+        std::fs::write(project.join("scenes/main.yaml"), scene_of(1)).unwrap();
+        std::fs::write(stage.join("a.yaml"), scene_of(2)).unwrap();
+        std::fs::write(stage.join("b.yaml"), scene_of(3)).unwrap();
+        (project.join("scenes"), stage)
+    }
+
+    fn loaded(engine: &mut Engine, path: &str) -> u32 {
+        let load = Command::SceneLoad(SceneLoadParams { path: path.into() });
+        match engine.execute(load).unwrap().body {
+            ludion_protocol::ResponseBody::SceneLoaded { entity_count } => entity_count,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn saved(engine: &mut Engine, path: &str) -> Result<(), Diagnostic> {
+        let save = Command::SceneSave(ludion_protocol::command::SceneSaveParams {
+            path: path.into(),
+            force: false,
+        });
+        engine.execute(save).map(drop)
+    }
+
+    #[test]
+    fn a_host_scene_is_served_against_the_content_root() {
+        let (root, stage) = staged("host");
+        std::fs::write(root.join("b.yaml"), scene_of(4)).unwrap();
+        let mut engine = Engine::builder()
+            .load_scene_file_at(&stage.join("a.yaml"), &root)
+            .unwrap();
+        assert_eq!(engine.project_root(), root);
+        assert_eq!(loaded(&mut engine, "main.yaml"), 1);
+        assert_eq!(loaded(&mut engine, "b.yaml"), 3, "the host's wins");
+
+        let refused = saved(&mut engine, "b.yaml").unwrap_err();
+        assert_eq!(refused.code, code::WIRE_PATH_OUTSIDE_ROOT, "{refused}");
+        for (file, entities) in [(stage.join("b.yaml"), 3), (root.join("b.yaml"), 4)] {
+            assert_eq!(std::fs::read_to_string(file).unwrap(), scene_of(entities));
+        }
+        saved(&mut engine, "new.yaml").unwrap();
+        assert!(root.join("new.yaml").is_file());
+        assert!(!stage.join("new.yaml").exists());
+    }
+
+    #[test]
+    fn a_content_root_that_cannot_hold_the_scene_is_decided_at_boot() {
+        let (root, stage) = staged("host-boot");
+        let boot = |scene: PathBuf, root: &Path| Engine::builder().load_scene_file_at(&scene, root);
+        for missing in [root.join("absent"), root.join("main.yaml")] {
+            let refused = boot(stage.join("a.yaml"), &missing).err().unwrap();
+            assert_eq!(refused.code, code::SCENE_IO, "{refused}");
+            assert!(refused.help.unwrap().contains("default_scene"));
+        }
+
+        let mut same = boot(stage.join("a.yaml"), &stage).unwrap();
+        assert_eq!(same.project_root(), stage);
+        loaded(&mut same, "b.yaml");
+        saved(&mut same, "b.yaml").unwrap();
+
+        // The scene's folder inside the project, and the content root inside the scene's folder.
+        let art = root.join("../art");
+        std::fs::write(art.join("s.yaml"), scene_of(0)).unwrap();
+        std::fs::create_dir_all(stage.join("inner")).unwrap();
+        for (scene, root) in [
+            (art.join("s.yaml"), &root),
+            (stage.join("a.yaml"), &stage.join("inner")),
+        ] {
+            let refused = boot(scene, root).err().unwrap();
+            assert_eq!(refused.code, code::SCENE_IO, "{refused}");
+            assert!(refused.message.contains("overlap"), "{refused}");
+        }
     }
 }
 

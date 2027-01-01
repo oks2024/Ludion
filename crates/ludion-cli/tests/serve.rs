@@ -192,6 +192,97 @@ fn paused_serve_answers_sim_hash_and_step_over_the_wire() {
     kill(child);
 }
 
+/// **A scene outside a project, served against its content root.** The model stage of the
+/// templates switches between its own two rigs and draws the assets of another project.
+#[test]
+fn serve_content_root_switches_host_scenes_and_resolves_project_assets() {
+    use ludion_protocol::command::{ComponentSetParams, QueryEntitiesParams, SceneLoadParams};
+    use ludion_protocol::{Command as Wire, ResponseBody};
+
+    let project = out_path("serve_content_root");
+    let _ = std::fs::remove_dir_all(&project);
+    let voxels = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../editor/app/fixtures/stage/scenes/voxels");
+    std::fs::create_dir_all(project.join("scenes")).unwrap();
+    std::fs::create_dir_all(project.join("art/parts")).unwrap();
+    std::fs::create_dir_all(project.join("art/anims")).unwrap();
+    let manifest = "name = \"p\"\ndefault_scene = \"scenes/main.yaml\"\n";
+    std::fs::write(project.join("ludion.toml"), manifest).unwrap();
+    std::fs::write(
+        project.join("scenes/main.yaml"),
+        "format: 1\nentities: []\n",
+    )
+    .unwrap();
+    for folder in ["", "parts", "anims"] {
+        for entry in std::fs::read_dir(voxels.join(folder)).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                let to = project.join("art").join(folder).join(entry.file_name());
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    let scene = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates/scenes/model-stage.yaml");
+    let root = project.join("scenes");
+    let mut child = spawn_serve(&[
+        "--scene",
+        scene.to_str().unwrap(),
+        "--content-root",
+        root.to_str().unwrap(),
+        "--addr",
+        "127.0.0.1:0",
+        "--paused",
+    ]);
+    let (url, _stdout) = read_listening_url(&mut child);
+    let mut client = ludion_client::Client::connect(&url).expect("client connects");
+    let mut call = |command: Wire| client.call(command).expect("the host answers").body;
+
+    call(Wire::SceneLoad(SceneLoadParams {
+        path: "model-stage-night.yaml".into(),
+    }));
+    let ResponseBody::QueryResult { entities } = call(Wire::QueryEntities(QueryEntitiesParams {
+        filter: vec!["Mesh".into()],
+        include: vec!["Name".into()],
+        world: false,
+        entities: None,
+    })) else {
+        panic!("not a query result");
+    };
+    let subject = entities
+        .iter()
+        .find(|found| found.components["Name"].to_string().contains("subject"))
+        .expect("the stage has a `subject`")
+        .entity;
+
+    for shape in [
+        serde_json::json!({ "voxel": "../art/lantern.voxel.yaml" }),
+        serde_json::json!({ "assembly": "../art/rig.assembly.yaml" }),
+    ] {
+        call(Wire::ComponentSet(ComponentSetParams {
+            entity: subject,
+            component: "Mesh".into(),
+            value: serde_json::json!({ "shape": shape }),
+        }));
+        let ResponseBody::RenderBounds { entities, .. } =
+            call(Wire::RenderBounds(Default::default()))
+        else {
+            panic!("not bounds");
+        };
+        let bounds = entities
+            .iter()
+            .find(|found| found.entity == subject)
+            .expect("the subject is drawn")
+            .world_aabb;
+        let size: [f32; 3] = std::array::from_fn(|axis| bounds.max[axis] - bounds.min[axis]);
+        assert_ne!(
+            size, [1.0; 3],
+            "{shape} kept the unit box of a mesh that did not load"
+        );
+    }
+    kill(child);
+}
+
 /// **Recording stays a host-side switch.** `serve --record` arms recording before the sim thread
 /// starts, so even after a hard kill (no clean shutdown, no flush) the file already contains the
 /// header and initial keyframe: it exists, is non-empty, and opens with the replay magic.

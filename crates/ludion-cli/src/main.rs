@@ -998,6 +998,11 @@ enum Command {
         /// Path to the scene file (strict-subset YAML); validated before serving.
         #[arg(long)]
         scene: PathBuf,
+        /// Resolve assets and `scene.load` against this folder instead of the scene's own.
+        /// `scene.load` still finds the scenes beside the startup scene, and they win over a project
+        /// file of the same name.
+        #[arg(long, value_name = "DIR")]
+        content_root: Option<PathBuf>,
         /// The `host:port` to bind the WebSocket host on.
         #[arg(long, default_value = "127.0.0.1:9411")]
         addr: String,
@@ -2847,6 +2852,7 @@ fn main() -> std::process::ExitCode {
         Command::Test { dir, bless, filter } => test::run(&dir, bless, filter.as_deref()),
         Command::Serve {
             scene,
+            content_root,
             addr,
             record,
             paused,
@@ -2857,6 +2863,7 @@ fn main() -> std::process::ExitCode {
             aa,
         } => serve::run(
             &scene,
+            content_root.as_deref(),
             &addr,
             record.as_deref(),
             paused,

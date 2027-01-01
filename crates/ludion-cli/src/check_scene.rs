@@ -2477,14 +2477,25 @@ pub(crate) fn builtin_registry() -> Registry {
 /// errors reports each one, chained through the diagnostic's related list) and returns the exit
 /// code the command should end with.
 pub(crate) fn load_engine(scene_path: &Path) -> Result<Engine, ExitCode> {
-    let engine = Engine::builder()
-        .patterns()
-        .load_scene_file(scene_path)
-        .map_err(|mut diagnostic| {
-            add_project_component_help(scene_path, std::slice::from_mut(&mut diagnostic));
-            eprintln!("{diagnostic}");
-            ExitCode::FAILURE
-        })?;
+    load_engine_at(scene_path, None)
+}
+
+/// [`load_engine`], rooted at `content_root` instead when one is given
+/// (`EngineBuilder::load_scene_file_at`).
+pub(crate) fn load_engine_at(
+    scene_path: &Path,
+    content_root: Option<&Path>,
+) -> Result<Engine, ExitCode> {
+    let builder = Engine::builder().patterns();
+    let engine = match content_root {
+        Some(root) => builder.load_scene_file_at(scene_path, root),
+        None => builder.load_scene_file(scene_path),
+    }
+    .map_err(|mut diagnostic| {
+        add_project_component_help(scene_path, std::slice::from_mut(&mut diagnostic));
+        eprintln!("{diagnostic}");
+        ExitCode::FAILURE
+    })?;
     // Registering a kind turns the content-root walk on, and a game's own scene directory holds
     // kinds only that game's binary knows. They are skipped, not fatal — but never silently. One
     // summary line, not one block per file: vigil's scene directory alone skips 28 documents, and

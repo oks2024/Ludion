@@ -97,6 +97,7 @@ mod held_input;
 mod hierarchy;
 mod horde_bench;
 mod horde_driver;
+mod host_scenes;
 mod impulse;
 mod input_actions;
 mod input_bindings;

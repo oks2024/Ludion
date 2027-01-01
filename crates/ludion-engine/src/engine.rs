@@ -359,6 +359,8 @@ pub struct Engine {
     /// programmatically-built world or a scene that declared no name.
     scene_name: Option<String>,
     project_root: PathBuf,
+    /// Set only by [`EngineBuilder::load_scene_file_at`](crate::builder::EngineBuilder).
+    pub(crate) host_scenes: Option<crate::host_scenes::HostScenes>,
     /// The text this session last loaded or saved at each scene path (keyed by `base_key`):
     /// `scene.save`'s conflict base. Outside the world, the snapshot and `WorldHash`; a dev restart
     /// carries it in the scene-session sidecar.
@@ -1144,6 +1146,7 @@ impl Engine {
             authored: std::sync::OnceLock::new(),
             scene_name: None,
             project_root,
+            host_scenes: None,
             scene_bases: BTreeMap::new(),
             scene_loads: BTreeMap::new(),
             full_copies: BTreeSet::new(),
