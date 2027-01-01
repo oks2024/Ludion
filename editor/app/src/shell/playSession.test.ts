@@ -23,6 +23,7 @@ interface Options {
   readonly unedited?: boolean;
   /** An engine that reports no run state. */
   readonly older?: boolean;
+  readonly paused?: () => boolean;
 }
 
 /** The editor around a fake engine, wired as `App` wires it. */
@@ -106,6 +107,7 @@ function rig(answers: (string | null)[] = [], options: Options = {}) {
   let presses = 0;
   let onChoose = (): void => {};
   const play = createPlaySession({
+    ...(options.paused ? { paused: options.paused } : {}),
     client: () => live,
     root: () => '/projects/game/scenes',
     label: () => label,
@@ -658,6 +660,33 @@ describe('after going back', () => {
 });
 
 /** `createLeave` over the real play session, as `App` wires its exits. */
+describe('Cancel from a game paused in Play', () => {
+  const held = async (answers: string[]) => {
+    const r = rig(answers, { paused: () => r.label() === 'edit' });
+    await r.play.play();
+    r.edit();
+    r.setLabel('edit');
+    r.sent.length = 0;
+    return r;
+  };
+
+  it('leaves it paused after Edit', async () => {
+    const r = await held(['cancel']);
+    expect(await r.play.edit()).toBe('cancelled');
+    expect(r.count('sim.resume')).toBe(0);
+    expect(r.label()).toBe('edit');
+    expect(r.play.held()).toBe(true);
+  });
+
+  it('leaves it paused after a way out that saves', async () => {
+    const r = await held(['cancel']);
+    const save = vi.fn(async (): Promise<SaveResult> => SAVED);
+    expect(await r.play.exitSave(save)).toEqual({ kind: 'cancelled' });
+    expect(r.count('sim.resume')).toBe(0);
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
 function leaving(answers: (string | null)[], r: ReturnType<typeof rig>) {
   const save = vi.fn(async (target?: SaveTarget): Promise<SaveResult> => {
     r.dispatch({ type: 'sent', id: 70, path: target?.savePath ?? r.state().savePath });

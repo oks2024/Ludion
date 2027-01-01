@@ -1,0 +1,13 @@
+.transport {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--base);
+}
+
+button.button {
+  min-width: 78px;
+  padding: 0 13px;
+}

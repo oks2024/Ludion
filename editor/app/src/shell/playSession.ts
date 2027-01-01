@@ -71,6 +71,8 @@ export interface PlayDeps {
   readonly report: (diagnostic: DiagnosticView | null) => void;
   /** The editor's own scene load. */
   readonly load: (path: string) => Promise<unknown>;
+  /** The game was paused in Play when Edit was pressed: Cancel leaves it so. */
+  readonly paused?: () => boolean;
 }
 
 export type PlayEvent =
@@ -516,6 +518,8 @@ export function createPlaySession(deps: PlayDeps): PlaySession {
       label(client, 'edit');
       return 'replaced';
     };
+    // Read before our own pause below.
+    const wasPaused = deps.paused?.() ?? false;
     let paused = false;
     try {
       await client.callFull({ method: 'sim.pause' });
@@ -537,7 +541,7 @@ export function createPlaySession(deps: PlayDeps): PlaySession {
         }
         if (answer !== 'back') {
           label(client, 'edit');
-          await resume(client);
+          if (!wasPaused) await resume(client);
           return 'cancelled';
         }
       }
