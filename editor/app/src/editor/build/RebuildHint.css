@@ -1,0 +1,16 @@
+.rebuild-hint {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 4px 14px;
+  background: var(--accent-dim);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font: 13px/1.5 var(--font-ui);
+}
+
+.rebuild-hint-text {
+  flex: 1;
+  min-width: 0;
+}

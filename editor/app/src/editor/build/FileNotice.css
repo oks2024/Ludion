@@ -1,0 +1,29 @@
+.file-notice {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 8px 14px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--border);
+}
+
+.file-notice-words {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.file-notice-words p {
+  margin: 0;
+}
+
+.file-notice-advice {
+  color: var(--text-2);
+}
+
+.file-notice-reason {
+  color: var(--text-3);
+  font-size: 12px;
+}

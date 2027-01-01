@@ -1,0 +1,58 @@
+.build-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  color: var(--text);
+  font: 13px/1.5 var(--font-ui);
+}
+
+.build-view-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.build-view.with-code .build-view-panel {
+  flex: 0 1 auto;
+  max-height: 50%;
+}
+
+.build-view.with-notice .build-view-panel {
+  flex: 0 1 auto;
+}
+
+.build-view.with-notice > .file-notice {
+  border-top: 1px solid var(--border);
+}
+
+.build-view.maximized .build-view-panel {
+  display: none;
+}
+
+.build-view-code {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 240px;
+  border-top: 1px solid var(--border);
+}
+
+.build-view-editor {
+  flex: 1 1 0;
+  min-height: 200px;
+}
+
+/* Read out, not seen. `display: none` would silence it. */
+.build-announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

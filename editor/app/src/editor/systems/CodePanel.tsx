@@ -37,6 +37,11 @@ interface CodePanelProps {
   readonly projectDir: string;
   /** Open an arbitrary file at a line (a diagnostics-list click for another file). */
   readonly onOpenPath: (path: string, line: number) => void;
+  /** Shows a Close button. Unsaved text outlives it. */
+  readonly onClose?: () => void;
+  readonly saveTitle?: string;
+  readonly maximizeTitle?: string;
+  readonly restoreTitle?: string;
 }
 
 export function CodePanel({
@@ -49,6 +54,10 @@ export function CodePanel({
   onToggleMaximize,
   projectDir,
   onOpenPath,
+  onClose,
+  saveTitle = 'Save (Ctrl+S) — ludion dev rebuilds',
+  maximizeTitle = 'Maximize the code panel',
+  restoreTitle = 'Restore the viewport',
 }: CodePanelProps) {
   const path = source?.path ?? null;
   const editorRef = useRef<RustEditorHandle>(null);
@@ -173,7 +182,7 @@ export function CodePanel({
             className="icon-btn"
             onClick={save}
             disabled={!ready || !dirty || file.phase === 'conflict' || !isTauri()}
-            title="Save (Ctrl+S) — ludion dev rebuilds"
+            title={saveTitle}
           >
             Save
           </button>
@@ -181,10 +190,15 @@ export function CodePanel({
             type="button"
             className="icon-btn"
             onClick={onToggleMaximize}
-            title={maximized ? 'Restore the viewport' : 'Maximize the code panel'}
+            title={maximized ? restoreTitle : maximizeTitle}
           >
             {maximized ? 'Restore' : 'Maximize'}
           </button>
+          {onClose !== undefined && (
+            <button type="button" className="icon-btn" onClick={onClose}>
+              Close
+            </button>
+          )}
         </div>
       </div>
 

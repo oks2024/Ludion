@@ -1,0 +1,76 @@
+.build-error {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: start;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.build-error:hover {
+  background: var(--raised);
+}
+
+.build-error-icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  fill: none;
+  stroke: var(--danger);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.build-error-body {
+  min-width: 0;
+}
+
+.build-error-text {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: none;
+  text-align: left;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+button.build-error-text {
+  cursor: pointer;
+}
+
+.build-error-place {
+  color: var(--text-2);
+}
+
+.build-error:hover .build-error-open {
+  background: var(--overlay);
+}
+
+.build-error-message {
+  grid-column: 2 / -1;
+  min-width: 0;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.build-error-message summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.build-error-message pre {
+  max-height: 240px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font: 11.5px/1.5 var(--font-mono);
+}

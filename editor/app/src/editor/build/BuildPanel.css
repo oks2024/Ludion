@@ -1,0 +1,94 @@
+.build-panel {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-align: left;
+}
+
+.build-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 14px;
+  padding: 14px;
+}
+
+.build-words {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.build-words h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.build-detail {
+  margin: 3px 0 0;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.build-blocked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: -6px 14px 12px;
+  overflow-wrap: anywhere;
+}
+
+.build-blocked > span {
+  color: var(--warn);
+}
+
+.build-progress {
+  margin: 0 14px 14px;
+}
+
+.build-errors {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.build-more {
+  margin: 0;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.build-details {
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.build-details summary {
+  cursor: pointer;
+}
+
+.build-details > button {
+  margin-top: 8px;
+}
+
+.build-details pre {
+  max-height: 260px;
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: 11.5px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
