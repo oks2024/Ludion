@@ -11,7 +11,7 @@ import type { Command, SceneChangedData } from '@ludion/protocol';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { EditorMode } from '../App';
 import { gateClient, gateFor } from '../editor/editGate';
-import { engineUnavailable, serve, SLOW_MS } from '../editor/liveEngine';
+import { engineUnavailable, said, serve, SLOW_MS } from '../editor/liveEngine';
 import { parseSceneBase } from '../editor/scene-base';
 import { executeUndo, UndoHistory } from '../editor/undo';
 import { ProtocolClient } from '../protocol/client';
@@ -93,6 +93,32 @@ timeline:
 
 type Id = { index: number; generation: number };
 type Row = { entity: Id; components: { Name: string; Transform: { translation: number[] } } };
+
+/**
+ * The engine boots with a `scene.load`, whose event waits for the first pass of its loop: a client
+ * that subscribes before that pass gets it, and to an editor it is a replaced world, which refuses a
+ * save under way. Resolves once `client`, which has sent its subscription to `scene.changed`, has had
+ * that event if it ever will, by waiting for the event of a save sent now, which comes behind it.
+ * Writes `boot-barrier.yaml` beside the served scene.
+ */
+async function pastBootEvent(client: Pick<ProtocolClient, 'call' | 'onEvent'>): Promise<void> {
+  const path = 'boot-barrier.yaml';
+  let off = (): void => {};
+  const heard = new Promise<void>((resolve) => {
+    off = client.onEvent((event) => {
+      if (event.event === 'scene.changed' && event.data.path === path) resolve();
+    });
+  });
+  await client.call({ method: 'scene.save', params: { path } });
+  await heard;
+  off();
+}
+
+/** Saves, and says why when the answer is another. */
+async function expectSave(editor: { saveScene: () => Promise<SaveResult> }, kind: SaveResult['kind']): Promise<void> {
+  const result = await editor.saveScene();
+  expect(result, said(result)).toMatchObject({ kind });
+}
 
 /** The editor over a served `level.yaml`, wired as `App` wires it, and a second client. */
 async function editorOn(temp: string) {
@@ -213,6 +239,8 @@ async function editorOn(temp: string) {
   subscribe();
   dispatch({ type: 'attached', url });
   state = { ...state, savePath: 'level.yaml' };
+  await pastBootEvent(client);
+  order.length = 0;
 
   const saver = createSceneSaver();
   const saveScene = async (target?: SaveTarget, playedAccepted = false): Promise<SaveResult> => {
@@ -351,7 +379,7 @@ describe.skipIf(unavailable !== null)(
       const temp = folder(files);
       const editor = await editorOn(temp);
       try {
-        expect(await editor.saveScene()).toMatchObject({ kind: 'saved' });
+        await expectSave(editor, 'saved');
         await body(editor, temp);
       } finally {
         editor.close();
@@ -369,7 +397,7 @@ describe.skipIf(unavailable !== null)(
         expect(editor.asked).toEqual([]);
         expect(await editor.height()).toBe(50);
         expect(editor.dirty()).toBe(false);
-        expect(await editor.saveScene()).toMatchObject({ kind: 'saved' });
+        await expectSave(editor, 'saved');
         expect(editor.file()).toBe(authored);
         expect(editor.asked).toEqual([]);
       }),
@@ -432,7 +460,7 @@ describe.skipIf(unavailable !== null)(
         ]);
         expect(await editor.play.edit()).toBe('back');
         expect(editor.dirty()).toBe(true);
-        expect(await editor.saveScene()).toMatchObject({ kind: 'saved' });
+        await expectSave(editor, 'saved');
         expect(editor.file()).toBe(authored);
         expect(editor.dirty()).toBe(false);
       }),
@@ -490,7 +518,7 @@ describe.skipIf(unavailable !== null)(
         expect(await editor.named('eye')).toBeUndefined();
         expect(parseSceneBase(await editor.client().call({ method: 'engine.describe' }))).not.toBeNull();
         const asked = editor.asked.length;
-        expect(await editor.saveScene()).toMatchObject({ kind: 'saved' });
+        await expectSave(editor, 'saved');
         expect(editor.asked).toHaveLength(asked);
         expect(editor.file()).toContain('base: base.yaml');
         expect(editor.file()).not.toContain('lens');
@@ -597,7 +625,7 @@ ${Array.from({ length: 3000 }, (_, i) => `  - name: e${i}\n    components:\n    
           'Another client loaded a scene as Edit went back. The scene of before Play is in place.',
         ]);
         expect(await editor.named('ball')).toBeDefined();
-        expect(await editor.saveScene()).toMatchObject({ kind: 'saved' });
+        await expectSave(editor, 'saved');
         expect(readFileSync(join(temp, 'other.yaml'), 'utf8')).toBe(other);
         expect(editor.file()).toContain('name: ball');
       }),
@@ -611,7 +639,7 @@ ${Array.from({ length: 3000 }, (_, i) => `  - name: e${i}\n    components:\n    
         expect(editor.order).toEqual(['restore sent', 'save', 'restore']);
         expect(editor.file()).toContain('name: agent');
         expect(editor.dirty()).toBe(true);
-        expect(await editor.saveScene()).toMatchObject({ kind: 'saved' });
+        await expectSave(editor, 'saved');
         expect(editor.file()).not.toContain('name: agent');
         expect(editor.file()).toMatch(/- 3\.0\n\s+- 50\.0\n/);
       }),
@@ -705,7 +733,7 @@ ${Array.from({ length: 3000 }, (_, i) => `  - name: e${i}\n    components:\n    
           'The connection was lost as Edit went back. Save is off until you press Edit again, because it is not known which scene the engine holds.',
         ]);
         await editor.reconnect();
-        expect(await editor.saveScene()).toMatchObject({ kind: 'refused' });
+        await expectSave(editor, 'refused');
         expect(readFileSync(join(temp, 'other.yaml'), 'utf8')).toBe(other);
         expect(editor.file()).toBe(authored);
 

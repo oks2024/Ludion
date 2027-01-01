@@ -8,7 +8,7 @@ import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, serve, SLOW_MS } from '../editor/liveEngine';
+import { engineUnavailable, repo, said, serve, SLOW_MS } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { nextStart, type StartFrame } from './playedWorld';
 import { loadScene } from './sceneLoad';
@@ -84,7 +84,7 @@ describe.skipIf(unavailable !== null)(
             },
             takenPaths: async () => [],
           });
-          expect(result.kind).toBe('saved');
+          expect(result.kind, said(result)).toBe('saved');
           if (result.kind === 'saved') start = nextStart(start, { type: 'saved', frame: result.frame });
           frames.push(`save asked=${asked}`);
           await frame('after save');

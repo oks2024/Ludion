@@ -10,7 +10,7 @@ import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, serve, SLOW_MS } from '../editor/liveEngine';
+import { engineUnavailable, repo, said, serve, SLOW_MS } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { nextStart, type StartFrame } from './playedWorld';
 import { createSceneSaver } from './sceneSave';
@@ -77,7 +77,7 @@ describe.skipIf(unavailable !== null)(
             },
             takenPaths: async () => [],
           });
-          expect(result.kind).toBe('saved');
+          expect(result.kind, said(result)).toBe('saved');
           if (result.kind === 'saved') start = nextStart(start, { type: 'saved', frame: result.frame });
         };
 
@@ -214,7 +214,7 @@ describe.skipIf(unavailable !== null)(
 
         await move(3.5);
         const first = await save('variant.yaml');
-        expect(first).toMatchObject({ kind: 'saved', copyPath: 'variant-full.yaml' });
+        expect(first, said(first)).toMatchObject({ kind: 'saved', copyPath: 'variant-full.yaml' });
         expect(asked).toEqual(['Save a full copy?']);
         const copy = (): string => readFileSync(join(temp, 'variant-full.yaml'), 'utf8');
         expect(copy()).not.toContain('base:');
@@ -225,7 +225,7 @@ describe.skipIf(unavailable !== null)(
 
         await move(4.5);
         const second = await save('variant-full.yaml');
-        expect(second).toMatchObject({ kind: 'saved' });
+        expect(second, said(second)).toMatchObject({ kind: 'saved' });
         expect(second).not.toHaveProperty('copyPath');
         expect(asked).toHaveLength(1);
         expect(copy()).toContain('4.5');
@@ -241,7 +241,7 @@ describe.skipIf(unavailable !== null)(
       try {
         await move(3.5);
         const result = await save('variant.yaml');
-        expect(result).toMatchObject({ kind: 'saved' });
+        expect(result, said(result)).toMatchObject({ kind: 'saved' });
         expect(result).not.toHaveProperty('copyPath');
         expect(asked).toEqual([]);
         const saved = readFileSync(join(temp, 'variant.yaml'), 'utf8');

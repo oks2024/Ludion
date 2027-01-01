@@ -300,7 +300,20 @@ async function editor() {
   const row = await until('the scene row', () =>
     document.querySelector<HTMLButtonElement>('.scene-picker-row[title="level.yaml"]'),
   );
+  // Save is offered as soon as the page knows a path, which the engine's boot may have given it
+  // (`pastBootEvent`): the wait is for the event of this load, which comes behind that one.
+  let loaded = false;
+  for (const client of clients().filter((c) => c !== agent && c.isConnected)) {
+    client.onEvent((event) => {
+      if (event.event === 'scene.changed' && event.data.kind === 'load' && event.data.request_id != null) loaded = true;
+    });
+  }
   await act(async () => row.click());
+  await until('the event of the load', () => loaded);
+  // The event can come ahead of the reply, on which the page counts the load: a Play pressed
+  // between the two takes no snapshot. The second round is for the pause sent on that reply.
+  await answered();
+  await answered();
   await until('Save to be offered', () => button('.sessionbar', 'Save')?.disabled === false);
 
   const save = async (): Promise<void> => press('.sessionbar', 'Save');

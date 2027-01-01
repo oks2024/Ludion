@@ -59,6 +59,12 @@ export function serve(scene: string, { paused }: { readonly paused: boolean }): 
   });
 }
 
+/** A save's result, reason and error included, as the message of an assertion on it. */
+export const said = (result: object): string =>
+  Object.entries(result)
+    .map(([key, value]) => `${key}: ${String(value)}`)
+    .join(', ');
+
 /** Why a live suite is skipped, or `null`; throws when `LUDION_BIN` is set and no engine starts. */
 export async function engineUnavailable(): Promise<string | null> {
   if (binary === '') {

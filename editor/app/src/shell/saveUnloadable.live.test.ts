@@ -8,7 +8,7 @@ import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { engineUnavailable, repo, serve, SLOW_MS } from '../editor/liveEngine';
+import { engineUnavailable, repo, said, serve, SLOW_MS } from '../editor/liveEngine';
 import { ProtocolClient } from '../protocol/client';
 import { createSceneSaver } from './sceneSave';
 
@@ -70,7 +70,8 @@ describe.skipIf(unavailable !== null)(
         expect(read(path)).toBe(original);
 
         answer = 'copy';
-        await expect(save()).resolves.toMatchObject({ kind: 'saved', copyPath: 'camera-rig-copy.yaml' });
+        const copied = await save();
+        expect(copied, said(copied)).toMatchObject({ kind: 'saved', copyPath: 'camera-rig-copy.yaml' });
         const checked = await client.call({ method: 'scene.check', params: { path: 'camera-rig-copy.yaml' } });
         expect(checked).toMatchObject({ kind: 'scene_checked', valid: false });
         expect(read(path)).toBe(original);
@@ -83,7 +84,8 @@ describe.skipIf(unavailable !== null)(
         writeFileSync(join(temp, path), original);
 
         answer = 'replace';
-        await expect(save()).resolves.toMatchObject({ kind: 'saved' });
+        const replaced = await save();
+        expect(replaced, said(replaced)).toMatchObject({ kind: 'saved' });
         expect(read(path)).not.toBe(original);
       } finally {
         client.close();
