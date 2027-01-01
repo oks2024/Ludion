@@ -144,6 +144,7 @@ export function Slider({
         onPreview={onPreview}
         onCommit={onCommit}
         disabledReason={disabledReason}
+        discardRejected={live !== null}
       />
     </div>
   )

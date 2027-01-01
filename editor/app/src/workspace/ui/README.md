@@ -43,6 +43,8 @@ callbacks. `onPreview(value)` fires all through a drag or a held arrow key: show
 callbacks it began with, so it lands where it began. A cancelled drag previews the starting value
 again and commits nothing. A number shows four decimals, but unedited text is
 never committed, so the stored value is not rounded.
+Text that does not read stays in a field that is left, marked invalid, and nothing is sent; a save
+or a Play beside it is refused (`viewer/rejectedFields.ts`).
 
 ## Key a field by object and field
 

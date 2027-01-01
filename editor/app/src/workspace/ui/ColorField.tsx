@@ -16,27 +16,35 @@ export interface ColorFieldProps {
   disabledReason?: string
 }
 
+const NOT_A_COLOUR = 'This is not a colour. Write one such as #754d2b, or press Escape to go back.'
+
 export function ColorField({ label, value, onPreview, onCommit, disabledReason }: ColorFieldProps) {
-  const [draft, setDraft] = useState<string | null>(null)
+  // `rejected`: the field was left and the text is no colour.
+  const [draft, setDraft] = useState<{ text: string; rejected?: boolean } | null>(null)
   // The text with the field as it was at the first keystroke: where it is meant to land.
-  const typing = useRef<{ text: string; from: ColorFieldProps } | null>(null)
+  const typing = useRef<{ text: string; rejected?: boolean; from: ColorFieldProps } | null>(null)
   const swatch = useRef<HTMLInputElement>(null)
   const pick = useRef<Gesture<string> | null>(null)
   const latest = useRef<ColorFieldProps>(null!)
   latest.current = { label, value, onPreview, onCommit, disabledReason }
   const disabled = disabledReason !== undefined
-  const invalid = draft !== null && parseHex(draft) === null
 
   const edit = (text: string | null) => {
-    typing.current =
-      text === null ? null : { text, from: typing.current?.from ?? latest.current }
-    setDraft(text)
+    // Text typed over a rejected one is a new edit.
+    const from = (!typing.current?.rejected && typing.current?.from) || latest.current
+    typing.current = text === null ? null : { text, from }
+    setDraft(typing.current)
   }
   const commitDraft = () => {
     const pending = typing.current
     if (!pending) return
-    edit(null)
     const hex = parseHex(pending.text)
+    if (hex === null && pending.text !== pending.from.value) {
+      typing.current = { ...pending, rejected: true }
+      setDraft(typing.current)
+      return
+    }
+    edit(null)
     if (hex !== null && hex !== parseHex(pending.from.value)) pending.from.onCommit(hex)
   }
   const endPick = (keep: boolean) => {
@@ -55,6 +63,7 @@ export function ColorField({ label, value, onPreview, onCommit, disabledReason }
     const element = swatch.current!
     const input = () => {
       if (latest.current.disabledReason !== undefined) return
+      if (typing.current?.rejected) edit(null)
       const from = latest.current
       pick.current ??= beginGesture({ ...from, value: parseHex(from.value) ?? from.value })
       pick.current.move(element.value)
@@ -90,8 +99,9 @@ export function ColorField({ label, value, onPreview, onCommit, disabledReason }
   }
   useEffect(() => () => close.current(), [])
 
+  const reason = disabledReason ?? (draft?.rejected ? NOT_A_COLOUR : undefined)
   return (
-    <Tooltip text={disabledReason}>
+    <Tooltip text={reason}>
       <span className={cx(styles.color, disabled && styles.disabled)}>
         <input
           ref={swatch}
@@ -109,11 +119,13 @@ export function ColorField({ label, value, onPreview, onCommit, disabledReason }
           autoComplete="off"
           spellCheck={false}
           aria-label={label}
-          aria-invalid={invalid || undefined}
+          aria-invalid={draft?.rejected || undefined}
           aria-disabled={disabled || undefined}
-          aria-description={invalid ? 'Write a colour such as #754d2b' : disabledReason}
+          aria-description={reason}
+          data-commits-on-blur={disabled ? undefined : true}
+          data-field={disabled ? undefined : label}
           readOnly={disabled}
-          value={disabled ? value : (draft ?? value)}
+          value={disabled ? value : (draft?.text ?? value)}
           onValueChange={(next) => !disabled && edit(next)}
           onBlur={commitDraft}
           onKeyDown={(event) => {

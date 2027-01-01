@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { leaveField, rejectedField } from '../../viewer/rejectedFields.ts'
 import { ColorField } from './ColorField.tsx'
-import { find, mount, type } from './testDom.ts'
+import { find, key, mount, type } from './testDom.ts'
 
 describe('ColorField', () => {
   let view: ReturnType<typeof mount>
@@ -38,6 +39,46 @@ describe('ColorField', () => {
     act(() => find<HTMLInputElement>('input[type=text]').blur())
     expect(first.mock.calls).toEqual([['#ffffff']])
     expect(second).not.toHaveBeenCalled()
+  })
+
+  const hex = () => find<HTMLInputElement>('input[type=text]')
+
+  it.each(['#12', ''])('keeps and marks %j when left, and sends nothing', (text) => {
+    const commit = vi.fn()
+    view = mount(field(commit))
+    type(hex(), text)
+    expect(hex().getAttribute('aria-invalid')).toBeNull()
+    let left = ''
+    act(() => {
+      left = leaveField()
+    })
+    expect(left).toBe('marked')
+    expect(rejectedField()).toEqual({ element: hex(), name: 'c' })
+    expect(hex().value).toBe(text)
+    expect(hex().getAttribute('aria-description')).toBe(
+      'This is not a colour. Write one such as #754d2b, or press Escape to go back.',
+    )
+    type(hex(), '#1')
+    expect(hex().getAttribute('aria-invalid')).toBeNull()
+    key(hex(), 'Escape')
+    expect(hex().value).toBe('#000000')
+    expect(commit).not.toHaveBeenCalled()
+  })
+
+  it('clears the mark on Enter then a pick, and drops the text when it goes away', () => {
+    const commit = vi.fn()
+    view = mount(field(commit))
+    type(hex(), 'red')
+    key(hex(), 'Enter')
+    expect(hex().getAttribute('aria-invalid')).toBe('true')
+    pick('#ff0000')
+    expect(hex().getAttribute('aria-invalid')).toBeNull()
+    view.render(<i />)
+    view.render(field(commit))
+    type(hex(), 'red')
+    key(hex(), 'Enter')
+    view.render(<i />)
+    expect(commit.mock.calls).toEqual([['#ff0000']])
   })
 
   it('puts a pick back when it becomes disabled', () => {

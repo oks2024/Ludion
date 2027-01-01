@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Slider } from './Slider.tsx'
-import { find, key, mount, pointer, settle } from './testDom.ts'
+import { find, key, mount, pointer, settle, type } from './testDom.ts'
 
 describe('Slider', () => {
   let view: ReturnType<typeof mount>
@@ -58,6 +59,20 @@ describe('Slider', () => {
     expect(commit).not.toHaveBeenCalled()
     key(thumb, 'ArrowRight', 'keyup')
     expect(commit.mock.calls).toEqual([[5]])
+  })
+
+  it('marks unreadable text in its box until the bar sets the value', () => {
+    const commit = vi.fn()
+    view = mount(slider({ onCommit: commit }))
+    const box = find<HTMLInputElement>('input[type="text"]')
+    type(box, 'nine')
+    act(() => box.blur())
+    expect(box.getAttribute('aria-invalid')).toBe('true')
+    expect(box.dataset.field).toBe('Glow')
+    expect(commit).not.toHaveBeenCalled()
+    key(find('input[type="range"]'), 'ArrowRight')
+    expect(box.getAttribute('aria-invalid')).toBeNull()
+    expect(box.value).toBe('1')
   })
 
   const setup = () => {

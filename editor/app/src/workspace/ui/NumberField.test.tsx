@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { leaveField, rejectedField } from '../../viewer/rejectedFields.ts'
 import { FieldRow } from './FieldRow.tsx'
 import { NumberField } from './NumberField.tsx'
 import { find, key, mount, pointer, type } from './testDom.ts'
@@ -43,15 +44,100 @@ describe('NumberField', () => {
     expect(onCommit.mock.calls).toEqual([[2.5]])
   })
 
-  it('restores on Escape and on text that is no number', () => {
+  it('restores on Escape', () => {
     const { onCommit, input } = setup()
     type(input, '9')
     key(input, 'Escape')
     expect(input.value).toBe('0.1235')
+    expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it.each(['nine', ''])('keeps and marks %j when left, and sends nothing', (text) => {
+    const { onCommit, onPreview, input } = setup()
+    type(input, text)
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+    blur(input)
+    expect(input.value).toBe(text)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(input.getAttribute('aria-description')).toBe(
+      'This is not a number. Type a number, or press Escape to go back.',
+    )
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(onPreview).not.toHaveBeenCalled()
+    type(input, '3')
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+    key(input, 'Escape')
+    expect(input.value).toBe('0.1235')
+  })
+
+  it('marks on Enter, and Escape puts the value back', () => {
+    const { input } = setup()
+    type(input, 'nine')
+    key(input, 'Enter')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    key(input, 'Escape')
+    expect(input.value).toBe('0.1235')
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it.each(['arrow key', 'drag'])('starts a %s from the stored value and clears the mark', (how) => {
+    const { onCommit, input } = setup()
     type(input, 'nine')
     blur(input)
+    if (how === 'arrow key') {
+      key(input, 'ArrowUp')
+      key(input, 'ArrowUp', 'keyup')
+    } else {
+      const tag = find('[aria-hidden="true"]')
+      pointer(tag, 'pointerdown', 0)
+      pointer(window, 'pointermove', 4)
+      pointer(window, 'pointerup', 4)
+    }
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+    expect(onCommit).toHaveBeenCalledTimes(1)
+    expect(onCommit.mock.lastCall![0]).toBeGreaterThan(STORED)
     expect(input.value).toBe('0.1235')
+  })
+
+  it('tells the ways out that its text is not valid', () => {
+    const { input } = setup()
+    type(input, 'nine')
+    let left = ''
+    act(() => {
+      left = leaveField()
+    })
+    expect(left).toBe('marked')
+    expect(rejectedField()).toEqual({ element: input, name: 'Speed' })
+    view.render(<NumberField label="Speed" value={1} onCommit={() => {}} disabledReason="no" />)
+    expect(rejectedField()).toBeNull()
+    expect(find('input').dataset.commitsOnBlur).toBeUndefined()
+  })
+
+  it('drops rejected text when it goes away', () => {
+    const { onCommit, input } = setup()
+    type(input, 'nine')
+    blur(input)
+    view.render(<i />)
     expect(onCommit).not.toHaveBeenCalled()
+    expect(rejectedField()).toBeNull()
+  })
+
+  it('names the axis of a vector box, and keeps the other axes when it is corrected', () => {
+    const log: number[][] = []
+    function Held() {
+      const [v, set] = useState([1, 1])
+      return <VectorField label="p" value={v} onCommit={(n) => (log.push(n), set(n))} />
+    }
+    view = mount(<Held />)
+    const [x, y] = document.querySelectorAll('input')
+    type(x, 'nine')
+    blur(x)
+    expect(rejectedField()?.name).toBe('p X')
+    type(y, '6')
+    blur(y)
+    type(x, '4')
+    blur(x)
+    expect(log.at(-1)).toEqual([4, 6])
   })
 
   it('makes one commit of a held arrow key', () => {

@@ -35,20 +35,28 @@ export interface NumberFieldProps {
   disabledReason?: string
   error?: string
   className?: string
+  /** True while another control sets this value: text that could not be read then goes. */
+  discardRejected?: boolean
 }
 
-interface Typing {
+interface Draft {
   text: string
+  /** The field was left and the text is no number: it stays, and nothing of it is sent. */
+  rejected?: boolean
+}
+
+interface Typing extends Draft {
   /** The field as it was at the first keystroke: where the text is meant to land. */
   from: NumberFieldProps
 }
 
 const DRAG_SLOP = 3
 const PIXELS_PER_STEP = 2
+const NOT_A_NUMBER = 'This is not a number. Type a number, or press Escape to go back.'
 
 export function NumberField(props: NumberFieldProps) {
   const { label, value, axis, prefix, unit, disabledReason, error, className } = props
-  const [draft, setDraftState] = useState<string | null>(null)
+  const [draft, setDraftState] = useState<Draft | null>(null)
   const [live, setLive] = useState<number | null>(null)
   // The handlers read refs: Enter then blur, or a window listener, must see the latest.
   const typing = useRef<Typing | null>(null)
@@ -60,9 +68,10 @@ export function NumberField(props: NumberFieldProps) {
   const disabled = disabledReason !== undefined
 
   const setDraft = (text: string | null) => {
-    typing.current =
-      text === null ? null : { text, from: typing.current?.from ?? latest.current }
-    setDraftState(text)
+    // Text typed over a rejected one is a new edit: other fields may have changed since.
+    const from = (!typing.current?.rejected && typing.current?.from) || latest.current
+    typing.current = text === null ? null : { text, from }
+    setDraftState(typing.current)
   }
 
   const limit = (n: number, { min, max }: NumberFieldProps) => clamp(n, min, max)
@@ -71,12 +80,18 @@ export function NumberField(props: NumberFieldProps) {
   const commitDraft = () => {
     const pending = typing.current
     if (!pending) return
-    setDraft(null)
     const { text, from } = pending
     const parsed = parseNumber(text, from.unit)
+    const shownText = text === formatNumber(from.value)
+    if (parsed === null && !shownText) {
+      typing.current = { ...pending, rejected: true }
+      setDraftState(typing.current)
+      return
+    }
+    setDraft(null)
     // Text that reads as the shown value is no edit: committing it would round the stored one. A
     // typed 0 is exact, and may stand over a value too small to be shown.
-    if (parsed === null || (parsed !== 0 && text === formatNumber(from.value))) return
+    if (parsed === null || (parsed !== 0 && shownText)) return
     const next = limit(parsed, from)
     if (next === from.value) return
     from.onCommit(next)
@@ -97,8 +112,8 @@ export function NumberField(props: NumberFieldProps) {
     if (disabled) return
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault()
-      const from = keys.current ? null : (typing.current?.from ?? latest.current)
       const typed = typing.current && parseNumber(typing.current.text, typing.current.from.unit)
+      const from = keys.current ? null : typed === null ? latest.current : typing.current!.from
       const gesture = (keys.current ??= beginGesture(from!))
       const { step = 0.1 } = latest.current
       const direction = event.key === 'ArrowUp' ? 1 : -1
@@ -127,6 +142,7 @@ export function NumberField(props: NumberFieldProps) {
     let typed: number | undefined
     flushSync(() => {
       typed = endKeys(true) ?? commitDraft()
+      setDraft(null)
       const focused = document.activeElement
       if (focused instanceof HTMLInputElement && focused !== input.current) focused.blur()
     })
@@ -171,6 +187,10 @@ export function NumberField(props: NumberFieldProps) {
     // Only the change to disabled ends an edit.
   }, [disabled])
 
+  useLayoutEffect(() => {
+    if (props.discardRejected && typing.current?.rejected) setDraft(null)
+  }, [props.discardRejected])
+
   // A field that goes away keeps what was typed and puts a drag back.
   const close = useRef(() => {})
   close.current = () => {
@@ -189,9 +209,10 @@ export function NumberField(props: NumberFieldProps) {
   }, [registerScrub, scrubsFromRow])
 
   const tag = prefix ?? axis?.toUpperCase()
-  const shown = disabled ? formatNumber(value) : (draft ?? formatNumber(live ?? value))
+  const shown = disabled ? formatNumber(value) : (draft?.text ?? formatNumber(live ?? value))
+  const reason = disabledReason ?? (draft?.rejected ? NOT_A_NUMBER : error)
   return (
-    <Tooltip text={disabledReason ?? error}>
+    <Tooltip text={reason}>
       <span className={cx(styles.field, axis && styles[axis], className)}>
         {tag && (
           <span className={styles.tag} aria-hidden="true" onPointerDown={startDrag}>
@@ -206,9 +227,11 @@ export function NumberField(props: NumberFieldProps) {
           autoComplete="off"
           spellCheck={false}
           aria-label={label}
-          aria-invalid={error ? true : undefined}
+          aria-invalid={draft?.rejected || error ? true : undefined}
           aria-disabled={disabled || undefined}
-          aria-description={disabledReason ?? error}
+          aria-description={reason}
+          data-commits-on-blur={disabled ? undefined : true}
+          data-field={disabled ? undefined : label}
           data-disabled={disabled || undefined}
           readOnly={disabled}
           value={shown}
