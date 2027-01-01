@@ -7,6 +7,7 @@ import {
   parentOptions,
   parseHierarchy,
   reparentCommand,
+  sameRows,
   type HierarchyRow,
   type InstanceStatus,
   type OutlineRow,
@@ -350,5 +351,28 @@ describe('dropCommand', () => {
 
   it('refuses a target that is not a live row', () => {
     expect(dropCommand(rows, E(2), E(99))).toBeNull();
+  });
+});
+
+describe('sameRows', () => {
+  const link = { source: 'p.yaml', part: 'a', root: { index: 0, generation: 0 } };
+  const rows = [
+    { entity: { index: 0, generation: 0 }, name: 'a', parent: null, prefab: link },
+    { entity: { index: 1, generation: 0 }, name: null, parent: { index: 0, generation: 0 }, prefab: null },
+  ];
+
+  it('is true for an equal read', () => {
+    expect(sameRows(rows, structuredClone(rows))).toBe(true);
+  });
+
+  it.each([
+    ['order', [rows[1]!, rows[0]!]],
+    ['count', [rows[0]!]],
+    ['id', [{ ...rows[0]!, entity: { index: 0, generation: 1 } }, rows[1]!]],
+    ['name', [{ ...rows[0]!, name: 'b' }, rows[1]!]],
+    ['parent', [rows[0]!, { ...rows[1]!, parent: null }]],
+    ['prefab link', [{ ...rows[0]!, prefab: { ...link, part: 'b' } }, rows[1]!]],
+  ])('is false for another %s', (_, other) => {
+    expect(sameRows(rows, other)).toBe(false);
   });
 });

@@ -117,6 +117,24 @@ function asEntityId(value: unknown): EntityId | null {
   return { index: o.index, generation: o.generation };
 }
 
+/** Whether two reads show the same tree: id, name, parent and prefab link, in order. */
+export function sameRows(a: readonly HierarchyRow[], b: readonly HierarchyRow[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((row, i) => {
+      const other = b[i]!;
+      return (
+        sameEntity(row.entity, other.entity) &&
+        row.name === other.name &&
+        sameEntity(row.parent, other.parent) &&
+        row.prefab?.source === other.prefab?.source &&
+        row.prefab?.part === other.prefab?.part &&
+        sameEntity(row.prefab?.root ?? null, other.prefab?.root ?? null)
+      );
+    })
+  );
+}
+
 /**
  * Reads a `query.entities` `query_result` body (requested with `include: ['Name', 'Parent']`, plus
  * `'PrefabInstance'` for the panel) into rows; a caller that doesn't ask for it reads `prefab: null`. Tolerant of malformed entries — anything that isn't the expected shape is skipped rather than

@@ -20,11 +20,16 @@
 // without touching the banner.
 //
 // Polls `query.entities` on its own ~3 Hz cadence (the `usePolling` pattern), independently of the
-// inspector's poll — the two panels ask for different component sets (`Name`/`Parent`/`PrefabInstance`
-// here vs. every registry component there) and neither should block on the other.
+// inspector's poll — the two panels ask for different entities and components (every entity's
+// `Name`/`Parent`/`PrefabInstance` here, every registry component of the selected one there) and
+// neither should block on the other.
+//
+// Only the rows in view are mounted (`treeWindow.ts`), and a poll that reads what the last one did
+// changes nothing. A new selection is scrolled to once.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProtocolClient } from '../protocol/client';
+import { stringifyWire } from '../protocol/wireJson';
 import { entityRef } from '../protocol/commands';
 import type { EditorMode, EntityId } from '../App';
 import { entityKey } from '../viewer/Inspector';
@@ -41,13 +46,16 @@ import {
   parentOptions,
   parseHierarchy,
   reparentCommand,
+  sameRows,
   type HierarchyRow,
+  type OutlineRow,
 } from './hierarchy';
 import { reparentEntries } from './mutations';
 import { runInstanceAction, revertPartPointer, type InstanceOp } from './prefab-actions';
 import { canRevertPointer, parseOverrides, shouldRefresh } from './prefab-overrides';
 import type { UndoEntry } from './undo';
 import { inheritedFrom, type SceneBase } from './scene-base';
+import { ROW_HEIGHT, rowsInView, scrollFor } from './treeWindow';
 
 interface HierarchyPanelProps {
   readonly client: ProtocolClient;
@@ -78,6 +86,13 @@ const ROOT_KEY = 'root';
 
 /** Pointer travel (px) before a press on a row becomes a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 4;
+
+/** The key of an outline row, on its `li` as `data-key`. */
+function rowKey(outline: OutlineRow): string {
+  return outline.kind === 'instance' ? outline.key : entityKey(outline.row.entity);
+}
+
+const rowPlace = (index: number): React.CSSProperties => ({ top: index * ROW_HEIGHT, height: ROW_HEIGHT });
 
 interface DragSession {
   readonly startX: number;
@@ -116,7 +131,8 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
             continue;
           }
           try {
-            setOverridesBody(await client.call({ method: 'prefab.overrides', params: {} }));
+            const body = await client.call({ method: 'prefab.overrides', params: {} });
+            setOverridesBody((old) => (old !== null && stringifyWire(old) === stringifyWire(body) ? old : body));
           } catch {
             setOverridesBody(null);
           }
@@ -134,7 +150,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
       onPollFrame?.(frame);
       const read = parseHierarchy(body);
       hasPrefabRef.current = read.some((r) => r.prefab !== null);
-      setRows(read);
+      setRows((old) => (sameRows(old, read) ? old : read));
       setError(null);
       void refreshOverrides(false);
     } catch (err) {
@@ -172,6 +188,63 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
     () => (selectedRow === null ? [] : parentOptions(rows, selectedRow.entity, locked)),
     [rows, selectedRow, locked],
   );
+
+  // --- the window of mounted rows -----------------------------------------------------------------
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [view, setView] = useState({ start: 0, end: 0 });
+  const countRef = useRef(tree.length);
+  countRef.current = tree.length;
+
+  /** How far the first row stands below the top of the scrolled content. */
+  const lead = (): number => (listRef.current?.offsetTop ?? 0) - (scrollRef.current?.offsetTop ?? 0);
+  const measure = useCallback((): void => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    const next = rowsInView(countRef.current, scroller.scrollTop - lead(), scroller.clientHeight);
+    setView((old) => (old.start === next.start && old.end === next.end ? old : next));
+  }, []);
+  useLayoutEffect(measure, [tree.length, measure]);
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined' || scrollRef.current === null) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, [measure]);
+
+  // Once per selection: when it changes, or when its row first appears after that.
+  const seenSelectionRef = useRef<string | null>(null);
+  const toShowRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (seenSelectionRef.current !== selectedKey) {
+      seenSelectionRef.current = selectedKey;
+      toShowRef.current = selectedKey;
+    }
+    const scroller = scrollRef.current;
+    if (toShowRef.current === null || scroller === null) return;
+    const index = tree.findIndex((outline) => outline.kind === 'entity' && rowKey(outline) === toShowRef.current);
+    if (index < 0) return;
+    toShowRef.current = null;
+    const top = scrollFor(index, scroller.scrollTop - lead(), scroller.clientHeight);
+    if (top !== null) {
+      scroller.scrollTop = top + lead();
+      measure();
+    }
+  }, [selectedKey, tree, measure]);
+
+  // The focused row stays mounted, or the keyboard would fall back to the page; its neighbours too,
+  // so that Tab goes on from it.
+  const mounted: number[] = [];
+  for (let i = view.start; i < Math.min(view.end, tree.length); i++) mounted.push(i);
+  const focused = document.activeElement?.closest('li[data-key]');
+  if (focused != null && listRef.current?.contains(focused) === true) {
+    const at = tree.findIndex((outline) => rowKey(outline) === focused.getAttribute('data-key'));
+    if (at >= 0) {
+      const added = [at - 1, at, at + 1].filter((i) => i >= 0 && i < tree.length && !mounted.includes(i));
+      mounted.push(...added);
+      mounted.sort((a, b) => a - b);
+    }
+  }
 
   // One reparent path for the `<select>` and the drop: send `entity.reparent`, read back the local
   // `Transform` the engine recomputed (a Transform-less entity has none), and record one undo group.
@@ -325,6 +398,14 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
     window.addEventListener('keydown', onKey);
   };
 
+  // A hovered row that a scroll unmounted is not under the pointer any more.
+  useLayoutEffect(() => {
+    const key = hoverRef.current;
+    if (key === null || key === ROOT_KEY) return;
+    const rows = listRef.current?.querySelectorAll('li[data-key]') ?? [];
+    if (![...rows].some((li) => li.getAttribute('data-key') === key)) setHover(null);
+  }, [view, setHover]);
+
   const dropClass = (key: string, target: EntityId | null): string => {
     if (drag === null || drag.key !== key) {
       return '';
@@ -343,7 +424,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
 
       <DiagnosticBanner diagnostic={error} onDismiss={() => setError(null)} />
 
-      <div className="tree-scroll">
+      <div className="tree-scroll" ref={scrollRef} onScroll={measure}>
         <div
           className={'tree-root' + dropClass(ROOT_KEY, null)}
           onPointerEnter={() => setHover(ROOT_KEY)}
@@ -368,12 +449,13 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
             </span>
           )}
         </div>
-        <ul className="tree">
-          {tree.map((outline) => {
+        <ul className="tree windowed" ref={listRef} style={{ height: tree.length * ROW_HEIGHT }}>
+          {mounted.map((index) => {
+            const outline = tree[index]!;
             if (outline.kind === 'instance') {
               const isCollapsed = collapsed.has(outline.key);
               return (
-                <li key={outline.key}>
+                <li key={outline.key} data-key={outline.key} style={rowPlace(index)}>
                   <button
                     type="button"
                     className={'tree-row instance-row' + (selectedKey === entityKey(outline.root) ? ' selected' : '')}
@@ -430,7 +512,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
                 ? 'part of a parent cycle'
                 : undefined;
             return (
-              <li key={key}>
+              <li key={key} data-key={key} style={rowPlace(index)}>
                 <button
                   type="button"
                   className={(key === selectedKey ? 'tree-row selected' : 'tree-row') + (inheritedFile !== null ? ' inherited' : '') + dropClass(key, row.entity)}

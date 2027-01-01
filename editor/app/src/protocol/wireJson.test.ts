@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { parseWire, stringifyWire } from './wireJson';
+import { needsExact, parseWire, stringifyWire } from './wireJson';
+
+describe('needsExact', () => {
+  const decimals = '[0.30000000000000004,-12.345678901234567,0.000012345678901234567]';
+
+  it('is false for long decimals', () => {
+    expect(needsExact(decimals)).toBe(false);
+    expect(needsExact('12345678901234567890.5')).toBe(false);
+  });
+
+  it.each([`${decimals.slice(0, -1)},9007199254740993]`, '{"a":-9007199254740993}', '9007199254740993'])(
+    'is true for a long integer: %s',
+    (text) => {
+      expect(needsExact(text)).toBe(true);
+    },
+  );
+});
 
 describe('wireJson', () => {
   it.each([

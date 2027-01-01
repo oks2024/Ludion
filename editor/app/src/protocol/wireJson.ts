@@ -5,7 +5,14 @@
 // appears only where precision would otherwise be lost. `JSON.stringify` throws on a bigint, so
 // every site that writes a component value back uses `stringifyWire`.
 
-const LONG_DIGITS = /\d{16,}/;
+// No lookbehind: an older WebKit refuses the whole module for one.
+const LONG_INTEGER = /(?:^|[^\d.])\d{16,}(?![\d.eE])/;
+
+/** Whether `text` may hold an integer that `JSON.parse` would round. Digits in a string may match,
+ *  which only costs time. */
+export function needsExact(text: string): boolean {
+  return LONG_INTEGER.test(text);
+}
 
 class Cursor {
   pos = 0;
@@ -125,7 +132,7 @@ function parseObject(cur: Cursor): Record<string, unknown> {
 
 /** `JSON.parse`, except an integer literal outside the safe range becomes a `bigint`. */
 export function parseWire(text: string): unknown {
-  if (!LONG_DIGITS.test(text)) return JSON.parse(text);
+  if (!needsExact(text)) return JSON.parse(text);
   const cur = new Cursor(text);
   const value = parseValue(cur);
   cur.skipSpace();

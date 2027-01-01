@@ -822,6 +822,22 @@ button.project-name:hover {
   position: relative;
 }
 
+/* The hierarchy mounts only the rows in view, each at its place. */
+.tree.windowed {
+  position: relative;
+}
+
+.tree.windowed li {
+  position: absolute;
+  left: 11px;
+  right: 0;
+}
+
+.tree.windowed .tree-row {
+  box-sizing: border-box;
+  height: 100%;
+}
+
 .tree-row {
   display: flex;
   align-items: center;

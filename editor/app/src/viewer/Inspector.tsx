@@ -1,10 +1,12 @@
-// The entity inspector: a live list of entities and, for the selected one, its component values.
+// The entity inspector: the component values of the selected entity.
 //
-// It reads only public protocol commands (the parity gate): `engine.describe` once to
-// learn the registry's component schemas, then `query.entities` on a modest poll — filtered to
-// nothing (every live entity) and including every component name, so each match carries exactly the
-// components it actually has, with their current values. The poll is visibility-aware and
-// non-overlapping (see `usePolling`); it stops when the tab is hidden and never stacks requests.
+// It reads only public protocol commands (the parity gate): `engine.describe` once per client to
+// learn the registry's component schemas, then `query.entities` for the selected entity alone, on a
+// modest poll and at once when the selection or the client changes, including every component name,
+// so the match carries exactly the components it actually has, with their current values. Without a
+// selection nothing is sent. The poll is visibility-aware and non-overlapping (see `usePolling`); it
+// stops when the tab is hidden and never stacks requests. An entity that the engine no longer has is
+// said to be gone; the selection itself is never changed here.
 //
 // Two faces, chosen by `mode` (Plan/phase-6-editing.md):
 //   - **play** — the selected entity's components pretty-print read-only (`stringifyWire`).
@@ -18,12 +20,11 @@
 // naming its layer file and an Open base button.
 //
 // Selection is lifted to `App` (props + local `useState`, no context) so the viewport's selection
-// overlay reads the same handle: this component renders the current `selection` and reports clicks via
-// `onSelect`. Widget derivation and value assembly live in the pure `inspect-fields` module, the commit
+// overlay reads the same handle. Widget derivation and value assembly live in the pure `inspect-fields` module, the commit
 // round trip in `useComponentCommit`, and the inputs themselves in `FieldWidgets.tsx` — all three
 // shared with the Art Director's chain rows. This file owns the fetch and the row layout.
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProtocolClient } from '../protocol/client';
 import { stringifyWire } from '../protocol/wireJson';
 import type { EntityMatch } from '@ludion/protocol';
@@ -47,7 +48,7 @@ interface InspectorProps {
   readonly onOpenBase?: (path: string) => void;
 }
 
-/** How often the entity list refreshes (~3 Hz) — the low-Hz poll the architecture doc prescribes in
+/** How often the selected entity is read again (~3 Hz) — the low-Hz poll the architecture doc prescribes in
  *  place of change-detection ticks. */
 const POLL_INTERVAL_MS = 300;
 
@@ -65,9 +66,13 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
   const componentSchemas = loaded?.client === client ? loaded.schemas : null;
   const clientRef = useRef(client);
   clientRef.current = client;
-  const [entities, setEntities] = useState<readonly EntityMatch[]>([]);
+  const describingRef = useRef<{ client: ProtocolClient; schemas: Promise<Record<string, unknown> | null> } | null>(null);
+  // The last answer and what it was asked for: one for another entity or client is never shown.
+  const [answer, setAnswer] = useState<{ client: ProtocolClient; key: string; match: EntityMatch | null } | null>(null);
   const [error, setError] = useState<DiagnosticView | null>(null);
   const selectedKey = selection === null ? null : entityKey(selection);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const inheritedFile = inheritedFrom(sceneBase, selection);
   // Kept as a ref so field handlers report through the latest `onMutation` without threading it into
   // the commit callback's dependency chain.
@@ -75,58 +80,80 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
   onMutationRef.current = onMutation;
   const report = useCallback((r: MutationReport) => onMutationRef.current(r), []);
 
-  // Null when another client took over while this one was answering.
-  const ensureSchemas = useCallback(async (): Promise<Record<string, unknown> | null> => {
+  // Null when another client took over while this one was answering. Reads that overlap share one
+  // `engine.describe`.
+  const ensureSchemas = useCallback((): Promise<Record<string, unknown> | null> => {
     if (componentSchemas !== null) {
-      return componentSchemas;
+      return Promise.resolve(componentSchemas);
     }
-    const body = await client.call({ method: 'engine.describe' });
-    const schemas =
-      body.kind === 'engine_description' && typeof body.description === 'object'
-        ? ((body.description as { components?: Record<string, unknown> }).components ?? {})
-        : {};
-    if (clientRef.current !== client) return null;
-    setLoaded({ client, schemas });
+    if (describingRef.current?.client === client) {
+      return describingRef.current.schemas;
+    }
+    const schemas = client.call({ method: 'engine.describe' }).then((body) => {
+      const found =
+        body.kind === 'engine_description' && typeof body.description === 'object'
+          ? ((body.description as { components?: Record<string, unknown> }).components ?? {})
+          : {};
+      if (clientRef.current !== client) return null;
+      setLoaded({ client, schemas: found });
+      return found;
+    });
+    describingRef.current = { client, schemas };
+    schemas.catch(() => (describingRef.current = null));
     return schemas;
   }, [client, componentSchemas]);
 
   const poll = useCallback(async (): Promise<void> => {
+    const asked = selectionRef.current;
+    if (asked === null) return;
+    const key = entityKey(asked);
+    const stale = (): boolean =>
+      clientRef.current !== client || selectionRef.current === null || entityKey(selectionRef.current) !== key;
     try {
       const schemas = await ensureSchemas();
-      if (schemas === null) return;
+      if (schemas === null || stale()) return;
       const body = await client.call({
         method: 'query.entities',
-        params: { filter: [], include: Object.keys(schemas) },
+        params: { filter: [], include: Object.keys(schemas), entities: [{ ...asked }] },
       });
-      if (body.kind === 'query_result') {
-        setEntities(body.entities);
+      if (body.kind === 'query_result' && !stale()) {
+        setAnswer({ client, key, match: body.entities.find((e) => entityKey(e.entity) === key) ?? null });
         setError(null);
       }
     } catch (err) {
-      setError(toDiagnostic(err));
+      if (!stale()) setError(toDiagnostic(err));
     }
   }, [client, ensureSchemas]);
 
   usePolling(true, POLL_INTERVAL_MS, poll);
 
-  const selected = useMemo(
-    () => entities.find((e) => entityKey(e.entity) === selectedKey) ?? null,
-    [entities, selectedKey],
-  );
+  // `usePolling` asks when it mounts, then on its interval, and skips a tick while a read is still
+  // out: a new selection or client asks at once.
+  const askedRef = useRef({ client, key: selectedKey });
+  useEffect(() => {
+    if (askedRef.current.client === client && askedRef.current.key === selectedKey) return;
+    askedRef.current = { client, key: selectedKey };
+    void poll();
+  }, [client, selectedKey, poll]);
+
+  // Undefined until the engine has answered; null when it has no such entity.
+  const match = answer !== null && answer.client === client && answer.key === selectedKey ? answer.match : undefined;
 
   return (
     <section className="inspector">
       <div className="panel-head">
         Inspector
-        <span className="count">{selected === null ? 'no selection' : `#${entityKey(selected.entity)}`}</span>
+        <span className="count">{selectedKey === null ? 'no selection' : `#${selectedKey}`}</span>
       </div>
 
       <DiagnosticBanner diagnostic={error} onDismiss={() => setError(null)} />
 
       <div className="insp-scroll">
-        {selected === null ? (
+        {selectedKey === null ? (
           <p className="insp-hint">Select an entity to inspect its components.</p>
-        ) : (
+        ) : match === null ? (
+          <p className="insp-hint">Entity {selectedKey} is gone.</p>
+        ) : match === undefined ? null : (
           <div className="insp-body">
             {inheritedFile !== null && sceneBase !== null && (
               <>
@@ -143,17 +170,14 @@ export function Inspector({ client, selection, onMutation, mode, sceneBase = nul
             {mode === 'edit' && inheritedFile === null ? (
               <EditableComponents
                 client={client}
-                entity={selected.entity}
-                components={selected.components ?? {}}
+                entity={match.entity}
+                components={match.components ?? {}}
                 schemas={componentSchemas}
                 onReport={report}
                 onError={setError}
               />
             ) : (
-              <ComponentValues match={selected} />
-            )}
-            {selectedKey !== null && !entities.some((e) => entityKey(e.entity) === selectedKey) && (
-              <p className="insp-hint">entity {selectedKey} is gone</p>
+              <ComponentValues match={match} />
             )}
           </div>
         )}
