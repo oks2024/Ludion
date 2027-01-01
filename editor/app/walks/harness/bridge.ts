@@ -8,7 +8,24 @@ export const PROBLEM = '__walkProblem';
 const ERRORS =
   '[role="alert"], .connect-error, .vx-error, .vx-clip-error, .code-banner.danger, .term-error, .sys-error, .project-switcher-error, .project-name-error';
 
+/** Frames a second the walks ask for. Playwright carries every frame of a socket on to Node, and an
+ *  uncapped stream backs that pipe up until a busy machine answers no click and takes no screenshot. */
+const FPS = 10;
+
 export const BRIDGE = `(() => {
+  // For the same pipe: the viewer asks a local engine for uncompressed frames.
+  try { localStorage.setItem('ludion.editor.frameFormat', 'QOI'); } catch {}
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (typeof data === 'string' && data.includes('"stream.subscribe"')) {
+      const request = JSON.parse(data);
+      if (request.params.channel === 'frames') {
+        request.params.mode = { mode: 'latest_wins', max_fps: ${FPS} };
+        data = JSON.stringify(request);
+      }
+    }
+    return send.call(this, data);
+  };
   const callbacks = new Map();
   const listeners = new Map();
   let nextId = 1;

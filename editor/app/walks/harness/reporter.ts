@@ -1,6 +1,7 @@
 // One line a walk, and the whole message of each failure.
 
 import type { Reporter, TestCase, TestModule } from 'vitest/node';
+import { SLOW_MS } from './limits.ts';
 
 export default class WalkReporter implements Reporter {
   #passed = 0;
@@ -9,10 +10,11 @@ export default class WalkReporter implements Reporter {
 
   onTestCaseResult(test: TestCase): void {
     const result = test.result();
-    const seconds = ((test.diagnostic()?.duration ?? 0) / 1000).toFixed(1);
+    const duration = test.diagnostic()?.duration ?? 0;
+    const seconds = (duration / 1000).toFixed(1);
     if (result.state === 'passed') {
       this.#passed += 1;
-      console.log(`ok    ${test.name} (${seconds} s)`);
+      console.log(`ok    ${test.name} (${seconds} s)${duration > SLOW_MS ? ' slow' : ''}`);
     } else if (result.state === 'skipped') {
       this.#skipped += 1;
       console.log(`skip  ${test.name} (needs a picture)`);

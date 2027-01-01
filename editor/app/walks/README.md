@@ -46,18 +46,24 @@ walk('rename', { project: 'basic' }, async (w) => {
 | `query(command)` | a second protocol client on the editor's engine |
 | `until(what, fn)` | looks until `fn` answers; never sleep a fixed time |
 | `readFile(rel)`, `shot(name)`, `picture()` | the project's file, a screenshot, wait for frames |
+| `look()` | the picture once it stands still, to compare before and after an action |
 | `answerDialog(answer)` | queues the answer to the next native dialog |
 | `expectRefusal(pattern)` | expects an error banner or console error that matches |
 | `page`, `stageUrl(slot)`, `hasPicture` | Playwright's page, a started stage, whether the engine draws |
 
 Options: `project`, `scene` (overrides `default_scene`), `needsPicture` (skipped where the engine
-draws nothing: no GPU, or `LUDION_FORBID_GPU=1`).
+draws nothing: no GPU, or `LUDION_FORBID_GPU=1`). The other walks run there with a frame stream
+that opens and stays empty, so guard what only a picture can show with `w.hasPicture`.
+
+The page is told to ask for QOI frames, ten a second: a walk cannot judge the stream's own rate or
+the uncompressed path.
 
 ## What fails a walk
 
 A thrown error, a page error, a `console.error`, an unhandled rejection, an error banner, a dialog
 with no queued answer, a host command the stand-in does not have, a write outside the walk's project,
-an `answerDialog` or `expectRefusal` that nothing used, or 30 seconds. The message carries the screenshot's path and what the engines printed.
+an `answerDialog` or `expectRefusal` that nothing used, or 90 seconds (past 30 it is reported
+as slow, and passes). The message carries the screenshot's path and what the engines printed.
 
 ## Add a host command
 

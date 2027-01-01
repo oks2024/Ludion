@@ -119,6 +119,8 @@ walk('fields', { project: 'basic' }, async (w) => {
   await form.locator('select.fx-doc-pick').selectOption({ label: 'broken' });
   await form.getByText('This pattern cannot be read.').waitFor();
   await w.shot('broken');
+  // The engine refuses the file in its own time: mended sooner, it never reads the broken one.
+  await w.page.locator('[role="alert"]', { hasText: /patterns\/broken\.yaml/ }).first().waitFor();
   writeFileSync(broken, PATTERN.replace('name: walk', 'name: mended'));
   await w.click('Try again');
   await form.getByLabel('name of needle').waitFor();

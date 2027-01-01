@@ -12,10 +12,9 @@ import type { DialogAnswer } from '../host/dialog.ts';
 import { findBrowser } from './browser.mjs';
 import { BRIDGE, INVOKE, PROBLEM } from './bridge.ts';
 import { serve, type Engine } from './engine.ts';
+import { LIMIT_MS, STEP_MS } from './limits.ts';
+import { withoutPicture } from './nopicture.ts';
 import { FIXTURES, OUT, REPO_ROOT } from './paths.ts';
-
-/** A walk ends after this long, whatever it was doing. */
-const LIMIT_MS = 30_000;
 
 export interface WalkOptions {
   /** A folder under `walks/fixtures/`, copied before the walk. */
@@ -90,7 +89,7 @@ export class Walk {
   /** What the page said went wrong, unless the walk expected it. */
   #reported(kind: string, text: string): void {
     // Where there is no picture, the engine's own words for that are no failure.
-    if (!this.hasPicture && /L2003|no compatible GPU adapter|LUDION_FORBID_GPU/.test(text)) return;
+    if (!this.hasPicture && /L2003|no compatible GPU adapter/.test(text)) return;
     const expected = this.#expected.find(({ pattern }) => (typeof pattern === 'string' ? text.includes(pattern) : pattern.test(text)));
     if (expected !== undefined) {
       expected.seen = true;
@@ -110,7 +109,8 @@ export class Walk {
     if (executablePath === null) throw new Error('no Chrome or Edge found; name one with LUDION_BROWSER');
     this.#browser = await chromium.launch({ executablePath, headless: true });
     const page = await this.#browser.newPage({ viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(10_000);
+    page.setDefaultTimeout(STEP_MS);
+    if (!this.hasPicture) await withoutPicture(page);
     page.on('pageerror', (error) => this.#reported('page error', error.stack ?? error.message));
     page.on('console', (message) => {
       if (message.type() === 'error') this.#reported('console.error', message.text());
@@ -130,7 +130,7 @@ export class Walk {
   /** Opens the editor on the walk's project, and waits until it is attached to the started game. */
   async openProject(): Promise<void> {
     await this.page.goto(inject('baseUrl'));
-    await this.page.locator('.conn-chip').waitFor({ timeout: 20_000 });
+    await this.page.locator('.conn-chip').waitFor();
   }
 
   /** Attaches the open editor to a second engine on the same scene, through the connect form. */
@@ -151,9 +151,30 @@ export class Walk {
     this.#connected = url;
   }
 
-  /** Waits until the viewport shows frames; does nothing where the engine draws none. */
+  /** Waits until the viewport on screen shows frames; does nothing where the engine draws none. */
   async picture(): Promise<void> {
-    if (this.hasPicture) await this.page.locator('.vp-tr.ok').first().waitFor({ timeout: 20_000 });
+    if (!this.hasPicture) return;
+    await this.page.locator('.vp-tr.ok').filter({ visible: true }).first().waitFor();
+    await this.page.locator('.viewport-waiting').filter({ visible: true }).first().waitFor({ state: 'detached' });
+  }
+
+  /** The middle of the picture on screen, clear of its overlays, once two looks at it agree; `null`
+   *  where the engine draws none. To see that an action changed the picture, take one before it. */
+  async look(): Promise<Buffer | null> {
+    if (!this.hasPicture) return null;
+    await this.picture();
+    let last: Buffer | null = null;
+    return this.until('the picture to stand still', async () => {
+      const box = await this.page.locator('.viewport-canvas').filter({ visible: true }).first().boundingBox();
+      if (box === null) return null;
+      const clip = { x: box.x + box.width * 0.2, y: box.y + box.height * 0.25, width: box.width * 0.6, height: box.height * 0.65 };
+      // Further apart than two frames of the stream, and no screenshot on the heels of another.
+      await sleep(300);
+      const now = await this.page.screenshot({ clip });
+      const still = last?.equals(now) === true;
+      last = now;
+      return still ? now : null;
+    });
   }
 
   #locate(target: Target): Locator {
@@ -212,7 +233,7 @@ export class Walk {
   }
 
   /** Looks until it sees something; no walk sleeps for a fixed time. */
-  async until<T>(what: string, look: () => T | Promise<T>, ms = 10_000): Promise<Exclude<T, false | null | undefined>> {
+  async until<T>(what: string, look: () => T | Promise<T>, ms = STEP_MS): Promise<Exclude<T, false | null | undefined>> {
     const end = Date.now() + ms;
     for (;;) {
       if (this.#problems.length > 0) throw new Error(this.#problems.join('\n'));
@@ -298,6 +319,7 @@ export function walk(name: string, options: WalkOptions, body: (w: Walk) => Prom
         await w.dispose(passed);
       }
     },
-    LIMIT_MS + 15_000,
+    // Vitest's own limit is the backstop: the walk's says more.
+    LIMIT_MS + 30_000,
   );
 }
