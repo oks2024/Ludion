@@ -1,0 +1,4 @@
+button.button[aria-expanded='true'] {
+  background: var(--overlay);
+  color: var(--text);
+}
