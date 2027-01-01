@@ -5,9 +5,6 @@ import { useStore } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import type { EntityId } from './types.ts'
 
-/** What the engine's shared selection holds at most. */
-export const SELECTION_LIMIT = 1024
-
 export interface SelectionStore {
   readonly ids: readonly EntityId[]
   readonly keys: ReadonlySet<string>
@@ -24,15 +21,14 @@ export function entityKey({ index, generation }: EntityId): string {
   return `${index}:${generation}`
 }
 
-/** Without duplicates, and within the limit with the primary one kept. */
+/** Without duplicates. */
 function held(ids: readonly EntityId[]): Pick<SelectionStore, 'ids' | 'keys'> {
   const keys = new Set<string>()
   const unique = ids.filter((id) => {
     const key = entityKey(id)
     return !keys.has(key) && keys.add(key)
   })
-  const kept = unique.slice(-SELECTION_LIMIT)
-  return { ids: kept, keys: kept.length === unique.length ? keys : new Set(kept.map(entityKey)) }
+  return { ids: unique, keys }
 }
 
 function changed(state: SelectionStore, ids: readonly EntityId[]): SelectionStore | Partial<SelectionStore> {

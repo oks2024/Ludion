@@ -3,16 +3,15 @@
 // Starts its own paused server (`liveEngine.ts`) over a temporary copy of the gallery and writes only
 // there.
 
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { componentSet } from '../protocol/commands';
 import { ProtocolClient } from '../protocol/client';
 import { loadEntityRefs } from './entityRefs';
-import { engineUnavailable, repo, serve, SLOW_MS } from './liveEngine';
+import { copyGallery, engineUnavailable, serve, SLOW_MS, suiteFolder } from './liveEngine';
 import { mutationToEntries } from './mutations';
-import { type CallFn, type EntityId, UndoHistory, executeRedo, executeUndo, stepDiagnostic } from './undo';
+import { type CallFn, type EntityId, UndoHistory, executeRedo, executeUndo, joinDeletes, stepDiagnostic } from './undo';
 
 interface Session {
   readonly call: CallFn;
@@ -32,9 +31,9 @@ if (unavailable !== null) console.warn(`undo.live.test.ts skipped: ${unavailable
 describe.skipIf(unavailable !== null)(
   `undo against a live engine${unavailable === null ? '' : ` (skipped: ${unavailable})`}`,
   () => {
-    const temp = mkdtempSync(join(tmpdir(), 'ludion-undo-'));
-    cpSync(join(repo, 'examples', 'gallery'), temp, { recursive: true });
-    afterAll(() => rmSync(temp, { recursive: true, force: true, maxRetries: 5 }), SLOW_MS);
+    const temp = suiteFolder('ludion-undo-', (folder) =>
+      copyGallery(folder, ['camera-rig.yaml', 'ragdoll-skinned.yaml', 'prefab-clips.yaml', 'paths', 'meshes', 'prefabs']),
+    );
 
     it.each([
       ['camera-rig.yaml', 'hero'],
@@ -167,6 +166,41 @@ describe.skipIf(unavailable !== null)(
           expect((await s.rows()).map((row) => row.components.Name)).not.toContain('theirs');
           expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
           expect(await s.save('rejoined-family.yaml')).toBe(joined);
+        }),
+      120_000,
+    );
+
+    it(
+      'two subtrees deleted as one step come back, go again and come back',
+      () =>
+        session('camera-rig.yaml', async (s) => {
+          await family(s);
+          await spawnUnder(s, 'tip', 'bystander');
+          /** Who exists, and under whom. */
+          const tree = async (): Promise<string[]> => {
+            const rows = await s.rows();
+            const nameOf = (id: unknown) =>
+              rows.find((row) => row.entity.index === (id as EntityId).index)?.components.Name;
+            return rows
+              .map(({ components }) => `${components.Name} under ${components.Parent ? nameOf(components.Parent) : '-'}`)
+              .sort();
+          };
+          const before = await tree();
+          const deletes = [];
+          for (const name of ['a', 'bystander']) {
+            const command = { method: 'entity.destroy' as const, params: { entity: await s.named(name) } };
+            deletes.push(mutationToEntries({ command, body: await s.call(command) }));
+          }
+          s.history.pushGroup(joinDeletes(deletes));
+          const after = await tree();
+          expect(after).toHaveLength(before.length - 4);
+
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await tree()).toEqual(before);
+          expect(await executeRedo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await tree()).toEqual(after);
+          expect(await executeUndo(s.history, s.call)).toMatchObject({ ok: true });
+          expect(await tree()).toEqual(before);
         }),
       120_000,
     );

@@ -1,0 +1,29 @@
+.buttons {
+  display: flex;
+  align-self: stretch;
+  margin-right: -10px;
+}
+
+.buttons button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  color: var(--text-2);
+}
+
+.buttons button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.buttons button.close:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+.buttons svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+}

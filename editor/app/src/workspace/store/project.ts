@@ -66,7 +66,10 @@ export function createProjectStore(storage: ProjectStorage = localProjectStorage
         const stored = toStoredProjectDir(dir, get().repoRoot ?? '')
         storage.writeDir(stored)
         set({ storedDir: stored })
-        return list(() => storage.opened(stored))
+        // The stored folder is relative inside the engine's repo, so that a moved checkout still
+        // opens it; the recent list takes absolute folders only.
+        const absolute = get().projectDir()
+        return absolute === '' ? Promise.resolve() : list(() => storage.opened(absolute))
       },
       forgetRecent: (path) => list(() => storage.forget(path)),
     }

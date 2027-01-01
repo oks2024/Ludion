@@ -6,6 +6,7 @@ import {
   type UndoEntry,
   UNDO_LIMIT,
   UndoHistory,
+  joinDeletes,
   executeRedo,
   executeUndo,
   PRESENTATION_BASE,
@@ -948,6 +949,68 @@ describe('presentation entities respawn flagged', () => {
     expect(flagOf(inverseCommand(entry))).toBe(true);
     expect(flagOf(redoCommand({ kind: 'spawn', entity: P(1), components: {} }))).toBe(true);
     expect('presentation' in paramsOf(inverseCommand({ kind: 'destroy', entity: E(1, 0), components: {} }))).toBe(false);
+  });
+});
+
+describe('undo and redo of a delete of two subtrees', () => {
+  /** `a` (with its `leaf`) and `c` (with its `tip`) deleted as one step. */
+  async function deletedTwo(refuse?: (cmd: Command) => unknown) {
+    const { engine, history } = family(refuse);
+    engine.add('tip', 'c');
+    const before = engine.saved();
+    const deletes: UndoEntry[][] = [];
+    for (const name of ['a', 'c']) {
+      const command = { method: 'entity.destroy', params: { entity: engine.named(name) } } as Command;
+      deletes.push(mutationToEntries({ command, body: await engine.call(command) }));
+    }
+    history.pushGroup(joinDeletes(deletes));
+    return { engine, history, before, after: engine.saved() };
+  }
+
+  it('undoes and redoes them as one step, time after time', async () => {
+    const { engine, history, before, after } = await deletedTwo();
+    engine.calls.length = 0;
+
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(before);
+    expect(spawnsOf(engine.calls)).toEqual(['tip', 'c', 'leaf', 'a']);
+
+    engine.calls.length = 0;
+    expect(await executeRedo(history, engine.call)).toMatchObject({ ok: true });
+    // The respawns have new ids, and each victim is destroyed by its own.
+    expect(engine.calls.map(methodOf)).toEqual(['entity.destroy', 'entity.destroy']);
+    expect(engine.saved()).toEqual(after);
+    expect(history.canRedo).toBe(false);
+
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(before);
+    expect(history.canUndo).toBe(false);
+
+    // A history captured and put back keeps the two apart.
+    history.put(history.capture());
+    expect(await executeRedo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(after);
+  });
+
+  it('keeps what was deleted to undo and the rest to redo when the second is refused', async () => {
+    let refusing = false;
+    let destroys = 0;
+    const { engine, history, before, after } = await deletedTwo((cmd) =>
+      refusing && methodOf(cmd) === 'entity.destroy' && ++destroys === 2 ? refusal('not now') : undefined,
+    );
+    await executeUndo(history, engine.call);
+    refusing = true;
+
+    const refused = await executeRedo(history, engine.call);
+
+    expect(refused).toMatchObject({ ok: false, landed: true });
+    expect(engine.saved()).toEqual(before.filter((row) => !/^\d+ (a|leaf) /.test(row)));
+    refusing = false;
+    expect(await executeRedo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(after);
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(await executeUndo(history, engine.call)).toMatchObject({ ok: true });
+    expect(engine.saved()).toEqual(before);
   });
 });
 

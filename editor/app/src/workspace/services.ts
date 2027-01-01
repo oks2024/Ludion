@@ -8,6 +8,13 @@ import type { SaveOptions, SaveResult } from '../shell/sceneSave'
 import type { DiagnosticView } from '../viewer/diagnostic'
 
 export interface EditorServices {
+  /**
+   * Runs `run` alone, once the edits asked for before it have ended, and answers as it does. Undo,
+   * redo, Save, Play, Stop, leaving and a scene load wait for it: never call `edit`, or one of
+   * those, from inside `run`, which would then wait for itself. Every engine call in `run` goes
+   * through `answered` (`store/answered.ts`), so that a silent engine cannot hold the queue.
+   */
+  edit<T>(run: () => Promise<T>): Promise<T>
   play(): Promise<void>
   stop(): Promise<EditOutcome>
   undo(): Promise<void>

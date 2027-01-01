@@ -12,6 +12,7 @@ import { createSessionStore } from '../store/session.ts'
 import { createUndoStore } from '../store/undo.ts'
 import { matchesShortcut, type Platform } from '../ui/shortcut.ts'
 import { COMMANDS } from './commands.ts'
+import { HIDE_COMMANDS, OBJECT_COMMANDS } from './object.ts'
 import { shortcutsOf, type EditorCommand } from './contract.ts'
 import { clashes, resolveKey, type KeyPress } from './dispatch.ts'
 
@@ -249,6 +250,8 @@ describe('resolveKey', () => {
     for (const over of [{ repeat: true }, { inModal: true }, { inModal: true, typing: true }]) {
       expect(ran({ ...save, ...over }, ready), JSON.stringify(over)).toBe('held')
     }
+    // Duplicate, from a text field.
+    expect(ran(press('d', { ctrlKey: true, typing: true }), ready)).toBe('held')
     // Without Mod, or not a command's, the press is the browser's.
     expect(ran(press('Escape', { inModal: true }), ready)).toBe('none')
     expect(ran(press('[', { repeat: true }), ready)).toBe('none')
@@ -279,5 +282,54 @@ describe('resolveKey', () => {
     expect(resolveKey(held, ready, [onDigit], 'windows').kind).toBe('held')
     expect(resolveKey(held, ready, [onDigit, command('minus', 'Mod+-')], 'windows').kind).toBe('held')
     expect(resolveKey(minus, ready, [onDigit, command('minus', '-')], 'windows').kind).toBe('none')
+  })
+})
+
+describe('the object keys', () => {
+  it('belong to every command on objects and to no other', () => {
+    const ids = [...OBJECT_COMMANDS, ...HIDE_COMMANDS].map((c) => c.id)
+    expect(ids).toEqual([
+      'object.frame',
+      'object.rename',
+      'object.duplicate',
+      'object.copy',
+      'object.paste',
+      'object.group',
+      'object.topLevel',
+      'object.delete',
+      'select.all',
+      'tool.move',
+      'tool.rotate',
+      'tool.scale',
+      'camera.home',
+      'camera.toggle',
+      'prefab.apply',
+      'prefab.revert',
+      'prefab.unpack',
+      'prefab.openBase',
+      'object.hide',
+      'view.showAll',
+    ])
+    const marked = [...COMMANDS, ...HIDE_COMMANDS].filter((c) => c.where === 'objects')
+    expect(marked.map((c) => c.id)).toEqual(ids)
+  })
+
+  it('do nothing to objects from another part', () => {
+    const ready = state({ selected: true })
+    for (const [key, over] of [
+      ['Delete', {}],
+      ['F2', {}],
+      ['d', { ctrlKey: true }],
+      ['a', { ctrlKey: true }],
+    ] as const) {
+      // On the object list or the picture the press is the command's: it runs, or says why not.
+      expect(['none', 'held'], key).not.toContain(ran(press(key, over), ready))
+      expect(['none', 'held'], key).toContain(ran(press(key, { ...over, elsewhere: true }), ready))
+    }
+    // Text selected there is the browser's to copy and paste.
+    expect(ran(press('c', { ctrlKey: true, elsewhere: true }), ready)).toBe('none')
+    expect(ran(press('v', { ctrlKey: true, elsewhere: true }), ready)).toBe('none')
+    // Save and Undo work from everywhere.
+    expect(ran(press('s', { ctrlKey: true, elsewhere: true }), ready)).toBe('file.save')
   })
 })

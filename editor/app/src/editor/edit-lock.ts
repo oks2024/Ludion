@@ -1,43 +1,58 @@
 // Adding, duplicating and deleting take several round trips, and the selection and the undo entry
-// come at their end. One runs at a time; what would cross it (another of them, undo, save, Play)
-// is dropped or waits.
+// come at their end. One edit runs at a time; what would cross it is dropped or waits.
 
 export interface EditLock {
+  /** From the first to the last edit in the queue. */
   readonly busy: () => boolean;
   readonly subscribe: (listener: () => void) => () => void;
-  /** Runs `work` alone; does nothing while another edit runs. */
+  /** Runs `work` alone; does nothing while another edit runs or waits. */
   readonly run: (work: () => Promise<void>) => Promise<void>;
-  /** Resolves once no edit runs. */
+  /**
+   * Runs `work` alone once those asked for before it have ended, and answers as it does. `work` must
+   * end on its own, whatever the engine does, and must not wait for this lock.
+   */
+  readonly turn: <T>(work: () => Promise<T>) => Promise<T>;
+  /** Resolves once no edit runs or waits. */
   readonly idle: () => Promise<void>;
 }
 
 export function createEditLock(): EditLock {
-  let busy = false;
+  let pending = 0;
+  let last: Promise<unknown> = Promise.resolve();
   let waiting: (() => void)[] = [];
   const listeners = new Set<() => void>();
-  const set = (next: boolean): void => {
-    busy = next;
+  const tell = (): void => {
     for (const listener of listeners) listener();
   };
+  const ended = (): void => {
+    pending -= 1;
+    if (pending > 0) return;
+    tell();
+    const done = waiting;
+    waiting = [];
+    // A task later, so that what the edit changed has been rendered.
+    setTimeout(() => done.forEach((resolve) => resolve()), 0);
+  };
+  const turn = <T>(work: () => Promise<T>): Promise<T> => {
+    const alone = pending === 0;
+    pending += 1;
+    if (alone) tell();
+    // With nothing ahead, `work` starts at once.
+    const result = alone ? (async () => work())() : last.then(work);
+    // The first to hear of the end, so that the caller finds the lock free; a failure ends here.
+    last = result.then(ended, ended);
+    return result;
+  };
   return {
-    busy: () => busy,
+    busy: () => pending > 0,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
     run: async (work) => {
-      if (busy) return;
-      set(true);
-      try {
-        await work();
-      } finally {
-        set(false);
-        const done = waiting;
-        waiting = [];
-        // A task later, so that what the edit changed has been rendered.
-        setTimeout(() => done.forEach((resolve) => resolve()), 0);
-      }
+      if (pending === 0) await turn(work);
     },
-    idle: () => (busy ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve()),
+    turn,
+    idle: () => (pending > 0 ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve()),
   };
 }

@@ -1,0 +1,59 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.filters {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  padding: 8px 12px;
+}
+
+.search {
+  flex: 0 1 180px;
+  min-width: 120px;
+}
+
+.grid {
+  flex: 1;
+  min-height: 0;
+}
+
+.loading {
+  display: grid;
+  flex: 1;
+  place-items: center;
+}
+
+.thumbnail {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--text-2);
+}
+
+.name,
+.kind {
+  display: block;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  margin-top: 5px;
+}
+
+.kind {
+  color: var(--text-3);
+  font-size: var(--text-size-sm);
+}

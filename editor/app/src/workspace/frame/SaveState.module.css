@@ -1,0 +1,14 @@
+.state {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 6px;
+  color: var(--text-3);
+  font-size: var(--text-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.state[data-tone='warn'] {
+  color: var(--warn);
+  font-weight: 500;
+}

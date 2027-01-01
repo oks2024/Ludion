@@ -8,7 +8,7 @@ add it to its list, done. There is no registration by import.
 | Path | Holds |
 |---|---|
 | `store/` | The state, one store per file, usable outside React. `appState.ts` is all of them at once |
-| `services.ts` | What talks to the engine, behind `EditorServices` |
+| `services.ts` | What talks to the engine, and the one edit lock's `edit`, behind `EditorServices` |
 | `assets.ts` | `AssetRef`, a file of the project, and the plain name of each kind |
 | `documents/` | What a viewer implements, the list of viewers, a document over one text file |
 | `panels/`, `inspector/`, `world/` | Bottom panels, Inspector sections, World tab sections |
@@ -152,6 +152,11 @@ it edits (`null`: the whole object), `replaces` hides that component's standard 
 never writes to the engine: it calls `edit.preview` while a value is dragged or typed, then
 `edit.commit` once, or `edit.cancel` to give it up, so that undo and editing several objects work.
 
+`value` is the primary object's, `values` each object's own, in the order of `target.entities`.
+`preview` and `commit` give every object the same value. Where the objects differ inside the edited
+part (one axis of a vector, an optional part one of them lacks), that overwrites the rest: use
+`previewEach` and `commitEach` with one value per object, `undefined` to leave one alone.
+
 <!-- from example/noteSection.tsx -->
 ```tsx
 function NoteSection({ value, mixed, edit }: SectionProps) {
@@ -235,6 +240,9 @@ export const noteCommand: EditorCommand = {
 - `scene.dispatch` belongs to the shell's controller, because Play must hear of each edit. Everybody
   else calls `services().markEdited()` or `services().record(entries)`.
 - `session.setMode` is the one writer of `mode`.
+- A change that takes several calls runs in `services().edit(run)`: one at a time, and undo, redo,
+  Save, Play and leaving wait for it. Every call inside goes through `answered`
+  (`store/answered.ts`), and `run` calls neither `edit` nor one of those.
 - Reach the engine through `services()`. A store holds state and synchronous actions only.
 - Ask with `services().choose`, report a problem with `services().report`. Text on screen is plain
   English and says what to do next.

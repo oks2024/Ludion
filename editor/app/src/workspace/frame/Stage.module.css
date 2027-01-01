@@ -1,0 +1,57 @@
+.stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.picture {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--base);
+}
+
+.toolbar {
+  flex: none;
+}
+
+.main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* The border round the picture while the game plays. */
+.live {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border: 2px solid transparent;
+  pointer-events: none;
+  transition: border-color var(--time-slow);
+}
+
+:root[data-mode='live'] .live {
+  border-color: var(--live);
+}
+
+.line {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.why {
+  color: var(--text-2);
+}

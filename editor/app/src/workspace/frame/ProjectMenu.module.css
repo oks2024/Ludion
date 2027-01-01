@@ -1,0 +1,12 @@
+button.project {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

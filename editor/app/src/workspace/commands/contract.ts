@@ -12,6 +12,8 @@ export interface EditorCommand {
   readonly shortcut?: string | readonly string[]
   /** Also fires from a text field: only `file.save` and `palette.open`. */
   readonly whileTyping?: true
+  /** Its keys act only while the focus is in the object list, in the picture or nowhere. */
+  readonly where?: 'objects'
   when(s: AppState): boolean
   /** One plain sentence, for when `when` is false. */
   reason?(s: AppState): string

@@ -1,0 +1,30 @@
+button.search {
+  display: flex;
+  flex: 0 1 270px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--base);
+  color: var(--text-3);
+}
+
+button.search:hover {
+  border-color: var(--border-2);
+  color: var(--text-2);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.key {
+  margin-left: auto;
+  font-size: var(--text-size-xs);
+  white-space: nowrap;
+}

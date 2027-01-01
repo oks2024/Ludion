@@ -1,0 +1,111 @@
+.row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 26px;
+  padding-right: 8px;
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.row:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.row[aria-selected='true'] {
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.row[data-drop='on'] {
+  background: var(--accent-dim2);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.row[data-drop='refused'] {
+  box-shadow: inset 0 0 0 1px var(--danger);
+  cursor: not-allowed;
+}
+
+.inherited,
+.hidden {
+  opacity: 0.55;
+}
+
+.fold {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-3);
+}
+
+.fold[data-fold] {
+  cursor: pointer;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+input.input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+  color: var(--text);
+  outline: 0;
+}
+
+.count,
+.flag {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-3);
+  font-size: var(--text-size-sm);
+}
+
+.warning {
+  display: grid;
+  flex: none;
+  color: var(--warn);
+}
+
+.changed {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.eye {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.row:hover .eye,
+.hidden .eye {
+  opacity: 1;
+}

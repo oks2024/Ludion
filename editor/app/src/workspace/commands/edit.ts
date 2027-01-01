@@ -1,6 +1,7 @@
 import { services } from '../services.ts'
 import type { AppState } from '../store/appState.ts'
 import { commandsStore } from '../store/commands.ts'
+import { selectInPlay } from '../store/session.ts'
 import type { EditorCommand } from './contract.ts'
 import { activeTab, sceneInFront } from './target.ts'
 
@@ -35,7 +36,8 @@ function step(
         const here = activeTab(s)?.model?.[verb] === undefined ? ' here' : ''
         return `There is nothing to ${verb}${here}.`
       }
-      return s.session.mode === 'edit' ? `There is nothing to ${verb}.` : 'Stop Play first.'
+      if (selectInPlay(s.session)) return 'Stop Play first.'
+      return s.session.mode === 'edit' ? `There is nothing to ${verb}.` : 'Connect to the game first.'
     },
     run: (s) => (sceneInFront(s) ? services()[verb]() : activeTab(s)?.model?.[verb]?.()),
   }

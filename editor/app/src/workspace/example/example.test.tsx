@@ -19,6 +19,7 @@ import { installServices } from '../services.ts'
 import { Slot, SlotBoundary } from '../Slot.tsx'
 import { getAppState, type AppState } from '../store/appState.ts'
 import { createDocuments } from '../store/documents.ts'
+import { editLock } from '../store/editLock.ts'
 import { projectStore } from '../store/project.ts'
 import { createNoteKind, type NoteModel } from './noteDocument.tsx'
 import { notePanel } from './notePanel.tsx'
@@ -165,6 +166,7 @@ beforeEach(async () => {
     report: (message) => reports.push(message),
   })
   uninstall = installServices({
+    edit: (run) => editLock.turn(run),
     play: async () => {},
     stop: async () => 'back',
     undo: async () => {},

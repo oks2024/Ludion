@@ -23,6 +23,8 @@ export interface KeyPress extends ShortcutEvent {
   readonly typing: boolean
   /** A dialog, menu or list popup is open, which takes the keys. */
   readonly inModal: boolean
+  /** The focus is in a part that is neither the object list nor the picture. */
+  readonly elsewhere?: boolean
 }
 
 export type Resolution =
@@ -40,6 +42,12 @@ const HAS_MOD = /(^|\+)Mod\+/
 /** A text field's own: without them typing loses undo and the clipboard. */
 const FIELD_OWN = ['A', 'C', 'V', 'X', 'Y', 'Z', 'Shift+Z'].map((key) => `Mod+${key}`)
 
+/** Marks the parts where the keys of `where: 'objects'` act. */
+export const OBJECT_KEYS_ATTRIBUTE = 'data-object-keys'
+
+/** Text selected in another part stays the browser's to copy and paste. */
+const CLIPBOARD_KEYS = ['Mod+C', 'Mod+V']
+
 export function resolveKey(
   event: KeyPress,
   state: AppState,
@@ -48,9 +56,11 @@ export function resolveKey(
 ): Resolution {
   // A prevented press was handled already: `F`, `G` and `Home` by the view camera's own listener.
   if (event.defaultPrevented) return NONE
+  const away = (command: EditorCommand) => event.elsewhere && command.where === 'objects'
   const found = commands.map((command) => ({
     command,
     hits: shortcutsOf(command).flatMap((shortcut) => {
+      if (away(command) && CLIPBOARD_KEYS.includes(shortcut)) return []
       const match = matchShortcut(event, shortcut, platform)
       return match === null ? [] : [{ shortcut, exact: match === 'exact' }]
     }),
@@ -66,7 +76,7 @@ export function resolveKey(
   if (event.repeat || event.inModal) return held
 
   const matches = found.flatMap(({ command, hits }) => {
-    if (event.typing && !command.whileTyping) return []
+    if ((event.typing && !command.whileTyping) || away(command)) return []
     // Without a modifier, a key the picture holds belongs to the game or the camera.
     const open = hits.filter(
       (hit) => !state.session.pictureHasKeys || HAS_MODIFIER.test(hit.shortcut),
@@ -104,6 +114,11 @@ export function installShortcuts(
   }
   const onKeyDown = (event: KeyboardEvent): void => {
     const typing = isTyping(event.target)
+    const focused = target.document.activeElement
+    const elsewhere =
+      focused !== null &&
+      focused !== target.document.body &&
+      focused.closest(`[${OBJECT_KEYS_ATTRIBUTE}]`) === null
     const resolution = resolveKey(
       {
         key: event.key,
@@ -116,6 +131,7 @@ export function installShortcuts(
         repeat: event.repeat,
         typing,
         inModal: popupOpen,
+        elsewhere,
       },
       getAppState(),
       commands,

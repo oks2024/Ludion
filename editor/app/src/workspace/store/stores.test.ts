@@ -89,6 +89,37 @@ describe('parsePanels', () => {
   })
 })
 
+describe('the project store', () => {
+  const storage = () => ({
+    readDir: () => '',
+    writeDir: vi.fn(),
+    recents: async () => [],
+    opened: vi.fn(async () => []),
+    forget: async () => [],
+  })
+
+  it('stores a folder inside the repo as relative and lists it as absolute', async () => {
+    const fake = storage()
+    const store = createProjectStore(fake)
+    store.getState().setRepoRoot('C:/repo')
+    await store.getState().commit('C:/repo/games/one')
+    expect(fake.writeDir).toHaveBeenLastCalledWith('games/one')
+    expect(fake.opened).toHaveBeenLastCalledWith('C:/repo/games/one')
+    await store.getState().commit('C:/elsewhere/two')
+    expect(fake.writeDir).toHaveBeenLastCalledWith('C:/elsewhere/two')
+    expect(fake.opened).toHaveBeenLastCalledWith('C:/elsewhere/two')
+  })
+
+  it('lists nothing when there is no absolute folder', async () => {
+    const fake = storage()
+    const store = createProjectStore(fake)
+    await store.getState().commit('')
+    expect(fake.writeDir).toHaveBeenLastCalledWith('')
+    await store.getState().commit('games/one')
+    expect(fake.opened).not.toHaveBeenCalled()
+  })
+})
+
 describe('the other stores', () => {
   it('tell nobody when nothing changes', () => {
     const store = createSessionStore()
@@ -114,7 +145,7 @@ describe('the other stores', () => {
     store.getState().setRepoRoot('C:/repo')
     await store.getState().commit('C:/repo/games/one')
     expect(store.getState().projectDir()).toBe('C:/repo/games/one')
-    expect(store.getState().recents).toEqual([{ path: 'games/one', name: 'one', opened: null }])
+    expect(store.getState().recents).toEqual([{ path: 'C:/repo/games/one', name: 'one', opened: null }])
     store.getState().setInfo({ dir: 'C:/repo/games/one', name: 'One', defaultScene: 'scenes/a.yaml' })
     expect(store.getState().sceneRoot()).toBe('C:/repo/games/one/scenes')
     store.getState().commit('C:/repo/games/two')

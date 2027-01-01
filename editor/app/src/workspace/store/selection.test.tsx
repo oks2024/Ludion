@@ -2,7 +2,7 @@
 import { act, memo } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
-import { createSelectionStore, SELECTION_LIMIT, selectionStore, useIsSelected } from './selection.ts'
+import { createSelectionStore, selectionStore, useIsSelected } from './selection.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -26,12 +26,11 @@ describe('the selection', () => {
     expect(ids()).toEqual([])
   })
 
-  it('holds at most what the engine holds, the last of them', () => {
+  it('holds every object selected, also more than the engine shares', () => {
     const store = createSelectionStore()
-    store.getState().select(Array.from({ length: SELECTION_LIMIT + 5 }, (_, i) => id(i)))
-    expect(store.getState().ids).toHaveLength(SELECTION_LIMIT)
-    expect(store.getState().ids.at(-1)).toEqual(id(SELECTION_LIMIT + 4))
-    expect(store.getState().keys.has('0:0')).toBe(false)
+    store.getState().select(Array.from({ length: 2000 }, (_, i) => id(i)))
+    expect(store.getState().ids).toHaveLength(2000)
+    expect(store.getState().keys.has('0:0')).toBe(true)
   })
 
   it('stays the same object when nothing changes', () => {

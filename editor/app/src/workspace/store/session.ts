@@ -82,6 +82,14 @@ export function createSessionStore() {
 
 export const sessionStore = createSessionStore()
 
+/** The game on screen is being played. `mode` alone also reads 'play' before anything is connected. */
+export const selectInPlay = (s: SessionData): boolean =>
+  s.connection === 'connected' && s.mode === 'play'
+
+/** There is a Play to stop: one running, or the world from before it still held. */
+export const selectStops = (s: SessionData): boolean =>
+  selectInPlay(s) || (s.connection === 'connected' && s.playHeld)
+
 export function useSession<T>(selector: (state: SessionStore) => T): T {
   return useStore(sessionStore, selector)
 }

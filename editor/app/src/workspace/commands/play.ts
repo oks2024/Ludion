@@ -1,9 +1,10 @@
 import { toDiagnostic } from '../../viewer/diagnostic'
 import { services } from '../services.ts'
 import type { AppState } from '../store/appState.ts'
+import { selectStops } from '../store/session.ts'
 import type { EditorCommand } from './contract.ts'
 
-const stops = (s: AppState): boolean => s.session.mode === 'play' || s.session.playHeld
+const stops = (s: AppState): boolean => selectStops(s.session)
 
 const toggle: EditorCommand = {
   id: 'play.toggle',

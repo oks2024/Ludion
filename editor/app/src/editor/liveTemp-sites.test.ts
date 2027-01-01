@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const APP_SRC_DIR = fileURLToPath(new URL('../', import.meta.url));
-const EXCEPTIONS = ['App.live.test.tsx', 'editor/undo.live.test.ts'];
+const EXCEPTIONS = ['App.live.test.tsx'];
 
 describe('live test folder sites', () => {
   it('no live test makes or copies a folder of its own', () => {

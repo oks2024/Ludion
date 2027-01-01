@@ -1,0 +1,45 @@
+.strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 33px;
+  padding: 0 8px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+}
+
+.strip button.tab {
+  padding: 0 9px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.strip button.tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.strip button.tab[aria-pressed='true'] {
+  background: var(--accent-dim);
+  color: var(--text);
+}
+
+.strip button.hide {
+  margin-left: auto;
+}
+
+.body {
+  flex: 1;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
