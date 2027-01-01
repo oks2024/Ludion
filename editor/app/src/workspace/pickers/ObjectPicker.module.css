@@ -1,0 +1,97 @@
+.picker {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.row {
+  display: flex;
+  gap: 4px;
+}
+
+button.field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: var(--control-h-sm);
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+}
+
+button.field:hover {
+  border-color: var(--border-2);
+}
+
+button.field[data-disabled] {
+  border-color: var(--border);
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.field.missing,
+li.missing {
+  color: var(--warn);
+}
+
+button.field.missing {
+  border-color: var(--warn);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quiet {
+  color: var(--text-3);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 3px 0 8px;
+}
+
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--text-size-xs);
+}
+
+.refused {
+  color: var(--danger-text);
+}
+
+.popup {
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  background: var(--overlay);
+  box-shadow: var(--shadow-menu);
+  outline: 0;
+}
+
+.note button {
+  color: var(--text);
+}

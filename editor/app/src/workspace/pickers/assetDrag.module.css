@@ -1,0 +1,19 @@
+.ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-tooltip);
+  max-width: 280px;
+  padding: 5px 9px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--overlay);
+  box-shadow: var(--shadow-menu);
+  font-size: var(--text-size-sm);
+  pointer-events: none;
+}
+
+.ghost[data-refused='true'] {
+  border-color: var(--danger);
+  color: var(--danger-text);
+}

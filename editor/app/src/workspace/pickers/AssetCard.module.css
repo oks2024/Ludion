@@ -1,0 +1,51 @@
+/* Fills the grid's card, so that a click anywhere on it chooses. */
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: calc(100% + 10px);
+  margin: -5px;
+  padding: 5px;
+  font-size: var(--text-size-sm);
+}
+
+.picture {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text-2);
+}
+
+.mark {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.name,
+.kind {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kind {
+  color: var(--text-3);
+  font-size: var(--text-size-xs);
+}
+
+.blocked {
+  opacity: 0.45;
+  cursor: default;
+}

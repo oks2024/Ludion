@@ -1,0 +1,59 @@
+.popup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(392px, var(--available-width, 392px));
+  height: min(420px, var(--available-height, 420px));
+  padding: 8px 0 0;
+}
+
+.popup > :first-child,
+.popup > [role='group'] {
+  flex: none;
+  margin: 0 8px;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+}
+
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 20px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.message p {
+  margin: 0;
+}
+
+.notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--text-2);
+  font-size: var(--text-size-xs);
+}
+
+.footer {
+  flex: none;
+  overflow: hidden;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: var(--text-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup > [role='group'] {
+  flex-wrap: wrap;
+}

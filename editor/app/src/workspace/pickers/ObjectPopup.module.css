@@ -1,0 +1,45 @@
+.popup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 260px;
+  padding: 8px 0 4px;
+}
+
+.popup > :first-child {
+  flex: none;
+  margin: 0 8px;
+}
+
+.body {
+  min-height: 0;
+}
+
+.empty {
+  margin: 0;
+  padding: 2px 12px;
+  color: var(--text-3);
+  font-size: var(--text-size-sm);
+}
+
+.row {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  margin: 0 -8px;
+  padding: 0 12px;
+}
+
+.row[data-active='true'] {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--hover);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

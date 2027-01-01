@@ -1,0 +1,13 @@
+.target {
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.target[data-drop='yes'] {
+  outline: 2px solid var(--accent);
+  background: var(--accent-dim);
+}
+
+.target[data-drop='no'] {
+  outline: 2px dashed var(--danger);
+}

@@ -1,0 +1,61 @@
+.target {
+  flex: 1;
+}
+
+button.field {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  height: var(--control-h-sm);
+  padding: 0 6px 0 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--base);
+}
+
+button.field:hover {
+  border-color: var(--border-2);
+}
+
+button.field[data-disabled] {
+  border-color: var(--border);
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.missing,
+button.missing:hover {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.thumb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quiet {
+  color: var(--text-3);
+}
+
+.popup {
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-lg);
+  background: var(--overlay);
+  box-shadow: var(--shadow-menu);
+  outline: 0;
+}

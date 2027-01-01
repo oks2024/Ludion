@@ -1,0 +1,24 @@
+button.button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+}
+
+button.button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+button.button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+button.button[data-disabled] {
+  opacity: 0.38;
+  cursor: default;
+}
