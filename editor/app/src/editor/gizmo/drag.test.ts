@@ -271,3 +271,155 @@ describe('parented drag (gizmo at the world pose, writes the local Transform)', 
     expect(dragWorld(session)).toBe(out);
   });
 });
+
+const SHORT = 5; // pixels: just past the drag threshold
+
+describe('drag threshold', () => {
+  const off: Transform = { ...BASE, translation: [0.3, 0, -10] };
+  const axisX: HandleId = { kind: 'axis', axis: 'x' };
+
+  it('leaves an off-grid object alone until the pointer has moved a few pixels', () => {
+    const start = px([0.3, 0, -10]);
+    const session = beginDrag(axisX, 'translate', off, start, KIT, SIZE)!;
+    expect(updateDrag(session, { x: start.x + 2, y: start.y }, { ...NO_SNAP, translateStep: 1 })).toEqual(off);
+  });
+
+  it('then snaps the resulting position, not the distance', () => {
+    const session = beginDrag(axisX, 'translate', off, px([0.3, 0, -10]), KIT, SIZE)!;
+    const out = updateDrag(session, px([2.4, 0, -10]), { ...NO_SNAP, translateStep: 1 });
+    expect(out.translation[0]).toBe(2);
+    expect(out.translation[2]).toBe(-10);
+  });
+
+  it('stays live once passed, even back at the start', () => {
+    const start = px([0.3, 0, -10]);
+    const session = beginDrag(axisX, 'translate', off, start, KIT, SIZE)!;
+    updateDrag(session, px([2, 0, -10]), NO_SNAP);
+    expect(updateDrag(session, start, { ...NO_SNAP, translateStep: 1 }).translation[0]).toBe(0);
+  });
+
+  const frame = (parentDeg: [number, number, number]): GizmoFrame => ({
+    world: { ...BASE, translation: [0.3, 0, -10] },
+    parent: { rotation: eulerXyzDegToQuat(parentDeg), scale: [1, 1, 1] },
+  });
+
+  it('snaps the world position of a child of an unturned parent', () => {
+    const session = beginDrag(axisX, 'translate', off, px([0.3, 0, -10]), KIT, SIZE, frame([0, 0, 0]))!;
+    updateDrag(session, px([2.4, 0, -10]), { ...NO_SNAP, translateStep: 1 });
+    expect(dragWorld(session).translation[0]).toBeCloseTo(2, 9);
+  });
+
+  it('keeps snapping the distance for a child of a turned parent', () => {
+    const session = beginDrag(axisX, 'translate', off, px([0.3, 0, -10]), KIT, SIZE, frame([0, 0, 90]))!;
+    updateDrag(session, px([2.4, 0, -10]), { ...NO_SNAP, translateStep: 1 });
+    expect(dragWorld(session).translation[0]).toBeCloseTo(2.3, 9);
+  });
+});
+
+describe('plane handle grabbed away from the origin', () => {
+  it('moves by what the pointer traces since the grab', () => {
+    const start = px([0.4, 0.4, -10]);
+    const session = beginDrag({ kind: 'plane', axis: 'z' }, 'translate', BASE, start, KIT, SIZE)!;
+    const out = updateDrag(session, { x: start.x + SHORT, y: start.y }, NO_SNAP);
+    expect(out.translation[0]).toBeGreaterThan(0);
+    expect(out.translation[0]).toBeLessThan(0.15);
+    expect(out.translation[1]).toBeCloseTo(0, 6);
+  });
+});
+
+describe('a scale that snaps to zero', () => {
+  it.each([
+    [1, 1],
+    [-1, -1],
+  ])('becomes one step with the sign of %s', (start, want) => {
+    const base: Transform = { ...BASE, scale: [start, start, start] };
+    const origin = px([0, 0, -10]);
+    const uniform = beginDrag({ kind: 'center' }, 'scale', base, { x: origin.x + 100, y: origin.y }, KIT, SIZE)!;
+    expect(updateDrag(uniform, { x: origin.x + 10, y: origin.y }, { ...NO_SNAP, scaleStep: 1 }).scale).toEqual([want, want, want]);
+    const axis = beginDrag({ kind: 'axis', axis: 'x' }, 'scale', base, px([1, 0, -10]), KIT, SIZE)!;
+    expect(updateDrag(axis, px([0.1, 0, -10]), { ...NO_SNAP, scaleStep: 1 }).scale[0]).toBe(want);
+  });
+});
+
+describe('scale factor', () => {
+  it('does not jump when the drag starts 1 cm from the centre', () => {
+    const start = px([0.01, 0, -10]);
+    const session = beginDrag({ kind: 'axis', axis: 'x' }, 'scale', BASE, start, KIT, SIZE)!;
+    const out = updateDrag(session, { x: start.x + SHORT, y: start.y }, NO_SNAP);
+    expect(out.scale[0]).toBeGreaterThan(1);
+    expect(out.scale[0]).toBeLessThan(1.5);
+  });
+
+  it('measures the centre handle against at least a quarter of the arm', () => {
+    const origin = px([0, 0, -10]);
+    const session = beginDrag({ kind: 'center' }, 'scale', BASE, { x: origin.x + 1, y: origin.y }, KIT, SIZE)!;
+    const out = updateDrag(session, { x: origin.x + 1 + SHORT, y: origin.y }, NO_SNAP);
+    expect(out.scale[0]).toBeCloseTo(1 + SHORT / 20, 9);
+  });
+
+  it('never goes below a hundredth and keeps the starting sign', () => {
+    const base: Transform = { ...BASE, scale: [-2, 1, 1] };
+    const session = beginDrag({ kind: 'axis', axis: 'x' }, 'scale', base, px([1, 0, -10]), KIT, SIZE)!;
+    expect(updateDrag(session, px([-3, 0, -10]), NO_SNAP).scale[0]).toBeCloseTo(-0.02, 9);
+  });
+});
+
+describe('scale arms follow the object', () => {
+  const turned: Transform = { ...BASE, rotation: [0, 0, 90] };
+  const armX: HandleId = { kind: 'axis', axis: 'x' };
+
+  it('grows a turned box along the drawn arm', () => {
+    const session = beginDrag(armX, 'scale', turned, px([0, 1, -10]), KIT, SIZE)!;
+    expect(session).not.toBeNull();
+    expect(updateDrag(session, px([0, 2, -10]), NO_SNAP).scale[0]).toBeCloseTo(2, 4);
+  });
+
+  it('does so under a turned parent too', () => {
+    const frame: GizmoFrame = { world: turned, parent: { rotation: eulerXyzDegToQuat([0, 0, 90]), scale: [1, 1, 1] } };
+    const session = beginDrag(armX, 'scale', BASE, px([0, 1, -10]), KIT, SIZE, frame)!;
+    expect(session).not.toBeNull();
+    expect(updateDrag(session, px([0, 2, -10]), NO_SNAP).scale[0]).toBeCloseTo(2, 4);
+  });
+});
+
+describe('hits behind the camera or far beyond it are not used', () => {
+  const ground: HandleId = { kind: 'plane', axis: 'y' };
+  const pitched = (y: number, z: number, deg: number): Transform => ({ translation: [0, y, z], rotation: [deg, 0, 0], scale: [1, 1, 1] });
+  const onGround = (z: number): Transform => ({ ...BASE, translation: [0, 0, z] });
+
+  it('holds an axis drag whose closest point is behind the ray start', () => {
+    const base: Transform = { ...BASE, translation: [1, 0, -10] };
+    const session = beginDrag({ kind: 'axis', axis: 'z' }, 'translate', base, px([1, 0, -10]), KIT, SIZE)!;
+    expect(updateDrag(session, { x: 200, y: 300 }, NO_SNAP)).toEqual(base);
+  });
+
+  it('holds a ground drag across the horizon (perspective)', () => {
+    const camera = pitched(5, 0, -30);
+    const kit = buildViewProj(camera, PERSP, SIZE);
+    const base = onGround(-5 * Math.sqrt(3));
+    const start = worldToScreen(base.translation, kit.viewProj, SIZE)!;
+    const session = beginDrag(ground, 'translate', base, start, kit, SIZE)!;
+    const near = updateDrag(session, { x: 400, y: 100 }, NO_SNAP);
+    expect(near.translation[2]).toBeLessThan(base.translation[2]);
+    expect(updateDrag(session, { x: 400, y: 1 }, NO_SNAP)).toEqual(near); // thousands of metres out
+    expect(updateDrag(session, { x: 400, y: -200 }, NO_SNAP)).toEqual(near); // sky: the plane is behind
+  });
+
+  it('holds a ground drag that would leave an orthographic view’s near plane', () => {
+    const kit = buildViewProj(pitched(1, 0, -10), { ...PERSP, projection: { kind: 'orthographic', height: 10 } }, SIZE);
+    const base = onGround(-1 / Math.tan((10 * Math.PI) / 180));
+    const start = worldToScreen(base.translation, kit.viewProj, SIZE)!;
+    const session = beginDrag(ground, 'translate', base, start, kit, SIZE)!;
+    expect(updateDrag(session, { x: 400, y: 590 }, NO_SNAP)).toEqual(base);
+    expect(updateDrag(session, { x: 400, y: -2000 }, NO_SNAP)).toEqual(base);
+  });
+
+  it('lets an orthographic camera 1 m away drag to the edge of a 40 m view', () => {
+    const camera = pitched(Math.SQRT1_2, Math.SQRT1_2, -45);
+    const kit = buildViewProj(camera, { ...PERSP, projection: { kind: 'orthographic', height: 40 } }, SIZE);
+    const base = onGround(0);
+    const start = worldToScreen(base.translation, kit.viewProj, SIZE)!;
+    const session = beginDrag(ground, 'translate', base, start, kit, SIZE)!;
+    expect(updateDrag(session, { x: 400, y: 5 }, NO_SNAP).translation[2]).toBeLessThan(-27);
+  });
+});

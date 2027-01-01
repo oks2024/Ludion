@@ -3,24 +3,24 @@
 // transport-free like picking.ts, so every layout invariant and hit-priority tie is unit-testable
 // without a browser (see model.test.ts).
 //
-// The two spaces: handles are defined in WORLD space (axis segments, plane quads, rotation rings, all
-// axis-aligned to X/Y/Z), then projected to SCREEN space (engine pixels) through the shared camera
-// math. The gizmo is WORLD-AXIS-ALIGNED, not object-aligned — the simplest correct choice given
-// rotations are stored as world-frame Euler degrees, and it keeps the rotate solver's axis a fixed
-// world axis. Handles keep a CONSTANT APPARENT SIZE: their world extent is scaled so the axis arms
+// The two spaces: handles are defined in WORLD space (axis segments, plane quads, rotation rings),
+// then projected to SCREEN space (engine pixels) through the shared camera math. Move and rotate
+// handles follow the world axes, which keeps the rotate solver's axis fixed; scale arms follow the
+// object's own rotation, because the engine scales on those axes (`gizmoAxis`). Handles keep a CONSTANT APPARENT SIZE: their world extent is scaled so the axis arms
 // span ~80 px regardless of camera distance or projection (`worldLengthForPixels`), which is
 // well-defined for orthographic too. The whole gizmo is hidden when the origin is behind the camera.
 
 import type { Point } from '../../viewer/picking';
 import {
   axisVector,
+  eulerXyzDegToQuat,
   worldLengthForPixels,
   worldToScreen,
   type CameraKit,
   type Transform,
   type Viewport,
 } from './camera';
-import { vAdd, vScale, type Vec3 } from './vecmath';
+import { quatRotate, vAdd, vScale, type Vec3 } from './vecmath';
 
 /** Which transform the gizmo manipulates. */
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
@@ -80,6 +80,11 @@ export interface GizmoLayout {
   readonly handles: readonly GizmoHandle[];
 }
 
+/** The world direction of a handle's axis, for drawing and for solving alike. */
+export function gizmoAxis(mode: GizmoMode, axis: Axis, worldRotationDeg: Vec3): Vec3 {
+  return mode === 'scale' ? quatRotate(eulerXyzDegToQuat(worldRotationDeg), axisVector(axis)) : axisVector(axis);
+}
+
 /** Target on-screen length of an axis arm, in engine pixels. */
 export const HANDLE_PIXELS = 80;
 /** Rotation ring sampling (segments; the polyline holds up to this many + 1 closing points). */
@@ -127,7 +132,7 @@ export function buildGizmo(
 
   const handles: GizmoHandle[] = [];
   if (mode === 'translate') {
-    pushAxisArms(handles, o, armLen, kit, size);
+    pushAxisArms(handles, transform, mode, armLen, kit, size);
     for (const axis of AXES) {
       const quad = planeQuad(o, axis, armLen, kit, size);
       if (quad !== null) {
@@ -142,7 +147,7 @@ export function buildGizmo(
       }
     }
   } else {
-    pushAxisArms(handles, o, armLen, kit, size);
+    pushAxisArms(handles, transform, mode, armLen, kit, size);
     handles.push({
       id: { kind: 'center' },
       geometry: { type: 'center', disc: { center: originScreen, radius: CENTER_PIXEL_RADIUS } },
@@ -153,9 +158,10 @@ export function buildGizmo(
 }
 
 /** Appends the three axis arms (X/Y/Z segments), skipping any that project behind the camera. */
-function pushAxisArms(out: GizmoHandle[], o: Vec3, armLen: number, kit: CameraKit, size: Viewport): void {
+function pushAxisArms(out: GizmoHandle[], at: Transform, mode: GizmoMode, armLen: number, kit: CameraKit, size: Viewport): void {
+  const o = at.translation;
   for (const axis of AXES) {
-    const tip = vAdd(o, vScale(axisVector(axis), armLen));
+    const tip = vAdd(o, vScale(gizmoAxis(mode, axis, at.rotation), armLen));
     const a = worldToScreen(o, kit.viewProj, size);
     const b = worldToScreen(tip, kit.viewProj, size);
     if (a !== null && b !== null) {

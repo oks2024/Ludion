@@ -5,6 +5,8 @@ import {
   OVERRIDE_FALLBACK_FOV_Y_DEG,
   readCameraKit,
   readSceneCamera,
+  sceneCameraProblem,
+  sceneCameraQuery,
   gizmoParentQuery,
   gizmoPoseQuery,
   mergeQueryBodies,
@@ -194,5 +196,26 @@ describe('viewOverrideKit', () => {
       worldToScreen(at, explicit.viewProj, SIZE)?.x ?? NaN,
       6,
     );
+  });
+});
+
+describe('cameras that draw a second view', () => {
+  const main = cameraMatch();
+  const side = { ...cameraMatch(), components: { ...cameraMatch().components, RenderView: {} } };
+
+  it('asks for RenderView with the camera', () => {
+    expect(sceneCameraQuery()).toEqual({ filter: ['Camera'], include: ['Transform', 'Camera', 'RenderView'] });
+  });
+
+  it('finds the one main camera beside them', () => {
+    expect(readSceneCamera(queryBody([side, main]))).not.toBeNull();
+    expect(sceneCameraProblem(queryBody([side, main]))).toBeNull();
+  });
+
+  it('says in plain words why there is no camera to click through', () => {
+    expect(sceneCameraProblem(queryBody([side]))).toContain('no main camera');
+    expect(sceneCameraProblem(queryBody([main, main]))).toContain('2 main cameras');
+    expect(sceneCameraProblem(queryBody([cameraMatch({ transform: { translation: [0] } })]))).toContain('Inspector');
+    expect(sceneCameraProblem(null)).toBeNull();
   });
 });

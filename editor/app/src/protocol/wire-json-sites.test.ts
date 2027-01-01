@@ -24,6 +24,7 @@ const ALLOWED: Readonly<Record<string, { readonly calls: number; readonly why: s
   'editor/voxel/readout.ts': { calls: 1, why: 'voxel command output' },
   'editor/voxel/edit.ts': { calls: 1, why: 'quoting one glyph' },
   'editor/systems/devStatus.ts': { calls: 1, why: 'the dev status file' },
+  'editor/gizmo/snapSetting.ts': { calls: 2, why: 'the stored snap steps' },
 };
 
 /** Every `JSON` call outside comments, per file. */

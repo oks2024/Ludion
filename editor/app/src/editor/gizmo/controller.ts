@@ -74,6 +74,11 @@ export class GizmoController {
     return this.active !== null;
   }
 
+  /** Whether the held drag has left its press: false means releasing now was only a click. */
+  get moved(): boolean {
+    return this.active?.session.moved ?? false;
+  }
+
   /**
    * Begins a drag on the handle under the pointer, or returns `null` when no drag starts — either the
    * pick is degenerate (`beginDrag` fails) so the caller should fall through to click-picking. On a

@@ -29,28 +29,47 @@ export const OVERRIDE_FALLBACK_FOV_Y_DEG = 60;
 const OVERRIDE_FALLBACK_NEAR = 0.1;
 const OVERRIDE_FALLBACK_FAR = 1000;
 
+/** The `query.entities` params every scene-camera read uses. */
+export function sceneCameraQuery() {
+  return { filter: ['Camera'], include: ['Transform', 'Camera', 'RenderView'] };
+}
+
+/** The matches that draw the main picture: a camera with a `RenderView` draws a view of its own. */
+function mainCameras(queryBody: unknown) {
+  return entityMatches(queryBody)?.filter((m) => !('RenderView' in m.components)) ?? null;
+}
+
+/**
+ * Why the picture cannot be clicked through the scene's camera, in words for the designer, or `null`
+ * when it can, or when `queryBody` is not a query reply at all.
+ */
+export function sceneCameraProblem(queryBody: unknown): string | null {
+  const cameras = mainCameras(queryBody);
+  if (cameras === null) {
+    return null;
+  }
+  if (cameras.length === 0) {
+    return 'This scene has no main camera. Add a Camera to one object to click and drag in the picture.';
+  }
+  if (cameras.length > 1) {
+    return `This scene has ${cameras.length} main cameras, so a click cannot tell which one you see. Keep only one Camera.`;
+  }
+  return readSceneCamera(queryBody) === null
+    ? "The scene's camera could not be read. Check its Transform and Camera values in the Inspector."
+    : null;
+}
+
 /**
  * Reads the scene's camera out of a `query.entities` body filtered to `Camera` (including
- * `Transform` + `Camera`). Requires EXACTLY one camera — zero means nothing to project through, two
+ * `Transform`, `Camera` and `RenderView`). Requires EXACTLY one camera without a `RenderView` — zero means nothing to project through, two
  * means the active one is ambiguous — and both components must parse. `null` otherwise.
  */
 export function readSceneCamera(queryBody: unknown): SceneCamera | null {
-  if (typeof queryBody !== 'object' || queryBody === null) {
+  const cameras = mainCameras(queryBody);
+  if (cameras === null || cameras.length !== 1) {
     return null;
   }
-  const b = queryBody as { kind?: unknown; entities?: unknown };
-  if (b.kind !== 'query_result' || !Array.isArray(b.entities) || b.entities.length !== 1) {
-    return null;
-  }
-  const match = b.entities[0];
-  if (typeof match !== 'object' || match === null) {
-    return null;
-  }
-  const components = (match as { components?: unknown }).components;
-  if (typeof components !== 'object' || components === null) {
-    return null;
-  }
-  const c = components as { Transform?: unknown; Camera?: unknown };
+  const c = cameras[0].components as { Transform?: unknown; Camera?: unknown };
   const transform = parseTransform(c.Transform);
   const camera = parseCamera(c.Camera);
   if (transform === null || camera === null) {

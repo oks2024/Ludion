@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   cameraTranslation,
   chooseHit,
+  cyclePick,
+  rankHits,
   clientToEnginePoint,
   engineRectToCssRect,
   parseEntityBounds,
@@ -10,6 +12,7 @@ import {
   selectedScreenRect,
   type EntityScreenBounds,
 } from './picking';
+import type { Ray } from '../editor/gizmo/camera';
 
 /** A bounds entry with sensible defaults; override only the fields a case cares about. */
 function bounds(over: Partial<EntityScreenBounds> & { entity: EntityScreenBounds['entity'] }): EntityScreenBounds {
@@ -328,5 +331,78 @@ describe('cameraTranslation', () => {
 
   it('returns null for the wrong body kind', () => {
     expect(cameraTranslation({ kind: 'render_bounds', entities: [] })).toBeNull();
+  });
+});
+
+const LOOK_DOWN: Ray = { origin: [0, 10, 0], dir: [0, -Math.SQRT1_2, -Math.SQRT1_2] };
+const WIDE = { x: 0, y: 0, w: 800, h: 600 };
+const SMALL = { x: 380, y: 280, w: 40, h: 40 };
+const AT = { x: 400, y: 300 };
+const id = (index: number) => ({ index, generation: 0 });
+
+describe('rankHits', () => {
+  const floor = bounds({ entity: id(1), screenRect: WIDE, worldAabb: { min: [-20, 0, -20], max: [20, 0, 20] }, worldCenter: [0, 0, 0] });
+  const box = bounds({ entity: id(2), screenRect: SMALL, worldAabb: { min: [-0.5, 0, -8.5], max: [0.5, 2, -7.5] }, worldCenter: [0, 1, -8] });
+
+  it('picks a small box standing on a large floor, though the floor centre is nearer', () => {
+    expect(rankHits(AT, [floor, box], LOOK_DOWN)).toEqual([id(2), id(1)]);
+  });
+
+  it('hits a box that is flat on one axis', () => {
+    const missed = bounds({ entity: id(3), screenRect: SMALL, worldAabb: { min: [5, 0, 0], max: [6, 1, 1] } });
+    expect(rankHits(AT, [missed, floor], LOOK_DOWN)).toEqual([id(1), id(3)]);
+  });
+
+  it('ranks boxes that hold the start of the ray after boxes entered from outside, smallest first', () => {
+    const room = bounds({ entity: id(4), screenRect: WIDE, worldAabb: { min: [-50, -1, -50], max: [50, 50, 50] } });
+    const bubble = bounds({ entity: id(5), screenRect: WIDE, worldAabb: { min: [-1, 9, -1], max: [1, 11, 1] } });
+    expect(rankHits(AT, [room, bubble, floor], LOOK_DOWN)).toEqual([id(1), id(5), id(4)]);
+  });
+
+  it('orders missed candidates by the smaller rectangle', () => {
+    const away = { min: [50, 50, 50], max: [51, 51, 51] } as const;
+    const large = bounds({ entity: id(6), screenRect: WIDE, worldAabb: away });
+    const small = bounds({ entity: id(7), screenRect: SMALL, worldAabb: away });
+    expect(rankHits(AT, [large, small], LOOK_DOWN)).toEqual([id(7), id(6)]);
+  });
+
+  it('falls back to the smallest rectangle without a camera', () => {
+    expect(rankHits(AT, [floor, box], null)).toEqual([id(2), id(1)]);
+  });
+
+  it('keeps the screen rectangle as the first filter', () => {
+    expect(rankHits({ x: 5, y: 5 }, [floor, box], LOOK_DOWN)).toEqual([id(1)]);
+  });
+});
+
+describe('cyclePick', () => {
+  const ranked = [id(1), id(2), id(3)];
+
+  it('takes the next candidate on a second click nearby, and wraps', () => {
+    const first = cyclePick(null, AT, ranked, null);
+    expect(first.hit).toEqual(id(1));
+    const second = cyclePick(first.state, { x: 402, y: 301 }, ranked, first.hit);
+    expect(second.hit).toEqual(id(2));
+    const third = cyclePick(second.state, AT, ranked, second.hit);
+    expect(cyclePick(third.state, AT, ranked, third.hit).hit).toEqual(id(1));
+  });
+
+  it('starts again further away, on a changed list, or after a selection made elsewhere', () => {
+    const first = cyclePick(null, AT, ranked, null);
+    expect(cyclePick(first.state, { x: 440, y: 300 }, ranked, first.hit).hit).toEqual(id(1));
+    expect(cyclePick(first.state, AT, [id(3), id(2)], first.hit).hit).toEqual(id(3));
+    expect(cyclePick(first.state, AT, ranked, null).hit).toEqual(id(1));
+  });
+
+  it('picks nothing from an empty list', () => {
+    expect(cyclePick(null, AT, [], null)).toEqual({ hit: null, state: null });
+  });
+});
+
+describe('cameraTranslation with a second view', () => {
+  it('skips a camera that carries a RenderView', () => {
+    const entity = (translation: number[], extra: object) => ({ components: { Transform: { translation }, ...extra } });
+    const body = { kind: 'query_result', entities: [entity([9, 9, 9], { RenderView: {} }), entity([1, 2, 3], {})] };
+    expect(cameraTranslation(body)).toEqual([1, 2, 3]);
   });
 });

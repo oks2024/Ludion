@@ -150,3 +150,24 @@ describe('pointSegmentDistance', () => {
     expect(pointSegmentDistance({ x: 3, y: 4 }, { x: 0, y: 0 }, { x: 0, y: 0 })).toBe(5);
   });
 });
+
+describe('scale arms on a turned object', () => {
+  const turned: Transform = { ...entityAt(-10), rotation: [0, 0, 90] };
+  const armX = (mode: 'scale' | 'translate') => {
+    const arm = handle(buildGizmo(turned, KIT, SIZE, mode)!, 'axis', 'x')!;
+    if (arm.geometry.type !== 'segment') throw new Error('not an arm');
+    return arm.geometry.segment;
+  };
+
+  it('are drawn along the object’s own axes', () => {
+    const { a, b } = armX('scale');
+    expect(b.x).toBeCloseTo(a.x, 6);
+    expect(b.y).toBeLessThan(a.y);
+  });
+
+  it('while move arms stay on the world axes', () => {
+    const { a, b } = armX('translate');
+    expect(b.x).toBeGreaterThan(a.x);
+    expect(b.y).toBeCloseTo(a.y, 6);
+  });
+});

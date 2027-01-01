@@ -14,8 +14,10 @@
 // sent, but the canonical scene writer stays lossless — quantization happens here, never in
 // serialization. A step of `≤ 0` means "no snap".
 //
-// Degeneracy is contained in one place: any solve that would produce a non-finite number (ray
-// parallel to the axis or plane, a zero-length base, a near-zero divisor) HOLDS the last good value
+// Nothing changes until the pointer has travelled `DRAG_THRESHOLD_PIXELS`, so a click never edits.
+//
+// Degeneracy is contained in one place: a solve that has no usable answer (ray parallel to the axis
+// or plane, a hit behind the camera or far beyond it, a non-finite number) HOLDS the last good value
 // instead. `updateDrag` never returns `NaN`.
 
 import {
@@ -24,19 +26,29 @@ import {
   eulerXyzDegToQuat,
   quatToEulerXyzDeg,
   screenToRay,
+  worldLengthForPixels,
   worldToScreen,
   type CameraKit,
   type Ray,
   type Transform,
   type Viewport,
 } from './camera';
-import type { Axis, GizmoMode, HandleId } from './model';
+import { gizmoAxis, HANDLE_PIXELS, type Axis, type GizmoMode, type HandleId } from './model';
 import type { Point } from '../../viewer/picking';
 import { quatConjugate, quatMul, quatRotate, vAdd, vCross, vDot, vFinite, vLen, vNormalize, vScale, vSub, type Quat, type Vec3 } from './vecmath';
 
+/** How far (engine pixels) the pointer travels before a press on a handle is a drag. */
+export const DRAG_THRESHOLD_PIXELS = 4;
+
+/** A hit further than this many times the drag's starting scale is held. */
+const REACH = 20;
+
+/** The smallest factor one scale drag applies. */
+const MIN_SCALE_FACTOR = 0.01;
+
 /** Snap steps applied at the gizmo. Each `≤ 0` disables snapping for that channel. */
 export interface SnapSettings {
-  /** World-unit grid for translation deltas. */
+  /** World-unit grid for the resulting position (for a child of a turned parent, the distance moved). */
   readonly translateStep: number;
   /** Degree grid for rotation angle. */
   readonly rotateStepDeg: number;
@@ -70,11 +82,15 @@ interface SessionBase {
   readonly base: Transform;
   /** The world pose and parent frame at mousedown; `null` for a root, whose local IS its world pose. */
   readonly frame: GizmoFrame | null;
+  readonly startPointer: Point;
+  /** Whether the pointer has left the press by more than the threshold. */
+  moved: boolean;
   /** The last finite value emitted; updated by `updateDrag`, held through degenerate frames. */
   lastValue: Transform;
 }
 
 type TranslateAxisSession = SessionBase & {
+  readonly maxDistance: number;
   readonly kind: 'translate-axis';
   readonly axis: Axis;
   readonly axisDir: Vec3;
@@ -83,6 +99,7 @@ type TranslateAxisSession = SessionBase & {
 };
 
 type TranslatePlaneSession = SessionBase & {
+  readonly maxDistance: number;
   readonly kind: 'translate-plane';
   readonly normal: Vec3;
   readonly inPlane: readonly [Axis, Axis];
@@ -91,6 +108,7 @@ type TranslatePlaneSession = SessionBase & {
 };
 
 type RotateSession = SessionBase & {
+  readonly maxDistance: number;
   readonly kind: 'rotate';
   readonly axisDir: Vec3;
   readonly origin: Vec3;
@@ -98,6 +116,8 @@ type RotateSession = SessionBase & {
 };
 
 type ScaleAxisSession = SessionBase & {
+  readonly maxDistance: number;
+  readonly armLength: number;
   readonly kind: 'scale-axis';
   readonly axis: Axis;
   readonly axisDir: Vec3;
@@ -157,7 +177,15 @@ export function beginDrag(
   frame: GizmoFrame | null = null,
 ): DragSession | null {
   const origin = frame?.world.translation ?? baseTransform.translation;
-  const shared = { kit: cameraKit, size: viewport, base: baseTransform, frame, lastValue: baseTransform };
+  const shared = {
+    kit: cameraKit,
+    size: viewport,
+    base: baseTransform,
+    frame,
+    startPointer: pointerEnginePoint,
+    moved: false,
+    lastValue: baseTransform,
+  };
 
   if (handleId.kind === 'center') {
     const originScreen = worldToScreen(origin, cameraKit.viewProj, viewport);
@@ -176,25 +204,36 @@ export function beginDrag(
     return null;
   }
   const axis = handleId.axis;
-  const axisDir = axisVector(axis);
+  const axisDir = handleId.kind === 'axis' ? gizmoAxis(mode, axis, (frame?.world ?? baseTransform).rotation) : axisVector(axis);
+  // The height of the view at the object: an orthographic camera may stand close and show far.
+  const viewHeight = worldLengthForPixels(origin, viewport.height, cameraKit, viewport) ?? 0;
+  const reach = (startDistance: number) => REACH * Math.max(startDistance, viewHeight);
 
   if (handleId.kind === 'axis') {
-    const startParam = closestParamOnLine(ray, origin, axisDir);
-    if (startParam === null) {
+    const start = closestParamOnLine(ray, origin, axisDir);
+    if (start === null) {
       return null;
     }
+    const startParam = start.param;
+    const maxDistance = reach(start.distance);
     if (mode === 'scale') {
-      return { ...shared, kind: 'scale-axis', axis, axisDir, origin, startParam, baseComponent: baseTransform.scale[axisIndex(axis)] };
+      const armLength = worldLengthForPixels(origin, HANDLE_PIXELS, cameraKit, viewport);
+      if (armLength === null) {
+        return null;
+      }
+      const baseComponent = baseTransform.scale[axisIndex(axis)];
+      return { ...shared, kind: 'scale-axis', axis, axisDir, origin, startParam, baseComponent, maxDistance, armLength };
     }
-    return { ...shared, kind: 'translate-axis', axis, axisDir, origin, startParam };
+    return { ...shared, kind: 'translate-axis', axis, axisDir, origin, startParam, maxDistance };
   }
 
   if (handleId.kind === 'plane') {
-    const startHit = rayPlaneIntersect(ray, origin, axisDir);
-    if (startHit === null) {
+    const start = rayPlaneIntersect(ray, origin, axisDir);
+    if (start === null) {
       return null;
     }
-    return { ...shared, kind: 'translate-plane', normal: axisDir, inPlane: planeAxes(axis), origin, startHit };
+    const maxDistance = reach(start.distance);
+    return { ...shared, kind: 'translate-plane', normal: axisDir, inPlane: planeAxes(axis), origin, startHit: start.point, maxDistance };
   }
 
   // kind === 'ring' (rotate)
@@ -202,11 +241,11 @@ export function beginDrag(
   if (hit === null) {
     return null;
   }
-  const startDir = vSub(hit, origin);
+  const startDir = vSub(hit.point, origin);
   if (vLen(startDir) < 1e-6) {
     return null;
   }
-  return { ...shared, kind: 'rotate', axisDir, origin, startDir: vNormalize(startDir) };
+  return { ...shared, kind: 'rotate', axisDir, origin, startDir: vNormalize(startDir), maxDistance: reach(hit.distance) };
 }
 
 /**
@@ -215,6 +254,14 @@ export function beginDrag(
  * value is advanced as a side effect so a later degenerate frame holds the most recent good pose.
  */
 export function updateDrag(session: DragSession, pointerEnginePoint: Point, snap: SnapSettings): Transform {
+  if (!session.moved) {
+    const dx = pointerEnginePoint.x - session.startPointer.x;
+    const dy = pointerEnginePoint.y - session.startPointer.y;
+    if (Math.hypot(dx, dy) <= DRAG_THRESHOLD_PIXELS) {
+      return session.lastValue;
+    }
+    session.moved = true;
+  }
   const candidate = solve(session, pointerEnginePoint, snap);
   if (candidate !== null && transformFinite(candidate)) {
     session.lastValue = candidate;
@@ -230,12 +277,9 @@ function solve(session: DragSession, pointer: Point, snap: SnapSettings): Transf
     if (session.startDist < 1e-6) {
       return null;
     }
-    const ratio = distNow / session.startDist;
-    const scale: Vec3 = [
-      snapValue(session.baseScale[0] * ratio, snap.scaleStep),
-      snapValue(session.baseScale[1] * ratio, snap.scaleStep),
-      snapValue(session.baseScale[2] * ratio, snap.scaleStep),
-    ];
+    const factor = scaleFactor(distNow, session.startDist, HANDLE_PIXELS);
+    const scaled = (v: number) => snapScale(v * factor, snap.scaleStep, v);
+    const scale: Vec3 = [scaled(session.baseScale[0]), scaled(session.baseScale[1]), scaled(session.baseScale[2])];
     return { ...session.base, scale };
   }
 
@@ -246,32 +290,26 @@ function solve(session: DragSession, pointer: Point, snap: SnapSettings): Transf
 
   switch (session.kind) {
     case 'translate-axis': {
-      const paramNow = closestParamOnLine(ray, session.origin, session.axisDir);
-      if (paramNow === null) {
+      const now = closestParamOnLine(ray, session.origin, session.axisDir);
+      if (now === null || now.distance > session.maxDistance) {
         return null;
       }
-      const delta = snapValue(paramNow - session.startParam, snap.translateStep);
-      return translated(session, vScale(session.axisDir, delta));
+      const delta = vScale(session.axisDir, now.param - session.startParam);
+      return translated(session, delta, [session.axis], snap.translateStep);
     }
     case 'translate-plane': {
       const hit = rayPlaneIntersect(ray, session.origin, session.normal);
-      if (hit === null) {
+      if (hit === null || hit.distance > session.maxDistance) {
         return null;
       }
-      const delta = vSub(hit, session.origin);
-      const snapped: [number, number, number] = [delta[0], delta[1], delta[2]];
-      for (const a of session.inPlane) {
-        const i = axisIndex(a);
-        snapped[i] = snapValue(delta[i], snap.translateStep);
-      }
-      return translated(session, snapped);
+      return translated(session, vSub(hit.point, session.startHit), session.inPlane, snap.translateStep);
     }
     case 'rotate': {
       const hit = rayPlaneIntersect(ray, session.origin, session.axisDir);
-      if (hit === null) {
+      if (hit === null || hit.distance > session.maxDistance) {
         return null;
       }
-      const dirNow = vSub(hit, session.origin);
+      const dirNow = vSub(hit.point, session.origin);
       if (vLen(dirNow) < 1e-6) {
         return null;
       }
@@ -283,33 +321,60 @@ function solve(session: DragSession, pointer: Point, snap: SnapSettings): Transf
       return { ...session.base, rotation: applyWorldAxisRotation(session.base.rotation, axis, angleDeg) };
     }
     case 'scale-axis': {
-      const paramNow = closestParamOnLine(ray, session.origin, session.axisDir);
-      if (paramNow === null || Math.abs(session.startParam) < 1e-6) {
+      const now = closestParamOnLine(ray, session.origin, session.axisDir);
+      if (now === null || now.distance > session.maxDistance) {
         return null;
       }
-      const ratio = paramNow / session.startParam;
+      const factor = scaleFactor(now.param, session.startParam, session.armLength);
       const i = axisIndex(session.axis);
       const scale: [number, number, number] = [session.base.scale[0], session.base.scale[1], session.base.scale[2]];
-      scale[i] = snapValue(session.baseComponent * ratio, snap.scaleStep);
+      scale[i] = snapScale(session.baseComponent * factor, snap.scaleStep, session.baseComponent);
       return { ...session.base, scale };
     }
   }
 }
 
+/** The scale multiplier for a pointer that went from `start` to `now` along a handle of length `arm`.
+ *  A grab near the centre counts as a quarter of the arm out, so the first pixel does not jump. */
+function scaleFactor(now: number, start: number, arm: number): number {
+  return Math.max(MIN_SCALE_FACTOR, 1 + (now - start) / Math.max(start, arm / 4));
+}
+
+/** `v` on the scale grid; zero would flatten the object, so it becomes one step on `start`'s side. */
+function snapScale(v: number, step: number, start: number): number {
+  const snapped = snapValue(v, step);
+  return snapped === 0 && step > 0 ? (start < 0 ? -step : step) : snapped;
+}
+
 /**
- * `session.base` moved by a snapped WORLD delta. A root adds it to its translation directly (kept
- * bit-identical to the pre-hierarchy gizmo); a parented entity pulls it back through the parent's frame —
- * the inverse of `ludion_core::math::mul_trs`'s `p.t + rotate(p.r, p.s ⊙ local.t)`, so only the
- * translation channel changes.
+ * `session.base` moved by `worldDelta`, snapping on `axes` the world position that results. Under a
+ * turned parent the distance moved is snapped instead. A parented entity pulls the delta back through
+ * the parent's frame — the inverse of `ludion_core::math::mul_trs`'s
+ * `p.t + rotate(p.r, p.s ⊙ local.t)` — so only the translation channel changes.
  */
-function translated(session: DragSession, worldDelta: Vec3): Transform {
-  if (session.frame === null) {
-    return { ...session.base, translation: vAdd(session.base.translation, worldDelta) };
+function translated(session: DragSession, worldDelta: Vec3, axes: readonly Axis[], step: number): Transform {
+  const { base, frame } = session;
+  const turned = frame !== null && Math.abs(frame.parent.rotation[3]) < 1 - 1e-9;
+  const start = frame?.world.translation ?? base.translation;
+  const delta: [number, number, number] = [worldDelta[0], worldDelta[1], worldDelta[2]];
+  const position: [number, number, number] = [...vAdd(start, worldDelta)];
+  for (const a of axes) {
+    const i = axisIndex(a);
+    if (turned) {
+      delta[i] = snapValue(delta[i], step);
+    } else {
+      position[i] = snapValue(position[i], step);
+      delta[i] = position[i] - start[i];
+    }
   }
-  const p = session.frame.parent;
-  const d = quatRotate(quatConjugate(p.rotation), worldDelta);
+  if (frame === null) {
+    // The snapped position itself, not base + delta, which could be off by a bit in the file.
+    return { ...base, translation: turned ? vAdd(base.translation, delta) : position };
+  }
+  const p = frame.parent;
+  const d = quatRotate(quatConjugate(p.rotation), delta);
   const local: Vec3 = [d[0] / p.scale[0], d[1] / p.scale[1], d[2] / p.scale[2]];
-  return { ...session.base, translation: vAdd(session.base.translation, local) };
+  return { ...base, translation: vAdd(base.translation, local) };
 }
 
 /**
@@ -366,10 +431,10 @@ function transformFinite(t: Transform): boolean {
 
 /**
  * The parameter along the axis line `lineOrigin + s·lineDir` (world units, `lineDir` unit) of the
- * point closest to the pick `ray`. `null` when the ray and axis are (near-)parallel — the closest
- * point is then ill-conditioned, so the caller holds.
+ * point closest to the pick `ray`, and the distance along the ray where they are closest. `null` when
+ * the two are (near-)parallel — ill-conditioned, so the caller holds — or closest behind the ray.
  */
-function closestParamOnLine(ray: Ray, lineOrigin: Vec3, lineDir: Vec3): number | null {
+function closestParamOnLine(ray: Ray, lineOrigin: Vec3, lineDir: Vec3): { param: number; distance: number } | null {
   const d1 = ray.dir;
   const d2 = lineDir;
   const a = vDot(d1, d1);
@@ -383,21 +448,21 @@ function closestParamOnLine(ray: Ray, lineOrigin: Vec3, lineDir: Vec3): number |
   const f = vDot(d2, r);
   const c = vDot(d1, r);
   const s1 = (b * f - c * e) / denom;
-  return (b * s1 + f) / e;
+  return s1 < 0 ? null : { param: (b * s1 + f) / e, distance: s1 };
 }
 
 /**
- * The point where `ray` meets the plane through `planePoint` with unit `normal`, or `null` when the
- * ray is (near-)parallel to the plane (its direction nearly perpendicular to the normal).
+ * Where `ray` meets the plane through `planePoint` with unit `normal`, and how far along the ray, or
+ * `null` when the ray is (near-)parallel to the plane or meets it behind its start.
  */
-function rayPlaneIntersect(ray: Ray, planePoint: Vec3, normal: Vec3): Vec3 | null {
+function rayPlaneIntersect(ray: Ray, planePoint: Vec3, normal: Vec3): { point: Vec3; distance: number } | null {
   const denom = vDot(ray.dir, normal);
   if (Math.abs(denom) < 1e-6) {
     return null;
   }
   const t = vDot(vSub(planePoint, ray.origin), normal) / denom;
-  if (!Number.isFinite(t)) {
+  if (!Number.isFinite(t) || t < 0) {
     return null;
   }
-  return vAdd(ray.origin, vScale(ray.dir, t));
+  return { point: vAdd(ray.origin, vScale(ray.dir, t)), distance: t };
 }

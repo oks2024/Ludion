@@ -12,6 +12,9 @@
 // x and y scales (never assume uniform). `clientToEnginePoint` maps a click the first way;
 // `engineRectToCssRect` maps a rect the other way, offset into the stage's coordinate frame.
 
+import type { Ray } from '../editor/gizmo/camera';
+import { rayAabbEnter } from '../editor/pointer/placement';
+
 /** An entity handle as it appears on the wire (`index`/`generation`). */
 export interface EntityId {
   readonly index: number;
@@ -151,6 +154,79 @@ export function chooseHit(
   return best.entity;
 }
 
+/** Whether the box holds the point, faces included. */
+function holds(box: EntityScreenBounds['worldAabb'], p: readonly [number, number, number]): boolean {
+  return p.every((v, i) => v >= box.min[i] && v <= box.max[i]);
+}
+
+function volume(box: EntityScreenBounds['worldAabb']): number {
+  return (box.max[0] - box.min[0]) * (box.max[1] - box.min[1]) * (box.max[2] - box.min[2]);
+}
+
+/**
+ * Every entity a click at `point` (engine pixels) can mean, best first. Only entities whose screen
+ * rect holds the point count. With the pointer's `ray`: boxes it enters from outside, nearest entry
+ * first; then boxes holding its start, smallest first; then boxes it misses. Ties, and every
+ * candidate without a ray, go to the smaller rect.
+ */
+export function rankHits(point: Point, candidates: readonly EntityScreenBounds[], ray: Ray | null): EntityId[] {
+  const keyed: { entity: EntityId; group: number; depth: number; area: number }[] = [];
+  for (const c of candidates) {
+    if (!c.onScreen || c.screenRect === null || !pointInRect(point, c.screenRect)) continue;
+    let group = 2;
+    let depth = 0;
+    if (ray !== null) {
+      const enter = rayAabbEnter(ray, c.worldAabb.min, c.worldAabb.max);
+      if (holds(c.worldAabb, ray.origin)) {
+        group = 1;
+        depth = volume(c.worldAabb);
+      } else if (enter !== null) {
+        group = 0;
+        depth = enter;
+      }
+    }
+    keyed.push({ entity: c.entity, group, depth, area: rectArea(c.screenRect) });
+  }
+  keyed.sort((a, b) => a.group - b.group || a.depth - b.depth || a.area - b.area);
+  return keyed.map((k) => k.entity);
+}
+
+/** How far (engine pixels) a click may land from the last one and still walk down its candidates. */
+export const PICK_CYCLE_PIXELS = 4;
+
+/** What the last click picked, and from which candidates. */
+export interface PickState {
+  readonly point: Point;
+  readonly ranked: readonly EntityId[];
+  readonly index: number;
+}
+
+function sameEntity(a: EntityId, b: EntityId): boolean {
+  return a.index === b.index && a.generation === b.generation;
+}
+
+/**
+ * The entity this click takes out of `ranked`: the one after the last pick when the click is at the
+ * same spot, over the same candidates, with that pick still `selected`; otherwise the first.
+ */
+export function cyclePick(
+  previous: PickState | null,
+  point: Point,
+  ranked: readonly EntityId[],
+  selected: EntityId | null,
+): { readonly hit: EntityId | null; readonly state: PickState | null } {
+  if (ranked.length === 0) return { hit: null, state: null };
+  const again =
+    previous !== null &&
+    selected !== null &&
+    sameEntity(previous.ranked[previous.index], selected) &&
+    Math.hypot(point.x - previous.point.x, point.y - previous.point.y) <= PICK_CYCLE_PIXELS &&
+    previous.ranked.length === ranked.length &&
+    previous.ranked.every((e, i) => sameEntity(e, ranked[i]));
+  const index = again ? (previous.index + 1) % ranked.length : 0;
+  return { hit: ranked[index], state: { point, ranked, index } };
+}
+
 /** Finds the (non-null) engine-pixel rect of `selection` in the latest bounds, or `null` if the
  *  entity is absent or currently behind the camera — either way the overlay box should hide. */
 export function selectedScreenRect(candidates: readonly EntityScreenBounds[], selection: EntityId): Rect | null {
@@ -255,7 +331,7 @@ export function parseEntityBounds(body: unknown): EntityScreenBounds[] | null {
 
 /**
  * Reads the camera translation out of a `query.entities` body (`filter: ['Camera'], include:
- * ['Transform']`): the first match's `Transform.translation`, or `null` when the body is the wrong
+ * ['Transform']`): the first match's `Transform.translation` that carries no `RenderView`, or `null` when the body is the wrong
  * shape, no camera matched, or the transform is unreadable — every one of which the caller treats as
  * "no depth key, fall back to smallest area".
  */
@@ -267,6 +343,7 @@ export function cameraTranslation(body: unknown): [number, number, number] | nul
     if (typeof raw !== 'object' || raw === null) continue;
     const components = (raw as { components?: unknown }).components;
     if (typeof components !== 'object' || components === null) continue;
+    if ('RenderView' in components) continue;
     const transform = (components as { Transform?: unknown }).Transform;
     if (typeof transform !== 'object' || transform === null) continue;
     const translation = parseVec3((transform as { translation?: unknown }).translation);
