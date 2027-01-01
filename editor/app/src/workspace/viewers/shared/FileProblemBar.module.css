@@ -1,0 +1,26 @@
+.bar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--danger);
+  background: var(--overlay);
+}
+
+.icon {
+  display: flex;
+  margin-top: 1px;
+  color: var(--danger-text);
+}
+
+.text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.where {
+  color: var(--text-2);
+  font-size: var(--text-size-sm);
+}

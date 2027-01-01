@@ -1,0 +1,23 @@
+.pane {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.title {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+  font-size: var(--text-size);
+  font-weight: 700;
+}
+
+.facts {
+  padding: 0 12px 8px;
+}
+
+.value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
