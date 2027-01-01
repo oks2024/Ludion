@@ -31,6 +31,9 @@ export const DOCS_TESTS = [
   ['ludion-protocol', 'strict_sweep'],
 ];
 
+// Files outside `editor/` that editor tests read: a change to one runs the frontend gates.
+const EDITOR_READS = ['crates/ludion-components/tests/snapshots/component_schemas.json'];
+
 // Gallery scenes `check-scene` cannot load on its own, with what it fails with: each error as its
 // code and the thing it names. Any other error, or one of these gone, turns the step red. They still
 // run when in scope. The list only shrinks.
@@ -116,7 +119,7 @@ export function loadWorkspace(repoRoot) {
 export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = false, root = REPO_ROOT } = {}) {
   const s = {
     packages: new Set(), vigil: false, vigilNode: false, tauri: false, fuzz: false,
-    frontend: false, live: false, schema: false, scripts: false, drift: false, docs: false,
+    frontend: false, live: false, walks: false, schema: false, scripts: false, drift: false, docs: false,
   };
   const scenes = new Set();
   const goneScenes = new Set();
@@ -126,6 +129,7 @@ export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = 
     const under = (dir) => p === dir || p.startsWith(dir + '/');
     if (p === '' || p === '.' || p.startsWith('../')) return { error: `${raw}: not a path inside the checkout` };
     if (PROSE_ROOTS.some((r) => under(r.slice(0, -1))) || PROSE_FILE.test(p)) continue;
+    if (EDITOR_READS.some((file) => file === p || file.startsWith(p + '/'))) s.frontend = true;
     if (under('games/vigil')) {
       s.vigil = true;
       if (under('games/vigil/art') || under('games/vigil/scripts')) s.vigilNode = true;
@@ -136,6 +140,7 @@ export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = 
     if (under('editor/app')) {
       s.frontend = true;
       if (p === 'editor/app' || under('editor/app/src')) s.live = true;
+      if (under('editor/app/walks')) s.walks = true;
       continue;
     }
     if (under('editor/protocol')) { s.schema = true; continue; }
@@ -180,6 +185,8 @@ export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = 
   // The crates behind `ludion serve`, which the editor's live tests drive, `ludion` holding its host;
   // and `ludion-scene`, whose saved text they compare.
   if (['ludion', 'ludion-engine', 'ludion-server', 'ludion-protocol', 'ludion-cli', 'ludion-scene'].some((c) => s.packages.has(c))) s.live = true;
+  // The walks drive the built page against the engine: whatever reaches the live tests reaches them.
+  if (s.live) s.walks = true;
   const libs = members.filter((m) => m.lib && s.packages.has(m.name)).map((m) => m.name);
   // What the facade depends on, itself included: the private game's reach into this workspace.
   const facade = new Set(['ludion']);
@@ -195,6 +202,13 @@ export function classify(paths, { members, fuzzDeps, fuzzFiles = [] }, { deps = 
     libs: libs.sort(),
     mobile: s.packages.has('ludion') || s.packages.has('ludion-assets'),
   };
+}
+
+// The engine a scoped run drives without building one: the program LUDION_BIN names, when every path
+// is an editor file outside the Rust host. Null: the run builds its own.
+export function givenEngine(scope, paths, env) {
+  const editorAlone = !scope.tauri && paths.every((p) => p.startsWith('editor/') && !p.endsWith('.rs'));
+  return editorAlone && (scope.live || scope.walks) && env.LUDION_BIN ? env.LUDION_BIN : null;
 }
 
 // The cargo packages to lint and test for a classified scope, and the nextest filter (or null) that

@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, 
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DOCS_TESTS, UNLOADABLE_SCENES, classify, fuzzPathFiles, sceneVerdict, testSelection } from './check-scope.mjs';
+import { DOCS_TESTS, UNLOADABLE_SCENES, classify, fuzzPathFiles, givenEngine, sceneVerdict, testSelection } from './check-scope.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -312,6 +312,31 @@ test('an editor source path and a crate behind `ludion serve` select the live te
   const members = [...WS.members, { name: 'ludion-renderer', dir: 'crates/ludion-renderer', lib: true, deps: [] }];
   assert.equal(classify(['crates/ludion-renderer/src/lib.rs'], { ...WS, members }).live, false);
   assert.equal(classify(['Plan/editor-live-smoke.md'], WS).live, false);
+});
+
+test('a file the editor tests read selects the frontend gates', () => {
+  const members = [...WS.members, { name: 'ludion-components', dir: 'crates/ludion-components', lib: true, deps: [] }];
+  const scope = classify(['crates/ludion-components/tests/snapshots/component_schemas.json'], { ...WS, members });
+  assert.deepEqual([scope.frontend, scope.packages], [true, ['ludion-components']]);
+  assert.equal(classify(['crates/ludion-components/src/lib.rs'], { ...WS, members }).frontend, false);
+});
+
+test('editor files alone drive the engine LUDION_BIN names; a Rust file or no name builds one', () => {
+  const env = { LUDION_BIN: 'some/ludion' };
+  const engine = (paths, e = env) => givenEngine(classify(paths, WS), paths, e);
+  assert.equal(engine(['editor/app/src/App.tsx', 'editor/app/walks/run.mjs']), 'some/ludion');
+  assert.equal(engine(['editor/app/src/App.tsx'], {}), null);
+  assert.equal(engine(['editor/app/src/App.tsx', 'editor/app/src-tauri/src/stage.rs']), null);
+  assert.equal(engine(['editor/app/src/App.tsx', 'crates/ludion-protocol/src/lib.rs']), null);
+  assert.equal(engine(['editor/app/src/App.tsx', 'scripts/check.mjs']), null);
+});
+
+test('the walks run with the live tests, and for a change to the walks alone', () => {
+  assert.equal(classify(['editor/app/src/shell/sceneSave.ts'], WS).walks, true);
+  assert.equal(classify(['crates/ludion/src/host.rs'], WS).walks, true);
+  const alone = classify(['editor/app/walks/run.mjs'], WS);
+  assert.deepEqual([alone.walks, alone.live, alone.frontend], [true, false, true]);
+  assert.equal(classify(['Plan/editor-live-smoke.md'], WS).walks, false);
 });
 
 test('scripts select the script tests; a drift script the drift gates too', () => {

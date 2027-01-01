@@ -171,6 +171,15 @@ jobs:
           LUDION_BIN: ${{ github.workspace }}/target/debug/ludion${{ runner.os == 'Windows' && '.exe' || '' }}
           LUDION_FORBID_GPU: '1'
 
+      # The built page in the runner's Chrome against the same `ludion`. Mirrors scripts/check.mjs
+      # `walks`.
+      - name: editor walks
+        if: runner.os != 'Linux'
+        run: node editor/app/walks/run.mjs
+        env:
+          LUDION_BIN: ${{ github.workspace }}/target/debug/ludion${{ runner.os == 'Windows' && '.exe' || '' }}
+          LUDION_FORBID_GPU: '1'
+
       # `ludion::run`'s `--check-docs` mode (Phase 15 / E4 Wave 4), exercised through an existing
       # game binary rather than a fixture invented for this smoke: hello-paddle registers no doc
       # kind, so this walks the "a game that never opted in" path end to end.
