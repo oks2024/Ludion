@@ -42,6 +42,7 @@ import {
   type VerbScope,
 } from '../editor/generation/inflight';
 import { RecipeInspector } from '../editor/generation/RecipeInspector';
+import { requireSaved } from '../editor/generation/savedGate';
 import { useRecipeEdit } from '../editor/generation/useRecipeEdit';
 import { useDocumentGate } from '../shell/documentGate';
 import {
@@ -83,7 +84,7 @@ export interface GenerationViewProps {
 
 /** A verb that could not be run at all (the host rejected the call): no object, only the reason. */
 function failure(err: unknown): VerbMessages {
-  return { diagnostics: [], stderr: String(err) };
+  return { diagnostics: [], stderr: err instanceof Error ? err.message : String(err) };
 }
 
 export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps) {
@@ -165,7 +166,7 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
         ticketsRef.current.add(ticket);
       }
       try {
-        await flushRef.current();
+        requireSaved(await flushRef.current());
         return await genInvoke(verb, args, projectDir, url, ticket);
       } finally {
         if (ticket !== undefined) {
@@ -466,7 +467,11 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
             type="button"
             className="btn"
             disabled={
-              selected === null || isBusy(busy) || !session.editable || timeoutFlag === null
+              selected === null ||
+              isBusy(busy) ||
+              !session.editable ||
+              session.conflict ||
+              timeoutFlag === null
             }
             onClick={generate}
           >

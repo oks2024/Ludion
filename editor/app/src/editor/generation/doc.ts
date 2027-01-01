@@ -28,7 +28,8 @@ export interface RecipeNumber {
   /** The input's own name (`seed`, `count`, `width`, `steps`, …) — what `ranges.ts` looks a control
    *  up by, since two nodes' `width` share a control even though their pointers differ. */
   readonly key: string;
-  readonly value: number;
+  /** A `bigint` for an integer that a JavaScript number cannot hold (a u64 seed). */
+  readonly value: number | bigint;
   /** Absolute character offset of the token's first character in `source`. */
   readonly offset: number;
   /** Length of the source token. A replacement may be a different length, which is exactly what
@@ -48,6 +49,8 @@ export interface RecipeText {
   readonly value: string;
   readonly offset: number;
   readonly length: number;
+  /** Why the form cannot rewrite this value, or `null` when it can. */
+  readonly locked: string | null;
 }
 
 /** One `inputs:` entry — a node title and every value under it, in file order. */
@@ -190,6 +193,7 @@ function readNodes(lines: readonly Line[], entry: MapEntry): RecipeNode[] {
         value: input.value.text,
         offset: input.value.offset,
         length: input.value.length,
+        locked: input.value.locked ?? continuationOf(lines, input.body),
       });
     }
     out.push({ title: node.key, numbers, texts, refs });
@@ -209,11 +213,26 @@ function numberOf(entry: MapEntry, pointer: string, key: string): RecipeNumber |
   return {
     pointer,
     key,
-    value: Number(value.text),
+    value: numberFromText(value.text),
     offset: value.offset,
     length: value.length,
     integer: !/[.eE]/.test(value.text),
   };
+}
+
+const INTEGER = /^[-+]?\d+$/;
+
+/** The value of a number token: a `bigint` for an integer that a `number` would round. */
+export function numberFromText(text: string): number | bigint {
+  const value = Number(text);
+  return INTEGER.test(text) && !Number.isSafeInteger(value) ? BigInt(text) : value;
+}
+
+/** A value that goes on over the next lines cannot be rewritten by replacing its first one. */
+function continuationOf(lines: readonly Line[], body: readonly [number, number]): string | null {
+  return nextSignificant(lines, body[0], body[1]) < body[1]
+    ? 'This text runs over more than one line. Edit it in the file.'
+    : null;
 }
 
 // --- the line scanner ------------------------------------------------------------------------- //
@@ -274,6 +293,8 @@ interface Scalar {
   readonly offset: number;
   /** Length of the whole token, quotes included. */
   readonly length: number;
+  /** Why the text could not be decoded, or `null`. */
+  readonly locked: string | null;
 }
 
 /** A `key:` entry: the key, its inline value if any, and the line range of its indented body. */
@@ -350,74 +371,119 @@ function splitKey(line: Line, indent: number): Omit<MapEntry, 'body'> | null {
   const value = firstNonSpace(line.text, after + 1);
   return {
     key: key.text,
-    // A trailing `#` is not a comment here: this format never puts one on a value, and a prompt may
-    // legitimately contain one.
-    value: value < 0 ? null : readScalar(line, value),
+    value: value < 0 || line.text[value] === '#' ? null : readScalar(line, value),
   };
 }
 
 /**
  * Reads the scalar starting at column `column` of `line`.
  *
- * A double-quoted scalar decodes `\\` and `\"`; a single-quoted one decodes `''`. A bare scalar runs
- * to the end of the line. `stopAtColon` is for the KEY position only, where a bare scalar ends at
- * its `:` — a quoted key ends at its closing quote, so its own `:` is safe.
+ * A double-quoted scalar decodes every escape the engine's YAML parser accepts; a single-quoted one
+ * decodes `''`. A bare scalar ends before ` #` (a comment) or at the end of the line. `stopAtColon`
+ * is for the KEY position only, where a bare scalar ends at its `:` — a quoted key ends at its closing
+ * quote, so its own `:` is safe.
  */
 function readScalar(line: Line, column: number, stopAtColon = false): Scalar {
   const source = line.text;
   const quote = source[column];
   if (quote === '"' || quote === "'") {
-    const escape = quote === '"' ? '\\' : "'";
-    const start = column + 1;
     let text = '';
-    let chunk = start;
-    let index = start;
-    for (;;) {
-      index = nextBoundary(source, index, quote, escape);
-      if (index >= source.length) {
+    let locked: string | null = null;
+    let closed = false;
+    let index = column + 1;
+    while (index < source.length) {
+      const char = source[index];
+      if (char === quote) {
+        if (quote === "'" && source[index + 1] === "'") {
+          text += "'";
+          index += 2;
+          continue;
+        }
+        closed = true;
         break;
       }
-      if (source[index] === quote) {
-        if (escape !== "'" || source[index + 1] !== "'") {
-          break;
+      if (quote === '"' && char === '\\') {
+        const escape = readEscape(source, index + 1);
+        if (escape === null) {
+          locked ??= `This text holds an escape that cannot be read (\\${source[index + 1] ?? ''}). Fix it in the file.`;
+          text += source.slice(index, index + 2);
+          index += 2;
+          continue;
         }
-        text += source.slice(chunk, index + 1);
-        index += 2;
-        chunk = index;
+        text += escape.text;
+        index += 1 + escape.length;
         continue;
       }
-      if (index + 1 >= source.length) {
-        index = source.length;
-        break;
-      }
-      text += source.slice(chunk, index);
-      chunk = index + 1;
-      index += 2;
+      text += char;
+      index += 1;
     }
-    const closed = source[index] === quote;
+    const end = Math.min(index, source.length);
     return {
-      text: text + source.slice(chunk, index),
+      text,
       quoted: true,
       offset: line.start + column,
       // Both quotes, when the closing one is there; an unterminated scalar stops at end of line.
-      length: index - column + (closed ? 1 : 0),
+      length: end - column + (closed ? 1 : 0),
+      locked: closed ? locked : 'This text has no closing quote on its line. Fix it in the file.',
     };
   }
   const colon = stopAtColon ? source.indexOf(':', column) : -1;
-  const end = colon < 0 ? source.length : colon;
+  let end = colon < 0 ? source.length : colon;
+  const comment = source.slice(column, end).search(/[ \t]#/);
+  if (comment >= 0) {
+    end = column + comment;
+  }
   const text = source.slice(column, end).trimEnd();
-  return { text, quoted: false, offset: line.start + column, length: text.length };
+  const block = text.startsWith('|') || text.startsWith('>');
+  return {
+    text,
+    quoted: false,
+    offset: line.start + column,
+    length: text.length,
+    locked: block ? 'Block text is not allowed in a recipe. Put it on one quoted line in the file.' : null,
+  };
 }
 
-/** The next `quote` or `escape` at or after `from`, or `text.length` when neither occurs again. */
-function nextBoundary(text: string, from: number, quote: string, escape: string): number {
-  const closing = text.indexOf(quote, from);
-  if (escape === quote) {
-    return closing < 0 ? text.length : closing;
+const ESCAPES: Readonly<Record<string, string>> = {
+  '0': '\0',
+  a: '\x07',
+  b: '\b',
+  t: '\t',
+  '\t': '\t',
+  n: '\n',
+  v: '\v',
+  f: '\f',
+  r: '\r',
+  e: '\x1b',
+  ' ': ' ',
+  '"': '"',
+  '/': '/',
+  '\\': '\\',
+  N: '\x85',
+  _: '\xa0',
+  L: '\u2028',
+  P: '\u2029',
+};
+
+const HEX_ESCAPES: Readonly<Record<string, number>> = { x: 2, u: 4, U: 8 };
+
+/** The escape starting just after a backslash at `at`, or `null` when the engine would refuse it. */
+function readEscape(source: string, at: number): { text: string; length: number } | null {
+  const kind = source[at] ?? '';
+  if (Object.hasOwn(ESCAPES, kind)) {
+    return { text: ESCAPES[kind], length: 1 };
   }
-  const escaped = text.indexOf(escape, from);
-  if (closing < 0) {
-    return escaped < 0 ? text.length : escaped;
+  if (!Object.hasOwn(HEX_ESCAPES, kind)) {
+    return null;
   }
-  return escaped < 0 ? closing : Math.min(closing, escaped);
+  const digits = source.slice(at + 1, at + 1 + HEX_ESCAPES[kind]);
+  if (digits.length !== HEX_ESCAPES[kind] || !/^[0-9a-fA-F]+$/.test(digits)) {
+    return null;
+  }
+  const code = Number.parseInt(digits, 16);
+  // A surrogate half or a value past the last code point is not a character.
+  if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    return null;
+  }
+  return { text: String.fromCodePoint(code), length: 1 + digits.length };
 }

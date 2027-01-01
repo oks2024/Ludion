@@ -1,0 +1,13 @@
+# Keeps this comment.
+format: 1
+kind: generation
+name: lantern
+workflow: ../workflows/txt2img.json
+seed: 300
+count: 8
+inputs:
+  Empty Latent:
+    height: 720
+    width: 1024
+  Positive Prompt:
+    text: "a brass lantern"

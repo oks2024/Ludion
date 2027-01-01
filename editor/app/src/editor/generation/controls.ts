@@ -14,7 +14,8 @@
 //
 // Pure: no React, no Tauri, no DOM.
 
-import type { RecipeNumber } from './doc';
+import { hasSlider } from '../../viewer/slider';
+import { numberFromText, type RecipeNumber } from './doc';
 
 /** A slider's bounds and granularity. */
 export interface SliderRange {
@@ -60,9 +61,23 @@ export function controlFor(field: RecipeNumber): NumberControl {
   }
   const range = SLIDERS[field.key];
   if (range !== undefined) {
-    return { kind: 'slider', range };
+    // A whole number with a wide range, or one past a double, cannot be set by dragging.
+    return typeof field.value === 'number' && hasSlider(range, field.integer)
+      ? { kind: 'slider', range }
+      : { kind: 'number', step: range.step, min: null };
   }
   return { kind: 'number', step: field.integer ? 1 : 0.01, min: null };
+}
+
+const TYPED_NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+/** What a typed box holds, or `null` while the entry is empty or unfinished. */
+export function parseTyped(text: string): number | bigint | null {
+  if (!TYPED_NUMBER.test(text)) {
+    return null;
+  }
+  const value = numberFromText(text);
+  return typeof value === 'bigint' || Number.isFinite(value) ? value : null;
 }
 
 /** `value` snapped to `range`'s step and clamped into it — the value a drag is allowed to write.

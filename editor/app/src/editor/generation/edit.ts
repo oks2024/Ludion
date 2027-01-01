@@ -11,9 +11,8 @@
 //     (`ludion docs generation`), so a field authored as an integer stays an integer, and a field
 //     authored with a decimal point keeps one even when a drag lands on a whole number.
 //   - `setText` rewrites the WHOLE token, quotes included, always as one double-quoted line. The
-//     strict subset refuses block scalars (`L1006`), so a newline cannot survive in a value —
-//     `sanitizeText` folds every line break to a space before it is ever written, which is why the
-//     textarea shows exactly what the file will hold.
+//     strict subset refuses block scalars (`L1006`), so line breaks, tabs and other control
+//     characters are written as escapes: every character of the text survives.
 //
 // WHAT IT DOES NOT DO: it does not validate. A count of zero, a negative seed, a prompt that says
 // nothing — `gen check` has the answer (`L1162`), and the view's status line shows it. It never
@@ -40,7 +39,10 @@ export interface RecipeEdit {
 
 /** A number in this format's own style. `String` is already shortest round-trip for a double; the
  *  one addition is the spelling class the original token carried (see the module doc). */
-export function formatRecipeNumber(value: number, integer: boolean): string {
+export function formatRecipeNumber(value: number | bigint, integer: boolean): string {
+  if (typeof value === 'bigint') {
+    return integer ? String(value) : `${value}.0`;
+  }
   if (integer) {
     return String(Math.trunc(value));
   }
@@ -48,27 +50,31 @@ export function formatRecipeNumber(value: number, integer: boolean): string {
   return /[.e]/.test(text) ? text : `${text}.0`;
 }
 
-/**
- * Every character that cannot survive in a one-line double-quoted scalar, folded to a single space.
- *
- * A paste out of a browser is the case this exists for: it arrives with newlines, and the strict
- * subset has nowhere to put one (`L1006`). Folding rather than refusing keeps the pasted words —
- * losing a line break is recoverable, losing the prompt is not. Runs collapse, and the result is
- * trimmed at the ends, so a trailing newline does not become a trailing space in the file.
- */
-export function sanitizeText(value: string): string {
-  let out = value;
-  // `\r\n` first, so one Windows line break does not become two spaces. Split/join rather than a
-  // character class: a regexp holding control characters is exactly what the linters flag.
-  for (const brk of ['\r\n', '\r', '\n', '\t', '\f', '\v']) {
-    out = out.split(brk).join(' ');
-  }
-  return out.replace(/ {2,}/g, ' ').trim();
-}
+const NAMED_ESCAPES: Readonly<Record<string, string>> = {
+  '\\': '\\\\',
+  '"': '\\"',
+  '\n': '\\n',
+  '\r': '\\r',
+  '\t': '\\t',
+  '\u2028': '\\L',
+  '\u2029': '\\P',
+  '\ufeff': '\\uFEFF',
+};
 
-/** `value` as one double-quoted scalar: the two characters the format's own escape rules name. */
+/** `value` as one double-quoted scalar that reads back as exactly `value`. */
 export function quoteText(value: string): string {
-  return `"${sanitizeText(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  let out = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (Object.hasOwn(NAMED_ESCAPES, char)) {
+      out += NAMED_ESCAPES[char];
+    } else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      out += `\\x${code.toString(16).padStart(2, '0').toUpperCase()}`;
+    } else {
+      out += char;
+    }
+  }
+  return `"${out}"`;
 }
 
 /**
@@ -77,9 +83,9 @@ export function quoteText(value: string): string {
  * A no-op when `pointer` names no number in `doc`, `value` is not finite, or the formatted text is
  * byte-identical to what is already there (a slider released where it started).
  */
-export function setNumber(doc: RecipeDoc, pointer: string, value: number): RecipeEdit {
+export function setNumber(doc: RecipeDoc, pointer: string, value: number | bigint): RecipeEdit {
   const field = numberAt(doc, pointer);
-  if (field === null || !Number.isFinite(value)) {
+  if (field === null || (typeof value === 'number' && !Number.isFinite(value))) {
     return { source: doc.source, splice: null };
   }
   return apply(
@@ -93,12 +99,12 @@ export function setNumber(doc: RecipeDoc, pointer: string, value: number): Recip
 /**
  * Rewrites the string at `pointer` to `value`, as one double-quoted scalar.
  *
- * A no-op when `pointer` names no string in `doc`, or when the quoted form is byte-identical to what
- * is there. An empty `value` is a legal write: a prompt cleared on purpose is still an edit.
+ * A no-op when `pointer` names no string in `doc`, when the text is locked, or when `value` is what
+ * the file already says, however it spells it. An empty `value` is a legal write.
  */
 export function setText(doc: RecipeDoc, pointer: string, value: string): RecipeEdit {
   const field = textAt(doc, pointer);
-  if (field === null) {
+  if (field === null || field.locked !== null || value === field.value) {
     return { source: doc.source, splice: null };
   }
   return apply(doc.source, field.offset, field.length, quoteText(value));

@@ -32,9 +32,8 @@
 // voxel library's placeholder scale and an unstamped mesh would arrive a quarter size.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ResponseBody } from '@ludion/protocol';
 import { ProtocolClient } from '../protocol/client';
-import { componentSet } from '../protocol/commands';
+import { componentValue, stageSubject } from './stageSubject';
 import { isTauri } from '../shell/tauri';
 import { listEditorDir, onStageStatus, stageRestart, stageStart, stageStatus, type StageStatus } from '../shell/host';
 import { mountStage } from '../shell/stageMount';
@@ -152,17 +151,6 @@ export interface ModelsViewProps {
   readonly onFrameStatus: (status: FrameStatus) => void;
   /** The one-line model readout for the status bar. */
   readonly onStatusNote: (note: string | null) => void;
-}
-
-/** The `value` of a `component.get` response, or `null`. `component.set` is a whole-value replace,
- *  so every write has to start from a complete component — one that dropped `color` would silently
- *  retint the subject. */
-function componentValue(body: ResponseBody): Record<string, unknown> | null {
-  const b = body as { kind?: unknown; value?: unknown };
-  if (b.kind !== 'component_value' || typeof b.value !== 'object' || b.value === null) {
-    return null;
-  }
-  return b.value as Record<string, unknown>;
 }
 
 export function ModelsView(props: ModelsViewProps) {
@@ -413,15 +401,6 @@ export function ModelsView(props: ModelsViewProps) {
     [select],
   );
 
-  /** Stamps `scale` on the subject, whole-value replace over what is there. */
-  const stampScale = useCallback(async (c: ProtocolClient, subject: EntityId, scale: unknown): Promise<void> => {
-    const transform = await c.call({
-      method: 'component.get',
-      params: { entity: subject, component: 'Transform' },
-    });
-    await c.call(componentSet(subject, 'Transform', { ...(componentValue(transform) ?? {}), scale }));
-  }, []);
-
   /** The committed subject's scale — a `Transform` authoring none is already at the component's own
    *  default. */
   const baseScale = useCallback((): unknown => subjectBaseRef.current.transform.scale ?? [1, 1, 1], []);
@@ -429,22 +408,22 @@ export function ModelsView(props: ModelsViewProps) {
   /** Puts a character on the stage at rest: `Mesh.shape.assembly` over the committed subject's
    *  `Mesh`, at unit scale — the skin's own size is authored in the glb. */
   const applyCharacter = useCallback(
-    async (c: ProtocolClient, subject: EntityId, relPath: string): Promise<void> => {
-      await c.call(
-        componentSet(subject, 'Mesh', { ...subjectBaseRef.current.mesh, shape: { assembly: characterAssetRef(relPath) } }),
-      );
-      await stampScale(c, subject, [1, 1, 1]);
-    },
-    [stampScale],
+    (c: ProtocolClient, subject: EntityId, relPath: string, current: () => boolean): Promise<void> =>
+      stageSubject(
+        c,
+        subject,
+        { ...subjectBaseRef.current.mesh, shape: { assembly: characterAssetRef(relPath) } },
+        [1, 1, 1],
+        current,
+      ),
+    [],
   );
 
   /** Puts the committed subject back, so an unstaged selection never leaves the previous model standing. */
   const applyBase = useCallback(
-    async (c: ProtocolClient, subject: EntityId): Promise<void> => {
-      await c.call(componentSet(subject, 'Mesh', subjectBaseRef.current.mesh));
-      await stampScale(c, subject, baseScale());
-    },
-    [stampScale, baseScale],
+    (c: ProtocolClient, subject: EntityId, current: () => boolean): Promise<void> =>
+      stageSubject(c, subject, subjectBaseRef.current.mesh, baseScale(), current),
+    [baseScale],
   );
 
   /** The scene node that places `relPath`, with the scene it came from — read lazily, nearest
@@ -470,20 +449,23 @@ export function ModelsView(props: ModelsViewProps) {
   /** Puts a mesh on the stage under its own authored material and scale, and answers what could not
    *  be said plainly. Whole-value replace on both components, the Voxel Artist's idiom. */
   const applyMesh = useCallback(
-    async (c: ProtocolClient, subject: EntityId, relPath: string): Promise<string | null> => {
+    async (
+      c: ProtocolClient,
+      subject: EntityId,
+      relPath: string,
+      current: () => boolean,
+    ): Promise<string | null> => {
       const placed = await liftPlacement(relPath);
       // `shape` last: the lifted one is named relative to its own scene's directory, not the
       // stage's content root.
-      await c.call(
-        componentSet(subject, 'Mesh', {
-          ...subjectBaseRef.current.mesh,
-          ...(placed?.lift.mesh ?? {}),
-          shape: { asset: meshAssetRef(relPath) },
-        }),
-      );
+      const mesh = {
+        ...subjectBaseRef.current.mesh,
+        ...(placed?.lift.mesh ?? {}),
+        shape: { asset: meshAssetRef(relPath) },
+      };
       // No placement means no authored scale either, and a mesh document's model space is world
       // units, which is what the importer's own scene writes.
-      await stampScale(c, subject, placed?.lift.scale ?? [1, 1, 1]);
+      await stageSubject(c, subject, mesh, placed?.lift.scale ?? [1, 1, 1], current);
       if (placed === null) {
         return 'No scene or prefab places this mesh, so it is standing under the stage’s committed material at unit scale.';
       }
@@ -491,7 +473,7 @@ export function ModelsView(props: ModelsViewProps) {
         ? `${placed.scene} places ${placed.lift.meshNodes} mesh nodes — showing the first.`
         : null;
     },
-    [liftPlacement, stampScale],
+    [liftPlacement],
   );
 
   useEffect(() => {
@@ -500,17 +482,18 @@ export function ModelsView(props: ModelsViewProps) {
       return;
     }
     let cancelled = false;
+    const current = (): boolean => !cancelled;
     void (async () => {
       if (model.kind === 'character') {
         setMeshNotice(null);
         if (stagedSkinned === true) {
-          await applyCharacter(client, subject, model.relPath);
+          await applyCharacter(client, subject, model.relPath, current);
         } else if (stagedSkinned === false) {
-          await applyBase(client, subject);
+          await applyBase(client, subject, current);
         }
         return;
       }
-      const notice = await applyMesh(client, subject, model.relPath);
+      const notice = await applyMesh(client, subject, model.relPath, current);
       if (!cancelled) {
         setMeshNotice(notice);
       }

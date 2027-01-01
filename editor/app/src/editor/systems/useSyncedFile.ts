@@ -12,6 +12,7 @@ import {
   EMPTY_SNAPSHOT,
   SyncedFileSession,
   type FileIo,
+  type FlushResult,
   type SyncedFileOptions,
   type SyncedFileSnapshot,
   type Timers,
@@ -36,7 +37,8 @@ export interface SyncedFile<D> extends SyncedFileSnapshot<D> {
   readonly current: () => D | null;
   readonly edit: (next: D, mode: WriteMode) => void;
   readonly request: (mode: WriteMode) => void;
-  readonly flush: () => Promise<void>;
+  readonly flush: () => Promise<FlushResult>;
+  readonly undo: () => void;
   readonly reload: () => void;
   readonly keepMine: () => void;
 }
@@ -96,7 +98,11 @@ export function useSyncedFile<D>(path: string | null, options: SyncedFileOptions
   const current = useCallback(() => sessionRef.current?.current() ?? null, []);
   const edit = useCallback((next: D, mode: WriteMode) => sessionRef.current?.edit(next, mode), []);
   const request = useCallback((mode: WriteMode) => sessionRef.current?.request(mode), []);
-  const flush = useCallback(() => sessionRef.current?.flush() ?? Promise.resolve(), []);
+  const flush = useCallback(
+    () => sessionRef.current?.flush() ?? Promise.resolve<FlushResult>('landed'),
+    [],
+  );
+  const undo = useCallback(() => void sessionRef.current?.undo(), []);
   const reload = useCallback(() => sessionRef.current?.reload(), []);
   const keepMine = useCallback(() => sessionRef.current?.keepMine(), []);
 
@@ -107,6 +113,7 @@ export function useSyncedFile<D>(path: string | null, options: SyncedFileOptions
     edit,
     request,
     flush,
+    undo,
     reload,
     keepMine,
   };

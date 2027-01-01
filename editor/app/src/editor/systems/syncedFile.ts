@@ -17,20 +17,22 @@
 //      agent's terminal edit and the next poll. When the disk's mtime is not the acknowledged baseline
 //      the write is not made: the disk text is read and fed to the reducer as an external change,
 //      which raises the conflict banner while the local edits are dirty.
-//   4. A CONFLICT HOLDS THE WRITE, and a dispose under a conflict writes nothing. Auto-writing through
+//   4. A CONFLICT HOLDS THE WRITE, and a dispose under a conflict writes nothing: the text is kept
+//      and listed as unsaved, like a failed write (rule 5). Auto-writing through
 //      the banner would silently drop one side's edit, the one outcome the reducer exists to prevent;
 //      `keepMine` (adopt the incoming mtime, keep the local text) then writes, `reload` discards.
-//      So does a disk text that fails to parse (`loadError`). Accepted edge: a conflict first
-//      detected by the dispose flush is dropped silently, as the session is already disposed and
-//      has no one to notify.
-//   5. A FAILED WRITE IS NEVER DROPPED. Unsaved text with a write or load error is listed in
-//      `unsavedList` until it lands, is reloaded over or is discarded. A session that ends in that
-//      state leaves the text with `openFiles`, and the next session of the path opens with it. A
-//      conflict with no such error is not listed. A host write slower than an exit's flush limit can
-//      still land after its text was discarded.
+//      So does a disk text that fails to parse (`loadError`).
+//   5. UNSAVED TEXT IS NEVER DROPPED. Text with an open conflict, a write error or a load error is
+//      listed in `unsavedList` until it lands, is reloaded over or is discarded. A session that ends
+//      in that state leaves the text with `openFiles`, and the next session of the path opens with
+//      it. A host write slower than an exit's flush limit can still land after its text was
+//      discarded.
+//   6. UNDO IS AN EDIT. The session keeps the text from before each gesture (the edits up to the next
+//      `commit`) until the disk replaces the document. An undo writes like any other edit.
 //
-// Writes are serialised: a flush waits for the one in flight, then re-checks the phase. An edit that
-// lands while a write is in flight keeps the document dirty once the write's `save` is applied.
+// Writes are serialised: a write waits for the one in flight, then re-checks the phase. An edit that
+// lands while a write is in flight keeps the document dirty once the write's `save` is applied, and a
+// `flush` writes again before it answers.
 
 import { initialSyncState, reduce, type SyncEvent, type SyncPhase, type SyncState } from './fileSync';
 import { writeAction } from '../voxel/save';
@@ -47,6 +49,13 @@ export type WriteMode =
   | 'throttle'
   /** Write now: a pointer release, an undo, a single click. */
   | 'commit';
+
+/** What `flush` answers: the text is on disk, it is held back (a conflict, or a disk text that does
+ *  not parse), or the write failed. */
+export type FlushResult = 'landed' | 'held' | 'failed';
+
+/** How many gestures can be undone. */
+const HISTORY_LIMIT = 200;
 
 export interface FileIo {
   read(path: string): Promise<string>;
@@ -107,6 +116,7 @@ export interface SyncedFileSnapshot<D> {
   readonly writeError: string | null;
   /** Bumped whenever the DISK content changed (a load, an adopted external change, our own save). */
   readonly savedRevision: number;
+  readonly canUndo: boolean;
 }
 
 export const EMPTY_SNAPSHOT: SyncedFileSnapshot<never> = {
@@ -115,6 +125,7 @@ export const EMPTY_SNAPSHOT: SyncedFileSnapshot<never> = {
   loadError: null,
   writeError: null,
   savedRevision: 0,
+  canUndo: false,
 };
 
 export class SyncedFileSession<D> {
@@ -128,6 +139,9 @@ export class SyncedFileSession<D> {
   private writing = 0;
   private tail: Promise<void> = Promise.resolve();
   private editRevision = 0;
+  /** The text from before each gesture, oldest first. */
+  private history: string[] = [];
+  private inGesture = false;
   private disposed = false;
   private abandoned = false;
   private listed = false;
@@ -180,6 +194,7 @@ export class SyncedFileSession<D> {
       loadError: this.loadError,
       writeError: this.writeError,
       savedRevision: this.savedRevision,
+      canUndo: this.history.length > 0,
     };
   }
 
@@ -216,30 +231,58 @@ export class SyncedFileSession<D> {
     if (this.disposed || this.doc === null) {
       return;
     }
-    this.doc = next;
-    this.editRevision += 1;
-    this.apply({ type: 'edit' });
+    if (!this.inGesture) {
+      this.history.push(this.options.source(this.doc));
+      this.history.splice(0, this.history.length - HISTORY_LIMIT);
+      this.inGesture = true;
+    }
+    this.change(next);
+    if (mode === 'commit') {
+      this.endGesture();
+    }
     this.schedule(mode);
     this.notify();
+  }
+
+  /** Puts back the text from before the last gesture. False when there is none. */
+  undo(): boolean {
+    if (this.disposed || this.doc === null) {
+      return false;
+    }
+    this.endGesture();
+    const text = this.history.pop();
+    if (text === undefined) {
+      return false;
+    }
+    this.change(this.options.parse(text));
+    this.schedule('commit');
+    this.notify();
+    return true;
   }
 
   /** An edit that changed nothing: a `commit` still flushes, because the gesture it ends may have
    *  deferred earlier changes. */
   request(mode: WriteMode): void {
-    if (!this.disposed) {
-      this.schedule(mode);
+    if (this.disposed) {
+      return;
     }
+    if (mode === 'commit') {
+      this.endGesture();
+      this.notify();
+    }
+    this.schedule(mode);
   }
 
-  /** Writes the working text now and resolves once it has landed (or been held or refused). */
-  flush(): Promise<void> {
-    this.cancelTrailing();
-    this.writing += 1;
-    const run = this.tail.then(() => this.writeOnce()).finally(() => {
-      this.writing -= 1;
+  /** Writes the working text now, edits made meanwhile included, and answers what became of it. */
+  flush(): Promise<FlushResult> {
+    return this.enqueue(async () => {
+      for (;;) {
+        const result = await this.writeOnce();
+        if (result !== 'behind') {
+          return result;
+        }
+      }
     });
-    this.tail = run.catch(() => undefined);
-    return run;
   }
 
   /** One change-poll tick: an external mtime is read and handed to the reducer. Skipped while a write
@@ -338,7 +381,11 @@ export class SyncedFileSession<D> {
       return;
     }
     this.sync = { phase: 'dirty', baselineMtime: kept.baseMtime, incoming: null };
-    this.writeError = kept.error;
+    // A text kept for a conflict alone carries no error.
+    this.writeError = kept.error === '' ? null : kept.error;
+    if (disk === null) {
+      this.writeError ??= `could not read ${this.path}`;
+    }
     this.savedRevision += 1;
     if (disk !== null) {
       this.apply({ type: 'externalChange', mtime: disk.mtimeMs, content: disk.text });
@@ -349,7 +396,37 @@ export class SyncedFileSession<D> {
   }
 
   private unsettled(): boolean {
+    if (this.sync.phase === 'conflict') {
+      return true;
+    }
     return this.sync.phase !== 'clean' && (this.writeError !== null || this.loadError !== null);
+  }
+
+  private change(next: D): void {
+    this.doc = next;
+    this.editRevision += 1;
+    this.apply({ type: 'edit' });
+  }
+
+  /** A gesture that ended where it began leaves nothing to undo. */
+  private endGesture(): void {
+    if (this.inGesture && this.doc !== null && this.history.at(-1) === this.options.source(this.doc)) {
+      this.history.pop();
+    }
+    this.inGesture = false;
+  }
+
+  private enqueue<T>(write: () => Promise<T>): Promise<T> {
+    this.cancelTrailing();
+    this.writing += 1;
+    const run = this.tail.then(write).finally(() => {
+      this.writing -= 1;
+    });
+    this.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private publish(): void {
@@ -411,6 +488,8 @@ export class SyncedFileSession<D> {
       this.loadError = null;
       this.writeError = null;
       this.savedRevision += 1;
+      this.history = [];
+      this.inGesture = false;
       this.options.onReplaced?.();
       return true;
     }
@@ -430,14 +509,16 @@ export class SyncedFileSession<D> {
       return;
     }
     const action = writeAction(this.lastWrite, this.timers.now(), mode === 'commit');
+    // One pass: a later edit schedules its own write, at its own pace.
+    const write = (): void => void this.enqueue(() => this.writeOnce());
     if (action.kind === 'write') {
-      void this.flush();
+      write();
       return;
     }
     if (this.trailing === null) {
       this.trailing = this.timers.set(() => {
         this.trailing = null;
-        void this.flush();
+        write();
       }, action.afterMs);
     }
   }
@@ -449,9 +530,17 @@ export class SyncedFileSession<D> {
     }
   }
 
-  private async writeOnce(): Promise<void> {
-    if (this.abandoned || this.doc === null || this.sync.phase !== 'dirty' || this.loadError !== null) {
-      return;
+  /** What is left of the edit; `behind` after a write that a newer edit overtook. */
+  private outcome(): FlushResult | 'behind' {
+    if (this.abandoned || this.doc === null || this.sync.phase === 'clean') {
+      return 'landed';
+    }
+    return this.sync.phase === 'conflict' || this.loadError !== null ? 'held' : 'behind';
+  }
+
+  private async writeOnce(): Promise<FlushResult | 'behind'> {
+    if (this.outcome() !== 'behind') {
+      return this.outcome();
     }
     const path = this.path;
     try {
@@ -461,12 +550,12 @@ export class SyncedFileSession<D> {
         const moved = await readStamped(this.io, path);
         this.apply({ type: 'externalChange', mtime: moved.mtimeMs, content: moved.text });
         this.notify();
-        return;
+        return 'held';
       }
       // Re-read after the awaits: an edit may have landed while the stat was in flight.
       const doc = this.doc;
       if (this.abandoned || doc === null || this.sync.phase !== 'dirty') {
-        return;
+        return this.outcome();
       }
       const revision = this.editRevision;
       this.lastWrite = this.timers.now();
@@ -477,7 +566,7 @@ export class SyncedFileSession<D> {
     } catch (err) {
       this.writeError = `could not write ${path}: ${String(err)}`;
       this.notify();
-      return;
+      return 'failed';
     }
     this.notify();
     try {
@@ -485,5 +574,6 @@ export class SyncedFileSession<D> {
     } catch {
       // The caller reports its own follow-up's failure; the write itself landed.
     }
+    return this.outcome();
   }
 }

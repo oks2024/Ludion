@@ -20,6 +20,7 @@
 
 import { useCallback } from 'react';
 import { isTauri } from '../../shell/tauri';
+import type { FlushResult } from '../systems/syncedFile';
 import { useSyncedFile } from '../systems/useSyncedFile';
 import { parseRecipeDoc, type RecipeDoc } from './doc';
 import { setNumber, setText } from './edit';
@@ -41,12 +42,12 @@ export interface RecipeEditSession {
   readonly dirty: boolean;
   /** Writes `value` at `pointer`. `commit` is a gesture's end (a pointer release, a typed value): it
    *  always reaches the disk, where a mid-drag change only does if the throttle allows. */
-  readonly setNumberAt: (pointer: string, value: number, commit: boolean) => void;
+  readonly setNumberAt: (pointer: string, value: number | bigint, commit: boolean) => void;
   /** Writes a string at `pointer`, always as one double-quoted line (see `edit.ts`). */
   readonly setTextAt: (pointer: string, value: string, commit: boolean) => void;
-  /** Write the working text now and resolve once it has landed — what a verb run awaits, so the
-   *  subprocess reads the file the human is looking at. */
-  readonly flush: () => Promise<void>;
+  /** Write the working text now. A verb starts only on `landed`, so the subprocess reads the file
+   *  the human is looking at. */
+  readonly flush: () => Promise<FlushResult>;
   /** Banner "Reload": discard local edits, take the disk. */
   readonly reload: () => void;
   /** Banner "Keep mine": keep local edits and write them (last-writer-wins, the settled policy). */
@@ -76,7 +77,7 @@ export function useRecipeEdit(recipePath: string | null): RecipeEditSession {
   );
 
   const setNumberAt = useCallback(
-    (pointer: string, value: number, commit: boolean): void => {
+    (pointer: string, value: number | bigint, commit: boolean): void => {
       const doc = current();
       if (doc === null) {
         return;

@@ -546,7 +546,9 @@ describe('the controls a recipe number gets', () => {
   });
 
   it('gives a known knob a slider and an unknown one a box', () => {
-    expect(controlFor(field('width', 1024))).toEqual({
+    // A size in pixels spans too far to be set by dragging; only a decimal spelling gets a track.
+    expect(controlFor(field('width', 1024))).toEqual({ kind: 'number', step: 64, min: null });
+    expect(controlFor(field('width', 1024, false))).toEqual({
       kind: 'slider',
       range: { min: 256, max: 2048, step: 64 },
     });

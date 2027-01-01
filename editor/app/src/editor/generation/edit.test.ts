@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { parseTyped } from './controls';
 import { numberAt, parseRecipeDoc, textAt, type RecipeDoc } from './doc';
 import {
   formatRecipeNumber,
   invertSplice,
   quoteText,
-  sanitizeText,
   setNumber,
   setText,
   spliceSource,
@@ -179,18 +180,36 @@ describe('writing a prompt', () => {
     expect(doc(result.source).seed?.value).toBe(300);
   });
 
-  it('folds every line break to one space, because the strict subset has nowhere to put one', () => {
-    expect(sanitizeText('one\ntwo')).toBe('one two');
-    expect(sanitizeText('one\r\ntwo')).toBe('one two');
-    expect(sanitizeText('one\n\n\ntwo')).toBe('one two');
-    expect(sanitizeText('  trailing\n')).toBe('trailing');
-    expect(sanitizeText('a\tb\vc\fd')).toBe('a b c d');
-    expect(quoteText('one\ntwo')).toBe('"one two"');
-    // A pasted multi-line prompt must not produce a block scalar (`L1006`) or a stray newline.
-    const parsed = doc(PORTRAIT);
-    const pasted = setText(parsed, '/inputs/Positive Prompt/text', 'line one\nline two\n');
-    expect(ok(pasted).inserted).toBe('"line one line two"');
+  it('writes line breaks, tabs and control characters as escapes, and keeps every space', () => {
+    expect(quoteText('one\ntwo\tthree')).toBe('"one\\ntwo\\tthree"');
+    expect(quoteText('  a  b  ')).toBe('"  a  b  "');
+    expect(quoteText('a\x00b\x1bc\x85d\u2028')).toBe('"a\\x00b\\x1Bc\\x85d\\L"');
+    const pasted = setText(doc(PORTRAIT), '/inputs/Positive Prompt/text', 'line one\nline two\n');
+    expect(ok(pasted).inserted).toBe('"line one\\nline two\\n"');
     expect(pasted.source.split('\n')).toHaveLength(PORTRAIT.split('\n').length);
+  });
+
+  it('keeps a space typed at the end, so words can be typed one character at a time', () => {
+    let source = 'inputs:\n  P:\n    text: "a knight"\n';
+    let value = 'a knight';
+    for (const char of ' in red armour') {
+      value += char;
+      source = setText(doc(source), '/inputs/P/text', value).source;
+      expect(textAt(doc(source), '/inputs/P/text')?.value).toBe(value);
+    }
+  });
+
+  it('keeps line breaks, tabs and accents when a word is added', () => {
+    const parsed = doc('inputs:\n  P:\n    text: "a knight\\nred cape\\t\\u00e9"\n');
+    const value = textAt(parsed, '/inputs/P/text')?.value;
+    expect(value).toBe('a knight\nred cape\t\u00e9');
+    const next = setText(parsed, '/inputs/P/text', `${value} now`).source;
+    expect(textAt(doc(next), '/inputs/P/text')?.value).toBe('a knight\nred cape\t\u00e9 now');
+  });
+
+  it('does not respell a text that has not changed', () => {
+    const parsed = doc('inputs:\n  P:\n    text: "caf\\u00e9"\n');
+    expect(setText(parsed, '/inputs/P/text', 'caf\u00e9').splice).toBeNull();
   });
 
   it('normalizes a bare or single-quoted scalar into one double-quoted line', () => {
@@ -220,5 +239,60 @@ describe('splices', () => {
     expect(spliceSource(result.source, invertSplice(splice))).toBe(PORTRAIT);
     expect(invertSplice(null)).toBeNull();
     expect(spliceSource(PORTRAIT, null)).toBe(PORTRAIT);
+  });
+});
+
+describe('reading like the engine', () => {
+  const AWKWARD = [
+    '"a\\0b\\a\\b\\t\\n\\v\\f\\r\\e\\ \\"\\/\\\\"',
+    '"\\N\\_\\L\\P"',
+    '"\\x41\\u00e9\\U0001F600"',
+    '"tab\\\there"',
+    "'it''s # not a comment'",
+    '"# not a comment" # a comment',
+    'a cat # keep it simple',
+    'a#b',
+    'euler\t# tab comment',
+    'C:\\temp\\new',
+  ];
+
+  it('agrees with the yaml library on awkward values', () => {
+    for (const token of AWKWARD) {
+      const source = `inputs:\n  P:\n    text: ${token}\n`;
+      const field = textAt(doc(source), '/inputs/P/text');
+      expect(field?.value, token).toBe(parse(source).inputs.P.text);
+      expect(field?.locked, token).toBeNull();
+    }
+  });
+
+  it('keeps the comment when the value before it is replaced', () => {
+    const parsed = doc('inputs:\n  P:\n    other: a cat # keep it simple\n');
+    expect(textAt(parsed, '/inputs/P/other')?.value).toBe('a cat');
+    expect(setText(parsed, '/inputs/P/other', 'a dog').source).toBe(
+      'inputs:\n  P:\n    other: "a dog" # keep it simple\n',
+    );
+  });
+
+  it('locks a text it cannot decode, and never rewrites it', () => {
+    for (const token of ['"bad \\q"', '"\\uD800"', '"\\x4"', '"no end', '|', 'runs\n      on']) {
+      const parsed = doc(`inputs:\n  P:\n    text: ${token}\n`);
+      expect(textAt(parsed, '/inputs/P/text')?.locked, token).not.toBeNull();
+      expect(setText(parsed, '/inputs/P/text', 'x').splice, token).toBeNull();
+    }
+  });
+});
+
+describe('whole numbers past 2^53', () => {
+  it('survive a read and a write, and a typed one lands digit for digit', () => {
+    for (const token of ['18446744073709551615', '9007199254740993']) {
+      const parsed = doc(`seed: ${token}\n`);
+      expect(parsed.seed?.value).toBe(BigInt(token));
+      expect(setNumber(parsed, '/seed', BigInt(token)).splice).toBeNull();
+    }
+    const typed = parseTyped('9007199254740995');
+    expect(setNumber(doc('seed: 300\n'), '/seed', typed!).source).toBe('seed: 9007199254740995\n');
+    for (const unfinished of ['', '-', '1e', 'e']) {
+      expect(parseTyped(unfinished), unfinished).toBeNull();
+    }
   });
 });

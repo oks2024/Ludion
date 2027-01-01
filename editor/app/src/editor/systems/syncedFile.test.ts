@@ -427,16 +427,22 @@ describe('SyncedFileSession, an edit that did not reach the disk', () => {
     expect(names(book)).toEqual([]);
   });
 
-  it('does not list a conflict alone, but keeps one that follows a failed write', async () => {
+  it('lists an open conflict until a reload, and a keepMine that fails stays listed', async () => {
     const { disk, book, session: s } = await rigged();
     disk.put('a.yaml', 'a: 2');
     s.edit('a: 9', 'commit');
     await settle();
     expect(s.snapshot().phase).toBe('conflict');
+    expect(names(book)).toEqual(['file:a.yaml']);
+    s.reload();
     expect(names(book)).toEqual([]);
 
+    disk.put('a.yaml', 'a: 4');
+    s.edit('a: 9', 'commit');
+    await settle();
     s.keepMine();
     await settle();
+    expect(names(book)).toEqual([]);
     breakWrites(disk);
     s.edit('a: 10', 'commit');
     await settle();
@@ -552,5 +558,130 @@ describe('SyncedFileSession, an edit that did not reach the disk', () => {
     await again.load();
     expect(again.current()).toBe('a: 1');
     expect(names(book)).toEqual([]);
+  });
+});
+
+describe('SyncedFileSession, leaving under a conflict', () => {
+  async function conflicted() {
+    const disk = new FakeDisk();
+    disk.put('a.yaml', 'a: 1');
+    const unsaved = new UnsavedList();
+    const files = new OpenFiles(unsaved);
+    const open = () => new SyncedFileSession('a.yaml', disk, new ManualTimers(), options, () => {}, files);
+    const s = open();
+    await s.load();
+    disk.put('a.yaml', 'a: 2');
+    s.edit('a: 9', 'defer');
+    return { disk, unsaved, s, open };
+  }
+
+  it('keeps a conflict first met by the closing write, and shows it again', async () => {
+    const { disk, unsaved, s, open } = await conflicted();
+    expect(await s.dispose()).toBe(false);
+    expect(unsaved.entries().map((entry) => entry.label)).toEqual(['a.yaml']);
+    const again = open();
+    await again.load();
+    expect(again.current()).toBe('a: 9');
+    expect(again.snapshot().phase).toBe('conflict');
+    expect(again.snapshot().writeError).toBeNull();
+    expect(disk.writes).toEqual([]);
+  });
+
+  it('a discard leaves the disk text alone', async () => {
+    const { disk, unsaved, s } = await conflicted();
+    await s.poll();
+    await unsaved.entries()[0].discard();
+    await s.dispose();
+    expect(unsaved.entries()).toEqual([]);
+    expect(disk.text('a.yaml')).toBe('a: 2');
+    expect(disk.writes).toEqual([]);
+  });
+});
+
+describe('SyncedFileSession, what flush answers', () => {
+  it('lands, is held by a conflict or an unreadable disk text, or fails', async () => {
+    const strict = {
+      parse: (text: string) => {
+        if (text.startsWith('!')) throw new Error('bad yaml');
+        return text;
+      },
+    };
+    const clean = rig();
+    await clean.session.load();
+    expect(await clean.session.flush()).toBe('landed');
+
+    const conflict = rig();
+    await conflict.session.load();
+    conflict.disk.put('a.yaml', 'a: 2');
+    conflict.session.edit('a: 9', 'defer');
+    expect(await conflict.session.flush()).toBe('held');
+
+    const broken = rig('a.yaml', 'a: 1', strict);
+    await broken.session.load();
+    broken.disk.put('a.yaml', '!broken');
+    await broken.session.poll();
+    broken.session.edit('a: 9', 'defer');
+    expect(await broken.session.flush()).toBe('held');
+
+    const refused = rig();
+    await refused.session.load();
+    refused.disk.write = async () => {
+      throw new Error('read-only');
+    };
+    refused.session.edit('a: 9', 'defer');
+    expect(await refused.session.flush()).toBe('failed');
+  });
+
+  it('writes an edit that arrived during its write before it answers', async () => {
+    const { disk, session: s } = rig();
+    await s.load();
+    disk.hold();
+    s.edit('a: 3', 'defer');
+    const answer = s.flush();
+    await settle();
+    s.edit('a: 4', 'defer');
+    disk.open();
+    expect(await answer).toBe('landed');
+    expect(disk.text('a.yaml')).toBe('a: 4');
+  });
+});
+
+describe('SyncedFileSession, undo', () => {
+  const text = '# bullets\nbullets:\n  - a\n  - b\n';
+
+  it('takes back one gesture, byte for byte', async () => {
+    const { disk, session: s } = rig('a.yaml', text);
+    await s.load();
+    s.edit('one', 'throttle');
+    s.edit('two', 'commit');
+    await settle();
+    expect(s.snapshot().canUndo).toBe(true);
+    expect(s.undo()).toBe(true);
+    await s.flush();
+    expect(disk.text('a.yaml')).toBe(text);
+    expect(s.undo()).toBe(false);
+  });
+
+  it('keeps no step for a gesture that ended where it began', async () => {
+    const { session: s } = rig();
+    await s.load();
+    s.edit('a: 2', 'throttle');
+    s.edit('a: 1', 'throttle');
+    s.request('commit');
+    expect(s.snapshot().canUndo).toBe(false);
+  });
+
+  it('writes nothing during a conflict, and a reload clears it', async () => {
+    const { disk, session: s } = rig();
+    await s.load();
+    disk.put('a.yaml', 'a: 2');
+    s.edit('a: 9', 'commit');
+    await settle();
+    s.undo();
+    await settle();
+    expect(disk.writes).toEqual([]);
+    s.reload();
+    expect(s.snapshot().canUndo).toBe(false);
+    expect(s.undo()).toBe(false);
   });
 });

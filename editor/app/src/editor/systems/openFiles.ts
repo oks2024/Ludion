@@ -8,7 +8,7 @@ import { draftKey } from './drafts';
 const FLUSH_LIMIT_MS = 3000;
 
 export interface OpenSession {
-  flush(): Promise<void>;
+  flush(): Promise<unknown>;
   /** The flush did not finish in time. */
   stalled(): void;
   /** Whether `entry` is the one this session lists while still open. */
